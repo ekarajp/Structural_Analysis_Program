@@ -1071,6 +1071,19 @@ def _edit(doc, func, name: Optional[str] = None):
             doc.command_name = prev
 
 
+FOCUS_COLOR = "#ff8c1a"  # the drawing being adjusted (Adjust Reference)
+_PLACE_ONLY = frozenset(("base", "origin", "rotation", "scale", "unit", "pinned"))
+
+
+def _place(doc, func, name: str):
+    """Where a drawing lies (move / turn / resize / align / pin): a step of the document's
+    placement history, apart from the model's (Undo of the model never moves a drawing)."""
+    if hasattr(doc, "edit_placement"):
+        doc.edit_placement(func, name)
+    else:
+        _edit(doc, func, name)
+
+
 def references_of(model: Model) -> Dict[str, CadReference]:
     return getattr(model, "references", {})
 
@@ -1220,7 +1233,7 @@ def copy_placement(doc, names: Sequence[str], source: str) -> List[str]:
                 setattr(r, k, v)
             r.pinned = True
 
-    _edit(doc, mutate, f"Same Place as {source}")
+    _place(doc, mutate, f"Same Place as {source}")
     return todo
 
 
@@ -1359,6 +1372,9 @@ def change_reference(doc, name: str, title: str = "Reference", **changes) -> Non
         if "stories" in changes and ref.view == "plan" and ref.stories and ref.stories[0] in model.stories:
             ref.level = model.stories[ref.stories[0]].elevation
 
+    if changes and set(changes) <= _PLACE_ONLY:  # (pin / unpin, its unit: where the drawing lies)
+        _place(doc, mutate, title)
+        return
     _edit(doc, mutate, title)
 
 
@@ -1667,7 +1683,7 @@ def move_reference(doc, name: str, p_from, p_to, force: bool = False, pin: Optio
         if pin is not None:
             r.pinned = bool(pin)
 
-    _edit(doc, mutate, "Move Reference")
+    _place(doc, mutate, "Move Reference")
 
 
 def rotate_reference(doc, name: str, center, angle_deg: float, force: bool = False, pin: Optional[bool] = None) -> None:
@@ -1678,7 +1694,7 @@ def rotate_reference(doc, name: str, center, angle_deg: float, force: bool = Fal
         if pin is not None:
             r.pinned = bool(pin)
 
-    _edit(doc, mutate, "Rotate Reference")
+    _place(doc, mutate, "Rotate Reference")
 
 
 def scale_reference(doc, name: str, fixed, factor: float, force: bool = False, pin: Optional[bool] = None) -> None:
@@ -1693,7 +1709,7 @@ def scale_reference(doc, name: str, fixed, factor: float, force: bool = False, p
         if pin is not None:
             r.pinned = bool(pin)
 
-    _edit(doc, mutate, "Scale Reference")
+    _place(doc, mutate, "Scale Reference")
 
 
 def scale_by_length(doc, name: str, p1, p2, real_length: float, force: bool = False,
@@ -1722,7 +1738,7 @@ def align_reference(doc, name: str, p1, q1, p2, q2, scale: bool = False, force: 
         if pin is not None:
             r.pinned = bool(pin)
 
-    _edit(doc, mutate, "Align Reference")
+    _place(doc, mutate, "Align Reference")
     return out[0] if out else 1.0
 
 

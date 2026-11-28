@@ -91,7 +91,7 @@ class RefTool(Tool):
             if getattr(self.state, "references_hidden_here", False) and self.plane.kind != "3d":
                 raise ModelError("NO_REFERENCE", "The references are hidden in this window - References > Show in "
                                                  "This Window")
-            raise ModelError("NO_REFERENCE", "This window shows no reference (References > Place Drawing, or "
+            raise ModelError("NO_REFERENCE", "This window shows no reference (References > Import Drawing, or "
                                              "switch to the story / elevation it is on)")
         if len(shown) == 1:
             self.ref = shown[0]
@@ -161,7 +161,9 @@ class RefTool(Tool):
     def _done(self, text: str) -> bool:
         self.points = []
         self._raw_last = None
-        self.state.status.emit(text)
+        # (where a drawing lies has a history of its own, apart from the model's)
+        self.state.status.emit(text + ("  (Ctrl+Z in Adjust Reference undoes it)" if getattr(self.doc, "reference_lock", None)
+                                       else "  (References > Undo Drawing Position, Ctrl+Alt+Z, undoes it)"))
         return True
 
     def _carry(self) -> str:
@@ -454,6 +456,102 @@ class ScaleRefTool(RefTool):
         return pv
 
 
+class PutRefTool(AlignRefTool):
+    """Import Drawing, placed by points: the point(s) picked on the drawing in the Import
+    form are known - the person clicks where they are in the model: the first moves it
+    there, the second turns it (and asks about the size when the distances differ)."""
+
+    name = "ref_put"
+    title = "Place Reference"
+
+    def activate(self, state) -> None:
+        super().activate(state)
+        self._preset: List[Tuple[float, float]] = []
+        put = getattr(state, "reference_put", None) or {}
+        pts = put.pop(self.ref, None) if self.ref else None
+        if pts:
+            self._preset = [(float(q[0]), float(q[1])) for q in pts][:2]
+            self._confirmed = True  # (just imported: no question about the pin)
+
+    def _ensure(self) -> None:
+        """The first point picked on the drawing, as it lies now in this window."""
+        if not self._preset or len(self.points) > 1:
+            return
+        ref = cadref.references_of(self.model).get(self.ref)
+        if ref is None:
+            self._preset = []
+            return
+        self.points = [self.plane.to3(ref.to_plane(self._preset[0], self.model.units.length))]
+        self._mark()
+
+    def step(self) -> str:
+        if not self._preset:
+            return super().step()
+        if len(self.points) <= 1:
+            return "click where point 1 of the drawing is in the model"
+        return "click where point 2 of the drawing is in the model  [Enter / right-click = moved only]"
+
+    def click(self, pt, snap: Optional[SnapResult] = None) -> bool:
+        if not self._preset:
+            return super().click(pt, snap)
+        if not self._fresh():
+            return False
+        self._ensure()
+        if len(self.points) == 1:
+            super().click(pt, snap)  # (moved: the first point is where it was clicked)
+            if len(self._preset) < 2:
+                self._pin()
+                return self._done(f"Reference {self.ref} placed (pinned in place)" + self._carry())
+            ref = cadref.references_of(self.model)[self.ref]
+            self.points.append(self.plane.to3(ref.to_plane(self._preset[1], self.model.units.length)))
+            return False
+        return super().click(pt, snap)
+
+    def preview(self, cursor) -> Preview:
+        if self._preset and len(self.points) <= 1:
+            try:
+                self._ensure()
+            except Exception:  # (no plane yet)
+                pass
+        return super().preview(cursor)
+
+
+class AdjustRefTool(RefTool):
+    """What a click does while Adjust Reference is open: the model is locked (nothing of it
+    is selected or changed) - a click on a line of a drawing makes it the one adjusted."""
+
+    name = "ref_adjust"
+    title = "Adjust Reference"
+    prompt = "click a line of a drawing to adjust it - the model is locked; close Adjust Reference to edit it"
+    views = ("plan", "xz", "yz", "3d")
+    takes_typed_points = False
+
+    def hint(self, state=None) -> str:
+        return next_step(self.title, self.prompt, "arrows / Page Up / Page Down in the panel = move / turn")
+
+    def click(self, pt, snap: Optional[SnapResult] = None) -> bool:
+        if self.plane.kind == "3d":
+            self.state.status.emit("Adjust Reference: the drawings are adjusted in plan and elevation windows")
+            return False
+        self.ref = None
+        try:
+            got = self._choose(pt)
+        except ModelError as exc:
+            self.state.status.emit(exc.message)
+            return False
+        chosen = getattr(self.state, "reference_chosen", None)
+        if got and self.ref and callable(chosen):
+            chosen(self.ref)
+        return False
+
+    def finish(self) -> bool:
+        return False
+
+    def cancel(self) -> None:
+        self.points = []
+
+
 TOOLS.update({"ref_move": MoveRefTool, "ref_align": AlignRefTool, "ref_rotate": RotateRefTool,
-              "ref_scale": ScaleRefTool})
-REF_TOOLS = ("ref_align", "ref_move", "ref_rotate", "ref_scale")
+              "ref_scale": ScaleRefTool, "ref_put": PutRefTool, "ref_adjust": AdjustRefTool})
+REF_TOOLS = ("ref_align", "ref_move", "ref_rotate", "ref_scale", "ref_put")
+LOCKED_TOOLS = REF_TOOLS + ("ref_adjust",)  # what can run while Adjust Reference locks the model

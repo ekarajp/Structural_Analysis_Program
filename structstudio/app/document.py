@@ -21,6 +21,11 @@ def _stamp(path: str) -> Optional[tuple]:
     return (os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size)
 
 
+def _copy_ref(r):
+    import copy
+    return copy.deepcopy(r)
+
+
 class Document:
     MAX_UNDO = 100
 
@@ -68,6 +73,121 @@ class Document:
         self.stories_carry = True  # X-Y-Story: objects move with their stories
         self.active_tower = None  # several towers: the tower of the active window (new objects go there)
         self._geometry_before = None
+        # where the drawings of the references lie (move / turn / resize / align / pin): a history
+        # of its own, apart from the model's - Undo of a model edit never moves a drawing, and
+        # putting a drawing in place is not undone by Undo of the model (see edit_placement)
+        self._place_undo: List[tuple] = []  # (title, {reference: its placement before})
+        self._place_redo: List[tuple] = []
+        self._place_diff: Dict[int, dict] = {}  # id of a model snapshot -> placements that step changed
+        self._place_before: Optional[dict] = None
+        self._saved_places: dict = {}
+        # Adjust Reference open: the model is locked (only the drawings change) and Undo / Redo
+        # take back what was done to the drawings
+        self.reference_lock: Optional[str] = None
+        self._saved_places = self._placements()
+
+    # ------------------------------------------------------------- placements
+    PLACE_FIELDS = ("base", "origin", "rotation", "scale", "unit", "pinned")
+
+    def _placements(self, model: Optional[Model] = None) -> dict:
+        refs = getattr(model if model is not None else self.model, "references", None) or {}
+        out = {}
+        for n, r in refs.items():
+            v = []
+            for f in self.PLACE_FIELDS:
+                x = getattr(r, f, None)
+                v.append(tuple(x) if isinstance(x, (list, tuple)) else x)
+            out[n] = tuple(v)
+        return out
+
+    def _set_placements(self, model: Model, places: dict, only: Optional[dict] = None) -> None:
+        """Put ``places`` ({reference: placement}) on the references of ``model`` that
+        exist; ``only``: {reference: fields not to touch} (a step's own changes)."""
+        refs = getattr(model, "references", None) or {}
+        for n, v in places.items():
+            r = refs.get(n)
+            if r is None:
+                continue
+            skip = (only or {}).get(n, ())
+            for f, x in zip(self.PLACE_FIELDS, v):
+                if f not in skip:
+                    setattr(r, f, x)
+
+    def _dirty_now(self) -> bool:
+        return self._state != self._saved_state or self._placements() != self._saved_places
+
+    def _check_reference_lock(self):
+        if self.reference_lock:
+            raise ModelError("ADJUSTING_REFERENCE", "The model is locked while Adjust Reference is open - only the "
+                                                    "drawings change; close it to edit the model")
+
+    def edit_placement(self, func: Callable[[Model], None], title: str = "Move Reference") -> bool:
+        """Where the drawings of the references lie, changed by ``func``: a step of the
+        placement history (Undo Drawing Position), not of the model's - the model, its lock
+        and its analysis results stay as they are.  False: nothing changed."""
+        if self.busy:
+            raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
+        before = self._placements()
+        keep = self.model.references
+        saved = {n: _copy_ref(r) for n, r in keep.items()}
+        try:
+            func(self.model)
+            bad = nonfinite_points(self.model)
+            if bad:
+                raise ModelError("NONFINITE_COORDINATE", "A coordinate is not a finite number; nothing was changed")
+            after = self._placements()
+            if set(after) != set(before):
+                raise ModelError("BAD_VALUE", "A change of where drawings lie cannot add or delete references")
+        except BaseException:
+            self.model.references.clear()
+            self.model.references.update(saved)
+            raise
+        changed = {n: before[n] for n in before if after.get(n) != before[n]}
+        if not changed:
+            return False
+        self._place_undo.append((title, changed))
+        if len(self._place_undo) > 4 * self.MAX_UNDO:
+            self._place_undo.pop(0)
+        self._place_redo.clear()
+        self.dirty = True
+        self.revision += 1
+        self._emit("references")
+        return True
+
+    def _place_step(self, source: list, target: list) -> bool:
+        if not source:
+            return False
+        if self.busy:
+            raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
+        title, places = source.pop()
+        now = self._placements()
+        target.append((title, {n: now[n] for n in places if n in now}))
+        self._set_placements(self.model, places)
+        self.dirty = self._dirty_now()
+        self.revision += 1
+        self._emit("references")
+        return True
+
+    def undo_placement(self) -> bool:
+        """Take back the last move / turn / resize / pin of a drawing."""
+        return self._place_step(self._place_undo, self._place_redo)
+
+    def redo_placement(self) -> bool:
+        return self._place_step(self._place_redo, self._place_undo)
+
+    @property
+    def can_undo_placement(self) -> bool:
+        return bool(self._place_undo)
+
+    @property
+    def can_redo_placement(self) -> bool:
+        return bool(self._place_redo)
+
+    def placement_undo_name(self) -> Optional[str]:
+        return self._place_undo[-1][0] if self._place_undo else None
+
+    def placement_redo_name(self) -> Optional[str]:
+        return self._place_redo[-1][0] if self._place_redo else None
 
     # snapshots for undo / redo: a pickle of the model is ~10x faster to make than
     # its JSON (the snapshot is taken before every edit) and gives the same model back
@@ -104,6 +224,8 @@ class Document:
         """Another document took this one's place (new / open / import)."""
         self.generation += 1
         self._blob_hold = {}  # (the last model's embedded copies: let go - the new one holds its own)
+        self._place_undo, self._place_redo, self._place_diff = [], [], {}
+        self.reference_lock = None
         try:  # (the drawings read for the last model's references)
             from . import cadref
             cadref.forget()
@@ -144,6 +266,7 @@ class Document:
         self.notes = []
         self.duplicates = []
         self._geometry_before = self._geometry() if self.check_duplicates else None
+        self._place_before = self._placements()
         snap = self._snapshot(self.model)
         self._undo.append(snap)
         if len(self._undo) > self.MAX_UNDO:
@@ -166,9 +289,13 @@ class Document:
 
     def undo_name(self) -> Optional[str]:
         """What Undo takes back (None: nothing)."""
+        if self.reference_lock:
+            return self.placement_undo_name()
         return self._names.get(id(self._undo[-1])) if self._undo else None
 
     def redo_name(self) -> Optional[str]:
+        if self.reference_lock:
+            return self.placement_redo_name()
         return self._names.get(id(self._redo[-1])) if self._redo else None
 
     def _geometry(self):
@@ -196,7 +323,26 @@ class Document:
         except Exception:  # a check must never break an edit
             self.duplicates = []
 
+    def _note_place_diff(self):
+        """The placements the edit just made changed (a model step that also moved a
+        drawing - a new reading of its file): that step's own, undone / redone with it."""
+        before, self._place_before = self._place_before, None
+        if before is None or not self._undo:
+            return
+        after = self._placements()
+        diff = {}
+        for n in set(before) & set(after):
+            fs = [f for f, a, b in zip(self.PLACE_FIELDS, before[n], after[n]) if a != b]
+            if fs:
+                diff[n] = fs
+        if diff:
+            self._place_diff[id(self._undo[-1])] = diff
+        if len(self._place_diff) > 4 * self.MAX_UNDO + 50:
+            live = {id(x) for x in self._undo} | {id(x) for x in self._redo}
+            self._place_diff = {k: v for k, v in self._place_diff.items() if k in live}
+
     def end_edit(self, what: str = "model"):
+        self._note_place_diff()
         self._find_duplicates()
         self.model.sync_panels()  # area-load panels follow the edited areas
         self.model.prune_groups()  # groups keep no object that is gone
@@ -209,6 +355,7 @@ class Document:
     def edit(self, func: Callable[[Model], None], what: str = "model"):
         """One command = one undo step.  If ``func`` fails half way the model is
         put back exactly as it was (no partial edit, no extra undo step)."""
+        self._check_reference_lock()
         undo, redo = list(self._undo), list(self._redo)  # full history (begin_edit may drop the oldest)
         # a locked model (analysis results on screen): the command is worked out first and
         # the "unlock? the results are deleted" question comes only when it changes something
@@ -276,6 +423,8 @@ class Document:
         """A change of design data only (design preferences, Cd / Ie of the load cases,
         slab design data): undoable, but the model stays locked and the analysis results
         are kept - they do not depend on it (as ETABS keeps them for design overwrites)."""
+        if what != "references":
+            self._check_reference_lock()
         if self.busy:
             raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
         res = self.results
@@ -295,6 +444,7 @@ class Document:
             self._rollback(undo, redo)
             raise
         self._geometry_before = None
+        self._note_place_diff()
         self.dirty = True
         self.results = res
         self._emit(what)
@@ -323,6 +473,7 @@ class Document:
 
     def replace_model(self, model: Model, what: str = "model"):
         """Swap in a new model (e.g. converted units) as one undoable edit."""
+        self._check_reference_lock()
         self.begin_edit()
         self.model = model
         self.end_edit(what)
@@ -344,8 +495,12 @@ class Document:
         res = self.results
         if self.busy:
             raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
+        self._check_reference_lock()
         self.begin_edit(check=False)  # units: the same structure (the results are kept, converted)
         self.model = new
+        # (where the drawings lie, in the new units: the step's own; their history was in the old)
+        self._note_place_diff()
+        self._place_undo, self._place_redo = [], []
         self.model.sync_panels()
         self.dirty = True
         self.results = res.in_units(new) if res is not None else None
@@ -355,11 +510,15 @@ class Document:
         self._emit("model")
 
     def undo(self) -> bool:
+        if self.reference_lock:  # (Adjust Reference open: what was done to the drawings)
+            return self.undo_placement()
         if not self._undo:
             return False
         return self._step(self._undo, self._redo)
 
     def redo(self) -> bool:
+        if self.reference_lock:
+            return self.redo_placement()
         if not self._redo:
             return False
         return self._step(self._redo, self._undo)
@@ -370,6 +529,13 @@ class Document:
         if self.busy:
             raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
         other = self._restore(source[-1])
+        # the drawings stay where they are now (their own history), but for what this step
+        # itself changed of them
+        own = self._place_diff.get(id(source[-1]), {})
+        if other.units == self.model.units:
+            self._set_placements(other, self._placements(), own)
+        else:  # (a change of units undone / redone: the drawings as that model has them, in its units)
+            self._place_undo, self._place_redo = [], []
         keep = self._design_only(other)
         if not keep:
             self.check_editable()
@@ -378,6 +544,8 @@ class Document:
         name = self._names.get(id(source[-1]), "Edit")
         target.append(snap)
         self._names[id(snap)] = name
+        if own:
+            self._place_diff[id(snap)] = own
         self._states[id(snap)] = self._state
         back = self._states.get(id(source[-1]))
         source.pop()
@@ -392,17 +560,17 @@ class Document:
             self._state_count += 1
             back = self._state_count
         self._state = back
-        self.dirty = self._state != self._saved_state  # back at what is in the file: no star
+        self.dirty = self._dirty_now()  # back at what is in the file: no star
         self._emit("model")
         return True
 
     @property
     def can_undo(self) -> bool:
-        return bool(self._undo)
+        return bool(self._place_undo) if self.reference_lock else bool(self._undo)
 
     @property
     def can_redo(self) -> bool:
-        return bool(self._redo)
+        return bool(self._place_redo) if self.reference_lock else bool(self._redo)
 
     # ---------------------------------------------------------------- files
     def new(self, units: str = "kN m"):
@@ -536,6 +704,7 @@ class Document:
     def _mark_saved(self):
         """The model on screen is the one in the file."""
         self._saved_state = self._state
+        self._saved_places = self._placements()
         if len(self._states) > 4 * self.MAX_UNDO + 50:
             live = {id(x) for x in self._undo} | {id(x) for x in self._redo}
             self._states = {k: v for k, v in self._states.items() if k in live}

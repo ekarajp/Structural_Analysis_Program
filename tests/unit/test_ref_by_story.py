@@ -101,9 +101,10 @@ def test_references_take_the_place_of_another_one_and_keep_their_story(tmp_path)
     n2 = cadref.add_reference(d, f2, stories=["Story2"])
     n3 = cadref.add_reference(d, f3, stories=["Story2"], unit="cm")
     cadref.align_reference(d, n1, (0, 0), (3, 4), (6, 0), (3, 10), force=True, pin=True)  # turned 90 deg, moved
-    steps = len(d._undo)
+    steps, places = len(d._undo), len(d._place_undo)
     done = cadref.copy_placement(d, [n2, n3], n1)
-    assert done == [n2, n3] and len(d._undo) == steps + 1
+    # one step of where the drawings lie (their own history: the model's is untouched)
+    assert done == [n2, n3] and len(d._place_undo) == places + 1 and len(d._undo) == steps
     src = d.model.references[n1]
     for n in (n2, n3):
         r = d.model.references[n]

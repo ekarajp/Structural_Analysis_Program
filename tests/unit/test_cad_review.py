@@ -972,7 +972,7 @@ def test_several_files_dropped_are_all_placed_and_the_result_said(win, app, monk
     done = win.reference_place_files(files)
     assert [bool(n) for _f, n in done] == [True, True, False, True, True]
     assert len(win.doc.model.references) == 4
-    assert said and "f2.dxf" in said[0] and "Not placed" in said[0] and "f4.dxf (" in said[0]
+    assert said and "f2.dxf" in said[0] and "Not imported" in said[0] and "f4.dxf (" in said[0]
 
 
 @gui

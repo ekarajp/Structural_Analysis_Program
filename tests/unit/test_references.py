@@ -437,7 +437,9 @@ def test_a_reference_is_no_part_of_the_structure_results_and_lock_stay(tmp_path)
     cadref.change_reference(d, name, color="layers", strength=0.9, layers_off=["GRID"])
     assert d.locked and d.results is res and d.model.references[name].origin == (3.0, 4.0)
     assert d.undo_name() == "Reference" if hasattr(d, "undo_name") else True
-    for _ in range(3):
+    # (where the drawing lies has its own history: the model's Undo does not move it)
+    assert d.undo_placement() and d.model.references[name].origin != (3.0, 4.0) and d.results is res
+    for _ in range(2):
         assert d.undo()
     assert d.locked and d.results is res and not d.model.references and not d.can_undo
     assert d.redo() and name in d.model.references and d.results is res
@@ -1288,9 +1290,11 @@ def test_the_references_menu_in_the_order_of_the_work(win, app):
     titles = [a.text().replace("&", "") for a in win.menuBar().actions()]
     assert titles[titles.index("Define") + 1:titles.index("Draw") + 1] == ["References", "Draw"]
     items = [(a.text(), a.shortcut().toString()) for a in win.menus["References"].actions() if not a.isSeparator()]
-    assert items == [("Place Drawing (DXF / PDF)...", ""), ("Place by Story...", ""), ("Align (2 Points)", ""),
+    assert items == [("Import Drawing (DXF / PDF)...", ""), ("Import by Story...", ""), ("Align (2 Points)", ""),
                      ("Scale by a Known Length", ""),
-                     ("Move", ""), ("Rotate", ""), ("Pin / Unpin", ""), ("Show in This Window", "Ctrl+Alt+R"),
+                     ("Move", ""), ("Rotate", ""), ("Pin / Unpin", ""),
+                     ("Adjust (Move / Rotate / Scale)...", ""), ("Undo Drawing Position", "Ctrl+Alt+Z"),
+                     ("Redo Drawing Position", "Ctrl+Alt+Y"), ("Show in This Window", "Ctrl+Alt+R"),
                      ("Snap to References", "Ctrl+Alt+S"), ("Layers...", ""), ("Zoom to Reference", ""),
                      ("Reload Linked Drawings", ""), ("Manage References...", "")]
     assert all(a.isEnabled() for a in win.menus["References"].actions())  # none is only planned
@@ -1411,7 +1415,8 @@ def test_align_with_two_points_then_scale_by_a_known_length(win, app, monkeypatc
     _click(vp, app, (12.0, 5.0, 3.5))
     assert at((12000.0, 5000.0)) == pytest.approx((12.0, 5.0), abs=1e-6) and ref().pinned
     assert ref().scale == 1.0 and ref().rotation == pytest.approx(0.0, abs=1e-6)
-    assert win.doc.undo_name() == "Align Reference" if hasattr(win.doc, "undo_name") else True
+    # (where a drawing lies: a history of its own, apart from the model's)
+    assert win.doc.placement_undo_name() == "Align Reference"
     # Scale: the 6 m bay of the drawing is really 6.6 m - the pinned reference asks first
     asked = []
     win.menu_actions["ref.scale"].trigger()
@@ -1613,7 +1618,7 @@ def test_the_tools_on_what_the_window_shows_and_after_an_undo(win, app, monkeypa
     vp._apply_typed()
     app.processEvents()
     assert ref().scale == pytest.approx(2.0) and ref().pinned
-    assert win.doc.undo() and ref().scale == 1.0
+    assert win.doc.undo_placement() and ref().scale == 1.0
     # Undo in the middle of Align (after the first pair): the command starts again rather
     # than turn the drawing about a point it is no longer at
     cadref.change_reference(win.doc, name, pinned=False)
@@ -1623,7 +1628,7 @@ def test_the_tools_on_what_the_window_shows_and_after_an_undo(win, app, monkeypa
     _click(vp, app, (0.0, 0.0, 3.5))
     _click(vp, app, (3.0, 2.0, 3.5))
     assert ref().origin == pytest.approx((3.0, 2.0), abs=0.02) and len(tool.points) == 2
-    assert win.doc.undo() and ref().origin == (0.0, 0.0)
+    assert win.doc.undo_placement() and ref().origin == (0.0, 0.0)
     app.processEvents()
     del said[:]
     _click(vp, app, (6.0, 0.0, 3.5))
@@ -1659,7 +1664,7 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
 
     def answer(dlg):
         got.update(pdf=dlg.is_pdf, sheet=dlg.sheet.text(), plot=dlg.plot.text(), note=dlg.plot_note.text(),
-                   pages=(dlg.page.minimum(), dlg.page.maximum()), info=dlg.info.text(), mid=dlg.pos_mid.isChecked(),
+                   pages=(dlg.page.minimum(), dlg.page.maximum()), info=dlg.info.text(), mid=dlg.pos_pick.isChecked(),
                    layers=[dlg.layers.list.item(k).text() for k in range(dlg.layers.list.count())])
         dlg.plot.setText("x")
         got["bad"] = dlg.size.text()
@@ -1680,9 +1685,14 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
         dlg.layers.list.item(0).setCheckState(QtCore.Qt.Unchecked)
         got["shown_less"] = pv.shown_segments()
         dlg.layers.set_all(True)
-        for xy in ((60.0, 80.0), (120.0, 80.0)):  # the grid crossings A-1 and B-1 of the sheet: 6 m apart
+        dlg.b_measure.click()  # (a sheet starts in picking the points to place it by)
+        app.processEvents()
+        # the same corner of the columns at A-1 and B-1 of the sheet (6 m apart), clicked a pixel off:
+        # snapped to it (a crossing of grid lines is no end of a line - the ends round it are
+        # close together, so the click is on a corner itself)
+        for xy in ((62.0, 82.0), (122.0, 82.0)):
             x, y = pv.to_widget(xy)
-            QtTest.QTest.mouseClick(pv, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, QtCore.QPoint(int(x) + 2, int(y) - 2))
+            QtTest.QTest.mouseClick(pv, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, QtCore.QPoint(round(x) + 1, round(y)))
         got["measured"] = (round(pv.measured_length(), 6), dlg.measure_text.text(), dlg.b_set.isEnabled())
         dlg.real.setText("12")
         dlg._calibrate()
@@ -1691,6 +1701,7 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
         dlg.hide()
     name, seen = _place(win, app, monkeypatch, fn, answer)
     assert got["pdf"] and got["sheet"] == "420 x 297 mm (A3)" and got["plot"] == "100" and "does not say" in got["note"]
+    # (a sheet: placed by points picked on it, then clicked in the model - the user's request of 20261129)
     assert got["pages"] == (1, 2) and got["info"].startswith("78 lines on 2 layer(s)") and got["mid"]
     assert got["layers"] == ["Pen 0.18 mm #ff0000    (5)", "Pen 0.35 mm #000000    (73)"]
     assert got["bad"] == "-" and got["page2"] == ("1 line on 1 layer(s)", 2) and got["size50"] == "7.00 m x 3.50 m"
@@ -1909,7 +1920,7 @@ def test_texts_are_drawn_fit_shows_the_drawing_and_the_right_click_menu(win, app
     items = vp.reference_menu_items(name, "COLUMN")
     texts = [it[0] for it in items if it is not None]
     assert texts[:5] == ["Align (2 Points)", "Scale by a Known Length", "Move", "Rotate", "Unpin"]  # (placed without Align: pinned at once)
-    assert texts[5:] == ['Hide Layer "COLUMN"', "Layers...", "Snap to It", "Hide the Reference", "Manage References..."]
+    assert texts[5:] == ["Adjust (Move / Rotate / Scale)...", 'Hide Layer "COLUMN"', "Layers...", "Snap to It", "Hide the Reference", "Manage References..."]
     next(it for it in items if it and it[0].startswith("Hide Layer"))[1]()
     assert "COLUMN" in ref().layers_off and win.doc.undo() and "COLUMN" not in ref().layers_off
     items[0][1]()  # Align from the menu: the tool, on this reference

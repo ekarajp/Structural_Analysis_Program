@@ -243,14 +243,17 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
     # CAD drawings to draw over: placed after the materials and sections are defined, before
     # drawing - in the order they are used (place, put in place, what is shown, the files)
     ("Referen&ces", [
-        ("Place Drawing (DXF / PDF)...", "ref.place"),
-        ("Place by Story...", "ref.place_story"),
+        ("Import Drawing (DXF / PDF)...", "ref.place"),
+        ("Import by Story...", "ref.place_story"),
         "-",
         ("Align (2 Points)", "ref.align"),
         ("Scale by a Known Length", "ref.scale"),
         ("Move", "ref.move"),
         ("Rotate", "ref.rotate"),
         ("Pin / Unpin", "ref.pin"),
+        ("Adjust (Move / Rotate / Scale)...", "ref.adjust"),
+        ("Undo Drawing Position", "ref.undo", "Ctrl+Alt+Z"),
+        ("Redo Drawing Position", "ref.redo", "Ctrl+Alt+Y"),
         "-",
         ("Show in This Window", "ref.show_window", "Ctrl+Alt+R"),
         ("Snap to References", "ref.snap", "Ctrl+Alt+S"),

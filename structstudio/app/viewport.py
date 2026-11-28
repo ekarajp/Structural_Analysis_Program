@@ -1473,6 +1473,10 @@ class ModelViewport(QtWidgets.QWidget):
         pl = self.plane() if shown else None
         bg, ink = scene.COLORS["background_top"], scene.COLORS["text"]
         m = self.doc.model
+        focus = getattr(self.state, "reference_focus", None) if getattr(self.doc, "reference_lock", None) else None
+        if focus is not None:  # (Adjust Reference: the drawing adjusted in full colour, the others faint)
+            shown = [(cadref.replace(ref, color=cadref.FOCUS_COLOR, strength=1.0) if ref.name == focus else
+                      cadref.replace(ref, strength=min(ref.strength, 0.25)), dwg, why) for ref, dwg, why in shown]
         sig = tuple((dataclasses.astuple(ref), getattr(dwg, "serial", None), pl.kind, float(pl.value), m.units.length, tuple(bg), tuple(ink))
                     for ref, dwg, _ in shown)
         if sig == getattr(self, "_ref_sig", None):
@@ -1588,6 +1592,7 @@ class ModelViewport(QtWidgets.QWidget):
                 ("Rotate", lambda: win.reference_tool("ref_rotate", name), None),
                 ("Unpin" if ref.pinned else "Pin in Place",
                  lambda: cadref.change_reference(doc, name, "Pin Reference", pinned=not ref.pinned), None),
+                ("Adjust (Move / Rotate / Scale)...", lambda: win.reference_adjust(name), None),
                 None,
                 (f"Hide Layer \"{layer}\"", lambda: cadref.change_reference(
                     doc, name, "Reference Layers", layers_off=sorted(set(ref.layers_off) | {layer})), None),
@@ -2037,6 +2042,32 @@ class ModelViewport(QtWidgets.QWidget):
             hide += ("releases",)  # the pin symbols are drawn on the deflected members instead
         self._hide_scene(hide)
         self._grid_mode_fade(bool(getattr(self.state, "grid_mode", False)) and self.config.kind == "plan")
+        self._adjust_fade(bool(getattr(self.doc, "reference_lock", None)) and not getattr(self.state, "grid_mode", False))
+
+    ADJUST_OPACITY = 0.25
+
+    def _adjust_fade(self, on: bool):
+        """Adjust Reference open: the model faded (it is locked) - the drawing being adjusted
+        stands out over it."""
+        store = getattr(self, "_adjust_orig", None)
+        if store is None:
+            store = self._adjust_orig = {}
+        live = {id(a) for a in self._scene_actors}
+        for k in [k for k in store if k not in live]:
+            del store[k]
+        for a in self._scene_actors:
+            k = id(a)
+            held = store.get(k)
+            if held is not None and held[0] is not a:  # (another actor with a recycled id)
+                del store[k]
+                held = None
+            if on and hasattr(a, "GetProperty") and hasattr(a.GetProperty(), "SetOpacity"):
+                if held is None:
+                    op = a.GetProperty().GetOpacity()
+                    store[k] = (a, op)
+                    a.GetProperty().SetOpacity(min(op, self.ADJUST_OPACITY))
+            elif held is not None:
+                a.GetProperty().SetOpacity(store.pop(k)[1])
 
     GRID_MODE_OPACITY = 0.22
 

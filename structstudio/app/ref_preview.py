@@ -114,6 +114,7 @@ class DrawingPreview(QtWidgets.QWidget):
     """The picture of a :class:`Drawing` (see the module text)."""
 
     measured = QtCore.Signal(float)  # the distance of the two points clicked, in file units
+    picked = QtCore.Signal()  # a point to place the drawing by was clicked (see places())
     SNAP_PX = 9.0
 
     def __init__(self, parent=None, measuring: bool = True):
@@ -130,6 +131,11 @@ class DrawingPreview(QtWidgets.QWidget):
         self._drag = None
         self._press = None  # a left press that may become a click (a pick) or a drag (a move)
         self._pick: list = []  # file points clicked (0, 1 or 2)
+        # what a click does (measuring previews): "measure" a length - clicked at its two ends or
+        # dragged from one to the other - or "pick" the points the drawing is placed by (1, 2)
+        self._mode = "measure"
+        self._places: list = []
+        self._dim = None  # the start of a dimension being dragged
         self._hover: Optional[Tuple[float, float]] = None
         self._shown = 0
         self.setMinimumSize(360, 260)
@@ -309,6 +315,23 @@ class DrawingPreview(QtWidgets.QWidget):
         self._redraw()
         ev.accept()
 
+    def set_mode(self, mode: str):
+        """"measure" (a length) | "pick" (the points to place the drawing by)."""
+        self._mode = "pick" if mode == "pick" else "measure"
+        self._pick, self._dim = [], None
+        self.update()
+
+    def mode(self) -> str:
+        return self._mode
+
+    def places(self) -> list:
+        """The points (file coordinates) picked to place the drawing by: none, one or two."""
+        return list(self._places)
+
+    def clear_places(self):
+        self._places = []
+        self.update()
+
     def mousePressEvent(self, ev):
         pos = ev.position()
         pan = ev.button() in (QtCore.Qt.MiddleButton, QtCore.Qt.RightButton) or \
@@ -318,6 +341,17 @@ class DrawingPreview(QtWidgets.QWidget):
             self.setCursor(QtCore.Qt.ClosedHandCursor)
         elif ev.button() == QtCore.Qt.LeftButton:
             self._press = (pos.x(), pos.y())
+
+    def _place_at(self, px: float, py: float):
+        if self.dwg is None:
+            return
+        if len(self._places) >= 2:
+            self._places = []
+        p = self._snap(px, py)
+        if not self._places or math.dist(self._places[0], p) > 0:
+            self._places.append(p)
+        self.picked.emit()
+        self.update()
 
     def _pick_at(self, px: float, py: float):
         if self.dwg is None:
@@ -335,12 +369,17 @@ class DrawingPreview(QtWidgets.QWidget):
 
     def mouseMoveEvent(self, ev):
         pos = ev.position()
-        if self._press is not None and self._drag is None and \
+        if self._press is not None and self._drag is None and self._dim is None and \
                 abs(pos.x() - self._press[0]) + abs(pos.y() - self._press[1]) > 5:
-            # the left button dragged: the picture moves (a click without dragging picks)
-            self._drag = (self._press[0], self._press[1], self._centre)
-            self._press = None
-            self.setCursor(QtCore.Qt.ClosedHandCursor)
+            if self._mode == "measure" and self.dwg is not None:
+                # the left button dragged in measuring: a dimension from where it was pressed
+                self._dim = self._snap(*self._press)
+                self._pick = [self._dim]
+                self._press = None
+            else:  # (picking: the picture moves; a click without dragging picks)
+                self._drag = (self._press[0], self._press[1], self._centre)
+                self._press = None
+                self.setCursor(QtCore.Qt.ClosedHandCursor)
         if self._drag is not None:
             x0, y0, c = self._drag
             self._centre = (c[0] - (pos.x() - x0) / self._scale, c[1] + (pos.y() - y0) / self._scale)
@@ -351,17 +390,30 @@ class DrawingPreview(QtWidgets.QWidget):
             self.update()
 
     def mouseReleaseEvent(self, ev):
+        if self._dim is not None and ev.button() == QtCore.Qt.LeftButton:
+            pos = ev.position()
+            end = self._snap(pos.x(), pos.y())
+            start, self._dim = self._dim, None
+            self._pick = [start]
+            if math.dist(start, end) > 0:
+                self._pick.append(end)
+                self.measured.emit(math.dist(start, end))
+            self.update()
+            return
         if self._press is not None and ev.button() == QtCore.Qt.LeftButton:
             x, y = self._press
             self._press = None
-            self._pick_at(x, y)
+            if self._mode == "pick":
+                self._place_at(x, y)
+            else:
+                self._pick_at(x, y)
             return
         if self._drag is not None:
             self._drag = None
             self.setCursor(QtCore.Qt.CrossCursor if self._measuring else QtCore.Qt.OpenHandCursor)
 
     def mouseDoubleClickEvent(self, ev):
-        self._pick, self._press = [], None
+        self._pick, self._press, self._dim = [], None, None
         self.fit()
 
     def leaveEvent(self, ev):
@@ -428,10 +480,23 @@ class DrawingPreview(QtWidgets.QWidget):
                 p.drawEllipse(QtCore.QPointF(*w1), 3.5, 3.5)
                 self._label(p, (0.5 * (w0[0] + w1[0]), 0.5 * (w0[1] + w1[1]) - 12),
                             _length_text(math.dist(pts[0], pts[1]) * self._metres), red, bg)
+        # the points to place it by: numbered
+        blue = QtGui.QColor(20, 110, 220)
+        for n, q in enumerate(self._places, 1):
+            wq = self.to_widget(q)
+            p.setPen(QtGui.QPen(blue, 2))
+            p.drawEllipse(QtCore.QPointF(*wq), 6.0, 6.0)
+            p.drawLine(QtCore.QPointF(wq[0] - 9, wq[1]), QtCore.QPointF(wq[0] + 9, wq[1]))
+            p.drawLine(QtCore.QPointF(wq[0], wq[1] - 9), QtCore.QPointF(wq[0], wq[1] + 9))
+            self._label(p, (wq[0] + 14, wq[1] - 12), str(n), blue, bg)
+        if len(self._places) == 2:
+            p.setPen(QtGui.QPen(blue, 1, QtCore.Qt.DashLine))
+            p.drawLine(QtCore.QPointF(*self.to_widget(self._places[0])), QtCore.QPointF(*self.to_widget(self._places[1])))
         p.setPen(soft)
-        hint = "wheel: zoom   drag: move   double click: fit"
+        hint = "wheel: zoom   right drag: move   double click: fit"
         if self._measuring:
-            hint = "click two points to measure   " + hint
+            hint = ("click a point (and a second) to place the drawing by   " if self._mode == "pick" else
+                    "drag (or click two points) to measure a length   ") + hint
         p.drawText(QtCore.QRectF(6, self.height() - 18, self.width() - 12, 16),
                    QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, hint)
         p.end()

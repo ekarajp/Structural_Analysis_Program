@@ -208,6 +208,12 @@ class ViewState(QtCore.QObject):
         return len(keys)
 
     def set_tool(self, name: str):
+        if getattr(self.doc, "reference_lock", None):
+            from .ref_tools import LOCKED_TOOLS
+            if name not in LOCKED_TOOLS:  # (Adjust Reference open: the model is locked)
+                if name not in ("select", "select_line"):
+                    self.status.emit("The model is locked while Adjust Reference is open - close it to edit the model")
+                name = "ref_adjust"
         if self.grid_mode:
             from .grid_tools import GRID_MODE_TOOLS
             if name not in GRID_MODE_TOOLS:  # a model command: Grid Mode ends first
