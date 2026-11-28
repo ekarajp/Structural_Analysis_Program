@@ -11,6 +11,16 @@ The wheel zooms about the cursor, dragging (any button) moves the picture, a dou
 click fits it again; a click without dragging picks a point to measure from.  The texts
 of the drawing are drawn too (so a dimension can be read and measured against).
 
+The picture's own buttons (top right): zoom in, zoom out, fit and full screen (the
+window filling the screen, again: back).  Keys: + / - zoom, Home fits, F11 full screen,
+F3 snapping on / off, Esc ends what is being done - a length half measured, then the
+command itself; never the window.
+
+Clicks snap as in the model window: to the ends of lines, their midpoints, crossings
+(curves exactly), centres, the foot of a perpendicular from the first point (the distance
+between two parallel lines, measured square to them) and the nearest point on a line -
+each shown by its mark and name at the cursor.
+
 The lines are drawn into an image with numpy (:func:`raster_lines`) - a drawing of some
 hundred thousand lines is redrawn in a few hundredths of a second, where one painter
 call per line would take seconds.
@@ -115,7 +125,16 @@ class DrawingPreview(QtWidgets.QWidget):
 
     measured = QtCore.Signal(float)  # the distance of the two points clicked, in file units
     picked = QtCore.Signal()  # a point to place the drawing by was clicked (see places())
+    mode_changed = QtCore.Signal(str)  # (Esc ended the command: "none")
     SNAP_PX = 9.0
+    # the kinds of snap points and which wins when several are near: the ends of lines,
+    # crossings, centres and points first, then midpoints, the foot of a perpendicular,
+    # the nearest point on a line
+    SNAP_KINDS = ("end", "intersection", "center", "midpoint", "perpendicular", "nearest")
+    SNAP_TIER = {"end": 0, "intersection": 0, "center": 0, "midpoint": 1, "perpendicular": 2, "nearest": 3}
+    SNAP_NAMES = {"end": "Endpoint", "intersection": "Intersection", "center": "Center", "midpoint": "Midpoint",
+                  "perpendicular": "Perpendicular", "nearest": "Nearest"}
+    ZOOM_STEP = 1.5
 
     def __init__(self, parent=None, measuring: bool = True):
         super().__init__(parent)
@@ -137,7 +156,30 @@ class DrawingPreview(QtWidgets.QWidget):
         self._places: list = []
         self._dim = None  # the start of a dimension being dragged
         self._hover: Optional[Tuple[float, float]] = None
+        self._hover_kind: Optional[str] = None
         self._shown = 0
+        self.snap_on = True
+        self.snap_kinds = set(self.SNAP_KINDS)
+        self._snapper = None
+        self._full = None  # (the window's state before Full Screen)
+        self._buttons = {}
+        for key, text, tip in (("in", "+", "Zoom in (+)"), ("out", "\u2212", "Zoom out (-)"),
+                               ("fit", "\u2922", "Fit the drawing (Home, or double click)"),
+                               ("full", "\u26f6", "Full screen: the window fills the screen - again: back (F11)")):
+            b = QtWidgets.QToolButton(self)
+            b.setText(text)
+            b.setToolTip(tip)
+            b.setAutoRaise(False)
+            b.setFixedSize(28, 28)
+            b.setFocusPolicy(QtCore.Qt.NoFocus)
+            f = b.font()
+            f.setPointSizeF(f.pointSizeF() + 3)
+            b.setFont(f)
+            self._buttons[key] = b
+        self._buttons["in"].clicked.connect(lambda: self.zoom(self.ZOOM_STEP))
+        self._buttons["out"].clicked.connect(lambda: self.zoom(1.0 / self.ZOOM_STEP))
+        self._buttons["fit"].clicked.connect(self.fit)
+        self._buttons["full"].clicked.connect(self.toggle_full_screen)
         self.setMinimumSize(360, 260)
         self.setMouseTracking(True)
         self.setFocusPolicy(QtCore.Qt.WheelFocus)
@@ -151,6 +193,7 @@ class DrawingPreview(QtWidgets.QWidget):
         self._metres = float(metres_per_unit) if metres_per_unit and metres_per_unit > 0 else 1.0
         self._pick, self._hover = [], None
         self._mask = None
+        self._snapper = None
         self.fit()
 
     def set_highlight(self, layers: Sequence[str] = ()):
@@ -164,6 +207,7 @@ class DrawingPreview(QtWidgets.QWidget):
         if set(layers_off) != self._off:
             self._off = set(layers_off)
             self._mask = None
+            self._snapper = None
             self._redraw()
 
     def set_metres_per_unit(self, metres: float):
@@ -221,6 +265,42 @@ class DrawingPreview(QtWidgets.QWidget):
             self._centre = (0.5 * (b[0] + b[2]), 0.5 * (b[1] + b[3]))
         self._redraw()
 
+    def zoom(self, factor: float, at: Optional[Tuple[float, float]] = None):
+        """Zoom by ``factor`` about widget point ``at`` (the middle of the picture)."""
+        if self.dwg is None or not factor or factor <= 0:
+            return
+        px, py = at if at is not None else (self.width() * 0.5, self.height() * 0.5)
+        before = self.to_file(px, py)
+        self._scale = min(max(self._scale * factor, 1e-12), 1e12)
+        after = self.to_file(px, py)
+        self._centre = (self._centre[0] + before[0] - after[0], self._centre[1] + before[1] - after[1])
+        self._fitted = False
+        self._redraw()
+
+    def toggle_full_screen(self):
+        """The window the picture is in fills the screen (again: back as it was)."""
+        w = self.window()
+        if self._full is None:
+            self._full = w.saveGeometry()
+            w.showMaximized()
+            self._buttons["full"].setToolTip("Back to the window's own size (F11)")
+        else:
+            w.showNormal()
+            w.restoreGeometry(self._full)
+            self._full = None
+            self._buttons["full"].setToolTip("Full screen: the window fills the screen - again: back (F11)")
+
+    def is_full_screen(self) -> bool:
+        return self._full is not None
+
+    def _place_buttons(self):
+        x = self.width() - 6
+        for key in ("full", "fit", "out", "in"):
+            b = self._buttons[key]
+            x -= b.width()
+            b.move(x, 6)
+            x -= 3
+
     def to_widget(self, xy) -> Tuple[float, float]:
         return (self.width() * 0.5 + (xy[0] - self._centre[0]) * self._scale,
                 self.height() * 0.5 - (xy[1] - self._centre[1]) * self._scale)
@@ -273,28 +353,73 @@ class DrawingPreview(QtWidgets.QWidget):
         self.update()
 
     # ------------------------------------------------------------- snapping in the picture
-    def _snap(self, px: float, py: float) -> Tuple[float, float]:
-        """The end of a shown line within a few pixels of the cursor, else the point under it."""
-        d = self.dwg
+    def _snap(self, px: float, py: float, previous=None) -> Tuple[float, float]:
+        """The snap point within a few pixels of the cursor (see the module text), else the
+        point under it."""
+        return self.snap_hit(px, py, previous)[0]
+
+    def _the_snapper(self):
+        if self._snapper is None and self.dwg is not None:
+            from ..model.references import CadReference
+            from . import cadref
+            # (the drawing as a reference lying at its own coordinates: one file unit = one "m")
+            ref = CadReference("preview", unit="m", layers_off=sorted(self._off), pinned=False)
+            self._snapper = cadref.RefSnapper([(ref, self.dwg)], "m")
+        return self._snapper
+
+    def snap_hit(self, px: float, py: float, previous=None) -> Tuple[Tuple[float, float], Optional[str]]:
+        """(point, kind): kind one of SNAP_KINDS, None: no snap point near."""
         q = self.to_file(px, py)
-        if d is None or not len(d.seg):
-            return q
-        s = d.seg[self._visible()]
-        if not len(s):
-            return q
+        d = self.dwg
+        if d is None or not len(d.seg) or not self.snap_on or not self.snap_kinds:
+            return q, None
+        sn = self._the_snapper()
+        if not sn:
+            return q, None
         r = self.SNAP_PX / self._scale
-        best, bd = None, r
-        for a in (s[:, 0:2], s[:, 2:4]):
-            near = np.flatnonzero((np.abs(a[:, 0] - q[0]) <= r) & (np.abs(a[:, 1] - q[1]) <= r))
-            if len(near):
-                dist = np.hypot(a[near, 0] - q[0], a[near, 1] - q[1])
-                j = int(np.argmin(dist))
-                if dist[j] <= bd:
-                    best, bd = (float(a[near[j], 0]), float(a[near[j], 1])), float(dist[j])
-        return best if best is not None else q
+        kinds = self.snap_kinds
+        try:
+            hits = sn.hits(q, r, previous=previous, kinds=tuple(kinds), midpoints="midpoint" in kinds,
+                           intersections="intersection" in kinds, nearest="nearest" in kinds,
+                           perpendicular="perpendicular" in kinds and previous is not None)
+        except Exception:  # (a snap point is a help: a bad one never stops the picking)
+            return q, None
+        best, key = None, None
+        for (u, v), kind, _what in hits:
+            if kind not in kinds:
+                continue
+            dist = math.hypot(u - q[0], v - q[1])
+            if dist > r * 1.000001:
+                continue
+            k = (self.SNAP_TIER.get(kind, 4), dist)
+            if key is None or k < key:
+                best, key = ((float(u), float(v)), kind), k
+        return best if best is not None else (q, None)
+
+    def set_snap(self, on: bool):
+        self.snap_on = bool(on)
+        self._hover_kind = None
+        self.update()
+
+    def escape(self) -> str:
+        """Esc: a length half measured (or being dragged) is dropped; with nothing half done
+        the command ends ("none": clicks do nothing, the picture still moves).  What was
+        ended: "measure" (the half length) | "command" | "" (nothing)."""
+        if self._dim is not None or len(self._pick) == 1 or self._press is not None:
+            self._dim, self._press = None, None
+            if len(self._pick) == 1:
+                self._pick = []
+            self.update()
+            return "measure"
+        if self._mode != "none":
+            self.set_mode("none")
+            self.mode_changed.emit("none")
+            return "command"
+        return ""
 
     # ------------------------------------------------------------- events
     def resizeEvent(self, ev):
+        self._place_buttons()
         if self._fitted:
             self.fit()
         else:
@@ -307,17 +432,35 @@ class DrawingPreview(QtWidgets.QWidget):
         if not steps:
             return
         pos = ev.position()
-        before = self.to_file(pos.x(), pos.y())
-        self._scale = min(max(self._scale * (1.25 ** steps), 1e-12), 1e12)
-        after = self.to_file(pos.x(), pos.y())
-        self._centre = (self._centre[0] + before[0] - after[0], self._centre[1] + before[1] - after[1])
-        self._fitted = False
-        self._redraw()
+        self.zoom(1.25 ** steps, (pos.x(), pos.y()))
+        ev.accept()
+
+    def keyPressEvent(self, ev):
+        k = ev.key()
+        if k == QtCore.Qt.Key_Escape and not self._measuring:  # (a picture only looked at: the form's own Esc)
+            super().keyPressEvent(ev)
+            return
+        if k in (QtCore.Qt.Key_Plus, QtCore.Qt.Key_Equal):
+            self.zoom(self.ZOOM_STEP)
+        elif k in (QtCore.Qt.Key_Minus, QtCore.Qt.Key_Underscore):
+            self.zoom(1.0 / self.ZOOM_STEP)
+        elif k == QtCore.Qt.Key_Home:
+            self.fit()
+        elif k == QtCore.Qt.Key_F11:
+            self.toggle_full_screen()
+        elif k == QtCore.Qt.Key_F3:
+            self.set_snap(not self.snap_on)
+        elif k == QtCore.Qt.Key_Escape:
+            self.escape()  # (never the window: the form's Cancel closes it)
+        else:
+            super().keyPressEvent(ev)
+            return
         ev.accept()
 
     def set_mode(self, mode: str):
-        """"measure" (a length) | "pick" (the points to place the drawing by)."""
-        self._mode = "pick" if mode == "pick" else "measure"
+        """"measure" (a length) | "pick" (the points to place the drawing by) | "none"
+        (clicks do nothing: the picture is only looked at and moved)."""
+        self._mode = mode if mode in ("pick", "none") else "measure"
         self._pick, self._dim = [], None
         self.update()
 
@@ -347,7 +490,7 @@ class DrawingPreview(QtWidgets.QWidget):
             return
         if len(self._places) >= 2:
             self._places = []
-        p = self._snap(px, py)
+        p = self._snap(px, py, self._places[0] if len(self._places) == 1 else None)
         if not self._places or math.dist(self._places[0], p) > 0:
             self._places.append(p)
         self.picked.emit()
@@ -356,7 +499,7 @@ class DrawingPreview(QtWidgets.QWidget):
     def _pick_at(self, px: float, py: float):
         if self.dwg is None:
             return
-        p = self._snap(px, py)
+        p = self._snap(px, py, self._pick[0] if len(self._pick) == 1 else None)
         if len(self._pick) >= 2:
             self._pick = []
         self._pick.append(p)
@@ -369,6 +512,11 @@ class DrawingPreview(QtWidgets.QWidget):
 
     def mouseMoveEvent(self, ev):
         pos = ev.position()
+        if self._press is not None and self._mode == "none":  # (no command: a drag moves the picture)
+            if abs(pos.x() - self._press[0]) + abs(pos.y() - self._press[1]) > 5:
+                self._drag = (self._press[0], self._press[1], self._centre)
+                self._press = None
+                self.setCursor(QtCore.Qt.ClosedHandCursor)
         if self._press is not None and self._drag is None and self._dim is None and \
                 abs(pos.x() - self._press[0]) + abs(pos.y() - self._press[1]) > 5:
             if self._mode == "measure" and self.dwg is not None:
@@ -385,14 +533,20 @@ class DrawingPreview(QtWidgets.QWidget):
             self._centre = (c[0] - (pos.x() - x0) / self._scale, c[1] + (pos.y() - y0) / self._scale)
             self._fitted = False
             self._redraw()
-        elif self._measuring and self.dwg is not None:
-            self._hover = self._snap(pos.x(), pos.y())
+        elif self._measuring and self.dwg is not None and self._mode != "none":
+            prev = self._dim if self._dim is not None else (self._pick[0] if len(self._pick) == 1 else None)
+            if self._mode == "pick":
+                prev = self._places[0] if len(self._places) == 1 else None
+            self._hover, self._hover_kind = self.snap_hit(pos.x(), pos.y(), prev)
+            self.update()
+        elif self._hover is not None:
+            self._hover, self._hover_kind = None, None
             self.update()
 
     def mouseReleaseEvent(self, ev):
         if self._dim is not None and ev.button() == QtCore.Qt.LeftButton:
             pos = ev.position()
-            end = self._snap(pos.x(), pos.y())
+            end = self._snap(pos.x(), pos.y(), self._dim)
             start, self._dim = self._dim, None
             self._pick = [start]
             if math.dist(start, end) > 0:
@@ -405,7 +559,7 @@ class DrawingPreview(QtWidgets.QWidget):
             self._press = None
             if self._mode == "pick":
                 self._place_at(x, y)
-            else:
+            elif self._mode == "measure":
                 self._pick_at(x, y)
             return
         if self._drag is not None:
@@ -413,7 +567,9 @@ class DrawingPreview(QtWidgets.QWidget):
             self.setCursor(QtCore.Qt.CrossCursor if self._measuring else QtCore.Qt.OpenHandCursor)
 
     def mouseDoubleClickEvent(self, ev):
-        self._pick, self._press, self._dim = [], None, None
+        self._press, self._dim = None, None
+        if len(self._pick) == 1:
+            self._pick = []
         self.fit()
 
     def leaveEvent(self, ev):
@@ -466,10 +622,8 @@ class DrawingPreview(QtWidgets.QWidget):
         if len(pts) == 1 and self._hover is not None:
             pts.append(self._hover)
         red = QtGui.QColor(214, 40, 40)
-        if self._measuring and self._hover is not None and len(self._pick) != 1:
-            hx, hy = self.to_widget(self._hover)
-            p.setPen(QtGui.QPen(red, 1))
-            p.drawRect(QtCore.QRectF(hx - 4, hy - 4, 8, 8))
+        if self._measuring and self._hover is not None:
+            self._paint_snap(p, self.to_widget(self._hover), self._hover_kind, bg)
         if pts:
             p.setPen(QtGui.QPen(red, 2))
             w0 = self.to_widget(pts[0])
@@ -495,11 +649,47 @@ class DrawingPreview(QtWidgets.QWidget):
         p.setPen(soft)
         hint = "wheel: zoom   right drag: move   double click: fit"
         if self._measuring:
-            hint = ("click a point (and a second) to place the drawing by   " if self._mode == "pick" else
-                    "drag (or click two points) to measure a length   ") + hint
+            hint = {"pick": "click a point (and a second) to place the drawing by   ",
+                    "measure": "drag (or click two points) to measure a length   ",
+                    "none": "drag: move   "}[self._mode] + hint
+            if self._mode != "none":
+                hint += f"   snap {'on' if self.snap_on else 'off'} (F3)   Esc: end"
         p.drawText(QtCore.QRectF(6, self.height() - 18, self.width() - 12, 16),
                    QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, hint)
         p.end()
+
+    def _paint_snap(self, p: QtGui.QPainter, at, kind: Optional[str], bg):
+        """The mark of a snap point as CAD draws it, and its name."""
+        x, y = at
+        c = QtGui.QColor(0, 150, 60) if kind else QtGui.QColor(214, 40, 40)
+        p.save()
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        p.setPen(QtGui.QPen(c, 2))
+        p.setBrush(QtCore.Qt.NoBrush)
+        r = 6.0
+        P = QtCore.QPointF
+        if kind == "end":
+            p.drawRect(QtCore.QRectF(x - r, y - r, 2 * r, 2 * r))
+        elif kind == "midpoint":
+            p.drawPolygon(QtGui.QPolygonF([P(x, y - r), P(x + r, y + r * 0.8), P(x - r, y + r * 0.8)]))
+        elif kind == "intersection":
+            p.drawLine(P(x - r, y - r), P(x + r, y + r))
+            p.drawLine(P(x - r, y + r), P(x + r, y - r))
+        elif kind == "center":
+            p.drawEllipse(P(x, y), r, r)
+        elif kind == "perpendicular":
+            p.drawLine(P(x - r, y + r), P(x + r, y + r))
+            p.drawLine(P(x - r, y + r), P(x - r, y - r))
+            p.drawLine(P(x - r, y), P(x, y))
+            p.drawLine(P(x, y), P(x, y + r))
+        elif kind == "nearest":
+            p.drawPolygon(QtGui.QPolygonF([P(x - r, y - r), P(x + r, y - r), P(x - r, y + r), P(x + r, y + r)]))
+        else:  # (no snap point: the point under the cursor)
+            p.setPen(QtGui.QPen(c, 1))
+            p.drawRect(QtCore.QRectF(x - 4, y - 4, 8, 8))
+        p.restore()
+        if kind:
+            self._label(p, (x + 12 + 4 * len(self.SNAP_NAMES[kind]), y + 18), self.SNAP_NAMES[kind], c, bg)
 
     MIN_TEXT_PX = 5.0  # smaller letters cannot be read: not written
     HINT_BAND = 20  # px at the foot kept for the hints

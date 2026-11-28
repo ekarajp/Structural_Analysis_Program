@@ -330,12 +330,31 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         self.b_clear = QtWidgets.QToolButton()
         self.b_clear.setText("Clear Points")
         grp = QtWidgets.QButtonGroup(self)
+        self._mode_grp = grp
         for b in (self.b_measure, self.b_pickpts):
             b.setCheckable(True)
             b.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
             grp.addButton(b)
             modes.addWidget(b)
         modes.addWidget(self.b_clear)
+        # what the clicks snap to (F3 in the picture: all on / off)
+        self.b_snap = QtWidgets.QToolButton()
+        self.b_snap.setText("Snap")
+        self.b_snap.setCheckable(True)
+        self.b_snap.setChecked(True)
+        self.b_snap.setToolTip("Clicks snap to the points ticked in its menu (F3 in the picture: on / off)")
+        self.b_snap.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+        snap_menu = QtWidgets.QMenu(self.b_snap)
+        self.snap_actions = {}
+        for kind in DrawingPreview.SNAP_KINDS:
+            a = snap_menu.addAction(DrawingPreview.SNAP_NAMES[kind])
+            a.setCheckable(True)
+            a.setChecked(True)
+            a.toggled.connect(lambda on, k=kind: self._snap_kind(k, on))
+            self.snap_actions[kind] = a
+        self.b_snap.setMenu(snap_menu)
+        self.b_snap.toggled.connect(lambda on: self.preview.set_snap(on))
+        modes.addWidget(self.b_snap)
         self.places_text = QtWidgets.QLabel()
         modes.addWidget(self.places_text, 1)
         side.addLayout(modes)
@@ -361,6 +380,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         outer.addLayout(side, 1)
         self.preview.measured.connect(self._measured)
         self.preview.picked.connect(self._places_changed)
+        self.preview.mode_changed.connect(lambda m: self._click_mode(m))
         self.b_set.clicked.connect(self._calibrate)
         self.b_measure.clicked.connect(lambda: self._click_mode("measure"))
         self.b_pickpts.clicked.connect(lambda: self._click_mode("pick"))
@@ -719,13 +739,32 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                 "embed": self.embed.isChecked(), "layers_off": self.layers.off(), "same_as": same, "pick": pick}
 
     def _click_mode(self, mode: str):
-        """What a click in the picture does: "measure" | "pick" (the points to place it by)."""
-        self.preview.set_mode(mode)
+        """What a click in the picture does: "measure" | "pick" (the points to place it by)
+        | "none" (Esc ended the command)."""
+        if self.preview.mode() != mode:
+            self.preview.set_mode(mode)
+        self._mode_grp.setExclusive(False)  # (so that neither can be ticked: no command)
         self.b_measure.setChecked(mode == "measure")
         self.b_pickpts.setChecked(mode == "pick")
+        self._mode_grp.setExclusive(True)
         if mode == "pick" and not self.pos_pick.isChecked():
             self.pos_pick.setChecked(True)
         self._places_changed()
+
+    def _snap_kind(self, kind: str, on: bool):
+        if on:
+            self.preview.snap_kinds.add(kind)
+        else:
+            self.preview.snap_kinds.discard(kind)
+
+    def keyPressEvent(self, ev):
+        """Esc ends what is being done in the picture (a length half measured, then the
+        command) - it never closes the form (Cancel does)."""
+        if ev.key() == QtCore.Qt.Key_Escape:
+            self.preview.escape()
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
 
     def _places_changed(self):
         n = len(self.preview.places())
@@ -734,7 +773,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
             self.places_text.setText("")
             return
         self.places_text.setText(
-            "click a point of the drawing (a grid crossing) - snapped to the ends of its lines" if n == 0 else
+            "click a point of the drawing (a grid crossing) - it snaps as the mark at the cursor shows" if n == 0 else
             "point 1 picked - a second one turns it to the model (or OK: moved only)" if n == 1 else
             "points 1 and 2 picked - OK, then click where they are in the model")
 

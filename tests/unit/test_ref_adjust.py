@@ -345,3 +345,81 @@ def test_a_change_of_units_and_its_undo_keep_the_drawings_where_they_lie(tmp_pat
     assert not d.can_undo_placement  # (its history was in the other units)
     assert d.undo() and d.model.units.length == "m" and r().to_plane((0, 0), "m") == pytest.approx((3.0, 4.0))
     assert d.redo() and r().to_plane((0, 0), "mm") == pytest.approx((3000.0, 4000.0))
+
+
+@gui
+def test_the_picture_snaps_zooms_and_esc_ends_only_the_command(win, app, tmp_path):
+    from PySide6 import QtCore, QtTest
+    from structstudio.app import ref_ui
+    f = _file(tmp_path, "snap.dxf", lines=((0, 0, 6000, 0), (1500, -1000, 1500, 4000), (0, 2000, 6000, 2000)))
+    dwg = cadref.read_drawing(f)
+    dlg = ref_ui.PlaceReferenceDialog(win.doc.model, f, dwg, "plan", "Story1", 0.0, True, win)
+    dlg.resize(1300, 800)
+    dlg.show()
+    app.processEvents()
+    pv = dlg.preview
+    dlg._click_mode("measure")
+    app.processEvents()
+
+    def near(xy, dx=2.0, dy=-2.0, prev=None):
+        x, y = pv.to_widget(xy)
+        return pv.snap_hit(x + dx, y + dy, prev)
+
+    (p, kind) = near((1500.0, 0.0))
+    assert kind == "intersection" and p == pytest.approx((1500.0, 0.0))
+    assert near((3000.0, 0.0))[1] == "midpoint" and near((3000.0, 0.0))[0] == pytest.approx((3000.0, 0.0))
+    assert near((6000.0, 2000.0))[1] == "end"
+    p, kind = near((4500.0, 0.0), dx=0.0, dy=-2.0)
+    assert kind == "nearest" and p[1] == pytest.approx(0.0)
+    # from a point on the line y = 2000: the foot of the perpendicular on y = 0 (the distance between the two)
+    p, kind = near((4500.0, 0.0), dx=1.0, dy=-2.0, prev=(4500.0, 2000.0))
+    assert kind == "perpendicular" and p == pytest.approx((4500.0, 0.0))
+    # a kind ticked off, then snapping off (F3)
+    dlg.snap_actions["intersection"].setChecked(False)
+    assert near((1500.0, 0.0))[1] != "intersection"
+    dlg.snap_actions["intersection"].setChecked(True)
+    pv.setFocus()
+    QtTest.QTest.keyClick(pv, QtCore.Qt.Key_F3)
+    assert not pv.snap_on and near((1500.0, 0.0))[1] is None
+    QtTest.QTest.keyClick(pv, QtCore.Qt.Key_F3)
+    assert pv.snap_on
+    # zoom in / out / fit, full screen and back
+    k = pv._scale
+    pv._buttons["in"].click()
+    assert pv._scale == pytest.approx(k * 1.5) and not pv._fitted
+    pv._buttons["out"].click()
+    assert pv._scale == pytest.approx(k)
+    pv._buttons["in"].click()
+    pv._buttons["fit"].click()
+    assert pv._fitted and pv._scale == pytest.approx(k)
+    QtTest.QTest.keyClick(pv, QtCore.Qt.Key_Plus)
+    assert pv._scale == pytest.approx(k * 1.5)
+    QtTest.QTest.keyClick(pv, QtCore.Qt.Key_Home)
+    pv._buttons["full"].click()
+    app.processEvents()
+    assert pv.is_full_screen() and dlg.windowState() & QtCore.Qt.WindowMaximized
+    pv._buttons["full"].click()
+    app.processEvents()
+    assert not pv.is_full_screen() and not dlg.windowState() & QtCore.Qt.WindowMaximized
+    app.processEvents()
+    # Esc: first the length half measured, then the command - never the form
+    x, y = pv.to_widget((1500.0, 0.0))
+    QtTest.QTest.mouseClick(pv, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, QtCore.QPoint(round(x) + 1, round(y)))
+    assert len(pv._pick) == 1 and pv._pick[0] == pytest.approx((1500.0, 0.0))
+    QtTest.QTest.keyClick(pv, QtCore.Qt.Key_Escape)
+    assert not pv._pick and pv.mode() == "measure" and dlg.isVisible() and dlg.b_measure.isChecked()
+    QtTest.QTest.keyClick(pv, QtCore.Qt.Key_Escape)
+    assert pv.mode() == "none" and not dlg.b_measure.isChecked() and not dlg.b_pickpts.isChecked()
+    assert dlg.isVisible()
+    dlg.real.setFocus()
+    QtTest.QTest.keyClick(dlg.real, QtCore.Qt.Key_Escape)
+    app.processEvents()
+    assert dlg.isVisible()
+    # no command: a click picks nothing
+    QtTest.QTest.mouseClick(pv, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, QtCore.QPoint(round(x) + 1, round(y)))
+    assert not pv._pick and not pv.places()
+    dlg.b_pickpts.click()
+    QtTest.QTest.mouseClick(pv, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, QtCore.QPoint(round(x) + 1, round(y)))
+    assert pv.places() == [pytest.approx((1500.0, 0.0))]
+    dlg.reject()
+    assert not dlg.isVisible()
