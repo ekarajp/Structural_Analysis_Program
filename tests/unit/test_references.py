@@ -1316,7 +1316,8 @@ def test_placed_through_the_menu_shown_on_its_story_only(win, app, monkeypatch, 
                     "stories": ["Story1"], "layers": ["FROZEN", "NOTES"]}
     ref = win.doc.model.references[name]
     assert (ref.view, ref.stories, ref.unit, ref.origin, ref.base) == ("plan", ["Story1"], "mm", (0.0, 0.0), (0.0, 0.0))
-    assert win.state.tool.name == "ref_align" and "click a point of the drawing" in win.state.tool.hint()
+    # (its own coordinates fall on the model: in place as it is - pinned, no clicks asked for)
+    assert win.state.tool.name == "select" and ref.pinned
     assert len(vp._ref_actors) == 1
     lines = vp._ref_actors[0].GetMapper().GetInput()
     assert lines.GetNumberOfLines() == 5 + 24 + 1 + 48  # grid, columns, wall, the circle (NOTES / FROZEN are off)
@@ -1399,8 +1400,10 @@ def test_snapping_to_the_drawing_and_the_model_first(win, app, monkeypatch, tmp_
 def test_align_with_two_points_then_scale_by_a_known_length(win, app, monkeypatch, tmp_path):
     vp = _plan(win, app)
 
-    def off_place(dlg):
-        dlg.pos_mid.setChecked(True)
+    def off_place(dlg):  # (by points with no point at all - the one offered taken away: in the middle of
+        dlg.pos_pick.setChecked(True)  # the window, Align asks for two points there)
+        dlg.preview.clear_places()
+        dlg.preview.set_default_place(None)
     name, seen = _place(win, app, monkeypatch, _dxf_file(tmp_path), off_place)
     ref = lambda: win.doc.model.references[name]  # noqa: E731
     at = lambda xy: ref().to_plane(xy, "m")  # noqa: E731
@@ -1698,8 +1701,11 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
         dlg._calibrate()
         got["calibrated"] = (dlg.plot.text(), dlg.plot_note.text(), dlg.size.text())
         dlg.plot.setText("100")
+        got["offered"] = dlg.preview.places()
+        dlg.preview.set_default_place(None)  # (here: put in place with the Align tool - its two points in the model)
         dlg.hide()
     name, seen = _place(win, app, monkeypatch, fn, answer)
+    assert len(got["offered"]) == 1  # (by points: point 1 offered on the sheet from the start)
     assert got["pdf"] and got["sheet"] == "420 x 297 mm (A3)" and got["plot"] == "100" and "does not say" in got["note"]
     # (a sheet: placed by points picked on it, then clicked in the model - the user's request of 20261129)
     assert got["pages"] == (1, 2) and got["info"].startswith("78 lines on 2 layer(s)") and got["mid"]

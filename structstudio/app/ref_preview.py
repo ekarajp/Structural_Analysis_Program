@@ -154,6 +154,9 @@ class DrawingPreview(QtWidgets.QWidget):
         # dragged from one to the other - or "pick" the points the drawing is placed by (1, 2)
         self._mode = "measure"
         self._places: list = []
+        # point 1 before any is picked (shown from the start: a click moves it - see default_place)
+        self._place_default: Optional[Tuple[float, float]] = None
+        self.show_places = True  # (the form: only while the drawing is placed by points)
         self._dim = None  # the start of a dimension being dragged
         self._hover: Optional[Tuple[float, float]] = None
         self._hover_kind: Optional[str] = None
@@ -194,6 +197,8 @@ class DrawingPreview(QtWidgets.QWidget):
         self._pick, self._hover = [], None
         self._mask = None
         self._snapper = None
+        self._places = []
+        self._place_default = self.default_place() if dwg is not None else None
         self.fit()
 
     def set_highlight(self, layers: Sequence[str] = ()):
@@ -468,12 +473,53 @@ class DrawingPreview(QtWidgets.QWidget):
         return self._mode
 
     def places(self) -> list:
-        """The points (file coordinates) picked to place the drawing by: none, one or two."""
+        """The points (file coordinates) to place the drawing by: one or two - the point 1
+        offered at first (see default_place) until one is picked; none only when there is
+        no drawing (or the offer was taken away: set_default_place(None))."""
+        if self._places:
+            return list(self._places)
+        return [self._place_default] if self._place_default is not None else []
+
+    def picked_places(self) -> list:
+        """Only the points clicked (not the one offered)."""
         return list(self._places)
 
     def clear_places(self):
+        """Back to the point offered at first."""
         self._places = []
         self.update()
+
+    def set_default_place(self, xy: Optional[Tuple[float, float]]):
+        self._place_default = None if xy is None else (float(xy[0]), float(xy[1]))
+        self.update()
+
+    def default_place(self) -> Optional[Tuple[float, float]]:
+        """The point 1 offered before any is picked: the drawing's own 0, 0 when it lies on
+        the drawing, else its lower left corner - each moved onto the end of a line or a
+        crossing near it, when there is one."""
+        d = self.dwg
+        if d is None or not len(d.seg):
+            return None
+        s = d.seg[self._visible()]
+        if not len(s):
+            s = d.seg
+        x0, y0 = float(min(s[:, 0].min(), s[:, 2].min())), float(min(s[:, 1].min(), s[:, 3].min()))
+        x1, y1 = float(max(s[:, 0].max(), s[:, 2].max())), float(max(s[:, 1].max(), s[:, 3].max()))
+        size = max(x1 - x0, y1 - y0, 1e-12)
+        pad = 0.05 * size
+        c = (0.0, 0.0) if (x0 - pad <= 0.0 <= x1 + pad and y0 - pad <= 0.0 <= y1 + pad) else (x0, y0)
+        hits = []
+        try:
+            sn = self._the_snapper()
+            for reach in (0.04, 0.1, 0.25):  # (the nearest crossing - a grid crossing, usually - or end)
+                hits = sn.hits(c, reach * size, kinds=("end", "intersection"), midpoints=False, intersections=True,
+                               nearest=False, perpendicular=False) if sn else []
+                if hits:
+                    break
+        except Exception:
+            hits = []
+        best = min(hits, key=lambda h: (0 if h[1] == "intersection" else 1, math.dist(h[0], c)), default=None)
+        return (float(best[0][0]), float(best[0][1])) if best is not None else c
 
     def mousePressEvent(self, ev):
         pos = ev.position()
@@ -634,16 +680,28 @@ class DrawingPreview(QtWidgets.QWidget):
                 p.drawEllipse(QtCore.QPointF(*w1), 3.5, 3.5)
                 self._label(p, (0.5 * (w0[0] + w1[0]), 0.5 * (w0[1] + w1[1]) - 12),
                             _length_text(math.dist(pts[0], pts[1]) * self._metres), red, bg)
-        # the points to place it by: numbered
+        # the points to place it by: numbered (point 1 offered at first: dashed, "click to move it")
         blue = QtGui.QColor(20, 110, 220)
-        for n, q in enumerate(self._places, 1):
+        if self.show_places and self._measuring and not self._places and self._place_default is not None:
+            wq = self.to_widget(self._place_default)
+            p.save()
+            p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            p.setPen(QtGui.QPen(blue, 2, QtCore.Qt.DashLine))
+            p.drawEllipse(QtCore.QPointF(*wq), 9.0, 9.0)
+            p.setPen(QtGui.QPen(blue, 2))
+            p.drawLine(QtCore.QPointF(wq[0] - 14, wq[1]), QtCore.QPointF(wq[0] + 14, wq[1]))
+            p.drawLine(QtCore.QPointF(wq[0], wq[1] - 14), QtCore.QPointF(wq[0], wq[1] + 14))
+            p.restore()
+            text = "1  (offered - click a point to move it there)"
+            self._label(p, (wq[0] + 22 + 0.5 * p.fontMetrics().horizontalAdvance(text), wq[1] - 16), text, blue, bg)
+        for n, q in enumerate(self._places if self.show_places else [], 1):
             wq = self.to_widget(q)
             p.setPen(QtGui.QPen(blue, 2))
             p.drawEllipse(QtCore.QPointF(*wq), 6.0, 6.0)
             p.drawLine(QtCore.QPointF(wq[0] - 9, wq[1]), QtCore.QPointF(wq[0] + 9, wq[1]))
             p.drawLine(QtCore.QPointF(wq[0], wq[1] - 9), QtCore.QPointF(wq[0], wq[1] + 9))
             self._label(p, (wq[0] + 14, wq[1] - 12), str(n), blue, bg)
-        if len(self._places) == 2:
+        if len(self._places) == 2 and self.show_places:
             p.setPen(QtGui.QPen(blue, 1, QtCore.Qt.DashLine))
             p.drawLine(QtCore.QPointF(*self.to_widget(self._places[0])), QtCore.QPointF(*self.to_widget(self._places[1])))
         p.setPen(soft)

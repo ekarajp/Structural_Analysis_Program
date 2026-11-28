@@ -329,6 +329,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                                   "after OK click where they are in the model")
         self.b_clear = QtWidgets.QToolButton()
         self.b_clear.setText("Clear Points")
+        self.b_clear.setToolTip("The points picked dropped: back to the point 1 offered")
         grp = QtWidgets.QButtonGroup(self)
         self._mode_grp = grp
         for b in (self.b_measure, self.b_pickpts):
@@ -477,14 +478,23 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         if not names:  # (no stories: a plan at a level)
             self.stories.hide()
             self.on_plan.setText("Plan at the level of the window")
+        # what belongs to a choice not made is greyed: only the one ticked can be filled in
+        for r in (self.on_plan, self.on_xz, self.on_yz):
+            r.toggled.connect(lambda _on: self._where_enabled())
+        self._where_enabled()
         lay.addWidget(where)
 
         # ---- position
+        # (three ways only: by the points picked - the usual way -, where a drawing imported before
+        # is - the other plans of the project -, or the drawing's own coordinates - a drawing
+        # drawn in the coordinates of the model)
         pos = QtWidgets.QGroupBox("Position")
         v = QtWidgets.QVBoxLayout(pos)
         self.pos_pick = QtWidgets.QRadioButton("By points: picked on the drawing (right), then clicked in the model")
+        self.pos_pick.setToolTip("Point 1 is offered at first (the dashed mark on the drawing): click a point to move "
+                                 "it, a second to turn the drawing by; after OK click where they are in the model (Esc "
+                                 "there: left where it is).")
         self.pos_own = QtWidgets.QRadioButton("The drawing's own coordinates (its 0, 0 at the model's 0, 0)")
-        self.pos_mid = QtWidgets.QRadioButton("In the middle of the window - then put it in place with two points")
         # the same place as a drawing placed before (the plans of one project are drawn in the
         # same coordinates: aligned once, the others go where it is)
         self.pos_same = QtWidgets.QRadioButton("The same place as")
@@ -495,20 +505,23 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                 self.same_as.addItem(f"{r.name}  ({r.source_label()})", r.name)
         (self.pos_own if near_model and not self.is_pdf else self.pos_pick).setChecked(True)
         self.pos_own.setVisible(not self.is_pdf)  # (a sheet has no coordinates of the building)
-        self.align = QtWidgets.QCheckBox("Put it in place in the model when it is imported (click the points there)")
+        # (by points, the clicks in the model follow OK - Esc there leaves it where it is; scripts and
+        # tests can turn that off: not a choice on the form)
+        self.align = QtWidgets.QCheckBox("Put it in place in the model", self)
         self.align.setChecked(True)
+        self.align.hide()
         same_row = QtWidgets.QHBoxLayout()
         same_row.addWidget(self.pos_same)
         same_row.addWidget(self.same_as, 1)
-        for w in (self.pos_pick, self.pos_own, self.pos_mid):
-            v.addWidget(w)
+        v.addWidget(self.pos_pick)
         v.addLayout(same_row)
-        v.addWidget(self.align)
+        v.addWidget(self.pos_own)
         for w in (self.pos_same, self.same_as):
             w.setVisible(self.same_as.count() > 0)
-        self.same_as.activated.connect(lambda _i: self.pos_same.setChecked(True))
-        self.pos_same.toggled.connect(lambda on: on and self.align.setChecked(False))
         self.pos_pick.toggled.connect(lambda on: on and self._click_mode("pick"))
+        for r in (self.pos_pick, self.pos_own, self.pos_same):
+            r.toggled.connect(lambda _on: self._position_enabled())
+        self._position_enabled()
         lay.addWidget(pos)
 
         # ---- how it is kept
@@ -735,7 +748,9 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         pick = [tuple(map(float, q)) for q in self.preview.places()] if self.pos_pick.isChecked() else None
         return {"view": view, "stories": stories, "level": level,
                 "unit": "mm" if self.is_pdf else self.unit.currentData(), "scale": scale, "page": int(self.dwg.page),
-                "own": self.pos_own.isChecked(), "align": self.align.isChecked(), "link": self.link.isChecked(),
+                "own": self.pos_own.isChecked(), "link": self.link.isChecked(),
+                # (put in place by clicks in the model: by points only)
+                "align": self.align.isChecked() and self.pos_pick.isChecked(),
                 "embed": self.embed.isChecked(), "layers_off": self.layers.off(), "same_as": same, "pick": pick}
 
     def _click_mode(self, mode: str):
@@ -750,6 +765,27 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         if mode == "pick" and not self.pos_pick.isChecked():
             self.pos_pick.setChecked(True)
         self._places_changed()
+
+    def _where_enabled(self):
+        """Greyed: the stories unless a plan, the place of an elevation unless that elevation."""
+        self.stories.setEnabled(self.on_plan.isChecked())
+        for radio, field, box_ in ((self.on_xz, self.y_at, self.grid_xz), (self.on_yz, self.x_at, self.grid_yz)):
+            field.setEnabled(radio.isChecked())
+            box_.setEnabled(radio.isChecked())
+
+    def _position_enabled(self):
+        """Greyed: the drawing to take the place of unless The same place as; the points
+        picked (and their buttons) unless By points."""
+        self.same_as.setEnabled(self.pos_same.isChecked())
+        by_points = self.pos_pick.isChecked()
+        self.b_pickpts.setEnabled(by_points)
+        self.preview.show_places = by_points
+        self.preview.update()
+        self.b_clear.setEnabled(by_points and bool(self.preview.picked_places()))
+        if not by_points and self.preview.mode() == "pick":
+            self._click_mode("measure")
+        if hasattr(self, "places_text"):
+            self._places_changed()
 
     def _snap_kind(self, kind: str, on: bool):
         if on:
@@ -767,13 +803,15 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         super().keyPressEvent(ev)
 
     def _places_changed(self):
-        n = len(self.preview.places())
-        self.b_clear.setEnabled(n > 0)
-        if self.preview.mode() != "pick" and not n:
+        n = len(self.preview.picked_places())
+        self.b_clear.setEnabled(n > 0 and self.pos_pick.isChecked())
+        if not self.pos_pick.isChecked():
             self.places_text.setText("")
             return
+        offered = bool(self.preview.places())
         self.places_text.setText(
-            "click a point of the drawing (a grid crossing) - it snaps as the mark at the cursor shows" if n == 0 else
+            ("point 1 is offered (dashed): click a point of the drawing (a grid crossing) to move it there"
+             if offered else "click a point of the drawing (a grid crossing)") if n == 0 else
             "point 1 picked - a second one turns it to the model (or OK: moved only)" if n == 1 else
             "points 1 and 2 picked - OK, then click where they are in the model")
 

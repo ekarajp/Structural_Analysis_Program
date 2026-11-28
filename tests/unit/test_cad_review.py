@@ -889,7 +889,7 @@ def test_place_is_one_undo_step_and_start_align_from_manage_starts_the_tool(win,
     monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName",
                         staticmethod(lambda *a, **k: (os.path.join(DATA, "plan.dxf"), "")))
     monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec",
-                        lambda dlg: (dlg.align.setChecked(True), QtWidgets.QDialog.Accepted)[1])
+                        lambda dlg: (dlg.pos_pick.setChecked(True), QtWidgets.QDialog.Accepted)[1])
 
     def manage_exec(dlg):
         dlg._add()
@@ -897,7 +897,8 @@ def test_place_is_one_undo_step_and_start_align_from_manage_starts_the_tool(win,
     monkeypatch.setattr(ref_ui.ManageReferencesDialog, "exec", manage_exec)
     win.reference_manage()
     app.processEvents()
-    assert win.state.tool.name == "ref_align"
+    # (by points: point 1 offered on the drawing - the clicks in the model that put it there start)
+    assert win.state.tool.name == "ref_put"
     win.state.set_tool("select")
 
 

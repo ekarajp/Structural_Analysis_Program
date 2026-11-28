@@ -266,7 +266,7 @@ def test_same_place_as_in_manage_and_an_elevation_chosen_by_its_grid_line(win, a
     # the same place as a reference placed before
     pd.pos_same.setChecked(True)
     pd.same_as.setCurrentIndex(pd.same_as.findData(n1))
-    assert pd.values()["same_as"] == n1 and not pd.align.isChecked()
+    assert pd.values()["same_as"] == n1 and not pd.values()["align"]
     pd.reject()
     monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (f3, "")))
 

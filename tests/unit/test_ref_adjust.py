@@ -417,9 +417,28 @@ def test_the_picture_snaps_zooms_and_esc_ends_only_the_command(win, app, tmp_pat
     assert dlg.isVisible()
     # no command: a click picks nothing
     QtTest.QTest.mouseClick(pv, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, QtCore.QPoint(round(x) + 1, round(y)))
-    assert not pv._pick and not pv.places()
-    dlg.b_pickpts.click()
+    assert not pv._pick and not pv.picked_places()
+    dlg.pos_own.setChecked(True)  # (not by points: picking them is greyed)
+    assert not dlg.b_pickpts.isEnabled()
+    dlg.pos_pick.setChecked(True)
+    assert dlg.b_pickpts.isEnabled() and dlg.b_pickpts.isChecked() and pv.mode() == "pick"
+    # point 1 offered from the start (the drawing's own 0, 0 lies on it), moved where clicked
+    assert pv.places() == [pytest.approx((0.0, 0.0))] and not pv.picked_places() and "offered" in dlg.places_text.text()
+    assert dlg.values()["pick"] == [pytest.approx((0.0, 0.0))]
     QtTest.QTest.mouseClick(pv, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, QtCore.QPoint(round(x) + 1, round(y)))
     assert pv.places() == [pytest.approx((1500.0, 0.0))]
+    x2, y2 = pv.to_widget((6000.0, 2000.0))
+    QtTest.QTest.mouseClick(pv, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, QtCore.QPoint(round(x2) - 1, round(y2)))
+    assert pv.places() == [pytest.approx((1500.0, 0.0)), pytest.approx((6000.0, 2000.0))]
+    dlg.b_clear.click()
+    assert pv.places() == [pytest.approx((0.0, 0.0))]
+    QtTest.QTest.mouseClick(pv, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier, QtCore.QPoint(round(x) + 1, round(y)))
+    # what belongs to a choice not made is greyed
+    dlg.on_plan.setChecked(True)
+    assert dlg.stories.isEnabled() and not dlg.y_at.isEnabled() and not dlg.x_at.isEnabled()
+    dlg.on_xz.setChecked(True)
+    assert not dlg.stories.isEnabled() and dlg.y_at.isEnabled() and not dlg.x_at.isEnabled()
+    assert dlg.grid_xz.isEnabled() and not dlg.grid_yz.isEnabled()
+    dlg.on_plan.setChecked(True)
     dlg.reject()
     assert not dlg.isVisible()
