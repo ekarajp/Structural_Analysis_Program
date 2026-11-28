@@ -1288,7 +1288,8 @@ def test_the_references_menu_in_the_order_of_the_work(win, app):
     titles = [a.text().replace("&", "") for a in win.menuBar().actions()]
     assert titles[titles.index("Define") + 1:titles.index("Draw") + 1] == ["References", "Draw"]
     items = [(a.text(), a.shortcut().toString()) for a in win.menus["References"].actions() if not a.isSeparator()]
-    assert items == [("Place Drawing (DXF / PDF)...", ""), ("Align (2 Points)", ""), ("Scale by a Known Length", ""),
+    assert items == [("Place Drawing (DXF / PDF)...", ""), ("Place by Story...", ""), ("Align (2 Points)", ""),
+                     ("Scale by a Known Length", ""),
                      ("Move", ""), ("Rotate", ""), ("Pin / Unpin", ""), ("Show in This Window", "Ctrl+Alt+R"),
                      ("Snap to References", "Ctrl+Alt+S"), ("Layers...", ""), ("Zoom to Reference", ""),
                      ("Reload Linked Drawings", ""), ("Manage References...", "")]

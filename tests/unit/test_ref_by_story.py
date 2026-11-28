@@ -1,0 +1,281 @@
+"""References for each story / each elevation, conveniently (after the review of 2026-11-28):
+
+* Place by Story: a drawing for each story - or each grid line, as elevations - in one form;
+  the files matched to the rows by their names ("L02", "2F", "Story2", "ELEV-A") or by the
+  titles of the pages of one PDF; placed in one undo step: the first aligned, the others
+  with it (or all in their own coordinates, or where another reference is);
+* Same Place As (Manage References): references take the place of another one - the same
+  base point, rotation, scale and unit - each keeping its own story / elevation;
+* the Place form chooses an elevation by its grid line.
+
+The window part runs in a child interpreter, as the other window tests."""
+import os
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(__file__))
+from test_references import _doc, _plan, dxf, line, pdf  # noqa: E402
+
+from structstudio.app import cadref  # noqa: E402
+from structstudio.model import ModelError  # noqa: E402
+
+CHILD = os.environ.get("STRUCTSTUDIO_GUI_CHILD") == "1"
+gui = pytest.mark.skipif(not CHILD, reason="runs in the child interpreter (test_gui_in_subprocess)")
+core = pytest.mark.skipif(CHILD, reason="parent only")
+
+
+def _files(tmp_path, names, unit=4):
+    out = []
+    for k, n in enumerate(names):
+        p = tmp_path / n
+        p.write_text(dxf(line(0, 0, 6000 + 1000 * k, 0) + line(0, 0, 0, 5000), insunits=unit), encoding="ascii")
+        out.append(str(p))
+    return out
+
+
+# ------------------------------------------------------------------- matching
+@core
+def test_files_are_matched_to_the_stories_by_their_names(tmp_path):
+    rows = [("Story3", "Story3"), ("Story2", "Story2"), ("Story1", "Story1"), ("Base", "Base")]
+    f = ["L03 plan.dxf", "2F.dxf", "Story1 beams.dxf", "A-102 notes 5.dxf", "Base slab.dxf"]
+    got = cadref.guess_rows(rows, [str(tmp_path / x) for x in f])
+    assert {k: os.path.basename(v[0]) for k, v in got.items()} == {
+        "Story3": "L03 plan.dxf", "Story2": "2F.dxf", "Story1": "Story1 beams.dxf", "Base": "Base slab.dxf"}
+    # Story1 is no Story10; a number without a word of levels (a sheet number) is no story
+    got = cadref.guess_rows([("Story1", "Story1")], ["Story10.dxf", "S-101.dxf"])
+    assert got == {}
+    # two files for one story: neither (chosen by hand)
+    assert cadref.guess_rows([("Story2", "Story2")], ["L2.dxf", "Level 2 copy.dxf"]) == {}
+    # Thai and ordinal titles on the pages of one PDF
+    texts = {("set.pdf", 1): "FIRST PAGE 1ST FLOOR PLAN SCALE 1:100", ("set.pdf", 2): "แปลนพื้นชั้น 2",
+             ("set.pdf", 3): "3RD FLOOR PLAN  GRID 12 6000"}
+    got = cadref.guess_rows([("S3", "Story3"), ("S2", "Story2"), ("S1", "Story1")], ["set.pdf"], "plan", texts)
+    assert got == {"S3": ("set.pdf", 3), "S2": ("set.pdf", 2), "S1": ("set.pdf", 1)}
+
+
+@core
+def test_files_are_matched_to_the_grid_lines_by_their_names():
+    rows = [("G1:A", "A"), ("G1:B", "B"), ("G1:1", "1")]
+    got = cadref.guess_rows(rows, ["ELEV-A.dxf", "Section B.dxf", "A-201 details.dxf", "ELEV 1.dxf"], "grid")
+    assert {k: v[0] for k, v in got.items()} == {"G1:A": "ELEV-A.dxf", "G1:B": "Section B.dxf", "G1:1": "ELEV 1.dxf"}
+
+
+@core
+def test_the_rows_are_the_stories_from_the_top_and_the_grid_lines_of_a_direction():
+    m = _doc().model
+    assert [r[0] for r in cadref.story_rows(m)] == ["Story2", "Story1", "Base"]
+    assert [(n, v) for _k, n, v in cadref.grid_rows(m, "xz")] == [("1", 0.0), ("2", 5.0)]
+    assert [(n, v) for _k, n, v in cadref.grid_rows(m, "yz")] == [("A", 0.0), ("B", 6.0), ("C", 12.0)]
+
+
+# ------------------------------------------------------------------- placing them together
+@core
+def test_several_references_are_placed_in_one_undo_step_or_none(tmp_path):
+    d = _doc()
+    f1, f2 = _files(tmp_path, ["a.dxf", "b.dxf"])
+    steps = len(d._undo)
+    names = cadref.add_references(d, [{"path": f1, "stories": ["Story1"], "pinned": True},
+                                      {"path": f2, "stories": ["Story2"], "base": (5, 5), "origin": (1, 2),
+                                       "rotation": 30.0}])
+    assert len(d._undo) == steps + 1
+    r1, r2 = (d.model.references[n] for n in names)
+    assert (r1.stories, r1.level, r1.pinned) == (["Story1"], 3.5, True)
+    assert (r2.stories, r2.level, r2.base, r2.origin, r2.rotation) == (["Story2"], 7.0, (5.0, 5.0), (1.0, 2.0), 30.0)
+    d.undo()
+    assert not set(names) & set(d.model.references)
+    # one that cannot be read: none placed, the file named
+    bad = tmp_path / "bad.dxf"
+    bad.write_text("not a drawing", encoding="ascii")
+    with pytest.raises(ModelError) as e:
+        cadref.add_references(d, [{"path": f1}, {"path": str(bad)}])
+    assert "bad.dxf" in e.value.message and not d.model.references
+
+
+@core
+def test_references_take_the_place_of_another_one_and_keep_their_story(tmp_path):
+    d = _doc()
+    f1, f2, f3 = _files(tmp_path, ["s1.dxf", "s2.dxf", "s3.dxf"])
+    n1 = cadref.add_reference(d, f1, stories=["Story1"])
+    n2 = cadref.add_reference(d, f2, stories=["Story2"])
+    n3 = cadref.add_reference(d, f3, stories=["Story2"], unit="cm")
+    cadref.align_reference(d, n1, (0, 0), (3, 4), (6, 0), (3, 10), force=True, pin=True)  # turned 90 deg, moved
+    steps = len(d._undo)
+    done = cadref.copy_placement(d, [n2, n3], n1)
+    assert done == [n2, n3] and len(d._undo) == steps + 1
+    src = d.model.references[n1]
+    for n in (n2, n3):
+        r = d.model.references[n]
+        assert cadref.placement_of(r) == cadref.placement_of(src) and r.pinned and r.stories == ["Story2"]
+    # the same file coordinates lie at the same place of the plan
+    assert d.model.references[n2].to_plane((6000, 0), "m") == pytest.approx(src.to_plane((6000, 0), "m"))
+    # a PDF sheet does not take the place of a DXF drawing
+    pytest.importorskip("pypdf")
+    p = tmp_path / "sheet.pdf"
+    p.write_bytes(pdf(["0 0 m 100 0 l S"]))
+    n4 = cadref.add_reference(d, str(p), stories=["Story1"])
+    with pytest.raises(ModelError):
+        cadref.copy_placement(d, [n4], n1)
+    assert cadref.copy_placement(d, [n2, n4], n1) == [n2]
+
+
+# ------------------------------------------------------------------- the window
+def test_gui_in_subprocess():
+    import shutil
+    pytest.importorskip("vtk")
+    pytest.importorskip("PySide6.QtWidgets")
+    if CHILD:
+        pytest.skip("the child")
+    env = dict(os.environ, STRUCTSTUDIO_GUI_CHILD="1")
+    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__]
+    if not env.get("DISPLAY") and shutil.which("xvfb-run"):
+        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24"] + cmd
+        env.pop("QT_QPA_PLATFORM", None)
+    else:
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=900)
+    lines = [ln for ln in (proc.stdout + proc.stderr).splitlines() if "WARN|" not in ln]
+    assert "passed" in proc.stdout and "failed" not in proc.stdout and "error" not in proc.stdout.lower(), \
+        "\n".join(lines[-60:])
+
+
+@pytest.fixture(scope="module")
+def app():
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    if not os.environ.get("DISPLAY"):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def win(app, tmp_path):
+    from PySide6 import QtCore
+    from structstudio.app.mainwindow import MainWindow
+    w = MainWindow(_doc(), QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat))
+    w.resize(1500, 950)
+    w.show()
+    app.processEvents()
+    yield w
+    w.doc.dirty = False
+    w.views.finalize()
+    w.close()
+    w.deleteLater()
+    app.processEvents()
+
+
+@gui
+def test_place_by_story_aligns_the_first_and_the_others_go_with_it(win, app, monkeypatch, tmp_path):
+    from PySide6 import QtCore, QtWidgets
+    from structstudio.app import ref_ui
+    _plan(win, app)
+    files = _files(tmp_path, ["Base.dxf", "L01 plan.dxf", "Story2.dxf"])
+    seen = {}
+
+    def run(dlg):
+        dlg.show()
+        app.processEvents()
+        seen["rows"] = [dlg.table.item(r, 1).text() for r in range(dlg.table.rowCount())]
+        seen["files"] = [os.path.basename(dlg._box(r).currentData() or "") for r in range(dlg.table.rowCount())]
+        seen["status"] = dlg.table.item(0, 4).text()
+        dlg.table.item(2, 0).setCheckState(QtCore.Qt.Unchecked)  # (no drawing for the base)
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(ref_ui.PlaceByStoryDialog, "exec", run)
+    steps = len(win.doc._undo)
+    names = win.reference_place_by_story(files)
+    app.processEvents()
+    assert seen["rows"] == ["Story2", "Story1", "Base"]
+    assert seen["files"] == ["Story2.dxf", "L01 plan.dxf", "Base.dxf"] and "m" in seen["status"]
+    assert len(names) == 2 and len(win.doc._undo) == steps + 1
+    m = win.doc.model
+    r2, r1 = m.references[names[0]], m.references[names[1]]
+    assert (r2.stories, r1.stories) == (["Story2"], ["Story1"])
+    assert cadref.placement_of(r1) == cadref.placement_of(r2) and not r1.pinned
+    # the first is aligned: the window is its story's plan, the Align tool on it
+    vp = win.viewport
+    assert vp.config.kind == "plan" and vp.config.story == "Story2" and win.state.tool.name == "ref_align"
+    tool = win.state.tool
+    p = r2.to_plane((0, 0), "m")
+    tool.set_plane(vp.plane())
+    tool.click((p[0], p[1], 7.0))
+    tool.click((0.0, 0.0, 7.0))
+    assert tool.finish()  # (moved only: Enter)
+    r2, r1 = m.references[names[0]], m.references[names[1]]
+    assert r2.to_plane((0, 0), "m") == pytest.approx((0.0, 0.0))
+    assert cadref.placement_of(r1) == cadref.placement_of(r2) and r1.pinned and r2.pinned
+    assert r1.to_plane((0, 0), "m") == pytest.approx((0.0, 0.0))
+    win.state.set_tool("select")
+
+
+@gui
+def test_place_by_story_for_elevations_and_where_another_reference_is(win, app, monkeypatch, tmp_path):
+    from PySide6 import QtWidgets
+    from structstudio.app import ref_ui
+    _plan(win, app)
+    base = cadref.add_reference(win.doc, _files(tmp_path, ["plan.dxf"])[0], stories=["Story1"])
+    cadref.move_reference(win.doc, base, (0, 0), (2.0, 3.0), force=True, pin=True)
+    files = _files(tmp_path, ["ELEV-A.dxf", "ELEV-C.dxf"])
+
+    def run(dlg):
+        dlg.mode.setCurrentIndex(2)  # (Y-Z at the grid lines along Y: A, B, C)
+        dlg.match_by_name()
+        dlg.pos_same.setChecked(True)
+        dlg.same_as.setCurrentIndex(dlg.same_as.findData(base))
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(ref_ui.PlaceByStoryDialog, "exec", run)
+    names = win.reference_place_by_story(files)
+    m = win.doc.model
+    got = sorted((m.references[n].view, m.references[n].level, m.references[n].source_label()) for n in names)
+    assert got == [("yz", 0.0, "ELEV-A.dxf"), ("yz", 12.0, "ELEV-C.dxf")]
+    for n in names:
+        assert cadref.placement_of(m.references[n]) == cadref.placement_of(m.references[base])
+        assert m.references[n].pinned
+
+
+@gui
+def test_same_place_as_in_manage_and_an_elevation_chosen_by_its_grid_line(win, app, monkeypatch, tmp_path):
+    from PySide6 import QtCore, QtWidgets
+    from structstudio.app import ref_ui
+    _plan(win, app)
+    f1, f2, f3 = _files(tmp_path, ["a.dxf", "b.dxf", "c.dxf"])
+    n1 = cadref.add_reference(win.doc, f1, stories=["Story1"])
+    n2 = cadref.add_reference(win.doc, f2, stories=["Story2"])
+    cadref.rotate_reference(win.doc, n1, (0, 0), 30.0, force=True, pin=True)
+    dlg = ref_ui.ManageReferencesDialog(win)
+    dlg.refresh(n2)
+
+    def answer(d2):
+        d2.source.setCurrentIndex(d2.source.findData(n1))
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(ref_ui.SamePlaceDialog, "exec", answer)
+    dlg._same_place()
+    m = win.doc.model
+    assert cadref.placement_of(m.references[n2]) == cadref.placement_of(m.references[n1])
+    assert m.references[n2].pinned and f"same place as {n1}" in dlg.status.text()
+    dlg.close()
+    # Place: Elevation Y-Z at the grid line B (x = 6)
+    dwg = cadref.read_drawing(f3)
+    pd = ref_ui.PlaceReferenceDialog(m, f3, dwg, "plan", "Story1", 0.0, True, win)
+    names = [pd.grid_yz.itemText(i) for i in range(pd.grid_yz.count())]
+    assert names[0] == "grid line..." and names[2].startswith("B") and pd.grid_yz.isVisibleTo(pd)
+    pd.grid_yz.setCurrentIndex(2)
+    pd.grid_yz.activated.emit(2)
+    v = pd.values()
+    assert v["view"] == "yz" and v["level"] == pytest.approx(6.0)
+    # the same place as a reference placed before
+    pd.pos_same.setChecked(True)
+    pd.same_as.setCurrentIndex(pd.same_as.findData(n1))
+    assert pd.values()["same_as"] == n1 and not pd.align.isChecked()
+    pd.reject()
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (f3, "")))
+
+    def place(d3):
+        d3.pos_same.setChecked(True)
+        d3.same_as.setCurrentIndex(d3.same_as.findData(n1))
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", place)
+    steps = len(win.doc._undo)
+    n3 = win.reference_place()
+    assert len(win.doc._undo) == steps + 1 and m.references[n3].pinned
+    assert cadref.placement_of(win.doc.model.references[n3]) == cadref.placement_of(win.doc.model.references[n1])
+    del QtCore

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -1084,12 +1085,47 @@ def add_reference(doc, path: str, view: str = "plan", stories: Sequence[str] = (
                   unit: Optional[str] = None, embed: bool = False, link: bool = True,
                   origin: Optional[Tuple[float, float]] = None, base: Optional[Tuple[float, float]] = None,
                   layers_off: Optional[Sequence[str]] = None, name: Optional[str] = None, page: int = 1,
-                  scale: Optional[float] = None, pinned: bool = False) -> str:
+                  scale: Optional[float] = None, pinned: bool = False, rotation: float = 0.0) -> str:
     """Place the drawing of file ``path`` (a DXF file, or page ``page`` of a PDF) as a
     reference; returns its name.  ``embed``: a copy goes into the model file; ``link``:
     the file is read from where it is (and can be reloaded).  ``scale``: the plot scale
     of a PDF sheet (100 = 1:100; without it the scale the PDF states, else 100).  Raises
     ModelError when the file cannot be read."""
+    mutate, made = _prepared(path, view, stories, level, unit, embed, link, origin, base, layers_off, name, page,
+                             scale, pinned, rotation)
+    _edit(doc, mutate, "Place Reference")
+    return made[0]
+
+
+def add_references(doc, specs: Sequence[dict], title: str = "Place References") -> List[str]:
+    """Several references at once (one undo step): each spec has the arguments of
+    :func:`add_reference` (``path`` and any of the others).  Every file is read before
+    any is placed: one that cannot be read places none (ModelError, naming it)."""
+    prepared = []
+    for sp in specs:
+        sp = dict(sp)
+        path = sp.pop("path")
+        try:
+            prepared.append(_prepared(path, **sp))
+        except ModelError as exc:
+            raise ModelError(exc.code, f"{os.path.basename(path)}: {exc.message}") from None
+    if not prepared:
+        return []
+
+    def mutate(model: Model):
+        for fn, _ in prepared:
+            fn(model)
+
+    _edit(doc, mutate, title)
+    return [made[0] for _, made in prepared]
+
+
+def _prepared(path: str, view: str = "plan", stories: Sequence[str] = (), level: float = 0.0,
+              unit: Optional[str] = None, embed: bool = False, link: bool = True,
+              origin: Optional[Tuple[float, float]] = None, base: Optional[Tuple[float, float]] = None,
+              layers_off: Optional[Sequence[str]] = None, name: Optional[str] = None, page: int = 1,
+              scale: Optional[float] = None, pinned: bool = False, rotation: float = 0.0):
+    """(the change that places it, [its name once made]) - the file read, checked."""
     if not (embed or link):
         link = True
     path = os.path.abspath(path)
@@ -1132,14 +1168,163 @@ def add_reference(doc, path: str, view: str = "plan", stories: Sequence[str] = (
         # coordinates are the model's)
         ref.base = tuple(float(v) for v in (base or (0.0, 0.0)))
         ref.origin = tuple(float(v) for v in (origin or (0.0, 0.0)))
+        ref.rotation = float(rotation) % 360.0
         ref.pinned = bool(pinned)  # (else pinned once it has been put in place)
         if blob is not None:
             model.attachments[blob.key] = blob
         model.references[nm] = ref
         made.append(nm)
 
-    _edit(doc, mutate, "Place Reference")
-    return made[0]
+    return mutate, made
+
+
+# ------------------------------------------------------- one place for several drawings
+PLACEMENT_FIELDS = ("base", "origin", "rotation", "scale", "unit")
+
+
+def placement_of(ref: CadReference) -> dict:
+    """Where a reference lies in its plane: the fields that put its drawing there."""
+    return {"base": tuple(ref.base), "origin": tuple(ref.origin), "rotation": float(ref.rotation),
+            "scale": float(ref.scale), "unit": ref.unit}
+
+
+def copy_placement(doc, names: Sequence[str], source: str) -> List[str]:
+    """References ``names`` take the place of reference ``source`` - the same base point,
+    origin, rotation, scale and unit: drawings of one project drawn in the same coordinates
+    (the plans of the stories, the elevations) lie as it does, aligned once.  Each keeps
+    its own story / elevation.  Only drawings of the kind of the source (DXF or PDF) are
+    changed - a sheet and a drawing in real units have nothing of a place in common.
+    Pinned in place; one undo step.  Returns the names changed."""
+    m = doc.model
+    src = references_of(m).get(source)
+    if src is None:
+        raise ModelError("UNKNOWN_REFERENCE", f"No reference {source!r}")
+    kind = kind_of(src, drawing_of(src, m)[0] if not src.kind else None)
+    todo, other = [], []
+    for nm in names:
+        r = references_of(m).get(nm)
+        if r is None or nm == source:
+            continue
+        (todo if kind_of(r, drawing_of(r, m)[0] if not r.kind else None) == kind else other).append(nm)
+    if other and not todo:
+        raise ModelError("REFERENCE_KIND", f"{', '.join(other)}: a {'DXF drawing' if kind == 'pdf' else 'PDF sheet'} "
+                                           f"does not take the place of the {kind.upper()} {source}")
+    if not todo:
+        return []
+    place = placement_of(src)
+
+    def mutate(model: Model):
+        for nm in todo:
+            r = model.references[nm]
+            for k, v in place.items():
+                setattr(r, k, v)
+            r.pinned = True
+
+    _edit(doc, mutate, f"Same Place as {source}")
+    return todo
+
+
+# ------------------------------------------------------- which file is of which story / grid line
+_LEVEL_WORDS = {"l", "lv", "lvl", "level", "f", "fl", "flr", "floor", "story", "storey", "st", "s", "ชั้น"}
+_TOKEN = re.compile(r"[0-9]+|[a-z]+|[\u0e00-\u0e7f]+")
+
+
+def _tokens(text: str) -> List[str]:
+    return _TOKEN.findall(str(text).lower())
+
+
+def _number_of(name: str) -> Optional[int]:
+    """The number of a story's name (Story3, 2F, L02, Level 3, ชั้น 4); None: it has none."""
+    nums = re.findall(r"\d+", str(name))
+    return int(nums[-1]) if nums else None
+
+
+def _level_numbers(tokens: List[str]) -> set:
+    """The story numbers a text names: "LEVEL 2", "L02", "2F", "FL2", "2nd floor", "ชั้น 3" -
+    a number next to a word of levels (sheet numbers, dimensions are no level)."""
+    out = set()
+    for k, t in enumerate(tokens):
+        if not t.isdigit():
+            continue
+        before = tokens[k - 1] if k else ""
+        after = tokens[k + 1] if k + 1 < len(tokens) else ""
+        after2 = tokens[k + 2] if k + 2 < len(tokens) else ""
+        # (Thai is written without spaces: "แปลนพื้นชั้น 2" - a run of letters ending in ชั้น)
+        if before in _LEVEL_WORDS or before.endswith("ชั้น") or after in ("f", "fl", "flr", "floor") or \
+                (after in ("st", "nd", "rd", "th") and after2 in ("floor", "fl", "flr", "level")):
+            out.add(int(t))
+    return out
+
+
+def _names_in(tokens: List[str], name: str) -> bool:
+    """The words of ``name`` one after another in ``tokens``."""
+    want = _tokens(name)
+    if not want:
+        return False
+    n = len(want)
+    return any(tokens[k:k + n] == want for k in range(len(tokens) - n + 1))
+
+
+def guess_rows(rows: Sequence[Tuple[str, str]], files: Sequence[str], kind: str = "plan",
+               texts: Optional[Dict[Tuple[str, int], str]] = None) -> Dict[str, Tuple[str, int]]:
+    """Which file (and page) goes with which row - a story (``kind`` "plan") or a grid line -
+    from the names of the files (and with ``texts``: (file, page) -> the words written on
+    that page, the title of a sheet): {row key: (file, page)}.  A name that fits two files,
+    or a file that fits two rows, is left out (to be chosen by hand).
+
+    ``rows``: [(key, name)].  Stories: their name in the file name ("Story2" in
+    "Story2-plan.dxf"), else their number next to a word of levels ("L02", "2F", "LEVEL 2",
+    "ชั้น 2").  Grid lines: their name as a word of the file name ("ELEV-A.dxf")."""
+    sources = [((f, 1), _tokens(os.path.splitext(os.path.basename(f))[0])) for f in files]
+    for (fk, words) in (texts or {}).items():
+        sources.append((fk, _tokens(words)))
+    out: Dict[str, Tuple[str, int]] = {}
+    hits: Dict[str, List[Tuple[str, int]]] = {}
+    for key, name in rows:
+        found = []
+        for fk, toks in sources:
+            if _names_in(toks, name):
+                found.append(fk)
+        if not found and kind == "plan":
+            n = _number_of(name)
+            if n is not None:
+                found = [fk for fk, toks in sources if n in _level_numbers(toks)]
+        found = list(dict.fromkeys(found))
+        if kind != "plan" and len(found) > 1:  # (a letter of a grid line is in many names: prefer elevations)
+            pref = [fk for fk in found if {"elev", "elevation", "el", "section", "sect", "sec", "รูปด้าน",
+                                           "รูปตัด"} & set(_tokens(os.path.basename(fk[0])) +
+                                                           _tokens((texts or {}).get(fk, "")))]
+            found = pref or found
+        hits[key] = found
+    used: Dict[Tuple[str, int], int] = {}
+    for key, found in hits.items():
+        if len(found) == 1:
+            used[found[0]] = used.get(found[0], 0) + 1
+    for key, found in hits.items():
+        if len(found) == 1 and used[found[0]] == 1:
+            out[key] = found[0]
+    return out
+
+
+def story_rows(model: Model) -> List[Tuple[str, str, float]]:
+    """[(story, its name, elevation)] from the top - the rows of Place by Story."""
+    return [(s.name, s.name, float(s.elevation)) for s in reversed(model.stories_bottom_up())]
+
+
+def grid_rows(model: Model, view: str) -> List[Tuple[str, str, float]]:
+    """[(key, grid line, ordinate)]: the elevations along the grid lines - "xz" (X-Z planes):
+    the lines along X (at a y); "yz": the lines along Y (at an x)."""
+    from ..model.grids import global_ordinate
+    want = "Y" if view == "xz" else "X"
+    out = []
+    for g in model.grid_lines:
+        if g.direction != want:
+            continue
+        v = global_ordinate(model, g)
+        if v is not None:
+            out.append((f"{g.system}:{g.name}", g.name, float(v)))
+    out.sort(key=lambda t: t[2])
+    return out
 
 
 def _prune_attachments(model: Model) -> None:

@@ -164,6 +164,19 @@ class RefTool(Tool):
         self.state.status.emit(text)
         return True
 
+    def _carry(self) -> str:
+        """The drawings placed to follow this one (Place by Story: align the first, the others
+        go with it) take its place now.  Returns a few words for the status ("" : none)."""
+        follow = getattr(self.state, "reference_followers", None) or {}
+        names = follow.pop(self.ref, None) if self.ref else None
+        if not names:
+            return ""
+        try:
+            done = cadref.copy_placement(self.doc, names, self.ref)
+        except ModelError:
+            return ""
+        return f"; {', '.join(done)} in the same place" if done else ""
+
 
 class MoveRefTool(RefTool):
     name = "ref_move"
@@ -220,12 +233,13 @@ class AlignRefTool(RefTool):
         if len(getattr(self, "points", ())) >= 2 and getattr(self, "ref", None) and \
                 self._generation == getattr(self.doc, "generation", None) and self._seen == self._stamp():
             self._pin()  # the first pair is done: it is in place
+            self._carry()
         super().cancel()
 
     def finish(self) -> bool:
         if len(self.points) >= 2 and self._fresh():
             self._pin()
-            return self._done(f"Reference {self.ref} moved (pinned in place)")
+            return self._done(f"Reference {self.ref} moved (pinned in place)" + self._carry())
         return False
 
     def _pin(self):
@@ -281,7 +295,7 @@ class AlignRefTool(RefTool):
             scale = bool(answer)
         cadref.align_reference(self.doc, self.ref, q1, q1, p2, q2, scale=scale, force=True, pin=True)
         return self._done(f"Reference {self.ref} aligned" + (f", resized x {real / drawn:.5g}" if scale else "") +
-                          " (pinned in place)")
+                          " (pinned in place)" + self._carry())
 
     def preview(self, cursor) -> Preview:
         pv = Preview(marker=None if cursor is None else self._p3(cursor))
