@@ -24,28 +24,36 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import weakref
 import math
 import zlib
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
+# (the same as io.dxf_read.UNIT_TO_M: the US survey foot is 1200 / 3937 m exactly)
 UNIT_TO_M = {"mm": 0.001, "cm": 0.01, "dm": 0.1, "m": 1.0, "km": 1000.0, "in": 0.0254, "ft": 0.3048,
-             "yd": 0.9144, "mi": 1609.344}
+             "yd": 0.9144, "mi": 1609.344, "dam": 10.0, "hm": 100.0, "um": 1e-6, "nm": 1e-9, "ang": 1e-10,
+             "mil": 2.54e-5, "uin": 2.54e-8, "usft": 1200.0 / 3937.0, "usin": 100.0 / 3937.0,
+             "usyd": 3600.0 / 3937.0, "usmi": 6336000.0 / 3937.0}
 REFERENCE_VIEWS = ("plan", "xz", "yz")
 
-_BLOBS: Dict[str, "Blob"] = {}  # every blob of this session by key (see Blob.__reduce__)
+# every blob alive in this session by key (see Blob.__reduce__): held by the models' attachments and
+# by the documents' undo histories (Document._blob_hold) - a copy no one holds any more is let go
+_BLOBS: "weakref.WeakValueDictionary[str, Blob]" = weakref.WeakValueDictionary()
 
 
 class Blob:
     """The bytes of an embedded file (kept compressed).  ``key``: the SHA-1 of the file."""
 
-    __slots__ = ("key", "name", "size", "_z", "_b64", "__weakref__")
+    __slots__ = ("key", "name", "size", "_z", "_b64", "when", "__weakref__")
 
     def __init__(self, data: bytes, name: str = ""):
         data = bytes(data)
         self.key = hashlib.sha1(data).hexdigest()
         self.name = name
         self.size = len(data)
+        import datetime
+        self.when = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")  # (when the copy was taken)
         self._z = zlib.compress(data, 6)
         self._b64: Optional[str] = None
         _BLOBS.setdefault(self.key, self)
@@ -61,7 +69,10 @@ class Blob:
     def to_dict(self) -> dict:
         if self._b64 is None:
             self._b64 = base64.b64encode(self._z).decode("ascii")
-        return {"name": self.name, "size": self.size, "zlib": self._b64}
+        out = {"name": self.name, "size": self.size, "zlib": self._b64}
+        if getattr(self, "when", ""):
+            out["when"] = self.when
+        return out
 
     @classmethod
     def from_dict(cls, key: str, d: dict) -> "Blob":
@@ -72,13 +83,14 @@ class Blob:
         self.key = str(key)
         self.name = str(d.get("name", ""))
         self.size = int(d.get("size", 0))
+        self.when = str(d.get("when", "") or "")
         self._b64 = d.get("zlib") or ""
         self._z = base64.b64decode(self._b64) if self._b64 else b""
         _BLOBS[self.key] = self
         return self
 
     def __reduce__(self):
-        return (_blob_by_key, (self.key, self.name, self.size))
+        return (_blob_by_key, (self.key, self.name, self.size, getattr(self, "when", "")))
 
     def __deepcopy__(self, memo):
         return self
@@ -93,11 +105,11 @@ class Blob:
         return f"<Blob {self.name!r} {self.size} bytes {self.key[:8]}>"
 
 
-def _blob_by_key(key: str, name: str = "", size: int = 0) -> Blob:
+def _blob_by_key(key: str, name: str = "", size: int = 0, when: str = "") -> Blob:
     b = _BLOBS.get(key)
     if b is None:  # (another process: the model without its attachments' bytes)
         b = Blob.__new__(Blob)
-        b.key, b.name, b.size, b._z, b._b64 = key, name, size, b"", None
+        b.key, b.name, b.size, b._z, b._b64, b.when = key, name, size, b"", None, when
     return b
 
 
@@ -126,6 +138,13 @@ class CadReference:
     layers_off: List[str] = field(default_factory=list)
     page: int = 1  # the page of a PDF drawing (1 = the first)
     texts: bool = True  # its texts are drawn (never snapped to)
+    # what the file said when it was placed (or a new version was last accepted): the kind of
+    # file ("dxf" | "pdf"; "" in a model saved before these were kept), the unit a DXF states
+    # (None: it stated none) and the plot scale a PDF page states (None: none) - a new version,
+    # another file or another page that says otherwise is checked against them
+    kind: str = ""
+    file_unit: Optional[str] = None
+    file_scale: Optional[float] = None
 
     def convert_units(self, src, dst) -> "CadReference":
         import dataclasses
@@ -173,6 +192,8 @@ class CadReference:
             mine = [s for s in self.stories if not known_stories or s in known_stories]
             if mine:
                 return story in mine
+            if self.stories:  # its stories were deleted (a tower with them): on no plan until one is chosen
+                return False
         return abs(float(value) - float(self.level)) <= tol
 
     def source_label(self) -> str:

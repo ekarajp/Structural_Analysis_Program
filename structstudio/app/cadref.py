@@ -18,7 +18,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ..io.dxf_read import PT_CENTER, PT_END, PT_INSERT, Drawing, DxfError, read_dxf
+from ..io.curves import Curves
+from ..io.dxf_read import K_ARC, PT_CENTER, PT_END, PT_INSERT, PT_POINT, Drawing, DxfError, layer_key, read_dxf
 from ..io.pdf_read import is_pdf, read_pdf
 from ..model import Model, ModelError
 from ..model.references import Blob, CadReference, align_two_points
@@ -42,6 +43,36 @@ def read_drawing(source, page: int = 1) -> Drawing:
     return read_pdf(data, page) if is_pdf(data) else read_dxf(data)
 
 
+def first_drawing(source, page: int = 1, limit: int = 200) -> Drawing:
+    """The drawing of a file as :func:`read_drawing` - except that a PDF whose page ``page``
+    has no lines (a cover sheet, a blank page) gives the first page after it that has
+    some; its ``note`` says which pages were passed over.  Raises DxfError as read_drawing
+    when no page up to ``limit`` has lines."""
+    if not isinstance(source, (bytes, bytearray)):
+        with open(source, "rb") as fh:
+            source = fh.read()
+    try:
+        return read_drawing(source, page)
+    except DxfError as first:
+        if not is_pdf(source) or "has no lines" not in str(first):
+            raise
+        k = page + 1
+        while k <= page + limit:
+            try:
+                dwg = read_drawing(source, k)
+            except DxfError as exc:
+                if "has no lines" not in str(exc):
+                    raise
+                k += 1
+                continue
+            if dwg.page != k:  # (past the last page: the last again)
+                break
+            dwg.note = (f"Page {page} has no lines" if k == page + 1 else f"Pages {page} to {k - 1} have no lines") + \
+                f": page {k} is shown (choose another page above)"
+            return dwg
+        raise first
+
+
 def _file_key(path: str, page: int = 1) -> tuple:
     return ("file", os.path.normcase(os.path.abspath(path)), int(page))
 
@@ -63,16 +94,39 @@ def forget() -> None:
 
 
 # ----------------------------------------------------------------------- the drawing
+def _beside(ref: CadReference, model_path: Optional[str]) -> Optional[str]:
+    """The file the reference's relative path names from where the model file is (None:
+    no relative path / no model file)."""
+    if not (ref.rel_path and model_path):
+        return None
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(model_path)),
+                                         ref.rel_path.replace("\\", "/")))
+
+
 def linked_path(ref: CadReference, model_path: Optional[str]) -> Optional[str]:
-    """The file of a linked reference: where it was chosen, else beside the model file
-    (the model and its drawings moved together).  None when it is not there."""
+    """The file of a linked reference: the one its relative path names from the model
+    file - the project's own, when a project (model and drawings) was moved or copied -
+    else the one it was chosen from.  None when neither is there."""
+    p = _beside(ref, model_path)
+    if p is not None and os.path.isfile(p):
+        return p
     if ref.path and os.path.isfile(ref.path):
         return ref.path
-    if ref.rel_path and model_path:
-        p = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(model_path)), ref.rel_path))
-        if os.path.isfile(p):
-            return p
     return None
+
+
+def other_file(ref: CadReference, model_path: Optional[str]) -> Optional[str]:
+    """When the file beside the model is used and the one the reference was chosen from is
+    there too and is another file (a copied project): that one (to say which is used)."""
+    p = _beside(ref, model_path)
+    if p is None or not os.path.isfile(p) or not ref.path or not os.path.isfile(ref.path):
+        return None
+    try:
+        if os.path.samefile(p, ref.path):
+            return None
+    except OSError:
+        return None
+    return ref.path
 
 
 def source_of(ref: CadReference, model: Model, model_path: Optional[str]) -> Tuple[str, Optional[str]]:
@@ -122,6 +176,24 @@ def drawing_of(ref: CadReference, model: Model, model_path: Optional[str] = None
     return got
 
 
+def fallback_of(ref: CadReference, model: Model, model_path: Optional[str] = None) -> Optional[str]:
+    """Why the linked file of a reference cannot be read, when the copy in the model is
+    shown in its place (None: it is not).  The copy may be of an older version."""
+    kind, where = source_of(ref, model, model_path)
+    if kind != "file" or not ref.embedded:
+        return None
+    got = _CACHE.get(_file_key(where, int(getattr(ref, "page", 1) or 1)))
+    if got is None or got[0] is not None:
+        return None
+    return f"{where}: {got[1]}"
+
+
+def copy_age(ref: CadReference, model: Model) -> str:
+    """When the copy in the model was taken ("" when that is not recorded)."""
+    b = model.attachments.get(ref.embedded) if ref.embedded else None
+    return getattr(b, "when", "") or "" if b is not None else ""
+
+
 def changed_on_disk(ref: CadReference, model: Model, model_path: Optional[str] = None) -> bool:
     """The linked file was written again since it was read."""
     kind, where = source_of(ref, model, model_path)
@@ -150,10 +222,13 @@ def reload(ref: Optional[CadReference] = None, model: Optional[Model] = None, mo
             _CACHE.pop(k, None)
 
 
-def refresh_embedded(doc, names: Optional[Sequence[str]] = None, model_path: Optional[str] = None) -> List[str]:
+def refresh_embedded(doc, names: Optional[Sequence[str]] = None, model_path: Optional[str] = None,
+                     changes: Optional[Dict[str, dict]] = None, title: str = "Reload Reference") -> List[str]:
     """Reload of references that are linked *and* embedded: the copies in the model
     follow their files (else the model sent alone would show the old drawing).  Returns
-    the names whose copy was replaced (one undo step for all)."""
+    the names whose copy was replaced.  ``changes``: fields to set as well, per reference
+    (what :func:`reload_check` found) - one undo step for all."""
+    changes = {nm: ch for nm, ch in (changes or {}).items() if ch and nm in doc.model.references}
     m = doc.model
     fresh: Dict[str, Blob] = {}
     for name, ref in references_of(m).items():
@@ -179,23 +254,63 @@ def refresh_embedded(doc, names: Optional[Sequence[str]] = None, model_path: Opt
             continue  # (the file cannot be read now: the copy that can is kept)
         _CACHE[("embedded", blob.key, page)] = (dwg, "")
         fresh[name] = blob
-    if not fresh:
+    if not fresh and not changes:
         return []
 
     def mutate(model: Model):
         for name, blob in fresh.items():
             model.attachments[blob.key] = blob
             model.references[name].embedded = blob.key
+        for name, ch in changes.items():
+            for k, v in ch.items():
+                setattr(model.references[name], k, v)
         _prune_attachments(model)
 
-    _edit(doc, mutate, "Reload Reference")
+    _edit(doc, mutate, title)
     return sorted(fresh)
 
 
 def visible_layers(ref: CadReference, dwg: Drawing) -> np.ndarray:
     """True per layer of the drawing: shown."""
-    off = set(ref.layers_off)
-    return np.array([name not in off for name in dwg.layers], bool)
+    return layers_on(dwg, ref.layers_off)
+
+
+def layers_on(dwg: Drawing, layers_off) -> np.ndarray:
+    """True per layer of the drawing that is not in ``layers_off`` (names as CAD compares
+    them: in any case, \\U+0E41 as the letter - as a model saved before wrote some)."""
+    off = {layer_key(n) for n in (layers_off or ())}
+    return np.array([layer_key(name) not in off for name in dwg.layers], bool)
+
+
+def seg_shown(dwg: Drawing, on: np.ndarray) -> np.ndarray:
+    """True per segment that is drawn with the layers ``on``: its layer on - and the frozen
+    layer of an insert it is in, when it is in one (CAD hides all of such a block)."""
+    if not len(dwg.seg):
+        return np.zeros(0, bool)
+    m = on[dwg.seg_layer]
+    h = getattr(dwg, "seg_host", None)
+    if h is not None and len(h) == len(m):
+        m &= (h < 0) | on[np.maximum(h, 0)]
+    return m
+
+
+def pts_shown(dwg: Drawing, on: np.ndarray) -> np.ndarray:
+    """The same for the snap points."""
+    if not len(dwg.pts):
+        return np.zeros(0, bool)
+    m = on[dwg.pts_layer]
+    h = getattr(dwg, "pts_host", None)
+    if h is not None and len(h) == len(m):
+        m &= (h < 0) | on[np.maximum(h, 0)]
+    return m
+
+
+def text_layer(dwg: Drawing, k: int, lay: int) -> int:
+    """The layer text ``k`` is shown with: that of the frozen insert it is in, else its own."""
+    h = getattr(dwg, "text_host", None)
+    if h and k < len(h) and h[k] >= 0:
+        return int(h[k])
+    return int(lay)
 
 
 def plane_to_world(view: str, value: float, UV: np.ndarray) -> np.ndarray:
@@ -220,12 +335,18 @@ def placed(ref: CadReference, length_unit: str, XY: np.ndarray) -> np.ndarray:
 def outline(ref: CadReference, dwg: Drawing, length_unit: str) -> Optional[np.ndarray]:
     """The four corners (view plane) of the box around the shown line work; None: nothing."""
     on = visible_layers(ref, dwg)
-    m = on[dwg.seg_layer] if len(dwg.seg) else np.zeros(0, bool)
-    if not m.any():
+    m = seg_shown(dwg, on)
+    pm = pts_shown(dwg, on)
+    P = dwg.pts[pm & (dwg.pts_kind == PT_POINT)] if len(dwg.pts) else np.zeros((0, 2))  # (survey points too)
+    if not m.any() and not len(P):
         return None
     s = dwg.seg[m]
-    x0, x1 = min(s[:, 0].min(), s[:, 2].min()), max(s[:, 0].max(), s[:, 2].max())
-    y0, y1 = min(s[:, 1].min(), s[:, 3].min()), max(s[:, 1].max(), s[:, 3].max())
+    xs = [s[:, 0].min(), s[:, 2].min(), s[:, 0].max(), s[:, 2].max()] if len(s) else []
+    ys = [s[:, 1].min(), s[:, 3].min(), s[:, 1].max(), s[:, 3].max()] if len(s) else []
+    if len(P):
+        xs += [P[:, 0].min(), P[:, 0].max()]
+        ys += [P[:, 1].min(), P[:, 1].max()]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
     return placed(ref, length_unit, np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]))
 
 
@@ -296,7 +417,8 @@ def text_segments(dwg: Drawing) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         return empty
     segs, lays, cols = [], [], []
     total = 0
-    for (x, y, h, ang, string, lay, rgb, across, up, width, wf) in dwg.texts:
+    for k_, (x, y, h, ang, string, lay, rgb, across, up, width, wf) in enumerate(dwg.texts):
+        lay = text_layer(dwg, k_, lay)  # (the layer that shows it: see text_layer)
         U, w_px = _text_path(string)
         if not len(U) or not h > 0:
             continue
@@ -330,9 +452,8 @@ def shown_lines(ref: Optional[CadReference], dwg: Drawing, layers_off=None, text
     """(segments (N, 4), RGB (N, 3)) of what is drawn of a drawing as lines: the line work
     of the layers shown, then - with ``texts`` - the glyphs a PDF has as outlines and - with
     ``strings`` too - its texts as the outlines of the program's font."""
-    off = set(ref.layers_off if layers_off is None and ref is not None else (layers_off or ()))
-    on = np.array([name not in off for name in dwg.layers], bool)
-    m = on[dwg.seg_layer] if len(dwg.seg) else np.zeros(0, bool)
+    on = layers_on(dwg, ref.layers_off if layers_off is None and ref is not None else (layers_off or ()))
+    m = seg_shown(dwg, on)
     S, C = dwg.seg[m], dwg.seg_rgb[m]
     if texts and (ref is None or getattr(ref, "texts", True)):
         G = getattr(dwg, "text_seg", None)
@@ -445,8 +566,8 @@ def build_text_actors(ref: CadReference, dwg: Drawing, model: Model, view: str, 
     total = 0
     _text_path("")
     cap = _TEXT_FONT[2]
-    for (x, y, h, ang, string, lay, rgb, across, up, width, wf) in dwg.texts:
-        if not on[lay] or not h > 0:
+    for k_, (x, y, h, ang, string, lay, rgb, across, up, width, wf) in enumerate(dwg.texts):
+        if not on[text_layer(dwg, k_, lay)] or not h > 0:
             continue
         P, T, w_px = _text_fill(string)
         if not len(T):
@@ -591,12 +712,16 @@ def build_actor(ref: CadReference, dwg: Drawing, model: Model, view: str, value:
 
 
 # -------------------------------------------------------------------------- snapping
+CURVE_PAD = 0.07  # how far a curve may lie off its chord, as a share of the chord
+
+
 class RefSnapper:
     """Snap points of the references a window shows.  Everything is worked out in the
     view plane: ``hits(uv, radius)`` gives what lies within ``radius`` (model length) of
     plane point ``uv``."""
 
     NEAR_LIMIT = 48  # lines near the cursor looked at for intersections
+    CROSS_LIMIT = 16  # ... of each drawing, for the crossings with other drawings and the model
 
     def __init__(self, items: Sequence[Tuple[CadReference, Drawing]], length_unit: str):
         self.items = []
@@ -604,13 +729,20 @@ class RefSnapper:
             if not ref.snap or dwg is None:
                 continue
             on = visible_layers(ref, dwg)
-            m = on[dwg.seg_layer] if len(dwg.seg) else np.zeros(0, bool)
+            m = seg_shown(dwg, on)
             S = dwg.seg[m]
-            pm = on[dwg.pts_layer] if len(dwg.pts) else np.zeros(0, bool)
+            pm = pts_shown(dwg, on)
+            cid = getattr(dwg, "seg_cid", None)
+            cid = cid[m] if cid is not None and len(cid) == len(dwg.seg) else np.zeros(len(S), np.int32)
+            # a curve bulges past its chord (by 3.3 % of the chord at 7.5 degrees a chord): the boxes of
+            # its chords are made that much larger, so that a point on the curve finds them
+            pad = np.where(cid != 0, CURVE_PAD * np.hypot(S[:, 2] - S[:, 0], S[:, 3] - S[:, 1]), 0.0) \
+                if len(S) else np.zeros(0)
             self.items.append({
                 "ref": ref, "dwg": dwg, "seg": S, "curve": dwg.seg_curve[m], "layer": dwg.seg_layer[m],
-                "lo": np.minimum(S[:, 0:2], S[:, 2:4]) if len(S) else np.zeros((0, 2)),
-                "hi": np.maximum(S[:, 0:2], S[:, 2:4]) if len(S) else np.zeros((0, 2)),
+                "cid": cid, "curves": Curves(dwg), "pad": pad,
+                "lo": np.minimum(S[:, 0:2], S[:, 2:4]) - pad[:, None] if len(S) else np.zeros((0, 2)),
+                "hi": np.maximum(S[:, 0:2], S[:, 2:4]) + pad[:, None] if len(S) else np.zeros((0, 2)),
                 "pts": dwg.pts[pm], "pkind": dwg.pts_kind[pm], "player": dwg.pts_layer[pm],
                 "factor": ref.factor(length_unit)})
         self.unit = length_unit
@@ -620,11 +752,14 @@ class RefSnapper:
 
     def hits(self, uv, radius: float, previous=None, kinds: Optional[Sequence[str]] = None,
              midpoints: bool = True, intersections: bool = True, nearest: bool = False,
-             perpendicular: bool = True) -> List[Tuple[Tuple[float, float], str, str]]:
+             perpendicular: bool = True, lines: Sequence[tuple] = ()) -> List[Tuple[Tuple[float, float], str, str]]:
         """[(plane point, kind, "REF1: layer")]: kind is end | midpoint | intersection |
-        center | nearest | perpendicular.  ``kinds``: only these."""
+        center | nearest | perpendicular.  ``kinds``: only these.  Intersections are found
+        in one drawing, between two drawings, and with ``lines`` - [(plane point, plane
+        point, name)]: members of the model near the cursor."""
         out: List[Tuple[Tuple[float, float], str, str]] = []
         want = (lambda k: True) if kinds is None else (lambda k: k in kinds)
+        pool = []  # (item, A, B, curve ids, layers) of each drawing's lines near the cursor: for the crossings
         for it in self.items:
             ref, dwg, f = it["ref"], it["dwg"], it["factor"]
             if f <= 0:
@@ -632,6 +767,7 @@ class RefSnapper:
             q = np.array(ref.to_file(uv, self.unit), float)
             r = radius / f
             S = it["seg"]
+            cs = it["curves"]
             near = np.zeros(0, int)
             if len(S):
                 box = np.flatnonzero((it["lo"][:, 0] <= q[0] + r) & (it["hi"][:, 0] >= q[0] - r) &
@@ -643,7 +779,7 @@ class RefSnapper:
                     t = np.clip(np.einsum("ij,ij->i", q - A, D) / L2, 0.0, 1.0)
                     F = A + t[:, None] * D
                     d = np.hypot(F[:, 0] - q[0], F[:, 1] - q[1])
-                    ok = d <= r
+                    ok = d <= r + it["pad"][box]  # (a curve may come nearer than its chord)
                     order = np.argsort(d[ok], kind="stable")[:self.NEAR_LIMIT]
                     near = box[ok][order]
                     foot = F[ok][order]
@@ -658,6 +794,24 @@ class RefSnapper:
                 A, B = S[near, 0:2], S[near, 2:4]
                 straight = ~it["curve"][near]
                 lay = it["layer"][near]
+                cid = it["cid"][near].astype(np.int64)
+                pool.append((it, A[:self.CROSS_LIMIT], B[:self.CROSS_LIMIT], cid[:self.CROSS_LIMIT],
+                             lay[:self.CROSS_LIMIT]))
+
+                def on_piece(k, p) -> bool:
+                    """Whether point p of the curve of chord k lies along that chord (its part)."""
+                    d_ = B[k] - A[k]
+                    L = float(d_ @ d_)
+                    if L <= 0:
+                        return False
+                    s_ = float((p - A[k]) @ d_) / L
+                    return -1e-9 <= s_ <= 1 + 1e-9
+
+                def corner(p, i, j) -> bool:
+                    """p is where pieces i and j meet end to end (a corner, two chords of one curve)."""
+                    meet = min(max(np.hypot(*(p - e1)), np.hypot(*(p - e2)))
+                               for e1 in (A[i], B[i]) for e2 in (A[j], B[j]))
+                    return meet <= 1e-9 * max(1.0, float(np.abs(p).max()))
                 if want("end"):
                     for P in (A, B):
                         m = straight & (np.hypot(P[:, 0] - q[0], P[:, 1] - q[1]) <= r)
@@ -670,27 +824,96 @@ class RefSnapper:
                         add(M[k], "midpoint", lay[k])
                 if intersections and want("intersection") and len(near) > 1:
                     n = len(near)
+                    found: List[Tuple[np.ndarray, int, int]] = []
                     for i in range(n):
                         d1 = B[i] - A[i]
                         for j in range(i + 1, n):
+                            ci, cj = int(cid[i]), int(cid[j])
+                            if ci and ci == cj:
+                                continue  # (two chords of one curve)
                             d2 = B[j] - A[j]
                             den = d1[0] * d2[1] - d1[1] * d2[0]
-                            if abs(den) < 1e-14 * max(float(np.hypot(*d1) * np.hypot(*d2)), 1e-300):
+                            par = abs(den) < 1e-14 * max(float(np.hypot(*d1) * np.hypot(*d2)), 1e-300)
+                            if not ci and not cj:
+                                if par:
+                                    continue
+                                w = A[j] - A[i]
+                                t = (w[0] * d2[1] - w[1] * d2[0]) / den
+                                u = (w[0] * d1[1] - w[1] * d1[0]) / den
+                                if -1e-9 <= t <= 1 + 1e-9 and -1e-9 <= u <= 1 + 1e-9:
+                                    found.append((A[i] + t * d1, i, j))
+                                continue
+                            # a curve: its own point, not the chords'
+                            if ci and cj:
+                                if par:
+                                    continue
+                                w = A[j] - A[i]
+                                t = (w[0] * d2[1] - w[1] * d2[0]) / den
+                                u = (w[0] * d1[1] - w[1] * d1[0]) / den
+                                if not (-0.5 <= t <= 1.5 and -0.5 <= u <= 1.5):
+                                    continue
+                                x0 = A[i] + t * d1
+                                g1, g2 = cs.guess(ci, x0), cs.guess(cj, x0)
+                                if g1 is None or g2 is None:
+                                    continue
+                                got = cs.curve_curve(ci, cj, g1, g2)
+                                if got is not None and on_piece(i, got[0]) and on_piece(j, got[0]):
+                                    found.append((got[0], i, j))
+                                continue
+                            k, ln = (i, j) if ci else (j, i)  # k: the curve, ln: the line
+                            ck = int(cid[k])
+                            if ck & 3 == K_ARC and cs.guess(ck, A[k]) is not None:
+                                for p in cs.line_arc(ck, A[ln], B[ln]):
+                                    if on_piece(k, p):
+                                        found.append((p, i, j))
+                                continue
+                            if par:
                                 continue
                             w = A[j] - A[i]
                             t = (w[0] * d2[1] - w[1] * d2[0]) / den
                             u = (w[0] * d1[1] - w[1] * d1[0]) / den
-                            if -1e-9 <= t <= 1 + 1e-9 and -1e-9 <= u <= 1 + 1e-9:
-                                p = A[i] + t * d1
-                                if np.hypot(p[0] - q[0], p[1] - q[1]) <= r:
-                                    # (two lines that meet end to end - a corner, two chords of
-                                    # one curve - do not cross there: it is their end)
-                                    meet = min(max(np.hypot(*(p - e1)), np.hypot(*(p - e2)))
-                                               for e1 in (A[i], B[i]) for e2 in (A[j], B[j]))
-                                    if meet > 1e-9 * max(1.0, float(np.abs(p).max())):
-                                        add(p, "intersection", lay[i])
+                            if not (-0.5 <= t <= 1.5 and -0.5 <= u <= 1.5):
+                                continue
+                            x0 = A[i] + t * d1
+                            g = cs.guess(ck, x0)
+                            if g is None:
+                                continue
+                            dl = B[ln] - A[ln]
+                            s0 = float((x0 - A[ln]) @ dl) / max(float(dl @ dl), 1e-300)
+                            got = cs.line_curve(ck, A[ln], B[ln], g, s0)
+                            if got is not None and -1e-9 <= got[2] <= 1 + 1e-9 and on_piece(k, got[0]):
+                                found.append((got[0], i, j))
+                    seen: List[np.ndarray] = []
+                    for p, i, j in found:
+                        if np.hypot(p[0] - q[0], p[1] - q[1]) > r:
+                            continue
+                        # (two lines that meet end to end - a corner, two chords of one curve - do
+                        # not cross there: it is their end)
+                        if corner(p, i, j):
+                            continue
+                        tol = 1e-9 * max(1.0, float(np.abs(p).max()))
+                        if any(float(np.hypot(*(p - o))) <= tol for o in seen):
+                            continue
+                        seen.append(p)
+                        add(p, "intersection", lay[i])
                 if perpendicular and want("perpendicular") and previous is not None:
                     pq = np.array(ref.to_file(previous, self.unit), float)
+                    done = set()
+                    for k in np.flatnonzero(cid != 0):  # square to a curve: on the curve
+                        ck = int(cid[k])
+                        g = cs.guess(ck, foot[k])
+                        if g is None:
+                            continue
+                        got = cs.foot(ck, pq, g)
+                        if got is None or not on_piece(k, got[0]):
+                            continue
+                        p = got[0]
+                        key = (ck, round(float(p[0]), 9), round(float(p[1]), 9))
+                        if key in done:
+                            continue
+                        done.add(key)
+                        if np.hypot(p[0] - q[0], p[1] - q[1]) <= r and np.hypot(*(p - pq)) > 1e-12:
+                            add(p, "perpendicular", lay[k])
                     for k in np.flatnonzero(straight):
                         d1 = B[k] - A[k]
                         L2 = float(d1 @ d1)
@@ -702,7 +925,14 @@ class RefSnapper:
                             if np.hypot(p[0] - q[0], p[1] - q[1]) <= r and np.hypot(*(p - pq)) > 1e-12:
                                 add(p, "perpendicular", lay[k])
                 if nearest and want("nearest"):
-                    add(foot[0], "nearest", lay[0])
+                    p = foot[0]
+                    if cid[0]:  # (on the curve, not on its chord)
+                        g = cs.guess(int(cid[0]), p)
+                        got = cs.foot(int(cid[0]), q, g) if g is not None else None
+                        if got is not None and on_piece(0, got[0]):
+                            p = got[0]
+                    if np.hypot(p[0] - q[0], p[1] - q[1]) <= r:
+                        add(p, "nearest", lay[0])
             P = it["pts"]
             if len(P) and (want("end") or want("center")):
                 m = np.flatnonzero(np.hypot(P[:, 0] - q[0], P[:, 1] - q[1]) <= r)
@@ -710,6 +940,90 @@ class RefSnapper:
                     kind = "center" if it["pkind"][k] == PT_CENTER else "end"
                     if want(kind):
                         add(P[k], kind, it["player"][k])
+        if intersections and want("intersection") and pool and (len(pool) > 1 or lines):
+            out += self._crossings(pool, uv, radius, lines)
+        return out
+
+    def _crossings(self, pool, uv, radius: float, lines) -> List[Tuple[Tuple[float, float], str, str]]:
+        """Where a line of one drawing crosses a line of another, or a member of the model
+        (``lines``): on the curve itself when one of them is a curve (worked out in the file
+        of that drawing - lines stay lines from one drawing's coordinates to another's)."""
+        unit = self.unit
+        q = np.asarray(uv, float)
+        found = []
+        # every line in the plane: (A, B, name, the item it is of or None, its index there)
+        plane = []
+        for k, (it, A, B, cid, lay) in enumerate(pool):
+            ref = it["ref"]
+            for j in range(len(A)):
+                plane.append((np.array(ref.to_plane(tuple(A[j]), unit)), np.array(ref.to_plane(tuple(B[j]), unit)),
+                              f"{ref.name}: {it['dwg'].layers[int(lay[j])]}", k, j))
+        for a_, b_, name in lines:
+            plane.append((np.asarray(a_, float), np.asarray(b_, float), str(name), None, -1))
+
+        def curve_cross(k: int, j: int, a_p, b_p):
+            """Line a_p-b_p (plane) across curve chord j of pool item k: plane points."""
+            it, A, B, cid, lay = pool[k]
+            ref, cs, c = it["ref"], it["curves"], int(cid[j])
+            fa, fb = np.array(ref.to_file(tuple(a_p), unit)), np.array(ref.to_file(tuple(b_p), unit))
+            d_ = B[j] - A[j]
+            L = float(d_ @ d_)
+
+            def on(p):
+                return L > 0 and -1e-9 <= float((p - A[j]) @ d_) / L <= 1 + 1e-9
+            pts = []
+            if c & 3 == K_ARC and cs.guess(c, A[j]) is not None:
+                pts = [p for p in cs.line_arc(c, fa, fb) if on(p)]
+            else:
+                d2 = fb - fa
+                den = d_[0] * d2[1] - d_[1] * d2[0]
+                if abs(den) > 1e-14 * max(float(np.hypot(*d_) * np.hypot(*d2)), 1e-300):
+                    w = fa - A[j]
+                    t = (w[0] * d2[1] - w[1] * d2[0]) / den
+                    if -0.5 <= t <= 1.5:
+                        x0 = A[j] + t * d_
+                        g = cs.guess(c, x0)
+                        s0 = float((x0 - fa) @ d2) / max(float(d2 @ d2), 1e-300)
+                        got = cs.line_curve(c, fa, fb, g, s0) if g is not None else None
+                        if got is not None and -1e-9 <= got[2] <= 1 + 1e-9 and on(got[0]):
+                            pts = [got[0]]
+            return [np.array(ref.to_plane(tuple(p), unit)) for p in pts]
+
+        n = len(plane)
+        for i in range(n):
+            a1, b1, n1, k1, j1 = plane[i]
+            for j in range(i + 1, n):
+                a2, b2, n2, k2, j2 = plane[j]
+                if k1 is not None and k1 == k2:
+                    continue  # (one drawing: its own crossings are found with it)
+                if k1 is None and k2 is None:
+                    continue  # (two members: the model's own snaps)
+                c1 = int(pool[k1][3][j1]) if k1 is not None else 0
+                c2 = int(pool[k2][3][j2]) if k2 is not None else 0
+                if c1 and not c2:
+                    pts = curve_cross(k1, j1, a2, b2)
+                elif c2 and not c1:
+                    pts = curve_cross(k2, j2, a1, b1)
+                else:  # two lines (or chords of two curves of two drawings: the chords)
+                    d1, d2 = b1 - a1, b2 - a2
+                    den = d1[0] * d2[1] - d1[1] * d2[0]
+                    if abs(den) < 1e-14 * max(float(np.hypot(*d1) * np.hypot(*d2)), 1e-300):
+                        continue
+                    w = a2 - a1
+                    t = (w[0] * d2[1] - w[1] * d2[0]) / den
+                    u = (w[0] * d1[1] - w[1] * d1[0]) / den
+                    pts = [a1 + t * d1] if -1e-9 <= t <= 1 + 1e-9 and -1e-9 <= u <= 1 + 1e-9 else []
+                for p in pts:
+                    if np.hypot(*(p - q)) <= radius:
+                        found.append(((float(p[0]), float(p[1])), "intersection", f"{n1} x {n2}"))
+        seen: List[Tuple[float, float]] = []
+        out = []
+        for p, kind, name in found:
+            tol = 1e-9 * max(1.0, abs(p[0]), abs(p[1]))
+            if any(abs(p[0] - o[0]) <= tol and abs(p[1] - o[1]) <= tol for o in seen):
+                continue
+            seen.append(p)
+            out.append((p, kind, name))
         return out
 
     def which(self, uv, radius: float) -> Optional[str]:
@@ -770,7 +1084,7 @@ def add_reference(doc, path: str, view: str = "plan", stories: Sequence[str] = (
                   unit: Optional[str] = None, embed: bool = False, link: bool = True,
                   origin: Optional[Tuple[float, float]] = None, base: Optional[Tuple[float, float]] = None,
                   layers_off: Optional[Sequence[str]] = None, name: Optional[str] = None, page: int = 1,
-                  scale: Optional[float] = None) -> str:
+                  scale: Optional[float] = None, pinned: bool = False) -> str:
     """Place the drawing of file ``path`` (a DXF file, or page ``page`` of a PDF) as a
     reference; returns its name.  ``embed``: a copy goes into the model file; ``link``:
     the file is read from where it is (and can be reloaded).  ``scale``: the plot scale
@@ -811,13 +1125,14 @@ def add_reference(doc, path: str, view: str = "plan", stories: Sequence[str] = (
                            stories=[s for s in stories if s in model.stories] if view == "plan" else [],
                            level=float(level), unit="mm" if dwg.source == "pdf" else (unit or dwg.guess_unit()),
                            layers_off=off, page=page, scale=float(scale))
+        ref.kind, ref.file_unit, ref.file_scale = dwg.source, dwg.unit, dwg.plot_scale
         if view == "plan" and ref.stories:
             ref.level = model.stories[ref.stories[0]].elevation
         # file point ``base`` goes to plane point ``origin`` (both (0, 0): the drawing's own
         # coordinates are the model's)
         ref.base = tuple(float(v) for v in (base or (0.0, 0.0)))
         ref.origin = tuple(float(v) for v in (origin or (0.0, 0.0)))
-        ref.pinned = False  # (pinned once it has been put in place)
+        ref.pinned = bool(pinned)  # (else pinned once it has been put in place)
         if blob is not None:
             model.attachments[blob.key] = blob
         model.references[nm] = ref
@@ -899,9 +1214,10 @@ def set_storage(doc, name: str, link: bool, embed: bool, model_path: Optional[st
     _edit(doc, mutate, "Reference Storage")
 
 
-def relink(doc, name: str, path: str, model_path: Optional[str] = None) -> None:
+def relink(doc, name: str, path: str, model_path: Optional[str] = None, choice: Optional[str] = None) -> dict:
     """Another file for a reference (its place, layers and look stay).  An embedded copy
-    becomes a copy of the new file."""
+    becomes a copy of the new file.  Its unit and scale: as :func:`new_reading` says
+    (``choice`` "follow" / "keep" where it asks; None: its default).  Returns the reading."""
     path = os.path.abspath(path)
     old = references_of(doc.model).get(name)
     if old is None:
@@ -926,17 +1242,15 @@ def relink(doc, name: str, path: str, model_path: Optional[str] = None) -> None:
         _CACHE[("embedded", blob.key, page)] = (dwg, "")
     _remember(path, page, dwg)
 
-    was_pdf = old.unit == "mm" and old.source_label().lower().endswith(".pdf")
-    kind_changed = (dwg.source == "pdf") != was_pdf
+    # its unit and scale: see new_reading (the old drawing: as it was read, if it can be)
+    reading = new_reading(old, drawing_of(old, doc.model, model_path)[0], dwg, doc.model.units.length)
+    changes = _changes_of(reading, choice)
 
     def mutate(model: Model):
         r = model.references[name]
         r.path, r.rel_path, r.page = path, "", page
-        if kind_changed:  # a sheet instead of a drawing in real units (or the other way): its own unit and scale
-            if dwg.source == "pdf":
-                r.unit, r.scale = "mm", float(dwg.plot_scale or 100.0)
-            else:
-                r.unit, r.scale = dwg.guess_unit(), 1.0
+        for k, v in changes.items():
+            setattr(r, k, v)
         if blob is not None:
             model.attachments[blob.key] = blob
             r.embedded = blob.key
@@ -945,10 +1259,183 @@ def relink(doc, name: str, path: str, model_path: Optional[str] = None) -> None:
     _edit(doc, mutate, "Relink Reference")
     if model_path:
         update_rel_paths(doc.model, model_path)
+    return reading
 
 
-def set_page(doc, name: str, page: int, model_path: Optional[str] = None) -> None:
-    """Another page of the PDF of a reference."""
+# ------------------------------------------------------- a new version, file or page
+def _size(dwg: Optional[Drawing], unit: str, scale: float, length_unit: str) -> Optional[Tuple[float, float]]:
+    if dwg is None or dwg.extents is None:
+        return None
+    from ..model.references import UNIT_TO_M as _U
+    f = _U.get(unit, 1.0) / _U.get(length_unit, 1.0) * float(scale)
+    w, h = dwg.size()
+    return (w * f, h * f)
+
+
+def kind_of(ref: CadReference, dwg: Optional[Drawing] = None) -> str:
+    """"dxf" | "pdf": what the reference's file is (from what it was placed with, else from the
+    drawing as read, else from the name of the file)."""
+    if ref.kind in ("dxf", "pdf"):
+        return ref.kind
+    if dwg is not None:
+        return dwg.source
+    return "pdf" if (ref.path or "").lower().endswith(".pdf") else "dxf"
+
+
+def new_reading(ref: CadReference, old: Optional[Drawing], new: Drawing, length_unit: str) -> dict:
+    """What another reading of a reference's drawing - a new version of its file, another
+    file, another page - means for its unit and scale.  The size it has before and after
+    is part of the answer, for the person to see:
+
+    * another kind of file (a PDF sheet for a DXF drawing or the other way round): its own
+      unit and scale (the old ones mean nothing for it);
+    * a DXF that states another unit than it did: follow the file (the author changed the
+      unit) or keep the one it was placed with - asked; the default follows the file when
+      the reference was in the unit the file stated before;
+    * a PDF page that states another plot scale: the new one - asked when the reference was
+      calibrated (its scale is not the one stated before); the same scale stated: the
+      calibration is kept.
+
+    Returns {"follow": the fields that follow the file, "keep": those that keep the reference
+    as it was (None: nothing to choose), "default": "follow" | "keep", "ask": bool,
+    "kind_changed": bool, "before": size (w, h) in model length, "sizes": {"follow": size,
+    "keep": size}, "what": a sentence}."""
+    old_kind = kind_of(ref, old)
+    note = {"kind": new.source, "file_unit": new.unit, "file_scale": new.plot_scale}
+    out = {"follow": note, "keep": None, "default": "follow", "ask": False, "kind_changed": new.source != old_kind,
+           "before": _size(old, ref.unit, ref.scale, length_unit), "what": ""}
+    if out["kind_changed"]:
+        if new.source == "pdf":
+            unit, scale = "mm", float(new.plot_scale or 100.0)
+            out["what"] = (f"a PDF sheet instead of a DXF drawing: millimetres of the sheet at 1:{scale:g} "
+                           + ("(as the page states)" if new.plot_scale else "(the page states no scale: check it)"))
+        else:
+            unit, scale = new.guess_unit(), 1.0
+            out["what"] = (f"a DXF drawing instead of a PDF sheet: in {unit} "
+                           + ("(as the file states)" if new.unit else "(the file does not say: check the size)"))
+        out["follow"] = dict(note, unit=unit, scale=scale)
+    elif new.source == "pdf":
+        stated_old = ref.file_scale if ref.kind else (old.plot_scale if old is not None else None)
+        stated = new.plot_scale
+        same = stated is None or abs(stated - float(ref.scale)) <= 1e-9 * stated or \
+            (stated_old is not None and abs(stated - stated_old) <= 1e-9 * stated)  # (the calibration stays)
+        if not same:
+            calibrated = stated_old is None or abs(float(ref.scale) - stated_old) > 1e-9 * stated_old
+            out["follow"] = dict(note, scale=float(stated))
+            out["keep"] = dict(note)
+            out["ask"] = calibrated
+            out["what"] = (f"the page states 1:{stated:g}; the reference is at 1:{float(ref.scale):g}"
+                           + (" (set by hand or measured)" if calibrated else " (as the page before stated)"))
+    else:
+        stated_old = ref.file_unit if ref.kind else (old.unit if old is not None else None)
+        stated = new.unit
+        if not (stated is None or stated == stated_old or stated == ref.unit):
+            out["follow"] = dict(note, unit=stated)
+            out["keep"] = dict(note)
+            out["default"] = "follow" if stated_old is None or ref.unit == stated_old else "keep"
+            out["ask"] = True
+            out["what"] = (f"the file now states {stated}" + (f" (it stated {stated_old})" if stated_old else "")
+                           + f"; the reference is in {ref.unit}")
+    out["sizes"] = {k: (None if out[k] is None else
+                        _size(new, out[k].get("unit", ref.unit), out[k].get("scale", ref.scale), length_unit))
+                    for k in ("follow", "keep")}
+    return out
+
+
+def _changes_of(reading: Optional[dict], choice: Optional[str]) -> dict:
+    """The fields to set for a reading: its default, or ``choice`` "follow" / "keep"."""
+    if not reading:
+        return {}
+    pick = choice if choice in ("follow", "keep") and reading.get(choice) is not None else reading["default"]
+    return dict(reading[pick] or reading["follow"])
+
+
+def relink_check(doc, name: str, path: str, model_path: Optional[str] = None) -> dict:
+    """What choosing file ``path`` for reference ``name`` would do (see :func:`new_reading`)."""
+    ref = references_of(doc.model).get(name)
+    if ref is None:
+        raise ModelError("UNKNOWN_REFERENCE", f"No reference {name!r}")
+    try:
+        new = read_drawing(os.path.abspath(path), int(getattr(ref, "page", 1) or 1))
+    except DxfError as exc:
+        raise ModelError("REFERENCE_FILE", str(exc)) from None
+    old = drawing_of(ref, doc.model, model_path)[0]
+    return new_reading(ref, old, new, doc.model.units.length)
+
+
+def page_check(doc, name: str, page: int, model_path: Optional[str] = None) -> dict:
+    """What showing page ``page`` of reference ``name`` would do to its scale."""
+    ref = references_of(doc.model).get(name)
+    if ref is None:
+        raise ModelError("UNKNOWN_REFERENCE", f"No reference {name!r}")
+    new, why = drawing_of(replace(ref, page=int(page)), doc.model, model_path)
+    if new is None:
+        raise ModelError("REFERENCE_FILE", why)
+    return new_reading(ref, drawing_of(ref, doc.model, model_path)[0], new, doc.model.units.length)
+
+
+def reload_check(doc, names: Optional[Sequence[str]] = None, model_path: Optional[str] = None) -> Dict[str, dict]:
+    """Read the linked files again (as :func:`reload`) and say, per reference whose new
+    version states another unit / scale than before, what it means (:func:`new_reading`)."""
+    m = doc.model
+    olds: Dict[str, Optional[Drawing]] = {}
+    for nm, ref in references_of(m).items():
+        if names is not None and nm not in names:
+            continue
+        kind, where = source_of(ref, m, model_path)
+        if kind == "file":
+            olds[nm] = (_CACHE.get(_file_key(where, int(getattr(ref, "page", 1) or 1))) or (None, ""))[0]
+            reload(ref, m, model_path)
+    out = {}
+    for nm, old in olds.items():
+        ref = m.references[nm]
+        kind, where = source_of(ref, m, model_path)
+        if kind != "file":
+            continue
+        key = _file_key(where, int(getattr(ref, "page", 1) or 1))
+        got = _CACHE.get(key)
+        if got is None:
+            try:
+                got = (read_drawing(where, int(getattr(ref, "page", 1) or 1)), "")
+            except DxfError as exc:
+                got = (None, str(exc))
+            _remember(where, int(getattr(ref, "page", 1) or 1), *got)
+        new = got[0]
+        if new is None:
+            continue
+        r = new_reading(ref, old, new, m.units.length)
+        if r["ask"] or r["kind_changed"] or any(getattr(ref, k) != v for k, v in _changes_of(r, None).items()):
+            out[nm] = r
+    return out
+
+
+def settle_readings(doc, readings: Dict[str, dict], choices: Optional[Dict[str, str]] = None,
+                    title: str = "Reload Reference") -> None:
+    """Set what :func:`reload_check` found (each its default, or the choice "follow" /
+    "keep"): one undo step."""
+    choices = choices or {}
+    todo = {nm: _changes_of(r, choices.get(nm)) for nm, r in readings.items()}
+    todo = {nm: ch for nm, ch in todo.items() if ch and nm in doc.model.references}
+    if not todo:
+        return
+
+    def mutate(model: Model):
+        for nm, ch in todo.items():
+            for k, v in ch.items():
+                setattr(model.references[nm], k, v)
+
+    _edit(doc, mutate, title)
+
+
+def changes_for(readings: Dict[str, dict], choices: Optional[Dict[str, str]] = None) -> Dict[str, dict]:
+    """The fields to set per reference for readings and the choices made."""
+    choices = choices or {}
+    return {nm: _changes_of(r, choices.get(nm)) for nm, r in readings.items()}
+
+
+def set_page(doc, name: str, page: int, model_path: Optional[str] = None, choice: Optional[str] = None) -> dict:
+    """Another page of the PDF of a reference; its scale as :func:`new_reading` says
+    (``choice`` where it asks).  Returns the reading."""
     ref = references_of(doc.model).get(name)
     if ref is None:
         raise ModelError("UNKNOWN_REFERENCE", f"No reference {name!r}")
@@ -958,11 +1445,17 @@ def set_page(doc, name: str, page: int, model_path: Optional[str] = None) -> Non
         raise ModelError("REFERENCE_FILE", why)
     if dwg.page != int(page):
         raise ModelError("BAD_VALUE", f"The drawing has {dwg.pages} page(s)")
+    reading = new_reading(ref, drawing_of(ref, doc.model, model_path)[0], dwg, doc.model.units.length)
+    changes = _changes_of(reading, choice)
 
     def mutate(model: Model):
-        model.references[name].page = int(page)
+        r = model.references[name]
+        r.page = int(page)
+        for k, v in changes.items():
+            setattr(r, k, v)
 
     _edit(doc, mutate, "Reference Page")
+    return reading
 
 
 def _movable(model: Model, name: str, force: bool = False) -> CadReference:
@@ -1048,15 +1541,24 @@ def align_reference(doc, name: str, p1, q1, p2, q2, scale: bool = False, force: 
     return out[0] if out else 1.0
 
 
-def update_rel_paths(model: Model, model_path: str) -> None:
-    """Before the model is saved: where each linked file is from the model file (so the
-    model and its drawings can move together)."""
+def update_rel_paths(model: Model, model_path: str, old_model_path: Optional[str] = None) -> None:
+    """Before the model is saved (to ``model_path``; it was ``old_model_path``): where each
+    linked file is from the model file, so the model and its drawings can move together -
+    of the file that is used now (found beside the model where it was, else where it was
+    chosen), not of where it was first chosen."""
     folder = os.path.dirname(os.path.abspath(model_path))
     for r in references_of(model).values():
-        if not r.path:
+        if not (r.path or r.rel_path):
             continue
+        where = linked_path(r, old_model_path or model_path)
+        if where is None:  # (not found: the relative path is kept, from the new place of the model)
+            where = _beside(r, old_model_path or model_path) or r.path
+            if not where:
+                continue
+        else:
+            r.path = os.path.abspath(where)
         try:
-            r.rel_path = os.path.relpath(r.path, folder).replace("\\", "/")
+            r.rel_path = os.path.relpath(where, folder).replace("\\", "/")
         except ValueError:  # another drive
             r.rel_path = ""
 
@@ -1070,4 +1572,6 @@ def describe(ref: CadReference, model: Model, model_path: Optional[str] = None) 
         return f"{how} - FILE NOT FOUND"
     if link and kind == "embedded":
         return f"{how} - file not found, the embedded copy is shown"
+    if fallback_of(ref, model, model_path):
+        return f"{how} - the file cannot be read, the embedded copy is shown"
     return how

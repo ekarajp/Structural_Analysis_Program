@@ -1,0 +1,384 @@
+  0
+SECTION
+  2
+HEADER
+  9
+$ACADVER
+  1
+AC1015
+  9
+$MEASUREMENT
+ 70
+1
+  9
+$INSUNITS
+ 70
+4
+  0
+ENDSEC
+  0
+SECTION
+  2
+TABLES
+  0
+TABLE
+  2
+LAYER
+ 70
+8
+  0
+LAYER
+  2
+0
+ 70
+0
+ 62
+7
+  6
+CONTINUOUS
+  0
+LAYER
+  2
+GRID
+ 70
+0
+ 62
+1
+  6
+CONTINUOUS
+  0
+LAYER
+  2
+COLUMN
+ 70
+0
+ 62
+3
+  6
+CONTINUOUS
+  0
+LAYER
+  2
+WALL
+ 70
+0
+ 62
+5
+  6
+CONTINUOUS
+  0
+LAYER
+  2
+NOTES
+ 70
+0
+ 62
+-2
+  6
+CONTINUOUS
+  0
+LAYER
+  2
+FROZEN
+ 70
+1
+ 62
+4
+  6
+CONTINUOUS
+  0
+ENDTAB
+  0
+ENDSEC
+  0
+SECTION
+  2
+BLOCKS
+  0
+BLOCK
+  8
+0
+  2
+COL
+ 70
+0
+ 10
+0
+ 20
+0
+ 30
+0
+  3
+COL
+  0
+LWPOLYLINE
+  8
+0
+ 90
+4
+ 70
+1
+ 10
+-200
+ 20
+-200
+ 10
+200
+ 20
+-200
+ 10
+200
+ 20
+200
+ 10
+-200
+ 20
+200
+  0
+ENDBLK
+  8
+0
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+LINE
+  8
+GRID
+ 10
+0
+ 20
+-1000
+ 30
+0
+ 11
+0
+ 21
+6000
+ 31
+0
+  0
+INSERT
+  8
+COLUMN
+  2
+COL
+ 10
+0
+ 20
+0
+ 41
+1.0
+ 42
+1.0
+ 50
+0.0
+  0
+INSERT
+  8
+COLUMN
+  2
+COL
+ 10
+0
+ 20
+5000
+ 41
+1.0
+ 42
+1.0
+ 50
+0.0
+  0
+LINE
+  8
+GRID
+ 10
+6000
+ 20
+-1000
+ 30
+0
+ 11
+6000
+ 21
+6000
+ 31
+0
+  0
+INSERT
+  8
+COLUMN
+  2
+COL
+ 10
+6000
+ 20
+0
+ 41
+1.0
+ 42
+1.0
+ 50
+0.0
+  0
+INSERT
+  8
+COLUMN
+  2
+COL
+ 10
+6000
+ 20
+5000
+ 41
+1.0
+ 42
+1.0
+ 50
+0.0
+  0
+LINE
+  8
+GRID
+ 10
+12000
+ 20
+-1000
+ 30
+0
+ 11
+12000
+ 21
+6000
+ 31
+0
+  0
+INSERT
+  8
+COLUMN
+  2
+COL
+ 10
+12000
+ 20
+0
+ 41
+1.0
+ 42
+1.0
+ 50
+0.0
+  0
+INSERT
+  8
+COLUMN
+  2
+COL
+ 10
+12000
+ 20
+5000
+ 41
+1.0
+ 42
+1.0
+ 50
+0.0
+  0
+LINE
+  8
+GRID
+ 10
+-1000
+ 20
+0
+ 30
+0
+ 11
+13000
+ 21
+0
+ 31
+0
+  0
+LINE
+  8
+GRID
+ 10
+-1000
+ 20
+5000
+ 30
+0
+ 11
+13000
+ 21
+5000
+ 31
+0
+  0
+LWPOLYLINE
+  8
+WALL
+ 90
+2
+ 70
+0
+ 10
+0
+ 20
+200
+ 10
+0
+ 20
+4800
+  0
+CIRCLE
+  8
+COLUMN
+ 10
+9000
+ 20
+2500
+ 40
+300
+  0
+LINE
+  8
+NOTES
+ 10
+100
+ 20
+100
+ 30
+0
+ 11
+200
+ 21
+200
+ 31
+0
+  0
+LINE
+  8
+FROZEN
+ 10
+0
+ 20
+0
+ 30
+0
+ 11
+50
+ 21
+50
+ 31
+0
+  0
+ENDSEC
+  0
+EOF

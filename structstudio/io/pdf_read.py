@@ -45,7 +45,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .dxf_read import CHORD_DEG, MAX_SEGMENTS, PT_CENTER, PT_END, UNIT_TO_M, Drawing, DxfError
+from .dxf_read import CHORD_DEG, K_BEZ, MAX_SEGMENTS, PT_CENTER, PT_END, UNIT_TO_M, Drawing, DxfError
 
 PT_TO_MM = 25.4 / 72.0
 MAX_DEPTH = 12  # forms drawn in forms
@@ -221,6 +221,8 @@ class _Page:
         self.box = box  # the page (x0, y0, x1, y1), points
         self.raw: List[float] = []  # x1, y1, x2, y2 ... in the space of their matrix
         self.curve: List[bool] = []
+        self.cbz: List[int] = []  # the Bezier curve a chord is of: 0 none, else 1 + its index in bez
+        self.bez: List[float] = []  # cubic Bezier curves: x0, y0 ... x3, y3 under their matrix (page points)
         self.runs: List[tuple] = []  # (segments, matrix id, layer, rgb, pen, filled)
         self.praw: List[float] = []  # snap points x, y ...
         self.pruns: List[tuple] = []  # (points, matrix id, layer, rgb, pen, filled, kind)
@@ -230,7 +232,8 @@ class _Page:
         self.strokes = 0
         self.has_layers = False
         self.texts: List[tuple] = []  # (x, y, ux, uy, size, length, string, layer, rgb) under their matrices
-        self.clips: List[list] = []  # clipping paths: rings in page points
+        self.clips: List[list] = []  # clipping paths: (rings in page points, rule "nz" | "eo")
+        self.text_chain: List[int] = []  # the clipping paths each text was written under
         self.chains: Dict[tuple, int] = {(): 0}
         self.chain_list: List[tuple] = [()]
         self.glyph = 0  # > 0: drawing the glyph of a Type 3 font (its paths are text, not line work)
@@ -334,6 +337,20 @@ class _Page:
                 got = float(lw) if lw is not None else None
             except Exception:
                 got = None
+            self._lw[key] = got
+        return self._lw[key]
+
+    def alpha_of(self, res, name: bytes) -> Tuple[Optional[float], Optional[float]]:
+        """The opacity of strokes and of fills a graphics state sets (None: it does not)."""
+        key = ("alpha", id(res), name)
+        if key not in self._lw:
+            got = (None, None)
+            try:
+                gs = _get(_get(res, "/ExtGState"), _name(name))
+                ca_s, ca_f = _get(gs, "/CA"), _get(gs, "/ca")
+                got = (float(ca_s) if ca_s is not None else None, float(ca_f) if ca_f is not None else None)
+            except Exception:
+                got = (None, None)
             self._lw[key] = got
         return self._lw[key]
 
@@ -470,7 +487,7 @@ class _Page:
                 spaces = 0 if font["two"] else codes.count(32)
                 adv += (w * size + len(codes) * tc + spaces * tw) * tz
         string = "".join(parts).replace("\x00", "").rstrip()
-        if string.strip() and len(self.texts) < MAX_TEXTS:
+        if string.strip() and len(self.texts) < MAX_TEXTS and mode != 7:  # (7: only a clipping path - unseen)
             M = _mul(tm, ctm)
             lu, lv = math.hypot(M[0], M[1]), math.hypot(M[2], M[3])
             if lu > 0 and lv > 0:
@@ -478,6 +495,7 @@ class _Page:
                 known = bool(font["w"]) or font["two"]
                 self.texts.append((M[4] + rise * M[2], M[5] + rise * M[3], M[0] / lu, M[1] / lu, abs(size) * lv,
                                    max(adv, 0.0) * lu if known else 0.0, string, layer, rgb, mode == 3))
+                self.text_chain.append(self.chain_id(ctx["clip"]) if ctx else 0)
         return _mul((1.0, 0.0, 0.0, 1.0, adv, 0.0), tm)
 
     def _tt_text(self, items, font):
@@ -556,8 +574,9 @@ class _Page:
             self.chain_list.append(clip)
         return k
 
-    def add_clip(self, subs, ctm) -> Optional[int]:
-        """A clipping path (page points); None when it clips nothing of the page."""
+    def add_clip(self, subs, ctm, rule: str = "nz") -> Optional[int]:
+        """A clipping path (page points) and its rule (W: "nz", W*: "eo"); None when it
+        clips nothing of the page."""
         a, b, c, d, e, f = ctm
         rings = []
         for pts, _flags in subs:
@@ -575,7 +594,7 @@ class _Page:
             if len(xs) == 2 and len(ys) == 2 and xs[0] <= x0 + 1e-6 and xs[1] >= x1 - 1e-6 and \
                     ys[0] <= y0 + 1e-6 and ys[1] >= y1 - 1e-6:
                 return None  # (the whole page)
-        self.clips.append(rings)
+        self.clips.append((rings, rule))
         return len(self.clips) - 1
 
     def content(self, obj) -> bytes:
@@ -610,16 +629,30 @@ class _Page:
                     self.graw.append(np.hstack([P[:-1], P[1:]]))
                     self.gmeta.append((len(P) - 1, layer, rgb, self.chain_id(clip)))
             return
-        raw, curve = self.raw, self.curve
+        raw, curve, cbz, bez = self.raw, self.curve, self.cbz, self.bez
         n0 = len(curve)
         cid = self._matrix(ctm)
         centres = []
+        ma, mb, mc, md, me, mf = ctm
         for pts, flags in subs:
             if not flags:
                 continue
             for a, b in zip(pts, pts[1:]):
                 raw += a + b
-            curve += flags
+            known: Dict[int, int] = {}
+            for fl in flags:
+                if fl is False or fl is True:
+                    curve.append(fl)
+                    cbz.append(0)
+                    continue
+                # a chord of a Bezier curve (fl: its control points): the curve, once, under the matrix
+                k = known.get(id(fl))
+                if k is None:
+                    k = known[id(fl)] = len(bez) // 8 + 1
+                    for x, y in fl:
+                        bez += (ma * x + mc * y + me, mb * x + md * y + mf)
+                curve.append(True)
+                cbz.append(k)
             if len(flags) >= 8 and all(flags) and pts[0] == pts[-1]:
                 # a closed curve whose points are all as far from its middle: a circle
                 xs = [p[0] for p in pts]
@@ -647,9 +680,10 @@ class _Page:
                 self.pruns.append((len(where), cid, layer, rgb, w, filled, kind, ch))
 
     def run(self, data: bytes, res, ctm, srgb: int, frgb: int, pen: float, layer: Optional[str], depth: int,
-            chain: tuple, clip: tuple = ()):
-        """Interpret one content stream (a page, or a form drawn in it)."""
-        clipping = False  # W / W*: the path being made clips what is drawn after it
+            chain: tuple, clip: tuple = (), sa: float = 1.0, fa: float = 1.0):
+        """Interpret one content stream (a page, or a form drawn in it).  ``sa`` / ``fa``: the
+        opacity of strokes / fills (0: drawn, but not seen)."""
+        clipping = False  # W / W*: the path being made clips what is drawn after it ("nz" / "eo")
         stack: list = []
         push = stack.append
         saved: list = []
@@ -702,7 +736,7 @@ class _Page:
                         if len(chords) == 1:
                             flags.append(False)
                         else:
-                            flags += [True] * len(chords)
+                            flags += [(p0, p1, p2, p3)] * len(chords)  # (chords of this curve)
                             ends.append(p0)
                             ends.append(p3)
                 elif op == b"h":
@@ -719,33 +753,39 @@ class _Page:
                         pts.append(pts[0])
                         flags.append(False)
                     if subs:
-                        self.paint(subs, ends, ctm, layer, srgb, pen, False, clip)
+                        if sa > 0 or self.glyph:
+                            self.paint(subs, ends, ctm, layer, srgb, pen, False, clip)
+                        else:
+                            self.skip("invisible")  # (wholly transparent: not seen, not snapped to)
                     if clipping and subs and not self.glyph:
-                        c = self.add_clip(subs, ctm)
+                        c = self.add_clip(subs, ctm, clipping)
                         clip = clip + (c,) if c is not None else clip
                     clipping = False
                     subs, pts, flags, ends = [], None, None, []
                 elif op in _FILL:
                     if subs:
-                        self._fill(subs, ctm, layer, frgb, clip)
+                        if fa > 0 or self.glyph:
+                            self._fill(subs, ctm, layer, frgb, clip)
+                        else:
+                            self.skip("invisible")
                     if clipping and subs and not self.glyph:
-                        c = self.add_clip(subs, ctm)
+                        c = self.add_clip(subs, ctm, clipping)
                         clip = clip + (c,) if c is not None else clip
                     clipping = False
                     subs, pts, flags, ends = [], None, None, []
                 elif op == b"n":
                     if clipping and subs and not self.glyph:
-                        c = self.add_clip(subs, ctm)
+                        c = self.add_clip(subs, ctm, clipping)
                         clip = clip + (c,) if c is not None else clip
                     clipping = False
                     subs, pts, flags, ends = [], None, None, []
                 elif op == b"W" or op == b"W*":
-                    clipping = True
+                    clipping = "eo" if op == b"W*" else "nz"
                 elif op == b"q":
-                    saved.append((ctm, srgb, frgb, pen, scs, fcs, clip))
+                    saved.append((ctm, srgb, frgb, pen, scs, fcs, clip, sa, fa))
                 elif op == b"Q":
                     if saved:
-                        ctm, srgb, frgb, pen, scs, fcs, clip = saved.pop()
+                        ctm, srgb, frgb, pen, scs, fcs, clip, sa, fa = saved.pop()
                 elif op == b"cm":
                     ctm = _mul(tuple(stack[-6:]), ctm)
                 elif op == b"w":
@@ -774,6 +814,9 @@ class _Page:
                     w = self.pen_of(res, stack[-1])
                     if w is not None:
                         pen = w
+                    a_s, a_f = self.alpha_of(res, stack[-1])
+                    sa = sa if a_s is None else a_s
+                    fa = fa if a_f is None else a_f
                 elif op == b"BDC":
                     name = None
                     if len(stack) >= 2 and stack[-2] == b"/OC" and isinstance(stack[-1], bytes):
@@ -801,16 +844,36 @@ class _Page:
                             mat = _IDENTITY
                         own = self.layer_name(_get(xo, "/OC"))
                         res2 = _get(xo, "/Resources")
-                        self.run(self.content(xo), res2 if res2 is not None else res, _mul(mat, ctm), srgb, frgb, pen,
-                                 own if own is not None else layer, depth + 1, chain + (id(xo),), clip)
+                        fm = _mul(mat, ctm)
+                        clip2 = clip
+                        bb = _get(xo, "/BBox")
+                        try:  # (a form draws nothing outside its box)
+                            bx0, by0, bx1, by1 = (float(v) for v in bb)
+                            bx0, bx1 = min(bx0, bx1), max(bx0, bx1)
+                            by0, by1 = min(by0, by1), max(by0, by1)
+                            # (a hair larger: a line drawn on the edge of the box is seen - half of its pen)
+                            e_ = 1e-6 * max(bx1 - bx0, by1 - by0, 1.0)
+                            bx0, by0, bx1, by1 = bx0 - e_, by0 - e_, bx1 + e_, by1 + e_
+                            if not self.glyph:
+                                c_ = self.add_clip([([(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)],
+                                                     [False] * 4)], fm, "nz")
+                                clip2 = clip + (c_,) if c_ is not None else clip
+                        except (TypeError, ValueError):
+                            pass
+                        self.run(self.content(xo), res2 if res2 is not None else res, fm, srgb, frgb, pen,
+                                 own if own is not None else layer, depth + 1, chain + (id(xo),), clip2, sa, fa)
                 elif op == b"Tj" or op == b"TJ" or op == b"'" or op == b'"':
                     if op == b'"':
                         tw, tc = float(stack[-3]), float(stack[-2])
                     if op != b"Tj" and op != b"TJ":
                         tlm = _mul((1.0, 0.0, 0.0, 1.0, 0.0, -lead), tlm)
                         tm = tlm
+                    # (a text wholly transparent is written but not seen: its place is kept, it is not shown)
+                    seen = not ((tmode in (0, 4) and fa <= 0) or (tmode in (1, 5) and sa <= 0) or
+                                (tmode in (2, 6) and fa <= 0 and sa <= 0))
                     tm = self.show(stack if op == b"TJ" else stack[-1:], font, fsize, tm, ctm, tc, tw, tz, rise,
-                                   tmode, layer, frgb, {"res": res, "depth": depth, "chain": chain, "clip": clip})
+                                   tmode if seen else 7, layer, frgb,
+                                   {"res": res, "depth": depth, "chain": chain, "clip": clip})
                 elif op == b"BT":
                     tm = tlm = _IDENTITY
                 elif op == b"Tf":
@@ -852,12 +915,14 @@ class _Page:
             return
         if (rgb >> 16) >= 247 and ((rgb >> 8) & 255) >= 247 and (rgb & 255) >= 247:
             # white: a background or a mask - the lines drawn before it under it are not seen
-            if len(self.curve) and len(self.masks) < MAX_MASKS:
+            if (len(self.curve) or self.praw) and len(self.masks) < MAX_MASKS:
                 a, b, c, d, e, f = ctm
                 for pts, _flags in subs:
                     if len(pts) >= 3:
+                        # (what it covers is cut where it is painted: inside the clipping paths it is under)
                         self.masks.append((len(self.curve), len(self.texts),
-                                           np.array([(a * x + c * y + e, b * x + d * y + f) for x, y in pts], float)))
+                                           np.array([(a * x + c * y + e, b * x + d * y + f) for x, y in pts], float),
+                                           self.chain_id(clip), len(self.praw) // 2))
             return
         if len(subs) == 1 and len(subs[0][0]) in (4, 5) and not any(subs[0][1]):
             # one four-sided shape over the whole page: the sheet's background colour
@@ -938,10 +1003,18 @@ def _box(page) -> Tuple[float, float, float, float]:
 
 
 def _plot_scale(page, user_unit: float) -> Optional[float]:
-    """The scale a measuring viewport of the page states (1 : n); None: it does not say."""
+    """The scale the measuring viewport of the page states (1 : n) - of the largest, when
+    there are several; None: it does not say."""
+    got = _plot_scales(page, user_unit)
+    return got[0] if got else None
+
+
+def _plot_scales(page, user_unit: float) -> List[float]:
+    """The scales (1 : n) the measuring viewports of the page state, the one of the
+    largest viewport first, each once."""
+    found: List[Tuple[float, float]] = []
     try:
         vps = _get(page, "/VP")
-        best, area = None, -1.0
         for vp in vps or ():
             vp = vp.get_object() if hasattr(vp, "get_object") else vp
             ms = _get(vp, "/Measure")
@@ -957,13 +1030,16 @@ def _plot_scale(page, user_unit: float) -> Optional[float]:
                 continue
             bb = _get(vp, "/BBox")
             a = abs((float(bb[2]) - float(bb[0])) * (float(bb[3]) - float(bb[1]))) if bb is not None else 0.0
-            if a > area:
-                best, area = c * UNIT_TO_M[unit] / (PT_TO_MM / 1000.0 * user_unit), a
-        if best is not None and 0.001 < best < 1.0e6:
-            return float(f"{best:.6g}")
+            n = c * UNIT_TO_M[unit] / (PT_TO_MM / 1000.0 * user_unit)
+            if 0.001 < n < 1.0e6:
+                found.append((float(f"{n:.6g}"), a))
     except Exception:
         pass
-    return None
+    out: List[float] = []
+    for n, _a in sorted(found, key=lambda t: -t[1]):
+        if not any(abs(n - o) <= 1e-9 * n for o in out):
+            out.append(n)
+    return out
 
 
 def _layers_off(reader) -> List[str]:
@@ -1167,17 +1243,93 @@ class _TrueType:
         return out
 
 
-def _inside_rings(rings, P: np.ndarray) -> np.ndarray:
-    """Points ``P`` inside a set of rings, even-odd (a ring in a ring is a hole)."""
+def _join(P: np.ndarray, src: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Pieces ``P`` of segments ``src`` (each piece along its segment's direction) that meet
+    end to end, joined: (the pieces, True per piece kept)."""
+    n = len(P)
+    keep = np.ones(n, bool)
+    if n < 2:
+        return P, keep
+    P = np.array(P, float)
+    D = P[:, 2:4] - P[:, 0:2]
+    L = np.maximum(np.hypot(D[:, 0], D[:, 1]), 1e-300)
+    proj = (P[:, 0] * D[:, 0] + P[:, 1] * D[:, 1]) / L
+    order = np.lexsort((proj, src))
+    tol = 1e-9 * max(1.0, float(np.abs(P).max()))
+    last = order[0]
+    for k in order[1:]:
+        if src[k] == src[last] and keep[last] and np.hypot(*(P[k, 0:2] - P[last, 2:4])) <= tol:
+            P[last, 2:4] = P[k, 2:4]
+            keep[k] = False
+            continue
+        last = k
+    return P[keep], keep
+
+
+def _crop(S: np.ndarray, w: float, h: float) -> np.ndarray:
+    """Segments ``S`` (N, 4) cut to the rectangle 0..w x 0..h (a segment wholly outside
+    becomes NaN)."""
+    if not len(S):
+        return S
+    S = np.array(S, float)
+    A, D = S[:, 0:2], S[:, 2:4] - S[:, 0:2]
+    t0, t1 = np.zeros(len(S)), np.ones(len(S))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for k, lo, hi in ((0, 0.0, w), (1, 0.0, h)):
+            d = D[:, k]
+            a = A[:, k]
+            flat = np.abs(d) < 1e-300
+            out = flat & ((a < lo) | (a > hi))
+            ta, tb = (lo - a) / d, (hi - a) / d
+            lo_t, hi_t = np.minimum(ta, tb), np.maximum(ta, tb)
+            t0 = np.where(flat, t0, np.maximum(t0, lo_t))
+            t1 = np.where(flat, t1, np.minimum(t1, hi_t))
+            t1 = np.where(out, -1.0, t1)
+    cut = (t0 > 0) | (t1 < 1)
+    if not cut.any():
+        return S
+    gone = t1 <= t0
+    P0 = A + t0[:, None] * D
+    P1 = A + t1[:, None] * D
+    S[cut, 0:2], S[cut, 2:4] = P0[cut], P1[cut]
+    S[gone] = np.nan
+    return S
+
+
+def _winding(poly: np.ndarray, P: np.ndarray) -> np.ndarray:
+    """The winding number of polygon ``poly`` about each point of ``P``."""
+    x, y = P[:, 0], P[:, 1]
+    w = np.zeros(len(P), np.int64)
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if y1 == y2:
+            continue
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cross = ((y1 <= y) != (y2 <= y)) & (x < (x2 - x1) * (y - y1) / (y2 - y1) + x1)
+        w += np.where(cross, 1 if y2 > y1 else -1, 0)
+    return w
+
+
+def _inside_rings(rings, P: np.ndarray, rule: str = "eo") -> np.ndarray:
+    """Points ``P`` inside a set of rings: even-odd ("eo": a ring in a ring is a hole) or
+    nonzero winding ("nz": a ring in a ring turning the same way is no hole) - as the path
+    says (W* / W, f* / f)."""
+    if rule == "nz":
+        w = np.zeros(len(P), np.int64)
+        for ring in rings:
+            w += _winding(ring, P)
+        return w != 0
     out = np.zeros(len(P), bool)
     for ring in rings:
         out ^= _inside(ring, P)
     return out
 
 
-def _clip_segments(S: np.ndarray, rings, inside: bool) -> Tuple[np.ndarray, np.ndarray]:
+def _clip_segments(S: np.ndarray, rings, inside: bool, rule: str = "eo") -> Tuple[np.ndarray, np.ndarray]:
     """The parts of segments ``S`` (N, 4) inside (``inside``) or outside the area of
-    ``rings``: (pieces (M, 4), the segment each piece is of)."""
+    ``rings`` (by ``rule``, see _inside_rings): (pieces (M, 4), the segment each piece is of)."""
     n = len(S)
     if not n:
         return np.zeros((0, 4)), np.zeros(0, np.int64)
@@ -1212,7 +1364,7 @@ def _clip_segments(S: np.ndarray, rings, inside: bool) -> Tuple[np.ndarray, np.n
     rows, cols = np.nonzero(valid)
     a, b = t0[rows, cols], t1[rows, cols]
     mid = A[rows] + (0.5 * (a + b))[:, None] * D[rows]
-    keep = _inside_rings(rings, mid) == inside
+    keep = _inside_rings(rings, mid, rule) == inside
     rows, a, b = rows[keep], a[keep], b[keep]
     # pieces of one segment that meet (split at a corner of the area that only touches it) as one
     if len(rows) > 1:
@@ -1411,7 +1563,8 @@ def read_pdf(source, page: int = 1) -> Drawing:
     W, H = (x1 - x0), (y1 - y0)
     k = uu * PT_TO_MM
     dwg.sheet = ((H if rot % 2 else W) * k, (W if rot % 2 else H) * k)
-    dwg.plot_scale = _plot_scale(pg, uu)
+    dwg.plot_scales = _plot_scales(pg, uu)
+    dwg.plot_scale = dwg.plot_scales[0] if dwg.plot_scales else None
     dwg.skipped = dict(work.skipped)
 
     def placed(raw: List[float], runs: List[tuple], width: int) -> np.ndarray:
@@ -1454,7 +1607,7 @@ def read_pdf(source, page: int = 1) -> Drawing:
     def viewed_ring(R: np.ndarray) -> np.ndarray:
         return np.column_stack(viewed(R[:, 0], R[:, 1]))
 
-    clip_rings = [[viewed_ring(R) for R in rings] for rings in work.clips]
+    clip_rings = [([viewed_ring(R) for R in rings], rule) for rings, rule in work.clips]
 
     def clipped(S: np.ndarray, chain_of: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """The parts of segments inside the clipping paths they were drawn under:
@@ -1466,7 +1619,7 @@ def read_pdf(source, page: int = 1) -> Drawing:
             idx = np.flatnonzero(chain_of == c)
             T = S[idx]
             for cid in work.chain_list[c]:
-                T, j = _clip_segments(T, clip_rings[cid], True)
+                T, j = _clip_segments(T, clip_rings[cid][0], True, clip_rings[cid][1])
                 idx = idx[j]
             parts.append(T)
             src.append(idx)
@@ -1482,6 +1635,7 @@ def read_pdf(source, page: int = 1) -> Drawing:
     seg, src = clipped(seg, seg_chain)
     seg_run, orig = seg_run[src], src
     curve = np.array(work.curve, bool)[src] if len(src) else np.zeros(0, bool)
+    cbz = np.array(work.cbz, np.int64)[src] if len(src) else np.zeros(0, np.int64)
     if len(pts):  # snap points outside the clipping paths are not on the sheet
         p_run = run_of(work.pruns)
         p_chain = np.array([r[7] for r in work.pruns], np.int64)[p_run]
@@ -1489,34 +1643,75 @@ def read_pdf(source, page: int = 1) -> Drawing:
         for c in np.unique(p_chain[p_chain > 0]).tolist():
             idx = np.flatnonzero(p_chain == c)
             for cid in work.chain_list[c]:
-                keep[idx] &= _inside_rings(clip_rings[cid], pts[idx])
+                keep[idx] &= _inside_rings(clip_rings[cid][0], pts[idx], clip_rings[cid][1])
     else:
         p_run, keep = np.zeros(0, int), np.zeros(0, bool)
 
     # what a white shape drawn after it covers is not on the sheet as it is seen
     text_hidden = set()
-    for upto, tupto, poly in work.masks:
-        if not upto and not tupto:
+
+    def in_chain(c: int, P: np.ndarray) -> np.ndarray:
+        """Points inside every clipping path of chain ``c``."""
+        ok_ = np.ones(len(P), bool)
+        for cid in work.chain_list[c]:
+            ok_ &= _inside_rings(clip_rings[cid][0], P, clip_rings[cid][1])
+        return ok_
+
+    # texts written under clipping paths that leave them wholly out are not on the sheet
+    for j, c in enumerate(work.text_chain[:len(work.texts)]):
+        if c > 0:
+            tx, ty, ux, uy, size, length, string = work.texts[j][:7]
+            ln = length if length > 0 else 0.6 * size * len(string)
+            ends = np.array([viewed(tx + ux * a_ + -uy * b_, ty + uy * a_ + ux * b_)
+                             for a_, b_ in ((0, 0.3 * size), (0.5 * ln, 0.3 * size), (ln, 0.3 * size))], float)
+            if not in_chain(c, ends).any():
+                text_hidden.add(j)
+    for upto, tupto, poly, mchain, pupto in work.masks:
+        if not upto and not tupto and not pupto:
             continue
         Q = viewed_ring(poly)
         qx0, qy0, qx1, qy1 = Q[:, 0].min(), Q[:, 1].min(), Q[:, 0].max(), Q[:, 1].max()
         if (qx1 - qx0) >= 0.95 * dwg.sheet[0] and (qy1 - qy0) >= 0.95 * dwg.sheet[1]:
             continue  # (the paper itself)
+        chain = work.chain_list[mchain] if mchain else ()
         cand = np.flatnonzero((orig < upto) &
                               (np.maximum(seg[:, 0], seg[:, 2]) >= qx0) & (np.minimum(seg[:, 0], seg[:, 2]) <= qx1) &
                               (np.maximum(seg[:, 1], seg[:, 3]) >= qy0) & (np.minimum(seg[:, 1], seg[:, 3]) <= qy1))
         if len(cand):
+            # cut away what the shape covers where it is painted: inside it and inside the clipping
+            # paths it is under (outside one of them it paints nothing - the line stays)
             pieces, j = _clip_segments(seg[cand], [Q], False)
+            src_ = cand[j]
+            under, uj = _clip_segments(seg[cand], [Q], True)
+            under_src = cand[uj]
+            for cid in chain:
+                out_, oj = _clip_segments(under, clip_rings[cid][0], False, clip_rings[cid][1])
+                pieces, src_ = np.vstack([pieces, out_]), np.concatenate([src_, under_src[oj]])
+                under, ij = _clip_segments(under, clip_rings[cid][0], True, clip_rings[cid][1])
+                under_src = under_src[ij]
+            if chain:  # (the pieces of a segment that still meet end to end: one again - no false ends)
+                pieces, keep_p = _join(pieces, src_)
+                src_ = src_[keep_p]
             rest = np.ones(len(seg), bool)
             rest[cand] = False
-            take = np.concatenate([np.flatnonzero(rest), cand[j]])
+            take = np.concatenate([np.flatnonzero(rest), src_])
             seg = np.vstack([seg[rest], pieces])
-            seg_run, orig, curve = seg_run[take], orig[take], curve[take]
+            seg_run, orig, curve, cbz = seg_run[take], orig[take], curve[take], cbz[take]
             o = np.argsort(orig, kind="stable")
-            seg, seg_run, orig, curve = seg[o], seg_run[o], orig[o], curve[o]
+            seg, seg_run, orig, curve, cbz = seg[o], seg_run[o], orig[o], curve[o], cbz[o]
+        if pupto and len(pts):  # the snap points it covers (the ends and centre of a circle under it)
+            idx = np.arange(min(pupto, len(pts)))
+            P = pts[idx]
+            hid = (P[:, 0] >= qx0) & (P[:, 0] <= qx1) & (P[:, 1] >= qy0) & (P[:, 1] <= qy1)
+            if hid.any():
+                hid[hid] = _inside(Q, P[hid])
+                if mchain and hid.any():
+                    hid[hid] = in_chain(mchain, P[hid])
+                keep[idx[hid]] = False
         for j in range(min(tupto, len(work.texts))):
             tx, ty = viewed(work.texts[j][0], work.texts[j][1])
-            if qx0 <= tx <= qx1 and qy0 <= ty <= qy1 and _inside(Q, np.array([[tx, ty]]))[0]:
+            if qx0 <= tx <= qx1 and qy0 <= ty <= qy1 and _inside(Q, np.array([[tx, ty]]))[0] and \
+                    (not mchain or in_chain(mchain, np.array([[tx, ty]]))[0]):
                 text_hidden.add(j)
     if not len(seg):
         if work.skipped.get("IMAGE"):
@@ -1551,9 +1746,12 @@ def read_pdf(source, page: int = 1) -> Drawing:
     sw, sh = dwg.sheet
     pad = 1.0e-6 * max(sw, sh)
     ok = np.all(np.isfinite(seg), axis=1)
-    ok &= np.hypot(seg[:, 2] - seg[:, 0], seg[:, 3] - seg[:, 1]) > 0.0
     ok &= ~((np.maximum(seg[:, 0], seg[:, 2]) < -pad) | (np.minimum(seg[:, 0], seg[:, 2]) > sw + pad) |
             (np.maximum(seg[:, 1], seg[:, 3]) < -pad) | (np.minimum(seg[:, 1], seg[:, 3]) > sh + pad))
+    # what reaches past the edge of the page (its crop box) is cut there: only the sheet is seen
+    seg = _crop(seg, sw, sh)
+    ok &= np.all(np.isfinite(seg), axis=1)
+    ok &= np.hypot(seg[:, 2] - seg[:, 0], seg[:, 3] - seg[:, 1]) > 0.0
     # letters drawn as filled shapes with their words written invisibly over them (as some programs plot
     # texts): the words are kept as text, the shapes are left out
     filled_seg = run_filled[seg_run]
@@ -1574,7 +1772,7 @@ def read_pdf(source, page: int = 1) -> Drawing:
             if box.any():
                 inner = fi[box][_inside(Q, mid[fi[box]])]
                 ok[inner] = False
-    seg, layer, rgb, curve, seg_run = seg[ok], layer[ok], rgb[ok], curve[ok], seg_run[ok]
+    seg, layer, rgb, curve, seg_run, cbz = seg[ok], layer[ok], rgb[ok], curve[ok], seg_run[ok], cbz[ok]
     if not len(seg):
         raise DxfError(f"Page {number} of the PDF has no lines on the sheet.")
     # hatch patterns: on layers of their own, off at first
@@ -1635,9 +1833,17 @@ def read_pdf(source, page: int = 1) -> Drawing:
     off = set(_layers_off(reader)) if work.has_layers else set()
     dwg.layers_off = [nm for nm in dwg.layers if nm in off or nm in hatch_layers or
                       (nm.endswith(" (filled)") and nm[:-9] in off) or (nm.endswith(" (hatch)") and nm[:-8] in off)]
+    dwg.hatch_layers = sorted(hatch_layers)
     dwg.seg = np.ascontiguousarray(seg, float)
     dwg.seg_layer = layer.astype(np.int32)
     dwg.seg_curve = curve
+    # the Bezier curves as the page is viewed, in mm (the chords keep the ones they are of)
+    if len(work.bez):
+        Bz = np.array(work.bez, float).reshape(-1, 8)
+        for c_ in range(0, 8, 2):
+            Bz[:, c_], Bz[:, c_ + 1] = viewed(Bz[:, c_], Bz[:, c_ + 1])
+        dwg.bez = Bz
+    dwg.seg_cid = np.where(cbz > 0, ((cbz - 1) << 2) | K_BEZ, 0).astype(np.int32)
     dwg.seg_rgb = np.column_stack([(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255]).astype(np.uint8)
     if len(pts):
         pl = ids[ns:][np.repeat(np.arange(len(work.pruns)), np.array([r[0] for r in work.pruns], np.int64))]

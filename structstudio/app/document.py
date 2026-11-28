@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pickle
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -9,6 +10,15 @@ from ..model import Model
 from ..model.model import nonfinite_points
 from ..model.base import ModelError
 from ..results import Results
+
+
+def _stamp(path: str) -> Optional[tuple]:
+    """(the file, its time and size as written) - to tell when someone else wrote it."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size)
 
 
 class Document:
@@ -45,6 +55,8 @@ class Document:
         # anything pending from the old one (a half-drawn line, picks) must be dropped.
         self.revision = 0
         self.generation = 0
+        self._file_stamp: Optional[tuple] = None  # the model file as this document last read / wrote it
+        self._blob_hold: Dict[str, object] = {}  # the embedded copies the undo history refers to
         self.notes: List[Tuple[str, str]] = []  # (level, text) said by the last command
         # duplicate / overlapping members made by the last command (drawing, copy, move,
         # mirror ...): the window warns and offers to undo it
@@ -59,8 +71,12 @@ class Document:
 
     # snapshots for undo / redo: a pickle of the model is ~10x faster to make than
     # its JSON (the snapshot is taken before every edit) and gives the same model back
-    @staticmethod
-    def _snapshot(model: Model) -> bytes:
+    def _snapshot(self, model: Model) -> bytes:
+        # (an embedded drawing goes into the snapshot by its key: the copy itself is held here for
+        # as long as this document's undo history may bring it back - see Blob)
+        att = getattr(model, "attachments", None)
+        if att:
+            self._blob_hold.update(att)
         return pickle.dumps(model, protocol=pickle.HIGHEST_PROTOCOL)
 
     @staticmethod
@@ -87,6 +103,7 @@ class Document:
     def _replaced(self):
         """Another document took this one's place (new / open / import)."""
         self.generation += 1
+        self._blob_hold = {}  # (the last model's embedded copies: let go - the new one holds its own)
         try:  # (the drawings read for the last model's references)
             from . import cadref
             cadref.forget()
@@ -408,6 +425,7 @@ class Document:
             self.model = Model.from_json(path)
             self.locked = False
             self.path = path
+            self._file_stamp = _stamp(path)
             self.dirty = False
             self._mark_saved()
             report = ""
@@ -418,6 +436,11 @@ class Document:
                     if cadref.source_of(ref, self.model, path)[0] == "missing":
                         self.note(f"Reference {ref.name}: the drawing file is not found ({ref.path or ref.rel_path}) "
                                   "- References > Manage References > Choose File", "warning")
+                    other = cadref.other_file(ref, path)
+                    if other:  # (a copied project: its own drawing is used, not the original's)
+                        self.note(f"Reference {ref.name}: the drawing beside the model is used "
+                                  f"({cadref.linked_path(ref, path)}); the file it was placed from is there too, "
+                                  f"not used ({other})", "info")
             self.results = None
             self._undo.clear()
             self._redo.clear()
@@ -427,6 +450,33 @@ class Document:
         from ..io.importers import import_model
         res = import_model(path)
         return self.set_imported(res.model, res.report)
+
+    def changed_outside(self) -> None:
+        """The model was changed without an undo step (an analysis setting such as Use fine
+        mesh): unsaved - and still so after an edit and its undo (the state is a new one)."""
+        self._state_count += 1
+        self._state = self._state_count
+        self.dirty = True
+
+    def set_new(self, model: Model) -> None:
+        """A model made by the New Model form: in no file yet, so unsaved when it holds
+        anything (Close / New / Open ask before it is thrown away)."""
+        self.model = model
+        self.locked = False
+        self.path = None
+        self.results = None
+        self._undo.clear()
+        self._redo.clear()
+        if model.points or model.frames or model.areas or model.grid_lines:
+            self.dirty = True
+            self._state_count += 1
+            self._state = self._state_count
+            self._saved_state = None
+        else:
+            self.dirty = False
+            self._mark_saved()
+        self._replaced()
+        self._emit("model")
 
     def set_imported(self, model: Model, report: str = "") -> str:
         """Replace the model by an imported one (unsaved, no undo history)."""
@@ -445,15 +495,40 @@ class Document:
         self._emit("model")
         return report
 
-    def save(self, path: Optional[str] = None):
+    def file_changed(self, path: Optional[str] = None) -> bool:
+        """The model's file was written by someone else (another window, another program, a
+        colleague on a shared folder) since this document opened or saved it."""
+        path = path or self.path
+        if not path or not self._file_stamp or os.path.normcase(os.path.abspath(path)) != self._file_stamp[0]:
+            return False
+        return _stamp(path) != self._file_stamp
+
+    def save(self, path: Optional[str] = None, force: bool = False):
+        """Save the model to ``path`` (else its file).  ModelError FILE_CHANGED when its file
+        was written by someone else since it was opened / saved here (unless ``force``):
+        their work would be lost.  When the file cannot be written (no such folder, no
+        permission, the disk full) OSError - and the document is as it was."""
         path = path or self.path
         if not path:
             raise ValueError("no file name")
-        if getattr(self.model, "references", None):
-            from .cadref import update_rel_paths
-            update_rel_paths(self.model, path)  # (the linked drawings: also from where the model is)
-        self.model.to_json(path)
+        if not force and self.file_changed(path):
+            raise ModelError("FILE_CHANGED", f"{os.path.basename(path)} was saved by another window or program after "
+                                             "it was opened here; saving now would overwrite that work",
+                             path)
+        refs = getattr(self.model, "references", None)
+        kept = {n: (r.path, r.rel_path) for n, r in refs.items()} if refs else {}
+        try:
+            if refs:
+                from .cadref import update_rel_paths
+                update_rel_paths(self.model, path, self.path)  # (the linked drawings: also from where the model is)
+            self.model.to_json(path)
+        except BaseException:
+            for n, (pth, rel) in kept.items():  # (not saved: the links are as they were)
+                if n in refs:
+                    refs[n].path, refs[n].rel_path = pth, rel
+            raise
         self.path = path
+        self._file_stamp = _stamp(path)
         self.dirty = False
         self._mark_saved()
         self._emit("file")

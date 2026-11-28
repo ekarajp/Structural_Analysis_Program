@@ -376,6 +376,8 @@ def test_gui_main_window_start_page_and_recent_menu(app, settings, tmp_path, mon
     assert w.act_start_page.isChecked()
     w.act_start_page.trigger()
     assert StartDialog.show_at_startup(settings) is False
+    assert w.doc.dirty  # (a model from the form is in no file yet: closing asks - review 20261128 F1)
+    w.doc.dirty = False
     w.close()
 
 

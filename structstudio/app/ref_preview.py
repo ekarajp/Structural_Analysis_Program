@@ -147,6 +147,13 @@ class DrawingPreview(QtWidgets.QWidget):
         self._mask = None
         self.fit()
 
+    def set_highlight(self, layers: Sequence[str] = ()):
+        """Draw the lines of these layers (when shown) in a colour of their own."""
+        hl = set(layers)
+        if hl != (getattr(self, "_highlight", None) or set()):
+            self._highlight = hl
+            self._redraw()
+
     def set_layers_off(self, layers_off: Sequence[str]):
         if set(layers_off) != self._off:
             self._off = set(layers_off)
@@ -177,8 +184,8 @@ class DrawingPreview(QtWidgets.QWidget):
         d = self.dwg
         m = getattr(self, "_mask", None)
         if m is None:
-            on = np.array([n not in self._off for n in d.layers], bool)
-            m = on[d.seg_layer] if len(d.seg) else np.zeros(0, bool)
+            from . import cadref
+            m = cadref.seg_shown(d, cadref.layers_on(d, self._off))
             self._mask = m
         return m
 
@@ -234,6 +241,15 @@ class DrawingPreview(QtWidgets.QWidget):
         self._shown = int(self._visible().sum())
         # (the glyphs a PDF has as outlines are lines; the texts are written in paintEvent)
         s, colours = cadref.shown_lines(None, d, self._off, texts=True, strings=False)
+        hl = getattr(self, "_highlight", None)
+        if hl:  # (the lines of these layers drawn again over the rest, in orange: to be seen and checked)
+            on = cadref.layers_on(d, self._off) & np.array([n in hl for n in d.layers], bool)
+            H = d.seg[cadref.seg_shown(d, on)]
+            if len(H):
+                s = np.vstack([s, H])
+                colours = np.vstack([_ink_colours(colours, bg, ink) if len(colours) else np.zeros((0, 3), np.uint8),
+                                     np.tile(np.array([[255, 140, 0]], np.uint8), (len(H), 1))])
+                self._inked = True
         cx, cy = self._centre
         k = self._scale
         P = np.empty((len(s), 4))
@@ -241,7 +257,11 @@ class DrawingPreview(QtWidgets.QWidget):
         P[:, 1] = h * 0.5 - (s[:, 1] - cy) * k
         P[:, 2] = w * 0.5 + (s[:, 2] - cx) * k
         P[:, 3] = h * 0.5 - (s[:, 3] - cy) * k
-        img = raster_lines(P, _ink_colours(colours, bg, ink) if len(s) else np.zeros((0, 3), np.uint8), w, h, bg)
+        if getattr(self, "_inked", False):
+            self._inked = False
+            img = raster_lines(P, colours, w, h, bg)
+        else:
+            img = raster_lines(P, _ink_colours(colours, bg, ink) if len(s) else np.zeros((0, 3), np.uint8), w, h, bg)
         self._buf = np.ascontiguousarray(img)
         self._image = QtGui.QImage(self._buf.data, w, h, 3 * w, QtGui.QImage.Format_RGB888)
         self.update()
@@ -378,7 +398,8 @@ class DrawingPreview(QtWidgets.QWidget):
         if e is not None:  # the overall size, written under and beside the lines
             (x0, y0), (x1, y1) = self.to_widget((e[0], e[1])), self.to_widget((e[2], e[3]))
             p.setPen(QtGui.QPen(accent, 1))
-            yb = min(y0 + 14, self.height() - 16)
+            # (above the line of hints at the foot of the picture: the two never on each other)
+            yb = min(y0 + 14, self.height() - self.HINT_BAND - 16)
             xl = max(x0 - 14, 16)
             p.drawLine(QtCore.QPointF(x0, yb), QtCore.QPointF(x1, yb))
             p.drawLine(QtCore.QPointF(xl, y0), QtCore.QPointF(xl, y1))
@@ -416,6 +437,7 @@ class DrawingPreview(QtWidgets.QWidget):
         p.end()
 
     MIN_TEXT_PX = 5.0  # smaller letters cannot be read: not written
+    HINT_BAND = 20  # px at the foot kept for the hints
     MAX_TEXTS_DRAWN = 4000
 
     def _paint_texts(self, p: QtGui.QPainter, bg, ink):

@@ -2460,10 +2460,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             except (ValueError, ModelError) as exc:
                 QtWidgets.QMessageBox.warning(self, "New model", str(exc))
                 return
-            self.doc.new()
-            self.doc.model = model
-            self.doc.revision += 1
-            self.doc._emit("model")
+            self.doc.set_new(model)  # (unsaved: Close / New / Open ask before it is thrown away)
             for vp in self.views.viewports:
                 vp.apply_camera()
             self.logger.log(f"New model: {len(model.grid_lines)} grid lines, {len(model.stories)} stories")
@@ -2561,16 +2558,61 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
     def save_model(self):
         if not self.doc.path:
             return self.save_model_as()
-        self.doc.save()
+        B = QtWidgets.QMessageBox
+        try:
+            self.doc.save()
+        except ModelError as exc:
+            if exc.code != "FILE_CHANGED":
+                raise
+            # someone else saved the file since it was opened here: their work or ours - asked
+            box = B(B.Warning, "Save", f"{exc.message}.", B.NoButton, self)
+            box.setInformativeText("Overwrite: their changes are lost.  Save As: this model goes to another file "
+                                   "and theirs stays.  Cancel: nothing is saved (open the file again to see theirs).")
+            over = box.addButton("Overwrite", B.DestructiveRole)
+            other = box.addButton("Save As...", B.AcceptRole)
+            box.addButton(B.Cancel)
+            box.setDefaultButton(other)
+            box.exec()
+            hit = box.clickedButton()
+            if hit is over:
+                return self._save_to(self.doc.path, force=True)
+            if hit is other:
+                return self.save_model_as()
+            return False
+        except OSError as exc:
+            if B.warning(self, "Save", f"The model could not be saved to\n{self.doc.path}\n\n{exc.strerror or exc}"
+                         "\n\nThe model is still here, unsaved.  Save it to another place?",
+                         B.Yes | B.No, B.Yes) == B.Yes:
+                return self.save_model_as()
+            return False
         self.logger.log(f"Saved {self.doc.path}")
         self._remember(self.doc.path)
+        return True
+
+    def _save_to(self, path: str, force: bool = False) -> bool:
+        self.doc.save(path, force=force)
+        self.logger.log(f"Saved {path}")
+        self._remember(path)
+        return True
 
     def save_model_as(self):
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save model", "model.ssj.json", "Structural Studio (*.ssj.json)")
-        if path:
-            self.doc.save(path)
-            self.logger.log(f"Saved {path}")
-            self._remember(path)
+        """Save As: a file chosen; a place that cannot be written (a folder that is not there,
+        no permission) is said and another one asked for - the model stays as it is."""
+        B = QtWidgets.QMessageBox
+        start = self.doc.path or "model.ssj.json"
+        while True:
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save model", start, "Structural Studio (*.ssj.json)")
+            if not path:
+                return False
+            try:
+                # (a file chosen in the form is overwritten knowingly: the form asked)
+                return self._save_to(path, force=True)
+            except OSError as exc:
+                if B.warning(self, "Save As", f"The model could not be saved to\n{path}\n\n{exc.strerror or exc}"
+                             "\n\nChoose another place?  (The model is still here, unsaved.)",
+                             B.Retry | B.Cancel, B.Retry) != B.Retry:
+                    return False
+                start = path
 
     def export_results(self):
         if self.doc.results is None:
@@ -2710,7 +2752,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         on = bool(on) and bool(o.fine_mesh_factor)
         if bool(o.use_fine_mesh) != on:
             o.use_fine_mesh = on
-            self.doc.dirty = True
+            self.doc.changed_outside()  # (unsaved, also after an edit and its undo)
             self.statusBar().showMessage(
                 f"Use fine mesh: the next analysis uses element size h x {o.fine_mesh_factor:g}" if on
                 else "Fine mesh off: the automatic mesh h is used", 6000)
@@ -2772,7 +2814,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         o.fine_mesh_signature = info.get("signature", "")
         o.fine_mesh_size_min = info.get("size_min")
         o.fine_mesh_size_max = info.get("size_max")
-        self.doc.dirty = True
+        self.doc.changed_outside()
         self.logger.log("Check Mesh: " + info["text"])
         self._sync_fine_mesh()
         dlg = getattr(self, "_progress_dlg", None)

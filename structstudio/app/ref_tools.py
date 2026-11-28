@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 from typing import List, Optional, Tuple
 
+from .numbers import parse_number
 from . import cadref
 from ..model import ModelError
 from .tools import TOOLS, Preview, SnapResult, Tool, next_step
@@ -344,7 +345,11 @@ class RotateRefTool(RefTool):
     def typed(self, text: str, toward=None):
         if not self._fresh() or not self.points:
             raise ValueError("Click the centre of rotation first")
-        self._turn(float(text.replace("°", "").strip()))
+        try:
+            angle = parse_number(text.replace("°", "").strip())
+        except ValueError:
+            raise ValueError("Type the angle in degrees as one number") from None
+        self._turn(angle)
         return None
 
     def preview(self, cursor) -> Preview:
@@ -415,7 +420,7 @@ class ScaleRefTool(RefTool):
         if len(self.points) < 2:
             return super().typed(text, toward)
         try:
-            real = float(text.strip())
+            real = parse_number(text)
         except ValueError:
             raise ValueError("Type the real length of the line as one number") from None
         self._scale(real)

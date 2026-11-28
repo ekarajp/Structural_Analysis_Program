@@ -690,9 +690,30 @@ class SnapEngine:
         if self.previous is not None and self._in_plane(self.previous):
             prev = pl.to2(tuple(self.previous))
         o = self.opt
+        lines = []
+        if (forced or o.intersections) and (kinds is None or "intersection" in kinds):
+            # members of the model near the cursor: where a line of a drawing crosses one is a snap point
+            allsegs = self.segments()
+            idx = self._segments_near(cursor, tol)
+            if idx is None:  # (no projection of many points at once: all, by their distance in the plane)
+                idx = range(len(allsegs))
+            r_m = tol / px
+            q2 = np.asarray(uv, float)
+            for i in idx:
+                sg = allsegs[int(i)]
+                if sg.kind not in ("frame", "edge", "grid") or not (self._in_plane(sg.a) and self._in_plane(sg.b)):
+                    continue
+                a2, b2 = np.asarray(pl.to2(sg.a), float), np.asarray(pl.to2(sg.b), float)
+                d2 = b2 - a2
+                L2 = float(d2 @ d2)
+                t = 0.0 if L2 <= 0 else min(max(float((q2 - a2) @ d2) / L2, 0.0), 1.0)
+                if float(np.hypot(*(a2 + t * d2 - q2))) <= r_m:
+                    lines.append((tuple(a2), tuple(b2), sg.name or sg.kind))
+                if len(lines) >= 32:
+                    break
         found = cad.hits(uv, tol / px, prev, kinds,
                          midpoints=forced or o.ends_midpoints, intersections=forced or o.intersections,
-                         nearest=forced or o.lines, perpendicular=forced or o.perpendicular)
+                         nearest=forced or o.lines, perpendicular=forced or o.perpendicular, lines=lines)
         out = []
         for q, kind, name in found:
             xyz = pl.to3(q)

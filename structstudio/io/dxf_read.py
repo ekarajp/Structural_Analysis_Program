@@ -26,16 +26,25 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-# $INSUNITS -> unit name (the ones a building drawing comes in)
-INSUNITS = {1: "in", 2: "ft", 3: "mi", 4: "mm", 5: "cm", 6: "m", 7: "km", 10: "yd", 14: "dm"}
+# $INSUNITS -> unit name: every length unit of the DXF reference a drawing can be in (0: none
+# stated; 17 gigametres, 18 astronomical units, 19 light years, 20 parsecs are no drawing units:
+# they are taken as not stated, and said so)
+INSUNITS = {1: "in", 2: "ft", 3: "mi", 4: "mm", 5: "cm", 6: "m", 7: "km", 8: "uin", 9: "mil", 10: "yd",
+            11: "ang", 12: "nm", 13: "um", 14: "dm", 15: "dam", 16: "hm", 21: "usft", 22: "usin", 23: "usyd",
+            24: "usmi"}
+# (the US survey foot is 1200 / 3937 m exactly; the others of the survey are of it)
 UNIT_TO_M = {"mm": 0.001, "cm": 0.01, "dm": 0.1, "m": 1.0, "km": 1000.0, "in": 0.0254, "ft": 0.3048,
-             "yd": 0.9144, "mi": 1609.344}
-UNIT_NAMES = ("mm", "cm", "m", "in", "ft", "dm", "km", "yd", "mi")
+             "yd": 0.9144, "mi": 1609.344, "dam": 10.0, "hm": 100.0, "um": 1e-6, "nm": 1e-9, "ang": 1e-10,
+             "mil": 2.54e-5, "uin": 2.54e-8, "usft": 1200.0 / 3937.0, "usin": 100.0 / 3937.0,
+             "usyd": 3600.0 / 3937.0, "usmi": 6336000.0 / 3937.0}
+UNIT_NAMES = ("mm", "cm", "m", "in", "ft", "dm", "km", "yd", "mi", "usft", "usin", "usyd", "usmi", "dam", "hm",
+              "um", "mil", "uin", "nm", "ang")
 
 BYLAYER, BYBLOCK = -1, -2
 _LAYER_OF = -100  # colour "of layer k" is _LAYER_OF - k (an insert that is BYLAYER gives it to BYBLOCK entities)
 PT_END, PT_CENTER, PT_INSERT, PT_POINT = 0, 1, 2, 3
 CHORD_DEG = 7.5  # a curve is drawn as chords of this angle
+K_ARC, K_BEZ, K_SPL = 1, 2, 3  # the kinds of curve a chord can be of (Drawing.seg_cid)
 MAX_DEPTH = 12  # blocks inside blocks
 MAX_SEGMENTS = 6_000_000
 
@@ -83,10 +92,29 @@ class Drawing:
     seg_layer: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int32))
     seg_curve: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))  # a chord of a curve
     seg_rgb: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), np.uint8))
+    # the curve a chord is of, for snapping to the curve itself (see io/curves.py): 0 none, else
+    # (index << 2) | kind - kind 1 an arc of an ellipse / circle (``arcs``: cx, cy, e1x, e1y, e2x, e2y,
+    # t0, sweep; the point at t is c + e1 cos t + e2 sin t), 2 a cubic Bezier curve (``bez``: x0, y0 ...
+    # x3, y3), 3 a spline (``spl``: (degree, knots, control points, weights or None))
+    seg_cid: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int32))
+    arcs: np.ndarray = field(default_factory=lambda: np.zeros((0, 8)))
+    bez: np.ndarray = field(default_factory=lambda: np.zeros((0, 8)))
+    spl: list = field(default_factory=list)
     pts: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
     pts_layer: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int32))
     pts_kind: np.ndarray = field(default_factory=lambda: np.zeros(0, np.uint8))
+    # what is in a block inserted on a frozen layer is hidden with that layer, whatever its own
+    # (CAD: a frozen insert hides all of its block; one on a layer that is off, only what it gives
+    # its layer to): the layer per segment / point / text (-1: none) - empty when no layer is frozen
+    seg_host: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int32))
+    pts_host: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int32))
+    text_host: list = field(default_factory=list)
+    layers_frozen: List[str] = field(default_factory=list)
+    xrefs: List[Tuple[str, str]] = field(default_factory=list)  # (block, file) of drawings attached, not drawn
+    hatch_layers: List[str] = field(default_factory=list)  # (PDF) the layers of lines read as hatch patterns
+    note: str = ""  # what the person should know of how it was read (a blank first page passed over)
     unit: Optional[str] = None  # from $INSUNITS; None: the file does not say
+    unit_code: Optional[int] = None  # $INSUNITS as the file has it (when it has it)
     metric: bool = True  # $MEASUREMENT
     version: str = ""
     skipped: Dict[str, int] = field(default_factory=dict)  # entity type -> how many were not drawn
@@ -105,11 +133,13 @@ class Drawing:
     page: int = 1
     sheet: Optional[Tuple[float, float]] = None  # the sheet, mm (PDF)
     plot_scale: Optional[float] = None  # 1 : n as the PDF states it; None: it does not say
+    plot_scales: list = field(default_factory=list)  # every scale the page states (several viewports)
     serial: int = field(default_factory=lambda: next(_SERIAL))  # (one number per drawing read, for caches)
 
     @property
     def extents(self) -> Optional[Tuple[float, float, float, float]]:
-        """(xmin, ymin, xmax, ymax) of the line work; None for an empty drawing."""
+        """(xmin, ymin, xmax, ymax) of the line work and the points drawn (POINT); None for an
+        empty drawing."""
         if not len(self.seg):
             if not len(self.pts):
                 return None
@@ -117,11 +147,21 @@ class Drawing:
                     float(self.pts[:, 0].max()), float(self.pts[:, 1].max()))
         x = self.seg[:, (0, 2)]
         y = self.seg[:, (1, 3)]
-        return (float(x.min()), float(y.min()), float(x.max()), float(y.max()))
+        e = [float(x.min()), float(y.min()), float(x.max()), float(y.max())]
+        if len(self.pts) and len(self.pts_kind) == len(self.pts):
+            P = self.pts[self.pts_kind == PT_POINT]
+            if len(P):
+                e = [min(e[0], float(P[:, 0].min())), min(e[1], float(P[:, 1].min())),
+                     max(e[2], float(P[:, 0].max())), max(e[3], float(P[:, 1].max()))]
+        return tuple(e)
 
     def size(self) -> Tuple[float, float]:
         e = self.extents
         return (0.0, 0.0) if e is None else (e[2] - e[0], e[3] - e[1])
+
+    def unit_unknown(self) -> bool:
+        """The file states a unit that is no length known here (or no length at all)."""
+        return self.unit is None and self.unit_code not in (None, 0)
 
     def guess_unit(self) -> str:
         """The unit to offer when the file does not say: a building drawing is tens of
@@ -270,9 +310,11 @@ def _index(data: bytes, codec: str) -> Tuple[np.ndarray, _Values]:
     return val, _Values(data, vs, ve, codec)
 
 
-def _ocs(n: Sequence[float]) -> Optional[np.ndarray]:
-    """The 2x2 matrix taking (x, y) of an entity's own coordinate system to world X, Y
-    (arbitrary axis algorithm); None for the usual extrusion (0, 0, 1)."""
+def _ocs3(n: Sequence[float]) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """(W, nz) of an entity's own coordinate system (arbitrary axis algorithm): the 2x2
+    matrix W takes its (x, y) to world X, Y, and a point at height z in it lies z * nz
+    further in world X, Y (nz: X, Y of its extrusion direction).  None for the usual
+    extrusion (0, 0, 1)."""
     nx, ny, nz = (float(v) for v in n)
     L = math.sqrt(nx * nx + ny * ny + nz * nz)
     if L < 1e-12:
@@ -285,7 +327,13 @@ def _ocs(n: Sequence[float]) -> Optional[np.ndarray]:
     ax = ax / np.linalg.norm(ax)
     ay = np.cross(N, ax)
     ay = ay / np.linalg.norm(ay)
-    return np.array([[ax[0], ay[0]], [ax[1], ay[1]]])
+    return np.array([[ax[0], ay[0]], [ax[1], ay[1]]]), np.array([nx, ny])
+
+
+def _ocs(n: Sequence[float]) -> Optional[np.ndarray]:
+    """The 2x2 matrix W of :func:`_ocs3`; None for the usual extrusion."""
+    got = _ocs3(n)
+    return None if got is None else got[0]
 
 
 def _arc_points(cx: float, cy: float, r: float, a0: float, sweep: float) -> np.ndarray:
@@ -295,13 +343,13 @@ def _arc_points(cx: float, cy: float, r: float, a0: float, sweep: float) -> np.n
     return np.column_stack([cx + r * np.cos(t), cy + r * np.sin(t)])
 
 
-def _bulge_points(p: np.ndarray, q: np.ndarray, bulge: float) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+def _bulge_points(p: np.ndarray, q: np.ndarray, bulge: float) -> Tuple[np.ndarray, Optional[np.ndarray], tuple]:
     """The arc from p to q of a polyline bulge (= tan of a quarter of the angle; + = to
-    the left).  Returns (points, centre)."""
+    the left).  Returns (points, centre, (radius, start angle, sweep))."""
     c = q - p
     d = float(np.hypot(c[0], c[1]))
     if d < 1e-14 or abs(bulge) < 1e-12:
-        return np.array([p, q]), None
+        return np.array([p, q]), None, ()
     theta = 4.0 * math.atan(bulge)
     h = 0.5 * d * (1.0 - bulge * bulge) / (2.0 * bulge)
     nrm = np.array([-c[1], c[0]]) / d
@@ -310,7 +358,7 @@ def _bulge_points(p: np.ndarray, q: np.ndarray, bulge: float) -> Tuple[np.ndarra
     a0 = math.atan2(p[1] - cen[1], p[0] - cen[0])
     pts = _arc_points(cen[0], cen[1], r, a0, theta)
     pts[0], pts[-1] = p, q
-    return pts, cen
+    return pts, cen, (r, a0, theta)
 
 
 def _spline_points(degree: int, knots: List[float], ctrl: np.ndarray, weights: Optional[np.ndarray],
@@ -342,6 +390,15 @@ def _spline_points(degree: int, knots: List[float], ctrl: np.ndarray, weights: O
     return (B @ ctrl) / s[:, None]
 
 
+def _spline_exact(degree: int, knots: List[float], ctrl: np.ndarray) -> bool:
+    """Whether :func:`_spline_points` draws the spline from its control points (not from
+    its fit points or as its frame)."""
+    n = len(ctrl)
+    if n < 2 or degree < 1 or len(knots) < n + degree + 1:
+        return False
+    return float(knots[n]) > float(knots[degree])
+
+
 def _through_points(fit: np.ndarray) -> np.ndarray:
     """A smooth curve through the fit points of a spline saved without control points
     (a cubic spline over the chord lengths, as CAD programs draw it)."""
@@ -363,7 +420,7 @@ class _Group:
     """What a container (the model space or a block) holds, before blocks are put in."""
 
     __slots__ = ("seg", "curve", "layer", "color", "pts", "pkind", "player", "inserts", "base", "flat", "texts",
-                 "tflat")
+                 "tflat", "cid", "arcs", "spl")
 
     def __init__(self):
         self.seg: List[np.ndarray] = []
@@ -378,8 +435,22 @@ class _Group:
         self.flat = None
         self.texts: List[tuple] = []  # (x, y, height, angle rad, string, layer, colour, across, up, width factor)
         self.tflat = None
+        self.cid: List[np.ndarray] = []  # the curve of each segment (Drawing.seg_cid; index in this group)
+        self.arcs: List[Tuple[float, ...]] = []
+        self.spl: List[tuple] = []
 
-    def add(self, pts: np.ndarray, layer: int, color: int, curve, closed: bool = False):
+    def arc(self, c, e1, e2, t0: float, sweep: float) -> int:
+        """An arc of an ellipse (c + e1 cos t + e2 sin t, t from t0 over sweep): its curve id."""
+        self.arcs.append((float(c[0]), float(c[1]), float(e1[0]), float(e1[1]), float(e2[0]), float(e2[1]),
+                          float(t0), float(sweep)))
+        return ((len(self.arcs) - 1) << 2) | K_ARC
+
+    def spline(self, degree: int, knots, ctrl, weights) -> int:
+        self.spl.append((int(degree), np.asarray(knots, float), np.asarray(ctrl, float),
+                         None if weights is None else np.asarray(weights, float)))
+        return ((len(self.spl) - 1) << 2) | K_SPL
+
+    def add(self, pts: np.ndarray, layer: int, color: int, curve, closed: bool = False, cid=0):
         pts = np.asarray(pts, float).reshape(-1, 2)
         if closed and len(pts) >= 2:
             pts = np.vstack([pts, pts[:1]])
@@ -392,6 +463,8 @@ class _Group:
         self.curve.append(np.array(cv, bool))
         self.layer.append(np.full(n, layer, np.int32))
         self.color.append(np.full(n, color, np.int64))
+        self.cid.append(np.broadcast_to(np.asarray(cid, np.int64), (n,)).copy() if np.ndim(cid) == 0
+                        else np.asarray(cid, np.int64))
 
     def point(self, xy, kind: int, layer: int):
         self.pts.append((float(xy[0]), float(xy[1])))
@@ -431,10 +504,26 @@ def _fl(d: Dict[int, List[str]], code: int) -> List[float]:
 
 MAX_TEXTS = 60_000
 _MTEXT_CODE = re.compile(r"\\[ACcFfHhQqTtWwpP][^;\\]*;|\\[LlOoKk]|[{}]")
+# the groups an entity cannot be drawn without (the heights - 30, 31 - may be left out)
+_NEEDED = {"LINE": (10, 20, 11, 21), "ARC": (10, 20, 40, 50, 51), "CIRCLE": (10, 20, 40), "ELLIPSE": (10, 20, 11, 21),
+           "POINT": (10, 20), "INSERT": (2, 10, 20), "TEXT": (10, 20, 1), "MTEXT": (10, 20), "SOLID": (10, 20, 11, 21),
+           "TRACE": (10, 20, 11, 21), "3DFACE": (10, 20, 11, 21, 12, 22)}
 _SKIPPED = {"ATTDEF", "HATCH", "IMAGE", "WIPEOUT", "VIEWPORT", "3DSOLID", "BODY", "REGION",
             "MESH", "SURFACE", "MLINE", "MLEADER", "MULTILEADER", "ACAD_TABLE", "TOLERANCE", "XLINE", "RAY", "SHAPE",
             "OLE2FRAME", "OLEFRAME", "ACAD_PROXY_ENTITY", "HELIX", "LIGHT", "SUN", "UNDERLAY", "PDFUNDERLAY",
             "DWFUNDERLAY", "DGNUNDERLAY", "SECTION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION"}
+
+
+def _unicode(text: str) -> str:
+    """\\U+0E41 (how a DXF of an older version writes a letter its code page lacks) as the letter."""
+    if "\\U+" in text:
+        text = re.sub(r"\\U\+([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), text)
+    return text
+
+
+def layer_key(name: str) -> str:
+    """A layer's name as CAD compares names: in any case, \\U+0E41 as the letter."""
+    return _unicode(name).casefold()
 
 
 def read_dxf(source) -> Drawing:
@@ -464,14 +553,22 @@ def read_dxf(source) -> Drawing:
     layer_color: List[int] = []  # packed rgb per layer
 
     def layer_id(name: str) -> int:
+        # (a layer's name is the same layer in any case, as in CAD - "Beam" is "BEAM" - and a
+        # file of an older version writes other letters as \U+0E41: they are read as letters)
         k = layer_ids.get(name)
         if k is None:
-            k = layer_ids[name] = len(dwg.layers)
-            dwg.layers.append(name)
-            layer_color.append(0xFFFFFF)
+            shown = _unicode(name)
+            key = layer_key(name)
+            k = layer_ids.get(key)
+            if k is None:
+                k = len(dwg.layers)
+                dwg.layers.append(shown)
+                layer_color.append(0xFFFFFF)
+            layer_ids[name] = layer_ids[key] = k
         return k
 
     L0 = layer_id("0")
+    frozen_ids: set = set()
     blocks: Dict[str, _Group] = {}
     model = _Group()
     section = ""
@@ -511,9 +608,7 @@ def read_dxf(source) -> Drawing:
                              ("%%c", "\u2300"), ("%%C", "\u2300"), ("%%u", ""), ("%%U", ""), ("%%o", ""),
                              ("%%O", ""), ("%%%", "%")):
                 text = text.replace(code, ch)
-        if "\\U+" in text:
-            text = re.sub(r"\\U\+([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), text)
-        return text
+        return _unicode(text)
 
     def add_text(g: _Group, d, lay: int, col: int, up_code: int):
         text = plain((d.get(1) or [""])[0]).strip()
@@ -528,8 +623,14 @@ def read_dxf(source) -> Drawing:
             across, up, at = 1, 2, (_f(d, 11, at[0]), _f(d, 21, at[1]))
         elif (across or up) and 11 in d:
             at = (_f(d, 11), _f(d, 21))
-        xy = to_world(d, np.array([at]))[0]
-        g.texts.append((float(xy[0]), float(xy[1]), h, math.radians(_f(d, 50)), text, lay, col,
+        xy = to_world(d, np.array([at]), _f(d, 30))[0]
+        ang = math.radians(_f(d, 50))
+        o = ocs(d)
+        if o is not None:  # (the direction of the text in its plane, as it is seen in plan)
+            u = o[0] @ np.array([math.cos(ang), math.sin(ang)])
+            if np.hypot(*u) > 1e-12:
+                ang = math.atan2(u[1], u[0])
+        g.texts.append((float(xy[0]), float(xy[1]), h, ang, text, lay, col,
                         min(max(across, 0), 2), min(max(up, 0), 3), _f(d, 41, 1.0) or 1.0))
 
     def add_mtext(g: _Group, d, lay: int, col: int):
@@ -544,14 +645,15 @@ def read_dxf(source) -> Drawing:
         if 11 in d or 21 in d:
             ang = math.atan2(_f(d, 21), _f(d, 11, 1.0))
         else:
-            ang = _f(d, 50)  # (radians in an MTEXT)
+            # (degrees, as CAD programs write it - the old DXF reference says radians)
+            ang = math.radians(_f(d, 50))
         att = min(max(_i(d, 71, 1), 1), 9)
         across, row = (att - 1) % 3, (att - 1) // 3  # row: 0 top, 1 middle, 2 bottom
         step = 1.667 * h
         n = len(lines)
         first = {0: 0.0, 1: 0.5 * (n - 1) * step, 2: (n - 1) * step}[row]  # the first line above the point by this
         up = {0: 3, 1: 2, 2: 0}[row]
-        x0, y0 = to_world(d, np.array([[_f(d, 10), _f(d, 20)]]))[0]
+        x0, y0 = _f(d, 10), _f(d, 20)  # (an MTEXT's point is in world coordinates)
         for k, text in enumerate(lines):
             if not text:
                 continue
@@ -559,52 +661,66 @@ def read_dxf(source) -> Drawing:
             g.texts.append((float(x0 - math.sin(ang) * off), float(y0 + math.cos(ang) * off), h, ang, text, lay, col,
                             across, up, 1.0))
 
-    def to_world(d, pts: np.ndarray, z: float = 0.0) -> np.ndarray:
+    def ocs(d):
+        """(W, nz) of an entity's own coordinate system (see _ocs3); None: the world's."""
         if 210 not in d and 230 not in d:
-            return pts
-        W = _ocs((_f(d, 210, 0.0), _f(d, 220, 0.0), _f(d, 230, 1.0)))
-        return pts if W is None else pts @ W.T
+            return None
+        return _ocs3((_f(d, 210, 0.0), _f(d, 220, 0.0), _f(d, 230, 1.0)))
+
+    def to_world(d, pts: np.ndarray, z: float = 0.0) -> np.ndarray:
+        """Points (x, y) at height z of an entity's own coordinate system in world X, Y."""
+        o = ocs(d)
+        return pts if o is None else pts @ o[0].T + z * o[1]
+
+    def axes(d, r: float) -> Tuple[np.ndarray, np.ndarray]:
+        """The world X, Y of (r, 0) and (0, r) in an entity's own coordinate system."""
+        o = ocs(d)
+        if o is None:
+            return np.array([r, 0.0]), np.array([0.0, r])
+        return o[0][:, 0] * r, o[0][:, 1] * r
 
     def polyline(g: _Group, d, verts: np.ndarray, bulges: Sequence[float], closed: bool, lay: int, col: int,
-                 smooth: bool = False):
+                 smooth: bool = False, z: float = 0.0):
         # smooth: the vertices are points along a curve (a spline-fit polyline), its chords no straight edges
+        # (the bulges are of the polyline's own plane: the arcs are made there, then put in the world)
         if len(verts) < 2:
             return
-        verts = to_world(d, verts)
-        mirror = False
-        if 210 in d or 230 in d:
-            W = _ocs((_f(d, 210, 0.0), _f(d, 220, 0.0), _f(d, 230, 1.0)))
-            mirror = W is not None and float(np.linalg.det(W)) < 0
         m = len(verts)
         last = m if closed else m - 1
         pts: List[np.ndarray] = []
         curve: List[np.ndarray] = []
+        cids: List[np.ndarray] = []
         for k in range(last):
             p, q = verts[k], verts[(k + 1) % m]
             b = bulges[k] if k < len(bulges) else 0.0
-            if mirror:
-                b = -b
             if abs(b) > 1e-12:
-                arc, cen = _bulge_points(p, q, b)
+                arc, cen, shape = _bulge_points(p, q, b)
+                cid = 0
                 if cen is not None:
-                    g.point(cen, PT_CENTER, lay)
-                    g.point(p, PT_END, lay)
-                    g.point(q, PT_END, lay)
+                    r, a0, theta = shape
+                    cw = to_world(d, cen[None, :], z)[0]
+                    g.point(cw, PT_CENTER, lay)
+                    g.point(to_world(d, p[None, :], z)[0], PT_END, lay)
+                    g.point(to_world(d, q[None, :], z)[0], PT_END, lay)
+                    e1, e2 = axes(d, r)
+                    cid = g.arc(cw, e1, e2, a0, theta)
                 pts.append(arc[:-1])
                 curve.append(np.ones(len(arc) - 1, bool))
+                cids.append(np.full(len(arc) - 1, cid, np.int64))
             else:
                 pts.append(p[None, :])
                 curve.append(np.zeros(1, bool))
+                cids.append(np.zeros(1, np.int64))
         if not pts:
             return
-        P = np.vstack(pts + [verts[last % m][None, :]])
+        P = to_world(d, np.vstack(pts + [verts[last % m][None, :]]), z)
         cv = np.concatenate(curve)
         if smooth:
             cv[:] = True
             if not closed:
-                g.point(verts[0], PT_END, lay)
-                g.point(verts[-1], PT_END, lay)
-        g.add(P, lay, col, cv)
+                g.point(P[0], PT_END, lay)
+                g.point(P[-1], PT_END, lay)
+        g.add(P, lay, col, cv, cid=np.concatenate(cids))
 
     for a, b in zip(starts, ends):
         etype = vals[a].strip().upper()
@@ -620,7 +736,8 @@ def read_dxf(source) -> Drawing:
                         name = v
                     elif name == "$INSUNITS" and c == 70:
                         try:
-                            dwg.unit = INSUNITS.get(int(v))
+                            dwg.unit_code = int(v)
+                            dwg.unit = INSUNITS.get(dwg.unit_code)
                         except ValueError:
                             pass
                     elif name == "$MEASUREMENT" and c == 70:
@@ -654,8 +771,11 @@ def read_dxf(source) -> Drawing:
                 if not tc:
                     r, g_, b_ = aci_rgb(abs(c) or 7)
                     layer_color[k] = (r << 16) | (g_ << 8) | b_
-                if c < 0 or _i(d, 70, 0) & 1:
-                    dwg.layers_off.append(name)
+                if (c < 0 or _i(d, 70, 0) & 1) and dwg.layers[k] not in dwg.layers_off:
+                    dwg.layers_off.append(dwg.layers[k])
+                if _i(d, 70, 0) & 1 and k not in frozen_ids:
+                    frozen_ids.add(k)
+                    dwg.layers_frozen.append(dwg.layers[k])
             continue
         if section == "BLOCKS":
             if etype == "BLOCK":
@@ -664,6 +784,8 @@ def read_dxf(source) -> Drawing:
                 current = _Group()
                 current.base = (_f(d, 10), _f(d, 20))
                 blocks[name.upper()] = current
+                if _i(d, 70, 0) & 4:  # another drawing attached (XREF): not drawn - said so
+                    dwg.xrefs.append((name, (d.get(1) or [""])[0].strip()))
                 continue
             if etype == "ENDBLK":
                 current = None
@@ -695,7 +817,8 @@ def read_dxf(source) -> Drawing:
                 if not flags & (16 | 64):  # (a polygon / polyface mesh is not line work)
                     lay = layer_id((pd.get(8) or ["0"])[0])
                     polyline(pg, pd if not flags & 8 else {}, np.array(verts, float).reshape(-1, 2), bulges,
-                             bool(flags & 1), lay, color_of(pd), smooth=bool(flags & 4))
+                             bool(flags & 1), lay, color_of(pd), smooth=bool(flags & 4),
+                             z=0.0 if flags & 8 else _f(pd, 30))
             skip_seq = False
             continue
         if skip_seq:
@@ -711,6 +834,19 @@ def read_dxf(source) -> Drawing:
         d = record(a + 1, b)
         if _i(d, 67, 0) == 1:
             continue  # paper space
+        if _i(d, 60, 0) == 1:  # invisible: not drawn in CAD, not here
+            skipped["invisible"] = skipped.get("invisible", 0) + 1
+            if etype == "POLYLINE":
+                poly = (g, d, 64, [], [])  # (its vertices read and left out)
+            elif etype == "INSERT" and _i(d, 66, 0) == 1:
+                skip_seq = True
+            continue
+        need = _NEEDED.get(etype)
+        if need and not all(c in d for c in need):  # (a coordinate missing: no line made up from defaults)
+            skipped[f"{etype} (incomplete)"] = skipped.get(f"{etype} (incomplete)", 0) + 1
+            if etype == "INSERT" and _i(d, 66, 0) == 1:
+                skip_seq = True
+            continue
         counts[etype] = counts.get(etype, 0) + 1
         lay = layer_id((d.get(8) or ["0"])[0])
         col = color_of(d)
@@ -731,7 +867,8 @@ def read_dxf(source) -> Drawing:
                             bulges[k] = float(v)
                         except ValueError:
                             pass
-                polyline(g, d, np.column_stack([xs[:m], ys[:m]]), bulges, bool(_i(d, 70, 0) & 1), lay, col)
+                polyline(g, d, np.column_stack([xs[:m], ys[:m]]), bulges, bool(_i(d, 70, 0) & 1), lay, col,
+                         z=_f(d, 38))
         elif etype == "POLYLINE":
             poly = (g, d, _i(d, 70, 0), [], [])
         elif etype in ("ARC", "CIRCLE"):
@@ -745,27 +882,33 @@ def read_dxf(source) -> Drawing:
                     sweep = (math.radians(_f(d, 51)) - a0) % (2 * math.pi)
                     if sweep < 1e-12:
                         sweep = 2 * math.pi
-                P = to_world(d, _arc_points(cx, cy, r, a0, sweep))
-                g.add(P, lay, col, True)
-                g.point(to_world(d, np.array([[cx, cy]]))[0], PT_CENTER, lay)
+                z = _f(d, 30)
+                P = to_world(d, _arc_points(cx, cy, r, a0, sweep), z)
+                cw = to_world(d, np.array([[cx, cy]]), z)[0]
+                e1, e2 = axes(d, r)
+                g.add(P, lay, col, True, cid=g.arc(cw, e1, e2, a0, sweep))
+                g.point(cw, PT_CENTER, lay)
                 if etype == "ARC":
                     g.point(P[0], PT_END, lay)
                     g.point(P[-1], PT_END, lay)
         elif etype == "ELLIPSE":
+            # (in world coordinates: the centre and the end of the major axis in 3D, the minor axis
+            # is extrusion x major times the ratio - seen in plan, both foreshortened)
             cx, cy = _f(d, 10), _f(d, 20)
-            mx, my = _f(d, 11), _f(d, 21)
+            M3 = np.array([_f(d, 11), _f(d, 21), _f(d, 31)])
             ratio = _f(d, 40, 1.0)
             t0, t1 = _f(d, 41, 0.0), _f(d, 42, 2 * math.pi)
             sweep = (t1 - t0) % (2 * math.pi)
             if sweep < 1e-12:
                 sweep = 2 * math.pi
-            nz = _f(d, 230, 1.0)
-            sgn = -1.0 if nz < 0 else 1.0  # (the minor axis is normal x major)
-            nx_, ny_ = -my * ratio * sgn, mx * ratio * sgn
+            N = np.array([_f(d, 210, 0.0), _f(d, 220, 0.0), _f(d, 230, 1.0)])
+            N = N / np.linalg.norm(N) if np.linalg.norm(N) > 1e-12 else np.array([0.0, 0.0, 1.0])
+            m3 = np.cross(N, M3) * ratio
+            mx, my, nx_, ny_ = float(M3[0]), float(M3[1]), float(m3[0]), float(m3[1])
             nseg = max(2, int(math.ceil(math.degrees(sweep) / CHORD_DEG)))
             t = t0 + np.linspace(0.0, sweep, nseg + 1)
             P = np.column_stack([cx + mx * np.cos(t) + nx_ * np.sin(t), cy + my * np.cos(t) + ny_ * np.sin(t)])
-            g.add(P, lay, col, True)
+            g.add(P, lay, col, True, cid=g.arc((cx, cy), (mx, my), (nx_, ny_), t0, sweep))
             g.point((cx, cy), PT_CENTER, lay)
             if sweep < 2 * math.pi - 1e-9:
                 g.point(P[0], PT_END, lay)
@@ -778,7 +921,12 @@ def read_dxf(source) -> Drawing:
             w = np.array(_fl(d, 41), float) if d.get(41) else None
             P = _spline_points(_i(d, 71, 3), _fl(d, 40), ctrl, w, fit)
             if len(P) >= 2:
-                g.add(P, lay, col, True)
+                cid = 0
+                if _spline_exact(_i(d, 71, 3), _fl(d, 40), ctrl):
+                    n_ = len(ctrl)
+                    cid = g.spline(_i(d, 71, 3), _fl(d, 40)[:n_ + _i(d, 71, 3) + 1], ctrl,
+                                   w if w is not None and len(w) == n_ else None)
+                g.add(P, lay, col, True, cid=cid)
                 g.point(P[0], PT_END, lay)
                 g.point(P[-1], PT_END, lay)
         elif etype in ("SOLID", "TRACE", "3DFACE"):
@@ -789,7 +937,7 @@ def read_dxf(source) -> Drawing:
             keep = [0] + [k for k in range(1, len(P)) if np.hypot(*(P[k] - P[k - 1])) > 1e-12]
             P = P[keep]
             if etype != "3DFACE":
-                P = to_world(d, P)
+                P = to_world(d, P, _f(d, 30))
             g.add(P, lay, col, False, closed=len(P) > 2)
         elif etype == "LEADER":
             xs, ys = _fl(d, 10), _fl(d, 20)
@@ -804,7 +952,9 @@ def read_dxf(source) -> Drawing:
                 if name:
                     g.inserts.append((name, 0.0, 0.0, 1.0, 1.0, 0.0, 1, 1, 0.0, 0.0, lay, col, None, False))
                 continue
-            W = _ocs((_f(d, 210, 0.0), _f(d, 220, 0.0), _f(d, 230, 1.0))) if (210 in d or 230 in d) else None
+            W = ocs(d)
+            if W is not None:
+                W = (W[0], _f(d, 30) * W[1])  # (the matrix, and where the height of the point puts it)
             g.inserts.append((name, _f(d, 10), _f(d, 20), _f(d, 41, 1.0), _f(d, 42, 1.0), math.radians(_f(d, 50)),
                               max(_i(d, 71, 1), 1), max(_i(d, 70, 1), 1), _f(d, 45), _f(d, 44), lay, col, W, True))
             if _i(d, 66, 0) == 1:
@@ -821,10 +971,24 @@ def read_dxf(source) -> Drawing:
             counts[etype] -= 1
 
     # ---- blocks put in place
+    def renumber(cid: np.ndarray, n_arcs: int, n_spl: int) -> np.ndarray:
+        """Curve ids of a block's segments after ``n_arcs`` arcs and ``n_spl`` splines."""
+        if not len(cid) or not (n_arcs or n_spl):
+            return cid
+        kind = cid & 3
+        off = np.where(kind == K_ARC, n_arcs, np.where(kind == K_SPL, n_spl, 0))
+        return np.where(kind > 0, ((cid >> 2) + off) << 2 | kind, 0)
+
+    hosts: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+
     def flatten(g: _Group, depth: int, chain: Tuple[int, ...]):
-        """(seg, curve, layer, colour, pts, pkind, player) of a container with its blocks."""
+        """(seg, curve, layer, colour, pts, pkind, player, cid, arcs, spl) of a container with its blocks."""
         if g.flat is not None:
             return g.flat
+        cids = [np.concatenate(g.cid)] if g.cid else []
+        arcs = [np.array(g.arcs, float).reshape(-1, 8)] if g.arcs else []
+        n_arcs = len(g.arcs)
+        spl = list(g.spl)
         seg = [np.vstack(g.seg)] if g.seg else []
         curve = [np.concatenate(g.curve)] if g.curve else []
         layer = [np.concatenate(g.layer)] if g.layer else []
@@ -833,11 +997,18 @@ def read_dxf(source) -> Drawing:
         pkind = [np.array(g.pkind, np.uint8)] if g.pkind else []
         player = [np.array(g.player, np.int32)] if g.player else []
         held = len(seg[0]) if seg else 0  # the segments of this container so far (each counted once)
+        track = bool(frozen_ids)  # (an insert on a frozen layer hides all of its block: see Drawing.seg_host)
+        shost = [np.full(held, -1, np.int32)] if track and held else []
+        phost = [np.full(len(g.pts), -1, np.int32)] if track and g.pts else []
         for (name, ix, iy, sx, sy, rot, rows, cols, dr, dc, ilay, icol, W, mark) in g.inserts:
             blk = blocks.get(name)
             if blk is None or depth >= MAX_DEPTH or id(blk) in chain:
                 continue
-            bs, bc, bl, bcol, bp, bk, bpl = flatten(blk, depth + 1, chain + (id(blk),))
+            bs, bc, bl, bcol, bp, bk, bpl, bcid, barcs, bspl = flatten(blk, depth + 1, chain + (id(blk),))
+            if track:
+                bsh, bph = hosts.get(id(blk), (np.full(len(bs), -1, np.int32), np.full(len(bp), -1, np.int32)))
+                if ilay in frozen_ids:
+                    bsh, bph = np.full(len(bs), ilay, np.int32), np.full(len(bp), ilay, np.int32)
             cr, sr = math.cos(rot), math.sin(rot)
             A = np.array([[cr * sx, -sr * sy], [sr * sx, cr * sy]])
             base = np.array(blk.base, float)
@@ -846,7 +1017,7 @@ def read_dxf(source) -> Drawing:
                     off = np.array([ix, iy]) + np.array([cr * c_ * dc - sr * r_ * dr, sr * c_ * dc + cr * r_ * dr])
                     M, t = A, off - A @ base
                     if W is not None:
-                        M, t = W @ A, W @ t
+                        M, t = W[0] @ A, W[0] @ t + W[1]
                     if len(bs):
                         held += len(bs)
                         if held > MAX_SEGMENTS:
@@ -866,33 +1037,55 @@ def read_dxf(source) -> Drawing:
                             cc[cc == BYBLOCK] = icol
                         cc[cc == _LAYER_OF - L0] = _LAYER_OF - ilay  # (layer "0" in a block: the insert's)
                         color.append(cc)
+                        cids.append(renumber(bcid, n_arcs, len(spl)))
+                        if len(barcs):
+                            a_ = barcs.copy()
+                            a_[:, 0:2] = barcs[:, 0:2] @ M.T + t
+                            a_[:, 2:4] = barcs[:, 2:4] @ M.T
+                            a_[:, 4:6] = barcs[:, 4:6] @ M.T
+                            arcs.append(a_)
+                            n_arcs += len(a_)
+                        for (dg, kn, cp, wt) in bspl:
+                            spl.append((dg, kn, cp @ M.T + t, wt))
+                        if track:
+                            shost.append(bsh)
                     if len(bp):
                         pts.append(bp @ M.T + t)
                         pkind.append(bk)
                         player.append(np.where(bpl == L0, ilay, bpl).astype(np.int32))
+                        if track:
+                            phost.append(bph)
                     if mark:
-                        pts.append((off if W is None else W @ off)[None, :])
+                        pts.append((off if W is None else W[0] @ off + W[1])[None, :])
                         pkind.append(np.array([PT_INSERT], np.uint8))
                         player.append(np.array([ilay], np.int32))
+                        if track:
+                            phost.append(np.array([ilay if ilay in frozen_ids else -1], np.int32))
         g.flat = (np.vstack(seg) if seg else np.zeros((0, 4)),
                   np.concatenate(curve) if curve else np.zeros(0, bool),
                   np.concatenate(layer) if layer else np.zeros(0, np.int32),
                   np.concatenate(color) if color else np.zeros(0, np.int64),
                   np.vstack(pts) if pts else np.zeros((0, 2)),
                   np.concatenate(pkind) if pkind else np.zeros(0, np.uint8),
-                  np.concatenate(player) if player else np.zeros(0, np.int32))
+                  np.concatenate(player) if player else np.zeros(0, np.int32),
+                  np.concatenate(cids) if cids else np.zeros(0, np.int64),
+                  np.vstack(arcs) if arcs else np.zeros((0, 8)), spl)
+        if track:
+            hosts[id(g)] = (np.concatenate(shost) if shost else np.zeros(0, np.int32),
+                            np.concatenate(phost) if phost else np.zeros(0, np.int32))
         return g.flat
 
     def flat_texts(g: _Group, depth: int, chain: Tuple[int, ...]) -> List[tuple]:
         """The texts of a container with those of its blocks, put in place."""
         if g.tflat is not None:
             return g.tflat
-        out = list(g.texts)
+        out = [t + (-1,) for t in g.texts]  # (+ the frozen layer of an insert it is in, -1: none)
         for (name, ix, iy, sx, sy, rot, rows, cols, dr, dc, ilay, icol, W, mark) in g.inserts:
             blk = blocks.get(name)
             if blk is None or depth >= MAX_DEPTH or id(blk) in chain:
                 continue
             inner = flat_texts(blk, depth + 1, chain + (id(blk),))
+            frozen_here = ilay in frozen_ids
             if not inner or len(out) > MAX_TEXTS:
                 continue
             cr, sr = math.cos(rot), math.sin(rot)
@@ -903,8 +1096,8 @@ def read_dxf(source) -> Drawing:
                     off = np.array([ix, iy]) + np.array([cr * c_ * dc - sr * r_ * dr, sr * c_ * dc + cr * r_ * dr])
                     M, t = A, off - A @ base
                     if W is not None:
-                        M, t = W @ A, W @ t
-                    for (x, y, h, ang, text, lay, col, across, up, wf) in inner:
+                        M, t = W[0] @ A, W[0] @ t + W[1]
+                    for (x, y, h, ang, text, lay, col, across, up, wf, host) in inner:
                         p = M @ np.array([x, y]) + t
                         u = M @ np.array([math.cos(ang), math.sin(ang)])
                         v = M @ np.array([-math.sin(ang), math.cos(ang)])
@@ -920,11 +1113,12 @@ def read_dxf(source) -> Drawing:
                         else:
                             col2 = col
                         out.append((float(p[0]), float(p[1]), h * lv, math.atan2(u[1], u[0]), text,
-                                    ilay if lay == L0 else lay, col2, across, up, wf * lu / lv))
+                                    ilay if lay == L0 else lay, col2, across, up, wf * lu / lv,
+                                    ilay if frozen_here else host))
         g.tflat = out
         return out
 
-    seg, curve, layer, color, pts, pkind, player = flatten(model, 0, ())
+    seg, curve, layer, color, pts, pkind, player, cid, arcs, spl = flatten(model, 0, ())
     if len(seg) > MAX_SEGMENTS:
         raise DxfError(f"The drawing holds more line work than can be shown as a reference (over {MAX_SEGMENTS:,} "
                        "segments). Save a simpler copy (fewer layers) and try again.")
@@ -932,7 +1126,10 @@ def read_dxf(source) -> Drawing:
     # (zero-length pieces draw nothing and snap to nothing)
     if len(seg):
         ok &= np.hypot(seg[:, 2] - seg[:, 0], seg[:, 3] - seg[:, 1]) > 0.0
-    seg, curve, layer, color = seg[ok], curve[ok], layer[ok], color[ok]
+    seg, curve, layer, color, cid = seg[ok], curve[ok], layer[ok], color[ok], cid[ok]
+    shost, phost = hosts.get(id(model), (np.zeros(0, np.int32), np.zeros(0, np.int32)))
+    if len(shost):
+        shost = shost[ok]
     lay_rgb = np.array(layer_color, np.int64)
     # colours: BYLAYER -> the layer's; "of layer k"; BYBLOCK left at the top -> white (7)
     final = color.copy()
@@ -943,10 +1140,16 @@ def read_dxf(source) -> Drawing:
     final[final == BYBLOCK] = 0xFFFFFF
     dwg.seg = np.ascontiguousarray(seg, float)
     dwg.seg_curve = curve.astype(bool)
+    dwg.seg_cid = cid.astype(np.int32)
+    dwg.arcs = np.ascontiguousarray(arcs, float)
+    dwg.spl = spl
     dwg.seg_layer = layer.astype(np.int32)
     dwg.seg_rgb = np.column_stack([(final >> 16) & 255, (final >> 8) & 255, final & 255]).astype(np.uint8)
     okp = np.all(np.isfinite(pts), axis=1) if len(pts) else np.zeros(0, bool)
     dwg.pts, dwg.pts_kind, dwg.pts_layer = pts[okp], pkind[okp], player[okp]
+    if frozen_ids and ((len(shost) and (shost >= 0).any()) or (len(phost) and (phost >= 0).any())):
+        dwg.seg_host = shost.astype(np.int32) if len(shost) == len(dwg.seg) else np.full(len(dwg.seg), -1, np.int32)
+        dwg.pts_host = phost[okp].astype(np.int32) if len(phost) == len(okp) else np.full(len(dwg.pts), -1, np.int32)
     dwg.layer_rgb = [((c >> 16) & 255, (c >> 8) & 255, c & 255) for c in layer_color]
     def rgb_of(col: int, lay: int) -> Tuple[int, int, int]:
         if col == BYLAYER:
@@ -957,9 +1160,13 @@ def read_dxf(source) -> Drawing:
             col = 0xFFFFFF
         return ((col >> 16) & 255, (col >> 8) & 255, col & 255)
 
-    for (x, y, h, ang, text, lay, col, across, up, wf) in flat_texts(model, 0, ())[:MAX_TEXTS]:
+    hosted = []
+    for (x, y, h, ang, text, lay, col, across, up, wf, host) in flat_texts(model, 0, ())[:MAX_TEXTS]:
         if math.isfinite(x) and math.isfinite(y) and math.isfinite(h) and h > 0:
             dwg.texts.append((x, y, h, math.degrees(ang), text, int(lay), rgb_of(col, lay), across, up, 0.0, wf))
+            hosted.append(int(host))
+    if any(hv >= 0 for hv in hosted):
+        dwg.text_host = hosted
     dwg.counts = {k: v for k, v in counts.items() if v > 0}
     dwg.skipped = skipped
     return dwg

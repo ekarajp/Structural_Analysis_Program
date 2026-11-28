@@ -4,19 +4,98 @@ commands of the main window (:class:`ReferenceCommandsMixin`)."""
 from __future__ import annotations
 
 import os
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import cadref
 from . import ref_tools  # noqa: F401  (registers the tools)
 from .ref_preview import DrawingPreview
+from .numbers import parse_number
 from ..io.dxf_read import UNIT_NAMES, UNIT_TO_M, Drawing, DxfError
 from ..model import ModelError
 
 UNIT_LABELS = {"mm": "millimetres (mm)", "cm": "centimetres (cm)", "m": "metres (m)", "in": "inches (in)",
                "ft": "feet (ft)", "dm": "decimetres (dm)", "km": "kilometres (km)", "yd": "yards (yd)",
-               "mi": "miles (mi)"}
+               "mi": "miles (mi)", "usft": "US survey feet", "usin": "US survey inches",
+               "usyd": "US survey yards", "usmi": "US survey miles", "dam": "decametres (dam)",
+               "hm": "hectometres (hm)", "um": "micrometres (\u00b5m)", "mil": "mils (0.001 in)",
+               "uin": "microinches", "nm": "nanometres (nm)", "ang": "\u00e5ngstr\u00f6ms"}
+def unit_note_text(dwg: Drawing) -> str:
+    """What the file says of its unit, beside the unit chosen."""
+    if dwg.unit:
+        return "(from the file)"
+    if dwg.unit_unknown():
+        return (f"(the file states unit code {dwg.unit_code}, which is no drawing unit known here - "
+                "choose the unit and check the size)")
+    return "(the file does not say - check the size)"
+
+
+def _wh(size, unit: str) -> str:
+    if size is None:
+        return "-"
+    return f"{size[0]:,.4g} x {size[1]:,.4g} {unit}"
+
+
+def ask_reading(parent, title: str, name: str, reading: dict, unit: str) -> Optional[str]:
+    """Ask the person what a new reading of a reference means for its size (see
+    cadref.new_reading): "follow" | "keep" | None (cancelled).  Without a question to
+    ask: its default."""
+    if not reading or not reading.get("ask"):
+        return reading.get("default", "follow") if reading else "follow"
+    box = QtWidgets.QMessageBox(parent)
+    box.setIcon(QtWidgets.QMessageBox.Question)
+    box.setWindowTitle(title)
+    sz = reading["sizes"]
+    box.setText(f"Reference {name}: {reading['what']}.")
+    box.setInformativeText(f"Size before: {_wh(reading['before'], unit)}\n"
+                           f"Following the file: {_wh(sz['follow'], unit)}\n"
+                           f"Kept as it was: {_wh(sz['keep'], unit)}\n\n"
+                           "Check the size against a known length of the drawing.")
+    follow = box.addButton("Follow the file", QtWidgets.QMessageBox.AcceptRole)
+    keep = box.addButton("Keep as it was", QtWidgets.QMessageBox.AcceptRole)
+    box.addButton(QtWidgets.QMessageBox.Cancel)
+    box.setDefaultButton(follow if reading.get("default") == "follow" else keep)
+    box.exec()
+    hit = box.clickedButton()
+    return "follow" if hit is follow else "keep" if hit is keep else None
+
+
+def settle_reload(parent, title: str, readings: Dict[str, dict], unit: str) -> Tuple[Dict[str, str], List[str]]:
+    """Ask about each reference whose new version needs it: (choices, notes).  A question
+    closed without an answer keeps the reference as it was."""
+    choices: Dict[str, str] = {}
+    notes: List[str] = []
+    for nm, r in readings.items():
+        c = ask_reading(parent, title, nm, r, unit)
+        if c is None:
+            c = "keep" if r.get("keep") is not None else r["default"]
+        choices[nm] = c
+        n = reading_note(nm, r, c, unit)
+        if n:
+            notes.append(n)
+    return choices, notes
+
+
+def scales_note(dwg: Drawing) -> str:
+    """A warning when a PDF page states more than one plot scale (several viewports)."""
+    several = list(getattr(dwg, "plot_scales", []) or [])
+    if len(several) < 2:
+        return ""
+    return (f"(the page states {len(several)} scales: " + ", ".join(f"1:{n:g}" for n in several) +
+            f" - 1:{several[0]:g} of the largest drawing is offered; what is drawn at another scale measures "
+            "wrong: measure a known length in the part you trace)")
+
+
+def reading_note(name: str, reading: Optional[dict], choice: Optional[str], unit: str) -> str:
+    """One line on what a new reading changed (empty: nothing)."""
+    if not reading or not (reading.get("what") or reading.get("kind_changed")):
+        return ""
+    pick = choice if choice in ("follow", "keep") and reading.get(choice) is not None else reading["default"]
+    return (f"Reference {name}: {reading['what']} - "
+            f"{'follows the file' if pick == 'follow' else 'kept as it was'}, {_wh(reading['sizes'][pick], unit)}")
+
+
 FILE_FILTER = "Drawings (*.dxf *.pdf);;DXF drawings (*.dxf);;PDF drawings (*.pdf);;All files (*)"
 PLACE_TITLE = "Place Drawing"
 SHEETS = (("A0", 841, 1189), ("A1", 594, 841), ("A2", 420, 594), ("A3", 297, 420), ("A4", 210, 297))
@@ -80,11 +159,18 @@ def drawing_text(dwg: Drawing) -> str:
         words = {"TEXT": ("text", "texts"), "MTEXT": ("text", "texts"), "HATCH": ("hatch", "hatches"),
                  "FILL": ("filled area", "filled areas"),
                  "IMAGE": ("image", "images"), "ATTRIB": ("text", "texts"), "ATTDEF": ("text", "texts")}
+        words["invisible"] = ("invisible object", "invisible objects")
         other = ("other object", "other objects")
         cnt: Dict[tuple, int] = {}
         for k, v in dwg.skipped.items():
-            cnt[words.get(k, other)] = cnt.get(words.get(k, other), 0) + v
+            w = ("incomplete object (a coordinate missing)", "incomplete objects (a coordinate missing)") \
+                if k.endswith("(incomplete)") else words.get(k, other)
+            cnt[w] = cnt.get(w, 0) + v
         t += "   (not drawn: " + ", ".join(f"{v:,} {k[0] if v == 1 else k[1]}" for k, v in cnt.items()) + ")"
+    xrefs = getattr(dwg, "xrefs", None)
+    if xrefs:
+        t += ("   Attached drawings (XREF), not drawn: " + ", ".join(f"{n} ({p})" if p else n for n, p in xrefs) +
+              " - bind them in the CAD program and save again to see them")
     return t
 
 
@@ -101,7 +187,9 @@ class LayerList(QtWidgets.QWidget):
         lines = dwg.layer_counts()
         words = dwg.text_counts() if getattr(dwg, "texts", None) else {}
         counts = {name: lines.get(name, 0) + words.get(name, 0) for name in dwg.layers}
-        off = set(off)
+        from ..io.dxf_read import layer_key
+        keys = {layer_key(n) for n in off}
+        off = {n for n in dwg.layers if layer_key(n) in keys} | set(off)
         for name in sorted(dwg.layers, key=str.lower):
             if not counts.get(name):
                 continue  # (a layer with nothing to draw)
@@ -168,8 +256,18 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         k, unit = _du(model)
         self._k, self._shown_unit = k, unit
         outer = QtWidgets.QHBoxLayout(self)
-        lay = QtWidgets.QVBoxLayout()
-        outer.addLayout(lay, 0)
+        # (the settings scroll on a small screen; OK / Cancel stay in sight below them)
+        col = QtWidgets.QVBoxLayout()
+        outer.addLayout(col, 0)
+        self._left = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(self._left)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self._scroll = QtWidgets.QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self._scroll.setWidget(self._left)
+        col.addWidget(self._scroll, 1)
         # ---- the picture of the drawing (right): its layers as ticked, its size, a length measured
         side = QtWidgets.QVBoxLayout()
         self.preview = DrawingPreview()
@@ -202,13 +300,15 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         self.page.setKeyboardTracking(False)
         if self.is_pdf and dwg.pages > 1:
             form.addRow("Page", self.page)
-        self.info = QtWidgets.QLabel(drawing_text(dwg))
+        self.info = QtWidgets.QLabel(drawing_text(dwg) + (f"\n{dwg.note}" if getattr(dwg, "note", "") else ""))
+        self.info.setWordWrap(True)
         form.addRow("Drawing", self.info)
         self.unit = QtWidgets.QComboBox()
         for u in UNIT_NAMES:
             self.unit.addItem(UNIT_LABELS[u], u)
         self.unit.setCurrentIndex(UNIT_NAMES.index(dwg.guess_unit()))
-        self.unit_note = QtWidgets.QLabel("(from the file)" if dwg.unit else "(the file does not say - check the size)")
+        self.unit_note = QtWidgets.QLabel(unit_note_text(dwg))
+        self.unit_note.setWordWrap(True)
         self.sheet = QtWidgets.QLabel(sheet_text(dwg))
         self.plot = QtWidgets.QLineEdit()
         self.plot.setMaximumWidth(90)
@@ -297,14 +397,24 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         self._layer_box = QtWidgets.QVBoxLayout(box)
         self.layers = LayerList(dwg, dwg.layers_off)
         self.layers.list.setMaximumHeight(140)
-        self.layers.changed.connect(lambda: self.preview.set_layers_off(self.layers.off()))
+        self.layers.changed.connect(self._layers_changed)
         self._layer_box.addWidget(self.layers)
+        # lines read as hatch patterns (evenly spaced parallel lines): off at first - stair treads,
+        # louvres, a grid of tiles can be read so; the person sees how many and can show them
+        self.c_hatch = QtWidgets.QCheckBox()
+        self.c_hatch.setToolTip("Evenly spaced parallel lines (a hatch pattern as plotted) are put on layers of "
+                                "their own, off at first.  Stair treads or louvres can be read so: untick to show "
+                                "them - they are drawn in orange in the picture to be checked.")
+        self.c_hatch.toggled.connect(self._hatch_toggled)
+        self._layer_box.addWidget(self.c_hatch)
+        self._hatch_offer(dwg)
         lay.addWidget(box)
 
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        lay.addWidget(self.buttons)
+        col.addWidget(self.buttons)
+        self._scroll.setMinimumWidth(self._left.sizeHint().width() + self._scroll.verticalScrollBar().sizeHint().width())
         for b in self.buttons.buttons():  # (Enter in the length box sets the length, not OK)
             b.setAutoDefault(False)
         self.preview.set_drawing(dwg, self.layers.off(), self.metres_per_unit())
@@ -339,7 +449,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         """The length measured on the picture is really what was typed: the scale follows."""
         length = self.preview.measured_length()
         try:
-            real = float(self.real.text().replace(",", "")) / self._to_shown()  # metres
+            real = parse_number(self.real.text()) / self._to_shown()  # metres
             if not (real > 0 and length and length > 0):
                 raise ValueError
         except ValueError:
@@ -356,18 +466,45 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         self._measured(length)
         self.real.clear()
 
+    def _hatch_offer(self, dwg: Drawing):
+        hl = [n for n in (getattr(dwg, "hatch_layers", None) or []) if n in dwg.layers]
+        counts = dwg.layer_counts()
+        n = sum(counts.get(x, 0) for x in hl)
+        self._hatch = hl
+        self.c_hatch.blockSignals(True)
+        self.c_hatch.setChecked(all(x in self.layers.off() for x in hl))
+        self.c_hatch.blockSignals(False)
+        self.c_hatch.setText(f"Hide the {n:,} line{'s' if n != 1 else ''} read as hatch patterns "
+                             f"({', '.join(hl)})" if hl else "")
+        self.c_hatch.setVisible(bool(hl))
+        self.preview.set_highlight(hl)
+
+    def _hatch_toggled(self, hide: bool):
+        off = set(self.layers.off())
+        off = (off | set(self._hatch)) if hide else (off - set(self._hatch))
+        self.layers.set_off(off)
+        self._layers_changed()
+
+    def _layers_changed(self):
+        self.preview.set_layers_off(self.layers.off())
+        hl = getattr(self, "_hatch", [])
+        if hl:
+            self.c_hatch.blockSignals(True)
+            self.c_hatch.setChecked(all(x in self.layers.off() for x in hl))
+            self.c_hatch.blockSignals(False)
+
     def _offer_scale(self, remembered: Optional[float] = None):
         """The plot scale offered: what the page states, else the last one used, else 100."""
         told = self.dwg.plot_scale
         self.plot.setText(f"{(told or remembered or 100.0):g}")
-        self.plot_note.setText("(from the file)" if told else
-                               "(the file does not say: read a dimension on the picture and measure it)")
+        self.plot_note.setText(scales_note(self.dwg) or ("(from the file)" if told else
+                               "(the file does not say: read a dimension on the picture and measure it)"))
 
     def plot_scale(self) -> float:
-        text = self.plot.text().replace(",", "").strip()
+        text = self.plot.text().strip()
         if ":" in text:  # ("1:100" typed whole)
             text = text.split(":")[-1]
-        v = float(text)
+        v = parse_number(text)
         if not (v > 0 and v < 1.0e9):
             raise ValueError
         return v
@@ -415,10 +552,11 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         old = self.layers
         self.layers = LayerList(dwg, dwg.layers_off)
         self.layers.list.setMaximumHeight(140)
-        self.layers.changed.connect(lambda: self.preview.set_layers_off(self.layers.off()))
+        self.layers.changed.connect(self._layers_changed)
         self._layer_box.replaceWidget(old, self.layers)
         old.deleteLater()
         self.preview.set_drawing(dwg, self.layers.off(), self.metres_per_unit())
+        self._hatch_offer(dwg)
         self.measure_text.setText("Check the size: click two points of the drawing whose distance you know")
         for w in (self.real, self.real_unit, self.b_set):
             w.setEnabled(False)
@@ -442,7 +580,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                 raise ValueError("Tick the story (or stories) whose plan shows the drawing.")
         else:
             try:
-                level = float((self.y_at if view == "xz" else self.x_at).text().replace(",", "")) / self._k
+                level = parse_number((self.y_at if view == "xz" else self.x_at).text()) / self._k
             except ValueError:
                 raise ValueError("The position of the elevation is not a number.") from None
         if not (self.link.isChecked() or self.embed.isChecked()):
@@ -605,8 +743,19 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         close.rejected.connect(self.reject)
         close.accepted.connect(self.accept)
         left.addWidget(close)
+        # (Enter in a field applies the field: no button of the form is pressed by it)
+        for b in self.findChildren(QtWidgets.QPushButton):
+            b.setAutoDefault(False)
+            b.setDefault(False)
         self.resize(1040, 640)
         self.refresh()
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+            if isinstance(self.focusWidget(), QtWidgets.QLineEdit):
+                ev.accept()  # (the field has taken its value: editingFinished)
+                return
+        super().keyPressEvent(ev)
 
     # ---- the list
     def current(self) -> Optional[str]:
@@ -624,6 +773,11 @@ class ManageReferencesDialog(QtWidgets.QDialog):
             self.table.insertRow(r)
             if ref.view == "plan":
                 on = "Plan: " + (", ".join(ref.stories) if ref.stories else f"Z = {ref.level * _du(m)[0]:g}")
+                gone = [st for st in ref.stories if st not in m.stories]
+                if gone and len(gone) == len(ref.stories):
+                    on += "  - story deleted: shown on no plan (Stories...)"
+                elif gone:
+                    on += f"  - deleted: {', '.join(gone)}"
                 if not ref.stories and m.stories and not any(
                         abs(st.elevation - ref.level) <= max(m.options.merge_tolerance, 1e-6) * 10
                         for st in m.stories.values()):
@@ -633,8 +787,15 @@ class ManageReferencesDialog(QtWidgets.QDialog):
             for c, text in enumerate((ref.name, ref.source_label(), on,
                                       cadref.describe(ref, m, getattr(self.doc, "path", None)))):
                 it = QtWidgets.QTableWidgetItem(text)
-                if c == 1:
-                    it.setToolTip(ref.path or "(embedded)")
+                if c == 1:  # (the file read now: the project's own, when it was moved or copied)
+                    mp = getattr(self.doc, "path", None)
+                    kind, where = cadref.source_of(ref, m, mp)
+                    tip = where if kind == "file" else ("(the copy in the model)" if kind == "embedded" else
+                                                        f"(not found: {ref.path or ref.rel_path})")
+                    other = cadref.other_file(ref, mp)
+                    if other:
+                        tip += f"\n(the file it was placed from is there too, not used: {other})"
+                    it.setToolTip(tip)
                 self.table.setItem(r, c, it)
             if ref.name == keep:
                 self.table.selectRow(r)
@@ -706,6 +867,27 @@ class ManageReferencesDialog(QtWidgets.QDialog):
             self.size.setText(f"{w * f:,.2f} x {h * f:,.2f} m")
             note = "The file was changed since it was read - Reload." if cadref.changed_on_disk(
                 ref, m, getattr(self.doc, "path", None)) else ""
+            mp = getattr(self.doc, "path", None)
+            bad = cadref.fallback_of(ref, m, mp)
+            if bad:
+                age = cadref.copy_age(ref, m)
+                note = (f"<b>The linked file cannot be read</b> ({bad}) - the copy in the model is shown"
+                        + (f", taken {age}" if age else " (when it was taken is not recorded)")
+                        + ": it may be an older version.  Reload to try again, or Choose File.  " + note)
+            else:
+                kind, where = cadref.source_of(ref, m, mp)
+                other = cadref.other_file(ref, mp)
+                if kind == "file" and other:
+                    note = (f"Read from {where} (beside the model); the file it was placed from is there too "
+                            f"and not used: {other}.  " + note)
+            if pdf and scales_note(dwg):
+                note = ("<b>Several scales:</b> " + scales_note(dwg).strip("()") + ".  " + note).strip()
+            elif not pdf and dwg.unit and dwg.unit != ref.unit:
+                note = (f"The file states {dwg.unit}; this reference is in {ref.unit}.  " + note).strip()
+            told = getattr(self, "_note", "")
+            if told:
+                note = (told + "  " + note).strip()
+                self._note = ""
             self.status.setText(note)
 
     # ---- changes
@@ -750,7 +932,7 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         if ref is None:
             return
         try:
-            v = float(self.scale.text().replace(",", ""))
+            v = parse_number(self.scale.text())
             if not v > 0:
                 raise ValueError
         except ValueError:
@@ -764,11 +946,23 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         ref = self._ref()
         if ref is None or int(number) == int(ref.page):
             return
+        path = getattr(self.doc, "path", None)
+        lu = self.doc.model.units.length
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
-            self._try(lambda: cadref.set_page(self.doc, name, int(number), getattr(self.doc, "path", None)))
+            got = {}
+            self._try(lambda: got.update(r=cadref.page_check(self.doc, name, int(number), path)))
+            reading = got.get("r")
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
+        choice = ask_reading(self, self.windowTitle(), name, reading, lu) if reading is not None else None
+        if reading is not None and choice is not None:
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+            try:
+                self._try(lambda: cadref.set_page(self.doc, name, int(number), path, choice))
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+            self._note = reading_note(name, reading, choice, lu)
         self.refresh(name)
 
     def _storage(self):
@@ -803,6 +997,10 @@ class ManageReferencesDialog(QtWidgets.QDialog):
     def _add(self):
         name = self.window_.reference_place(parent=self, start_align=False)
         self.refresh(name)
+        if name and getattr(self.window_, "_place_wants_align", None) == name:
+            # Start Align ticked: the tool works in the window - this list closes, the tool starts
+            self.align_after = name
+            self.accept()
 
     def _delete(self):
         name = self.current()
@@ -818,8 +1016,11 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         ref = self._ref()
         if ref is not None:
             path = getattr(self.doc, "path", None)
-            cadref.reload(ref, self.doc.model, path)
-            cadref.refresh_embedded(self.doc, [ref.name], path)  # (linked + embedded: the copy follows the file)
+            readings = cadref.reload_check(self.doc, [ref.name], path)
+            choices, notes = settle_reload(self, self.windowTitle(), readings, self.doc.model.units.length)
+            # (linked + embedded: the copy follows the file; with what the new version says - one undo step)
+            cadref.refresh_embedded(self.doc, [ref.name], path, cadref.changes_for(readings, choices))
+            self._note = " ".join(notes)
             self.window_.references_redraw()
             self.refresh()
 
@@ -830,7 +1031,18 @@ class ManageReferencesDialog(QtWidgets.QDialog):
             return
         start = os.path.dirname(ref.path) if ref.path else ""
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Choose the Drawing File", start, FILE_FILTER)
-        if path and self._try(lambda: cadref.relink(self.doc, name, path, getattr(self.doc, "path", None))):
+        if not path:
+            return
+        mp = getattr(self.doc, "path", None)
+        lu = self.doc.model.units.length
+        got = {}
+        if not self._try(lambda: got.update(r=cadref.relink_check(self.doc, name, path, mp))):
+            return
+        choice = ask_reading(self, self.windowTitle(), name, got["r"], lu)
+        if choice is None:
+            return
+        if self._try(lambda: cadref.relink(self.doc, name, path, mp, choice)):
+            self._note = reading_note(name, got["r"], choice, lu)
             self.window_.references_redraw()
             self.refresh(name)
 
@@ -871,7 +1083,8 @@ class ReferenceCommandsMixin:
         md = ev.mimeData()
         if not md.hasUrls():
             return []
-        return [u.toLocalFile() for u in md.urls() if u.toLocalFile().lower().endswith((".dxf", ".pdf", ".dwg"))]
+        return [os.path.normpath(u.toLocalFile()) for u in md.urls()
+                if u.toLocalFile().lower().endswith((".dxf", ".pdf", ".dwg"))]
 
     def dragEnterEvent(self, ev):
         if self._dropped_drawings(ev):
@@ -886,7 +1099,24 @@ class ReferenceCommandsMixin:
             return
         ev.acceptProposedAction()
         # (after the drop has returned to the program it came from)
-        QtCore.QTimer.singleShot(0, lambda: [self.reference_place(path=f) for f in files[:4]])
+        QtCore.QTimer.singleShot(0, lambda: self.reference_place_files(files))
+
+    def reference_place_files(self, files: Sequence[str]) -> List[Tuple[str, Optional[str]]]:
+        """Place each of several files (dropped on the window), one form each; then what
+        became of each is said.  Returns [(file, reference or None)]."""
+        done: List[Tuple[str, Optional[str]]] = []
+        many = len(files) > 1
+        for f in files:
+            done.append((f, self.reference_place(path=f, start_align=not many)))
+        if many:
+            placed = [f"{os.path.basename(f)} ({n})" for f, n in done if n]
+            not_placed = [os.path.basename(f) for f, n in done if not n]
+            text = (f"Placed: {', '.join(placed)}" if placed else "Nothing placed") + \
+                (f".  Not placed (cancelled or not readable): {', '.join(not_placed)}" if not_placed else "") + \
+                (".  References > Align puts each in place." if placed else ".")
+            self._info(text)
+            QtWidgets.QMessageBox.information(self, PLACE_TITLE, text)
+        return done
 
     def _reference_files_checked(self, state=None):
         """Back in the program: a linked drawing that was saved again meanwhile is told
@@ -957,7 +1187,7 @@ class ReferenceCommandsMixin:
             return None
         if settings is not None:
             settings.setValue("references/folder", os.path.dirname(path))
-        dwg = self._read_drawing(path, 1, parent)
+        dwg = self._read_drawing(path, 1, parent, first=True)
         if dwg is None:
             return None
         if not len(dwg.seg):
@@ -966,12 +1196,12 @@ class ReferenceCommandsMixin:
             return None
         return self._place_drawing(path, dwg, parent, start_align)
 
-    def _read_drawing(self, path: str, page: int = 1, parent=None) -> Optional[Drawing]:
+    def _read_drawing(self, path: str, page: int = 1, parent=None, first: bool = False) -> Optional[Drawing]:
         """The drawing of a file (a page of a PDF) with the wait cursor; None: it cannot be
-        read (told)."""
+        read (told).  ``first``: a PDF page with no lines gives the next one that has some."""
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
-            return cadref.read_drawing(path, page)
+            return cadref.first_drawing(path, page) if first else cadref.read_drawing(path, page)
         except DxfError as exc:
             QtWidgets.QApplication.restoreOverrideCursor()
             QtWidgets.QMessageBox.warning(parent or self, PLACE_TITLE, str(exc))
@@ -1026,8 +1256,10 @@ class ReferenceCommandsMixin:
             base = (0.5 * (e[0] + e[2]), 0.5 * (e[1] + e[3]))
             origin = self._window_centre(target) if target is not None else (0.0, 0.0)
         try:
+            # (pinned at once when it is not to be aligned: one undo step for the Place)
             name = cadref.add_reference(self.doc, path, v["view"], v["stories"], level, v["unit"], v["embed"],
-                                        v["link"], origin, base, v["layers_off"], page=v["page"], scale=v["scale"])
+                                        v["link"], origin, base, v["layers_off"], page=v["page"], scale=v["scale"],
+                                        pinned=not v["align"])
         except ModelError as exc:
             QtWidgets.QMessageBox.warning(parent or self, PLACE_TITLE,
                                           exc.message if hasattr(exc, "message") else str(exc))
@@ -1039,10 +1271,9 @@ class ReferenceCommandsMixin:
             size_text(dwg, v["unit"], v["scale"])
         self._info(f"Reference {name}: {os.path.basename(path)} placed ({shown})"
                    + ("" if target is not None else " - open a plan / elevation window to see it"))
+        self._place_wants_align = name if v["align"] else None  # (Manage > Place starts it once it is closed)
         if v["align"] and start_align and target is not None:
             self.reference_tool("ref_align", name)
-        elif not v["align"]:
-            cadref.change_reference(self.doc, name, "Pin Reference", pinned=True)
         return name
 
     def _drawing_near_model(self, dwg: Drawing) -> bool:
@@ -1080,6 +1311,14 @@ class ReferenceCommandsMixin:
         dwg, why = cadref.drawing_of(ref, m, getattr(self.doc, "path", None))
         if dwg is None:
             self._info(f"Reference {name} cannot be shown: {why}")
+            return
+        if not ref.visible:  # (zoomed there, the window would show an empty place)
+            self._info(f"Reference {name} is hidden - tick Visible (References > Manage References) to see it, "
+                       "then zoom to it")
+            return
+        if ref.view == "plan" and ref.stories and not any(st in m.stories for st in ref.stories):
+            self._info(f"Reference {name}: its story was deleted - choose one (References > Manage > Stories) to "
+                       "see it")
             return
         vp = window
         if vp is None:
@@ -1159,6 +1398,9 @@ class ReferenceCommandsMixin:
             dlg.refresh(select)
         dlg.exec()
         self.sync_reference_actions()
+        then = getattr(dlg, "align_after", None)
+        if then and then in self.doc.model.references:
+            self.reference_tool("ref_align", then)
 
     def reference_reload(self):
         m = self.doc.model
@@ -1166,16 +1408,25 @@ class ReferenceCommandsMixin:
             self._info("No reference yet - References > Place Drawing")
             return
         path = getattr(self.doc, "path", None)
-        cadref.reload()
-        fresh = cadref.refresh_embedded(self.doc, None, path)  # (linked + embedded: the copies follow the files)
+        readings = cadref.reload_check(self.doc, None, path)  # (every linked file read again)
+        choices, notes = settle_reload(self, "Reload References", readings, m.units.length)
+        # (linked + embedded: the copies follow the files; with what the new versions say - one undo step)
+        fresh = cadref.refresh_embedded(self.doc, None, path, cadref.changes_for(readings, choices))
         self._ref_changed_told = set()
         m = self.doc.model
         self.references_redraw()
         missing = [r.name for r in m.references.values() if cadref.source_of(r, m, path)[0] == "missing"]
         bad = [r.name for r in m.references.values()
                if r.name not in missing and cadref.drawing_of(r, m, path)[0] is None]
+        for r in m.references.values():  # a linked file that cannot be read, its copy shown: said so
+            why = cadref.fallback_of(r, m, path)
+            if why:
+                age = cadref.copy_age(r, m)
+                notes.append(f"{r.name}: the linked file cannot be read ({why}) - the copy in the model"
+                             + (f" taken {age}" if age else "") + " is shown (References > Manage: Choose File)")
         self._info("Linked drawings read again"
                    + (f" - the copy in the model renewed: {', '.join(fresh)}" if fresh else "")
+                   + ("".join(f" - {n}" for n in notes))
                    + (f" - not found: {', '.join(missing)}" if missing else "")
                    + (f" - cannot be read: {', '.join(bad)}" if bad else ""))
 

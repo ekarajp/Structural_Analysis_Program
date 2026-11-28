@@ -428,11 +428,15 @@ def test_safe22_lost_zeros_and_stiff_areas_are_reported():
     assert sec.modifiers.v13 == pytest.approx(1.0) and any("Stiff" in w for w in imp.warnings)
 
 
-def test_e2k_database_section_from_the_built_in_catalog(tmp_path):
+def test_e2k_database_section_from_the_built_in_catalog(tmp_path, monkeypatch):
     """A section that names a shape of a CSI property library (SHAPE "W14x90" FILE
     "Sections") gets its tabulated properties from the built-in catalog when the library
-    is not installed - it came in with no stiffness and the analysis refused to run."""
+    is not installed - it came in with no stiffness and the analysis refused to run.
+    (The library is made absent here: on a computer that has one - the review's of
+    20261128 - it was found there and the test failed.)"""
     from structstudio.io import E2KImporter
+    from structstudio.io import e2k as e2k_mod
+    monkeypatch.setattr(e2k_mod, "DEFAULT_SEARCH_PATHS", [])
     text = """$ PROGRAM INFORMATION
   PROGRAM  "ETABS"  VERSION "21.0.0"
 $ CONTROLS

@@ -918,12 +918,14 @@ def test_a_pdf_sheet_as_a_reference_page_and_plot_scale(pypdf, tmp_path):
     with pytest.raises(ModelError) as e:
         cadref.set_page(d2, name, 3, d2.path)
     assert "2 page(s)" in e.value.message
-    # its story deleted (Edit Story Data): the reference stays, at that level, with no story
+    # its story deleted (Edit Story Data): the reference stays with the name of its story, shown on
+    # no plan - not on the story that comes down to its level (review 20261128 G2) - until one is chosen
     old = [(st.name, st.elevation) for st in d2.model.stories_bottom_up()]
     new = [lv for lv in old if lv[0] != "Story1"]
     d2.edit(lambda m: (m.carry_levels(old, new), m.set_tower_stories(None, new)))
     r2 = d2.model.references[name]
-    assert r2.stories == [] and r2.level == pytest.approx(3.5) and r2.unit == "mm"
+    assert r2.stories == ["Story1"] and r2.level == pytest.approx(3.5) and r2.unit == "mm"
+    assert cadref.shown_in(d2.model, "plan", 3.5, "Story2") == []
     # a model saved before PDF sheets: no page in the file -> the first
     data = d2.model.to_dict()
     for r in data["references"].values():
@@ -1946,7 +1948,7 @@ def test_texts_are_drawn_fit_shows_the_drawing_and_the_right_click_menu(win, app
     class Drop:
         def mimeData(self):
             return md
-    assert win._dropped_drawings(Drop()) == [str(fn)] and win.acceptDrops()
+    assert win._dropped_drawings(Drop()) == [os.path.normpath(str(fn))] and win.acceptDrops()
     # the linked file saved again by the CAD program: told once when the program is used again
     told = []
     monkeypatch.setattr(win, "_info", told.append)

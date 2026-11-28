@@ -12,18 +12,29 @@ import json
 import sys
 
 from . import analyze, __version__
-from .io import E2KImporter
 from .model import Model, ModelError
 
 
+class NothingRead(Exception):
+    """A file was read but nothing of a model came out of it."""
+
+
 def load_model(path: str) -> Model:
+    """A model file (.json), or a file of another program read as the window's File >
+    Import reads it (the same detection: e2k / text tables / s2k ...; a native file is not
+    converted here)."""
     low = path.lower()
-    if low.endswith((".e2k", ".$et", ".txt")):
-        imp = E2KImporter.read(path)
-        if imp.warnings or imp.skipped:
-            print(imp.report(), file=sys.stderr)
-        return imp.model
-    return Model.from_json(path)
+    if low.endswith(".json"):
+        return Model.from_json(path)
+    from .io.importers import import_model
+    res = import_model(path, convert_native=False)
+    if res.report:
+        print(res.report, file=sys.stderr)
+    m = res.model
+    if not (m.points or m.frames or m.areas or m.stories):
+        raise NothingRead(f"{path}: nothing of a model was read (no joints, members, areas or stories) - "
+                          "the file is of a kind or version this reader does not know")
+    return m
 
 
 def main(argv=None) -> int:
@@ -98,6 +109,15 @@ def main(argv=None) -> int:
             return pytest.main(["-q", tests])
     except ModelError as e:
         print(f"ERROR {e.code}: {e.message}" + (f" ({e.path})" if e.path else ""), file=sys.stderr)
+        return 2
+    except NothingRead as e:
+        print(f"ERROR NOTHING_READ: {e}", file=sys.stderr)
+        return 3
+    except FileNotFoundError as e:
+        print(f"ERROR FILE_NOT_FOUND: {e.filename or e}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, RuntimeError) as e:  # (not readable / not a model file of a known kind)
+        print(f"ERROR CANNOT_READ: {e}", file=sys.stderr)
         return 2
     return 0
 

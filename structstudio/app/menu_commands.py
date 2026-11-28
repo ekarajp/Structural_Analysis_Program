@@ -1462,7 +1462,7 @@ class MenuCommandsMixin:
             def values():
                 v = dlg.values()  # (ValueError: shown, nothing assigned)
                 if dlg.apply_tolerance():
-                    self.doc.dirty = True
+                    self.doc.changed_outside()
                 return v
             return dlg, values
 

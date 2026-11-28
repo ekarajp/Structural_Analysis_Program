@@ -1552,15 +1552,21 @@ class ModelViewport(QtWidgets.QWidget):
         self.zoom_to(np.vstack(parts), margin=0.04)
 
     def reference_under(self, x: int, y: int):
-        """(reference, layer) of the drawing line under display point (x, y); None."""
-        sn = self.reference_snapper() if self.config.kind != "3d" else None
-        if not sn:
-            from . import cadref
-            items = [(cadref.replace(r, snap=True), d) for r, d, _ in self.shown_references() if d is not None] \
-                if self.config.kind != "3d" else []
-            if not items:
-                return None
-            sn = cadref.RefSnapper(items, self.doc.model.units.length)
+        """(reference, layer) of the drawing line under display point (x, y); None.  Any
+        drawing shown counts - snapping to it on or off (that is for drawing, not for
+        picking a reference to work on)."""
+        from . import cadref
+        if self.config.kind == "3d":
+            return None
+        items = [(cadref.replace(r, snap=True), d) for r, d, _ in self.shown_references() if d is not None]
+        if not items:
+            return None
+        key = tuple((r.name, id(d), r.unit, r.scale, r.rotation, r.origin, r.base, tuple(r.layers_off))
+                    for r, d in items)
+        got = getattr(self, "_ref_pick", None)
+        if got is None or got[0] != key:
+            got = self._ref_pick = (key, cadref.RefSnapper(items, self.doc.model.units.length))
+        sn = got[1]
         p = self._plane_point(x, y)
         q = self._plane_point(x + 6, y)
         if p is None or q is None:

@@ -608,7 +608,9 @@ class Model:
         newd = {str(n): float(z) for n, z in new}
         for ref in getattr(self, "references", {}).values():  # a drawing stays with its (renamed) story
             if ref.view == "plan" and ref.stories:
-                ref.stories = [pairs[n] if n in pairs else n for n in ref.stories if n not in _gone]
+                # (a deleted story's name is kept: the drawing is shown on no other story at that height
+                # until one is chosen for it - References > Manage > Stories)
+                ref.stories = [pairs[n] if n in pairs else n for n in ref.stories]
                 for n in ref.stories:
                     if n in newd:
                         ref.level = newd[n]
@@ -1956,10 +1958,19 @@ class Model:
 
     @classmethod
     def from_json(cls, path_or_text: str) -> "Model":
+        """A model from its file (or its text).  A JSON file that is no model - the
+        settings of a program, a list, any other document - is refused (ModelError
+        NOT_A_MODEL): opened as an empty model and saved again, it would be lost."""
         if path_or_text.lstrip().startswith("{"):
-            return cls.from_dict(json.loads(path_or_text))
-        with open(path_or_text, encoding="utf-8") as fh:
-            return cls.from_dict(json.load(fh))
+            data = json.loads(path_or_text)
+        else:
+            with open(path_or_text, encoding="utf-8") as fh:
+                data = json.load(fh)
+        if not is_model_data(data):
+            keys = ", ".join(list(data)[:6]) if isinstance(data, dict) else type(data).__name__
+            raise ModelError("NOT_A_MODEL", "The file is JSON but no Structural Studio model (it holds: "
+                                            f"{keys or 'nothing'}); it was not opened, and nothing was changed")
+        return cls.from_dict(data)
 
     def hash(self) -> str:
         canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
@@ -1983,6 +1994,16 @@ class Model:
         s = self.summary()
         return (f"<Model {s['name']!r} [{s['units']}] {s['points']} points, {s['frames']} frames, "
                 f"{s['areas']} areas, {s['load_cases']} cases>")
+
+
+_MODEL_MARKS = {"schema_version", "units", "points", "frames", "areas", "stories", "materials", "frame_sections",
+                "grid_lines", "load_patterns", "load_cases"}
+
+
+def is_model_data(data) -> bool:
+    """Whether a JSON document is a model (of this version or one before): an object with
+    one of the entries every model file has."""
+    return isinstance(data, dict) and bool(_MODEL_MARKS & set(data))
 
 
 def _strip(d: dict) -> dict:
