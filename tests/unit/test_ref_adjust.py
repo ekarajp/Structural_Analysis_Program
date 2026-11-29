@@ -240,6 +240,48 @@ def test_points_picked_on_the_drawing_then_clicked_in_the_model(win, app, monkey
     tool.click((12.0, 5.0, z))
     r2 = m.references[n2]
     assert r2.to_plane((6000, 5000), "m") == pytest.approx((12.0, 5.0)) and r2.rotation == 0.0 and r2.pinned
+    # placed: the command is over - back to Select, no further click moves it
+    app.processEvents()
+    assert win.state.tool.name == "select" and not tool._preset
+    tool.click((20.0, 9.0, z))
+    assert m.references[n2].to_plane((6000, 5000), "m") == pytest.approx((12.0, 5.0))
+    # Esc before the click: the command ends, the drawing stays where it was imported (not pinned)
+    n3 = _import_by_points(win, monkeypatch, _file(tmp_path, "c.dxf"), [(0.0, 0.0)])
+    assert win.state.tool.name == "ref_put"
+    win.state.tool.set_plane(vp.plane())
+    win.state.tool.preview((1.0, 1.0, z))  # (point 1 follows the cursor)
+    at = m.references[n3].to_plane((0, 0), "m")
+    win.views.active.escape()
+    app.processEvents()
+    assert win.state.tool.name == "select" and not m.references[n3].pinned
+    assert m.references[n3].to_plane((0, 0), "m") == pytest.approx(at)
+
+
+@gui
+def test_the_clicks_that_put_it_in_place_are_on_the_plan_it_is_for(win, app, monkeypatch, tmp_path):
+    from PySide6 import QtCore
+    vp = _plan(win, app, story="Story2")
+
+    def run_on_story1(dlg):
+        for i in range(dlg.stories.count()):
+            it = dlg.stories.item(i)
+            it.setCheckState(QtCore.Qt.Checked if it.text() == "Story1" else QtCore.Qt.Unchecked)
+        dlg.pos_pick.setChecked(True)
+        dlg.preview._places = [(0.0, 0.0)]
+    from PySide6 import QtWidgets
+    from structstudio.app import ref_ui
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec",
+                        lambda dlg: (run_on_story1(dlg), QtWidgets.QDialog.Accepted)[1])
+    name = win.reference_place(path=_file(tmp_path))
+    act = win.views.active
+    assert win.state.tool.name == "ref_put" and act.config.kind == "plan" and act.plane().story == "Story1"
+    assert win._shows_reference(act, name)
+    win.state.set_tool("select")
+    # a plan left at a level of its own (no story): turned to the story too
+    vp.set_view("plan", story="Story2")
+    vp.set_view("plan", z=vp.plane().value + 0.37)
+    win.reference_tool("ref_move", name)
+    assert win.views.active.plane().story == "Story1" and win._shows_reference(win.views.active, name)
     win.state.set_tool("select")
 
 

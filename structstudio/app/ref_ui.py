@@ -2202,6 +2202,8 @@ class ReferenceCommandsMixin:
             st = (spec.get("stories") or [None])[0]
             if st:
                 vp.set_view("plan", story=st)
+            elif spec.get("level") is not None:
+                vp.set_view("plan", z=float(spec.get("level") or 0.0))
         else:
             vp.set_view(view, ordinate=spec.get("level", 0.0))
         return vp
@@ -2377,6 +2379,7 @@ class ReferenceCommandsMixin:
                                           exc.message if hasattr(exc, "message") else str(exc))
             return None
         if target is not None:
+            target = self._show_reference_in(name, target) or target  # (the window shows the plan it is for)
             self.views.set_active(target)
             self.reference_zoom(name, window=target, only_if_out=v["own"] or src is not None)
         shown = real_size_text(dwg, v["scale"]) + f" at 1:{v['scale']:g}" if pdf else \
@@ -2462,10 +2465,39 @@ class ReferenceCommandsMixin:
         vp.zoom_to(X, margin=0.55)
         vp.render()
 
+    def _shows_reference(self, vp, name: str) -> bool:
+        try:
+            return any(r.name == name for r, *_ in vp.shown_references())
+        except Exception:
+            return False
+
+    def _show_reference_in(self, name: str, prefer=None):
+        """The active window made one that shows reference ``name`` - ``prefer``, the active
+        window, another window that shows it, else a window of its kind turned to its story /
+        plane (its references shown) - so that the clicks that put it in place are made on the
+        plan it is for, not on the one that happened to be open."""
+        r = cadref.references_of(self.doc.model).get(name)
+        if r is None:
+            return None
+        cands = [w for w in [prefer, self.viewport] + list(self.views.viewports) if w is not None]
+        vp = next((w for w in cands if w.config.kind == r.view and self._shows_reference(w, name)), None)
+        if vp is None:
+            vp = self._window_for({"view": r.view, "stories": list(r.stories), "level": r.level})
+            if vp is None:
+                return None
+            if getattr(vp, "references_hidden", False):
+                vp.set_references_hidden(False)
+                self.sync_reference_actions()
+        if vp is not self.viewport:
+            self.views.set_active(vp)
+        return vp
+
     def reference_tool(self, tool: str, name: Optional[str] = None):
         if not cadref.references_of(self.doc.model):
             self._info("No reference yet - References > Import Drawing")
             return
+        if name and tool in ("ref_put", "ref_align", "ref_move", "ref_rotate", "ref_scale"):
+            self._show_reference_in(name)  # (on the plan / elevation it is for)
         vp = self.viewport
         if vp.config.kind == "3d":
             self._info("References are put in place in plan and elevation windows - click in the window that shows it")

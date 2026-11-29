@@ -501,11 +501,48 @@ class PutRefTool(AlignRefTool):
             super().click(pt, snap)  # (moved: the first point is where it was clicked)
             if len(self._preset) < 2:
                 self._pin()
-                return self._done(f"Reference {self.ref} placed (pinned in place)" + self._carry())
+                return self._end(self._done(f"Reference {self.ref} placed (pinned in place)" + self._carry()))
             ref = cadref.references_of(self.model)[self.ref]
             self.points.append(self.plane.to3(ref.to_plane(self._preset[1], self.model.units.length)))
             return False
-        return super().click(pt, snap)
+        done = super().click(pt, snap)
+        if done or not self.points:  # (aligned - or the question about the size said no)
+            return self._end(done)
+        return done
+
+    def finish(self) -> bool:
+        """Enter / right-click after point 1: moved only (pinned) - and the command ends."""
+        done = super().finish()
+        if getattr(self, "_preset", None) and (done or not self.points):
+            return self._end(done)
+        return done
+
+    def cancel(self):
+        """Esc: the command ends - the drawing stays where it is (after point 1: moved there,
+        pinned; before: where it was imported, not pinned - Adjust / Align put it in place)."""
+        moved = len(getattr(self, "points", ())) >= 2
+        super().cancel()
+        if getattr(self, "_preset", None):
+            self.state.status.emit(f"Reference {self.ref}: " + ("moved to point 1 (pinned in place)" if moved else
+                                   "left where it is - References > Adjust or Align puts it in place"))
+            self._end(False)
+
+    def _end(self, result: bool) -> bool:
+        """Placed (or Esc): the points picked are used up and the window goes back to Select -
+        no further click moves the drawing again."""
+        self._preset = []
+        self.points = []
+        state = self.state
+
+        def back():
+            if state.tool is self:
+                state.set_tool("select")
+        try:
+            from PySide6 import QtCore
+            QtCore.QTimer.singleShot(0, back)
+        except Exception:  # (no Qt: at once)
+            back()
+        return result
 
     def preview(self, cursor) -> Preview:
         if self._preset and len(self.points) <= 1:
