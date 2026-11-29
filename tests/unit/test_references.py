@@ -1292,10 +1292,9 @@ def test_the_references_menu_in_the_order_of_the_work(win, app):
     assert titles[titles.index("Define") + 1:titles.index("Draw") + 1] == ["References", "Draw"]
     items = [(a.text(), a.shortcut().toString()) for a in win.menus["References"].actions() if not a.isSeparator()]
     assert items == [("Import Drawing (DXF / PDF)...", ""),
-                     ("Move", ""), ("Rotate", ""), ("Scale by a Known Length", ""), ("Pin / Unpin", ""),
-                     ("Adjust (Move / Rotate / Scale)...", ""), ("Undo Drawing Position", "Ctrl+Alt+Z"),
+                     ("Move", ""), ("Rotate", ""), ("Edit Reference...", ""), ("Undo Drawing Position", "Ctrl+Alt+Z"),
                      ("Redo Drawing Position", "Ctrl+Alt+Y"), ("Show in This Window", "Ctrl+Alt+R"), ("Drawings in This Window", ""),
-                     ("Snap to References", "Ctrl+Alt+S"), ("Layers...", ""), ("Zoom to Reference", ""),
+                     ("Snap to References", "Ctrl+Alt+S"), ("Zoom to Reference", ""),
                      ("Reload Linked Drawings", ""), ("Manage References...", "")]
     assert all(a.isEnabled() for a in win.menus["References"].actions())  # none is only planned
     # the snap switch is the "CAD references" snap of the snap list (one switch, not two)
@@ -1420,12 +1419,14 @@ def test_moved_into_place_then_scale_by_a_known_length(win, app, monkeypatch, tm
     assert win.doc.placement_undo_name() == "Move Reference"
     win.state.set_tool("select")
     cadref.change_reference(win.doc, name, "Pin Reference", pinned=True)
-    # Scale: the 6 m bay of the drawing is really 6.6 m - the pinned reference asks first
+    # Scale (the tool - no menu item since 2026-11-29: Edit measures a length): the 6 m bay is really 6.6 m;
+    # a pinned reference asks first where asked to (scripts: Pin is no command of its own any longer)
     asked = []
-    win.menu_actions["ref.scale"].trigger()
+    win.reference_tool("ref_scale")
     app.processEvents()
     tool = win.state.tool
     assert tool.name == "ref_scale"
+    tool.ask_pinned = True
     tool.confirm_unpin = lambda n: asked.append(n) or False
     _click(vp, app, (0.0, 0.0, 3.5))
     assert asked == [name] and tool.points == []  # answered No: nothing started
@@ -1544,7 +1545,7 @@ def test_the_list_of_references_and_the_layers(win, app, monkeypatch, tmp_path):
     dlg = ref_ui.ManageReferencesDialog(win)
     row = [dlg.table.item(0, c).text() for c in range(4)]
     assert row == [name, "plan.dxf", "Plan: Story1", "linked"] and dlg.current() == name
-    assert dlg.size.text() == "14.00 x 7.00 m" and dlg.props.isEnabled()
+    assert dlg.size.text() == "14.00 x 7.00 m   (in mm)" and dlg.props.isEnabled() and dlg.b_edit.isEnabled()
     dlg.c_top.click()
     dlg.c_snap.click()
     dlg.color.setCurrentIndex(1)
@@ -1554,35 +1555,39 @@ def test_the_list_of_references_and_the_layers(win, app, monkeypatch, tmp_path):
     ref = win.doc.model.references[name]
     assert (ref.on_top, ref.snap, ref.color) == (False, False, "layers") and ref.embedded in win.doc.model.attachments
     assert dlg.table.item(0, 3).text() == "linked + embedded"
-    dlg.unit.setCurrentIndex(ref_ui.UNIT_NAMES.index("cm"))
-    dlg.unit.activated.emit(dlg.unit.currentIndex())
-    assert win.doc.model.references[name].unit == "cm" and dlg.size.text() == "140.00 x 70.00 m"
-    dlg.scale.setText("0.5")
-    dlg._scale()
-    assert win.doc.model.references[name].scale == 0.5 and dlg.size.text() == "70.00 x 35.00 m"
-    # the layers: the window follows every tick, Cancel puts them back, OK is one undo step
-    seen = []
+    # Edit (2026-11-29: the import form again, as the reference is) - unit, a length measured, layers,
+    # where it lies in numbers; Cancel changes nothing, Apply is one undo step
+    seen = {}
 
-    def layers(d2):
-        d2.layers.set_all(False)
-        app.processEvents()
-        seen.append(len(vp._ref_actors))
+    def edit_cancel(d2):
+        seen["title"] = d2.windowTitle()
+        seen["as_is"] = (d2.unit.currentData(), d2._extra, d2.pos_keep.isChecked(), d2.keep_x.text(),
+                         d2.keep_angle.text(), sorted(d2.layers.off()),
+                         d2.buttons.button(QtWidgets.QDialogButtonBox.Ok).text())
+        d2.unit.setCurrentIndex(d2.unit.findData("cm"))
         return QtWidgets.QDialog.Rejected
-    monkeypatch.setattr(ref_ui.ReferenceLayersDialog, "exec", layers)
-    dlg._layers()
-    app.processEvents()
-    assert seen == [0] and len(vp._ref_actors) == 1 and sorted(win.doc.model.references[name].layers_off) == ["FROZEN", "NOTES"]
-
-    def layers_ok(d2):
-        items = {d2.layers.list.item(k).data(QtCore.Qt.UserRole): d2.layers.list.item(k) for k in range(d2.layers.list.count())}
-        assert set(items) == {"GRID", "COLUMN", "WALL", "NOTES", "FROZEN"} and items["GRID"].text() == "GRID    (5)"
-        items["GRID"].setCheckState(QtCore.Qt.Unchecked)
-        return QtWidgets.QDialog.Accepted
-    monkeypatch.setattr(ref_ui.ReferenceLayersDialog, "exec", layers_ok)
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", edit_cancel)
     steps = len(win.doc._undo)
-    dlg._layers()
+    dlg._edit()
+    assert seen["title"] == f"Edit Reference {name} - plan.dxf" and len(win.doc._undo) == steps
+    assert seen["as_is"] == ("mm", 1.0, True, "0", "0", ["FROZEN", "NOTES"], "Apply")
+
+    def edit_ok(d2):
+        d2.unit.setCurrentIndex(d2.unit.findData("cm"))
+        d2._extra = 0.5
+        items = {d2.layers.list.item(k).data(QtCore.Qt.UserRole): d2.layers.list.item(k)
+                 for k in range(d2.layers.list.count())}
+        items["GRID"].setCheckState(QtCore.Qt.Unchecked)
+        d2.keep_x.setText("2")
+        d2.keep_angle.setText("90")
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", edit_ok)
+    dlg._edit()
     app.processEvents()
-    assert sorted(win.doc.model.references[name].layers_off) == ["FROZEN", "GRID", "NOTES"] and len(win.doc._undo) == steps + 1
+    ref = win.doc.model.references[name]
+    assert (ref.unit, ref.scale, sorted(ref.layers_off)) == ("cm", 0.5, ["FROZEN", "GRID", "NOTES"])
+    assert ref.to_plane((0.0, 0.0), "m") == pytest.approx((2.0, 0.0)) and ref.rotation == pytest.approx(90.0)
+    assert len(win.doc._undo) == steps + 1 and dlg.size.text() == "70.00 x 35.00 m   (in cm x 0.5)"
     assert vp._ref_actors[0].GetMapper().GetInput().GetNumberOfLines() == 24 + 1 + 48
     # delete
     monkeypatch.setattr(QtWidgets.QMessageBox, "question", staticmethod(lambda *a, **k: QtWidgets.QMessageBox.Yes))
@@ -1621,7 +1626,7 @@ def test_the_tools_on_what_the_window_shows_and_after_an_undo(win, app, monkeypa
     win.menu_actions["ref.show_window"].trigger()
     app.processEvents()
     # Scale by a Known Length: only the typed length resizes - a third click does nothing
-    win.menu_actions["ref.scale"].trigger()
+    win.reference_tool("ref_scale")
     app.processEvents()
     tool = win.state.tool
     tool.confirm_unpin = lambda n: True
@@ -1746,20 +1751,28 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
     hit = vp._snap_engine(int(x), int(y)).find(x, y)[0]
     assert (hit.kind, hit.cad) == ("end", True) and hit.xyz == pytest.approx((6.2, 5.2, 3.5), abs=1e-6)
     win.state.set_tool("select")
-    # the list: a sheet has a plot scale and a page, no drawing unit to choose
+    # the list: a sheet's size at its plot scale (page); Edit: its plot scale and page, no unit
     dlg = ref_ui.ManageReferencesDialog(win)
     dlg.show()
     app.processEvents()
-    assert dlg.scale_label.text() == "Plot scale  1 :" and not dlg.unit.isEnabled() and dlg.scale.text() == "100"
-    assert dlg.page.isVisible() and (dlg.page.minimum(), dlg.page.maximum(), dlg.page.value()) == (1, 2, 1)
-    assert dlg.size.text() == "14.00 x 7.00 m"
-    dlg.scale.setText("50")
-    dlg._scale()
-    assert ref().scale == 50.0 and dlg.size.text() == "7.00 x 3.50 m"
-    dlg.page.setValue(2)
+    assert dlg.size.text() == "14.00 x 7.00 m   (1:100, page 1)"
+    seen = {}
+
+    def edit(d2):
+        seen.update(pdf=d2.is_pdf, unit=d2.unit.isVisibleTo(d2), plot=d2.plot.text(),
+                    pages=(d2.page.minimum(), d2.page.maximum(), d2.page.value()))
+        d2.page.setValue(2)
+        app.processEvents()
+        d2.plot.setText("50")
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", edit)
+    steps = len(win.doc._undo)
+    dlg._edit()
     app.processEvents()
-    assert ref().page == 2 and vp._ref_actors[0].GetMapper().GetInput().GetNumberOfLines() == 1
-    assert win.doc.undo() and ref().page == 1
+    assert seen == dict(pdf=True, unit=False, plot="100", pages=(1, 2, 1))
+    assert (ref().page, ref().scale) == (2, 50.0) and len(win.doc._undo) == steps + 1
+    assert vp._ref_actors[0].GetMapper().GetInput().GetNumberOfLines() == 1
+    assert win.doc.undo() and (ref().page, ref().scale) == (1, 100.0)
     dlg.close()
     dlg.deleteLater()
     # a second, DXF reference: its unit is chosen, its scale is an extra scale
@@ -1768,7 +1781,7 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
     dlg.show()
     dlg.table.selectRow([dlg.table.item(r, 0).text() for r in range(dlg.table.rowCount())].index(name2))
     app.processEvents()
-    assert dlg.scale_label.text() == "Extra scale" and dlg.unit.isEnabled() and not dlg.page.isVisible()
+    assert dlg.size.text().endswith("(in mm)")
     dlg.close()
     dlg.deleteLater()
 
@@ -1937,9 +1950,8 @@ def test_texts_are_drawn_fit_shows_the_drawing_and_the_right_click_menu(win, app
     assert vp.reference_under(*map(int, vp._display((3.0, 3.6, 3.5)))) is None
     items = vp.reference_menu_items(name, "COLUMN")
     texts = [it[0] for it in items if it is not None]
-    assert texts[:4] == ["Move", "Rotate", "Scale by a Known Length", "Unpin"]  # (placed without clicks: pinned at once)
-    assert texts[4:] == ["Adjust (Move / Rotate / Scale)...", 'Hide Layer "COLUMN"', "Layers...", "Snap to It", "Hide the Reference", "Show / Hide Drawings Here...",
-                         "Manage References..."]
+    assert texts == ["Move", "Rotate", "Edit Reference...", 'Hide Layer "COLUMN"', "Hide the Reference",
+                     "Show / Hide Drawings Here...", "Manage References..."]  # (the quick ones: Move, Rotate)
     next(it for it in items if it and it[0].startswith("Hide Layer"))[1]()
     assert "COLUMN" in ref().layers_off and win.doc.undo() and "COLUMN" not in ref().layers_off
     items[0][1]()  # Move from the menu: the tool, on this reference

@@ -1667,7 +1667,7 @@ def _movable(model: Model, name: str, force: bool = False) -> CadReference:
         raise ModelError("UNKNOWN_REFERENCE", f"No reference {name!r}")
     if ref.pinned and not force:
         raise ModelError("REFERENCE_PINNED", f"Reference {name} is pinned in place - unpin it first "
-                                             "(References > Pin / Unpin)")
+                                             "(Manage References > Edit, or Move / Rotate asks)")
     ref.pinned = False
     return ref
 

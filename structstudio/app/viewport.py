@@ -399,12 +399,12 @@ class ModelViewport(QtWidgets.QWidget):
         # the CAD drawings of this window: click = shown / hidden here, the arrow = each one
         # (shown only when the window's plan / elevation has drawings)
         self.ref_button = QtWidgets.QToolButton()
-        self.ref_button.setText("CAD")
+        self.ref_button.setText("Ref")
         self.ref_button.setCheckable(True)
         self.ref_button.setChecked(True)
         self.ref_button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
-        self.ref_button.setToolTip("CAD drawings in this window: click = show / hide them all here; "
-                                   "the arrow = each one on its own (Only, Show / Hide All Here)")
+        self.ref_button.setToolTip("Reference drawings (DXF / PDF) in this window: click = show / hide them all "
+                                   "here; the arrow = each one on its own (Only, Show / Hide All Here)")
         self._ref_button_menu = QtWidgets.QMenu(self.ref_button)
         self._ref_button_menu.aboutToShow.connect(self._fill_ref_button_menu)
         self.ref_button.setMenu(self._ref_button_menu)
@@ -1507,7 +1507,7 @@ class ModelViewport(QtWidgets.QWidget):
         if here:
             m = self.doc.model
             shown = sum(1 for n in here if m.references[n].visible)
-            b.setText("CAD" if shown == len(here) else f"CAD {shown}/{len(here)}")
+            b.setText("Ref" if shown == len(here) else f"Ref {shown}/{len(here)}")
 
     def _ref_button_clicked(self, on: bool):
         win = self.window()
@@ -1652,17 +1652,13 @@ class ModelViewport(QtWidgets.QWidget):
         if ref is None or not hasattr(win, "reference_tool"):
             return []
         doc = self.doc
+        # (the quick ones: Move, Rotate - all the rest of it in Edit, as when it was imported)
         return [("Move", lambda: win.reference_tool("ref_move", name), None),
                 ("Rotate", lambda: win.reference_tool("ref_rotate", name), None),
-                ("Scale by a Known Length", lambda: win.reference_tool("ref_scale", name), None),
-                ("Unpin" if ref.pinned else "Pin in Place",
-                 lambda: cadref.change_reference(doc, name, "Pin Reference", pinned=not ref.pinned), None),
-                ("Adjust (Move / Rotate / Scale)...", lambda: win.reference_adjust(name), None),
                 None,
+                ("Edit Reference...", lambda: win.reference_edit(name), None),
                 (f"Hide Layer \"{layer}\"", lambda: cadref.change_reference(
                     doc, name, "Reference Layers", layers_off=sorted(set(ref.layers_off) | {layer})), None),
-                ("Layers...", lambda: win.reference_layers(name), None),
-                ("Snap to It", lambda: cadref.change_reference(doc, name, snap=not ref.snap), bool(ref.snap)),
                 ("Hide the Reference", lambda: cadref.change_reference(doc, name, visible=False), None),
                 ("Show / Hide Drawings Here...", lambda: win.reference_here_popup(), None),
                 None,

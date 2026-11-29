@@ -286,94 +286,68 @@ def test_the_clicks_that_put_it_in_place_are_on_the_plan_it_is_for(win, app, mon
 
 
 @gui
-def test_adjust_reference_apart_from_the_model(win, app, tmp_path):
-    from PySide6 import QtCore
+def test_edit_reference_is_the_import_form_again(win, app, monkeypatch, tmp_path):
+    """2026-11-29: Adjust / Scale / Pin are gone - Manage References > Edit (or a double click
+    on its row) opens the import form as the reference is: where it lies in numbers, its own
+    coordinates, the same place as another, or by points (then the clicks in the model)."""
+    from PySide6 import QtWidgets
+    from structstudio.app import ref_ui
     vp = _plan(win, app)
     d = win.doc
     name = cadref.add_reference(d, _file(tmp_path), stories=["Story1"], pinned=False)
-    other = cadref.add_reference(d, _file(tmp_path, "o.dxf", lines=((3000, 2500, 9000, 2500),)), stories=["Story1"],
-                                 pinned=False)
+    cadref.move_reference(d, name, (0.0, 0.0), (2.0, 3.0), force=True)
+    cadref.rotate_reference(d, name, (2.0, 3.0), 30.0, force=True)
+    r = lambda: d.model.references[name]  # noqa: E731
+    seen = {}
+
+    def answer(mode, **typed):
+        def run(dlg):
+            seen.update(keep=dlg.pos_keep.isChecked(), x=dlg.keep_x.text(), y=dlg.keep_y.text(),
+                        a=dlg.keep_angle.text(), title=dlg.windowTitle())
+            getattr(dlg, mode).setChecked(True)
+            for k, v in typed.items():
+                getattr(dlg, k).setText(v)
+            if mode == "pos_pick":
+                dlg.preview._places = [(0.0, 0.0)]
+            return QtWidgets.QDialog.Accepted
+        return run
+    # the numbers it lies at now: kept as they are (OK changes nothing of where it is)
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", answer("pos_keep"))
     steps = len(d._undo)
-    win.state.set_selection(frames=list(d.model.frames)[:2])
-    assert win.state.count
-    dlg = win.reference_adjust(name)
-    app.processEvents()
-    vp.flush()
-    # locked: no selection, the tool that only chooses a drawing, the model faded, this drawing in full colour
-    assert d.reference_lock and win.state.tool.name == "ref_adjust" and not win.state.count
-    assert getattr(vp, "_adjust_orig", {}) and cadref.FOCUS_COLOR in repr(vp._ref_sig)
-    win.state.set_tool("line")  # (a drawing command waits until the panel is closed)
-    assert win.state.tool.name == "ref_adjust"
-    with pytest.raises(ModelError):
-        _add_point(d)
-    r = lambda n=name: d.model.references[n]  # noqa: E731
-    at = lambda: r().to_plane((0, 0), "m")  # noqa: E731
-    x0 = at()
-    dlg.step.setText("0.5")
-    assert dlg.nudge(1, 0) and at() == pytest.approx((x0[0] + 0.5, x0[1]))
-    assert dlg.nudge(0, 1, 10.0) and at() == pytest.approx((x0[0] + 0.5, x0[1] + 5.0))
-    dlg.astep.setText("15")
-    assert dlg.turn(1) and r().rotation == pytest.approx(15.0)
-    dlg.angle.setText("30")
-    dlg._set_angle()
-    assert r().rotation == pytest.approx(30.0)
-    dlg.factor.setText("2")
-    dlg._resize()
-    assert r().scale == pytest.approx(2.0)
-    dlg.du.setText("1")
-    dlg.dv.setText("-1")
-    before = at()
-    dlg._move_by()
-    assert at() == pytest.approx((before[0] + 1.0, before[1] - 1.0))
-    # the keys: Right = a step
-    from PySide6 import QtGui
-    before = at()
-    dlg.setFocus()
-    dlg.keyPressEvent(QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_Right, QtCore.Qt.NoModifier))
-    assert at() == pytest.approx((before[0] + 0.5, before[1]))
-    # pinned: nothing moves
-    dlg.c_pin.click()
-    assert r().pinned and not dlg.nudge(1, 0) and "pinned" in dlg.note.text()
-    dlg.c_pin.click()
-    # a click on a line of the other drawing in the window makes it the one adjusted (nothing of
-    # the model is selected)
-    _click(vp, app, (6.0, 2.5, vp.plane().value))
-    assert dlg.current() == other and win.state.reference_focus == other and not win.state.count
-    assert win.state.tool.name == "ref_adjust"
-    dlg.choose(name)
-    assert win.state.reference_focus == name
-    # Undo / Redo here: of the drawings only - the model's history is untouched
-    assert len(d._undo) == steps
-    assert d.undo_name() == "Unpin Reference" or d.undo_name() == "Pin Reference"
-    n = len(d._place_undo)
-    win.act_undo.trigger()  # (the window's Undo too, while the panel is open)
-    assert len(d._place_undo) == n - 1 and len(d._undo) == steps
-    assert dlg.undo() and dlg.redo()
-    # closed: the model can be edited again, nothing faded, Undo is the model's
-    dlg.close()
-    app.processEvents()
-    vp.flush()
-    assert d.reference_lock is None and win.state.tool.name == "select" and not getattr(vp, "_adjust_orig", {})
-    assert cadref.FOCUS_COLOR not in repr(vp._ref_sig)
-    _add_point(d)
-    assert d.undo() and "PX" not in d.model.points and r().scale == pytest.approx(2.0)
-    # opened from Manage References: its list closes, the panel opens on its reference
-    from structstudio.app import ref_ui
-    from PySide6 import QtWidgets
+    assert win.reference_edit(name) == "done"
+    assert seen["keep"] and (seen["x"], seen["y"], seen["a"]) == ("2", "3", "30") and "Edit Reference" in seen["title"]
+    assert r().to_plane((0, 0), "m") == pytest.approx((2.0, 3.0)) and r().rotation == pytest.approx(30.0)
+    assert r().pinned and len(d._undo) == steps + 1
+    # typed numbers
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", answer("pos_keep", keep_x="5", keep_y="1", keep_angle="0"))
+    win.reference_edit(name)
+    assert r().to_plane((0, 0), "m") == pytest.approx((5.0, 1.0)) and r().rotation == pytest.approx(0.0)
+    # its own coordinates
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", answer("pos_own"))
+    win.reference_edit(name)
+    assert r().to_plane((0, 0), "m") == pytest.approx((0.0, 0.0)) and r().rotation == 0.0
+    # Cancel: nothing changes
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", lambda dlg: QtWidgets.QDialog.Rejected)
+    n = len(d._undo)
+    assert win.reference_edit(name) is None and len(d._undo) == n
+    # by points, from Manage References: the list closes, the clicks in the model put it in place
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", answer("pos_pick"))
 
     def manage(md):
-        md.refresh(other)
-        md._adjust()
+        md.refresh(name)
+        md._edit()
         return QtWidgets.QDialog.Accepted
-    orig = ref_ui.ManageReferencesDialog.exec
-    ref_ui.ManageReferencesDialog.exec = manage
-    try:
-        win.reference_manage()
-    finally:
-        ref_ui.ManageReferencesDialog.exec = orig
-    assert win._adjust_dlg.isVisible() and win._adjust_dlg.current() == other and d.reference_lock
-    win._adjust_dlg.close()
-    assert d.reference_lock is None
+    monkeypatch.setattr(ref_ui.ManageReferencesDialog, "exec", manage)
+    win.reference_manage()
+    app.processEvents()
+    tool = win.state.tool
+    assert tool.name == "ref_put" and "point 1" in tool.step()
+    act = win.views.active  # (the plan the drawing is for)
+    tool.set_plane(act.plane())
+    tool.click((4.0, 4.0, act.plane().value))
+    app.processEvents()
+    assert r().to_plane((0, 0), "m") == pytest.approx((4.0, 4.0)) and r().pinned
+    assert win.state.tool.name == "select"
 
 
 @core
@@ -627,12 +601,12 @@ def test_each_drawing_of_the_window_shown_or_hidden_on_its_own(win, app, tmp_pat
     assert not vp.references_hidden and len(vp._ref_actors) == 2
     win.set_drawings_shown({a: False})
     app.processEvents()
-    assert b.text() == "CAD 1/2"
+    assert b.text() == "Ref 1/2"
     vp._fill_ref_button_menu()
     assert sum(isinstance(x, QtWidgets.QWidgetAction) for x in b.menu().actions()) == 2
     vp.set_view("plan", story="Story2")  # (Story2: one drawing)
     app.processEvents()
-    assert b.isVisibleTo(vp) and b.text() == "CAD"
+    assert b.isVisibleTo(vp) and b.text() == "Ref"
     vp.set_view("3d")
     app.processEvents()
     assert not b.isVisibleTo(vp)

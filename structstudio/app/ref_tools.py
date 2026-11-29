@@ -186,7 +186,7 @@ class RefTool(Tool):
             r = m.references[n]
             where = ", ".join(r.stories) if (r.view == "plan" and r.stories) else ""
             a = menu.addAction(f"{n}   {r.source_label()}" + (f"   ({where})" if where else "") +
-                               ("   [pinned]" if r.pinned else "") + ("   - the line clicked" if n == clicked else ""))
+                               ("   - the line clicked" if n == clicked else ""))
             acts[a] = [n]
             if n == clicked:
                 first = a
@@ -209,7 +209,9 @@ class RefTool(Tool):
         unpinned by the command)."""
         refs = cadref.references_of(self.model)
         pinned = [n for n in self.names if n in refs and refs[n].pinned]
-        if not pinned or self._confirmed:
+        # (Pin is no command of its own any longer, 2026-11-29: a drawing chosen to be moved is
+        # moved - the list asks which one first; the question is left for scripts that ask it)
+        if not pinned or self._confirmed or not getattr(self, "ask_pinned", False):
             return True
         if self.confirm_unpin(", ".join(pinned)):
             self._confirmed = True
@@ -308,7 +310,7 @@ class MoveRefTool(RefTool):
         a = self.points[0]
         who = self._who()
         cadref.move_reference(self.doc, self.names, self._uv(a), self._uv(p), force=True, pin=True)
-        done = self._done(f"{who} moved (pinned in place)")
+        done = self._done(f"{who} moved")
         self._release()
         return done
 
@@ -349,7 +351,7 @@ class AlignRefTool(RefTool):
     def finish(self) -> bool:
         if len(self.points) >= 2 and self._fresh():
             self._pin()
-            return self._done(f"Reference {self.ref} moved (pinned in place)" + self._carry())
+            return self._done(f"Reference {self.ref} moved" + self._carry())
         return False
 
     def _pin(self):
@@ -405,7 +407,7 @@ class AlignRefTool(RefTool):
             scale = bool(answer)
         cadref.align_reference(self.doc, self.ref, q1, q1, p2, q2, scale=scale, force=True, pin=True)
         return self._done(f"Reference {self.ref} aligned" + (f", resized x {real / drawn:.5g}" if scale else "") +
-                          " (pinned in place)" + self._carry())
+                          "" + self._carry())
 
     def preview(self, cursor) -> Preview:
         pv = Preview(marker=None if cursor is None else self._p3(cursor))
@@ -460,7 +462,7 @@ class RotateRefTool(RefTool):
         if factor:
             cadref.scale_reference(self.doc, names, c, factor, force=True, pin=True)
             said += f" and resized x {factor:.5g}"
-        done = self._done(said + " (pinned in place)" + self._carry())
+        done = self._done(said + "" + self._carry())
         self._release()
         return done
 
@@ -576,7 +578,7 @@ class ScaleRefTool(RefTool):
             raise ValueError("Click the two ends of a line of the drawing first")
         f = cadref.scale_by_length(self.doc, self.ref, self._uv(self.points[0]), self._uv(self.points[1]), real,
                                    force=True, pin=True)
-        return self._done(f"Reference {self.ref} resized x {f:.6g} (pinned in place)")
+        return self._done(f"Reference {self.ref} resized x {f:.6g}")
 
     def typed(self, text: str, toward=None):
         if not self._fresh():
@@ -649,7 +651,7 @@ class PutRefTool(AlignRefTool):
             super().click(pt, snap)  # (moved: the first point is where it was clicked)
             if len(self._preset) < 2:
                 self._pin()
-                return self._end(self._done(f"Reference {self.ref} placed (pinned in place)" + self._carry()))
+                return self._end(self._done(f"Reference {self.ref} placed" + self._carry()))
             ref = cadref.references_of(self.model)[self.ref]
             self.points.append(self.plane.to3(ref.to_plane(self._preset[1], self.model.units.length)))
             return False
@@ -667,12 +669,12 @@ class PutRefTool(AlignRefTool):
 
     def cancel(self):
         """Esc: the command ends - the drawing stays where it is (after point 1: moved there,
-        pinned; before: where it was imported, not pinned - Move / Rotate / Adjust put it in place)."""
+        pinned; before: where it was imported, not pinned - Move / Rotate put it in place)."""
         moved = len(getattr(self, "points", ())) >= 2
         super().cancel()
         if getattr(self, "_preset", None):
-            self.state.status.emit(f"Reference {self.ref}: " + ("moved to point 1 (pinned in place)" if moved else
-                                   "left where it is - References > Move / Rotate (or Adjust) put it in place"))
+            self.state.status.emit(f"Reference {self.ref}: " + ("moved to point 1" if moved else
+                                   "left where it is - References > Move / Rotate put it in place"))
             self._end(False)
 
     def _end(self, result: bool) -> bool:

@@ -254,15 +254,19 @@ def test_same_place_as_in_manage_and_an_elevation_chosen_by_its_grid_line(win, a
     cadref.rotate_reference(win.doc, n1, (0, 0), 30.0, force=True, pin=True)
     dlg = ref_ui.ManageReferencesDialog(win)
     dlg.refresh(n2)
+    seen = {}
 
     def answer(d2):
-        d2.source.setCurrentIndex(d2.source.findData(n1))
+        seen["choices"] = [d2.same_as.itemData(i) for i in range(d2.same_as.count())]
+        d2.pos_same.setChecked(True)
+        d2.same_as.setCurrentIndex(d2.same_as.findData(n1))
         return QtWidgets.QDialog.Accepted
-    monkeypatch.setattr(ref_ui.SamePlaceDialog, "exec", answer)
-    dlg._same_place()
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", answer)
+    dlg._edit()
     m = win.doc.model
+    assert n1 in seen["choices"] and n2 not in seen["choices"]  # (not the one being edited)
     assert cadref.placement_of(m.references[n2]) == cadref.placement_of(m.references[n1])
-    assert m.references[n2].pinned and f"same place as {n1}" in dlg.status.text()
+    assert m.references[n2].pinned and m.references[n2].stories == ["Story2"]
     dlg.close()
     # Place: Elevation Y-Z at the grid line B (x = 6)
     dwg = cadref.read_drawing(f3)

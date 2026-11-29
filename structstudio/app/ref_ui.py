@@ -293,7 +293,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
     def __init__(self, model, path: str, dwg: Drawing, view: str = "plan", story: Optional[str] = None,
                  ordinate: float = 0.0, near_model: bool = True, parent=None,
                  read_page: Optional[Callable[[int], Drawing]] = None, plot_scale: Optional[float] = None,
-                 files: Sequence[str] = ()):
+                 files: Sequence[str] = (), edit=None):
         super().__init__(parent)
         self.setWindowTitle(PLACE_TITLE)
         self.model, self.dwg, self.path = model, dwg, path
@@ -525,9 +525,41 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         # ---- position
         # (three ways only: by the points picked - the usual way -, where a drawing imported before
         # is - the other plans of the project -, or the drawing's own coordinates - a drawing
-        # drawn in the coordinates of the model)
+        # drawn in the coordinates of the model; a reference edited: where it is, in numbers, too)
         pos = QtWidgets.QGroupBox("Position")
         v = QtWidgets.QVBoxLayout(pos)
+        self.edit_ref = edit
+        self.pos_keep = QtWidgets.QRadioButton("Where it is - or at these numbers:")
+        self.pos_keep.setToolTip("Where the drawing's own 0, 0 lies in the model and how far it is turned - "
+                                 "type other numbers to move / turn it exactly")
+        keep_row = QtWidgets.QHBoxLayout()
+        self.keep_x, self.keep_y, self.keep_angle = QtWidgets.QLineEdit(), QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
+        for w in (self.keep_x, self.keep_y, self.keep_angle):
+            w.setMaximumWidth(90)
+        u_lbl, v_lbl = {"xz": ("X", "Z"), "yz": ("Y", "Z")}.get(getattr(edit, "view", "plan"), ("X", "Y"))
+        keep_row.addSpacing(22)
+        for lab, w in ((f"0, 0 of the drawing at {u_lbl}", self.keep_x), (v_lbl, self.keep_y)):
+            keep_row.addWidget(QtWidgets.QLabel(lab))
+            keep_row.addWidget(w)
+        keep_row.addWidget(QtWidgets.QLabel(unit))
+        keep_row.addWidget(QtWidgets.QLabel("  turned"))
+        keep_row.addWidget(self.keep_angle)
+        keep_row.addWidget(QtWidgets.QLabel("\u00b0"))
+        keep_row.addStretch(1)
+        self._keep_widgets = [self.keep_x, self.keep_y, self.keep_angle]
+        v.addWidget(self.pos_keep)
+        v.addLayout(keep_row)
+        if edit is not None:
+            at = edit.to_plane((0.0, 0.0), model.units.length)
+            self.keep_x.setText(f"{at[0] * k:.6g}")
+            self.keep_y.setText(f"{at[1] * k:.6g}")
+            self.keep_angle.setText(f"{edit.rotation:.6g}")
+        else:
+            self.pos_keep.hide()
+            for i in range(keep_row.count()):
+                w = keep_row.itemAt(i).widget()
+                if w is not None:
+                    w.hide()
         self.pos_pick = QtWidgets.QRadioButton("By points: picked on the drawing (right), then clicked in the model")
         self.pos_pick.setToolTip("Point 1 is offered at first (the dashed mark on the drawing): click a point to move "
                                  "it, a second to turn the drawing by; after OK click where they are in the model (Esc "
@@ -539,9 +571,10 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         self.same_as = QtWidgets.QComboBox()
         kind = "pdf" if self.is_pdf else "dxf"
         for r in getattr(model, "references", {}).values():
-            if cadref.kind_of(r) == kind:
+            if cadref.kind_of(r) == kind and (edit is None or r.name != edit.name):
                 self.same_as.addItem(f"{r.name}  ({r.source_label()})", r.name)
-        (self.pos_own if near_model and not self.is_pdf else self.pos_pick).setChecked(True)
+        (self.pos_keep if edit is not None else
+         self.pos_own if near_model and not self.is_pdf else self.pos_pick).setChecked(True)
         self.pos_own.setVisible(not self.is_pdf)  # (a sheet has no coordinates of the building)
         # (by points, the clicks in the model follow OK - Esc there leaves it where it is; scripts and
         # tests can turn that off: not a choice on the form)
@@ -557,13 +590,14 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         for w in (self.pos_same, self.same_as):
             w.setVisible(self.same_as.count() > 0)
         self.pos_pick.toggled.connect(lambda on: on and self._click_mode("pick"))
-        for r in (self.pos_pick, self.pos_own, self.pos_same):
+        for r in (self.pos_pick, self.pos_own, self.pos_same, self.pos_keep):
             r.toggled.connect(lambda _on: self._position_enabled())
         self._position_enabled()
         lay.addWidget(pos)
 
         # ---- how it is kept
         keep = QtWidgets.QGroupBox("Keep the drawing")
+        keep.setVisible(edit is None)  # (a reference edited: Linked / Embedded in Manage References)
         v = QtWidgets.QVBoxLayout(keep)
         self.link = QtWidgets.QCheckBox("Linked: read from the file (Reload brings in its changes)")
         self.embed = QtWidgets.QCheckBox("Embedded: a copy inside the model file (the model can be sent alone)")
@@ -596,11 +630,38 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         self._scroll.setMinimumWidth(self._left.sizeHint().width() + self._scroll.verticalScrollBar().sizeHint().width())
         for b in self.buttons.buttons():  # (Enter in the length box sets the length, not OK)
             b.setAutoDefault(False)
+        if edit is not None:
+            self._as_edited(edit)
         self.preview.set_drawing(dwg, self.layers.off(), self.metres_per_unit())
         self._size()
         self._click_mode("pick" if self.pos_pick.isChecked() else "measure")
         screen = self.screen().availableGeometry() if self.screen() is not None else QtCore.QRect(0, 0, 1280, 800)
         self.resize(min(1180, screen.width() - 40), min(720, screen.height() - 70))  # (also on a small screen)
+
+    def _as_edited(self, ref):
+        """Edit Reference: the form as the reference is (where it is on, its unit / scale,
+        its layers)."""
+        self.setWindowTitle(f"Edit Reference {ref.name} - {ref.source_label()}")
+        (self.on_xz if ref.view == "xz" else self.on_yz if ref.view == "yz" else self.on_plan).setChecked(True)
+        if ref.view == "plan":
+            for i in range(self.stories.count()):
+                it = self.stories.item(i)
+                it.setCheckState(QtCore.Qt.Checked if it.text() in ref.stories else QtCore.Qt.Unchecked)
+        else:
+            (self.y_at if ref.view == "xz" else self.x_at).setText(f"{ref.level * self._k:.6g}")
+        if self.is_pdf:
+            self.plot.setText(f"{ref.scale:g}")
+            self.plot_note.setText("(as set)")
+        else:
+            i = self.unit.findData(ref.unit)
+            if i >= 0:
+                self.unit.setCurrentIndex(i)
+            self._extra = float(ref.scale or 1.0)
+            self.unit_note.setText("(as set)")
+        self.layers.set_off(ref.layers_off)
+        self._hatch_offer(self.dwg)
+        self._layers_changed()
+        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Apply")
 
     # ---- the size of the drawing
     def metres_per_unit(self) -> float:
@@ -931,7 +992,17 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                 # (put in place by clicks in the model: by points only)
                 "align": self.align.isChecked() and self.pos_pick.isChecked(),
                 "embed": self.embed.isChecked(), "layers_off": self.layers.off(), "same_as": same, "pick": pick,
-                "rows": rows}
+                "rows": rows, "keep": self._keep_values()}
+
+    def _keep_values(self) -> Optional[Tuple[float, float, float]]:
+        """Edit Reference, Where it is: (u, v of the drawing's 0, 0 in model units, angle)."""
+        if self.edit_ref is None or not self.pos_keep.isChecked():
+            return None
+        try:
+            return (parse_number(self.keep_x.text()) / self._k, parse_number(self.keep_y.text()) / self._k,
+                    parse_number(self.keep_angle.text()))
+        except ValueError:
+            raise ValueError("Type where the drawing's 0, 0 is and how far it is turned as numbers.") from None
 
     def _click_mode(self, mode: str):
         """What a click in the picture does: "measure" | "pick" (the points to place it by)
@@ -957,6 +1028,8 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         """Greyed: the drawing to take the place of unless The same place as; the points
         picked (and their buttons) unless By points."""
         self.same_as.setEnabled(self.pos_same.isChecked())
+        for w in getattr(self, "_keep_widgets", ()):
+            w.setEnabled(self.pos_keep.isChecked())
         by_points = self.pos_pick.isChecked()
         self.b_pickpts.setEnabled(by_points)
         self.preview.show_places = by_points
@@ -1008,439 +1081,6 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         if v is not None:
             field.setText(f"{v * self._k:g}")
             radio.setChecked(True)
-
-
-class AdjustReferenceDialog(QtWidgets.QDialog):
-    """References > Adjust: a panel that stays open while the work goes on - the reference
-    chosen nudged by a step with the arrows (the keys too), turned by a step or to an angle,
-    moved by a distance typed, resized; the mouse tools a click away.
-
-    Apart from the model: while it is open the model is locked and faded (nothing of it is
-    selected or changed; a click on a drawing chooses the one adjusted, drawn in full
-    colour), and Undo / Redo take back what was done to the drawings - a history of their
-    own, which Undo of the model never touches."""
-
-    def __init__(self, window, name: Optional[str] = None):
-        super().__init__(window)
-        self.setWindowTitle("Adjust Reference")
-        self.setModal(False)
-        self.setWindowFlag(QtCore.Qt.Tool, True)
-        self.window_, self.doc = window, window.doc
-        m = self.doc.model
-        self._k, self._lu = _du(m)
-        lay = QtWidgets.QVBoxLayout(self)
-        self.banner = QtWidgets.QLabel("The model is locked while this is open: only the drawings move. Undo / "
-                                       "Redo (Ctrl+Z / Ctrl+Y) take back what was done to them, not to the model.")
-        self.banner.setWordWrap(True)
-        self.banner.setStyleSheet("QLabel { background: #fff1e0; color: #6b3a00; border: 1px solid #f0b060; "
-                                  "padding: 4px; }")
-        lay.addWidget(self.banner)
-        top = QtWidgets.QHBoxLayout()
-        self.ref = QtWidgets.QComboBox()
-        top.addWidget(QtWidgets.QLabel("Reference"))
-        top.addWidget(self.ref, 1)
-        lay.addLayout(top)
-        self.info = QtWidgets.QLabel()
-        self.info.setWordWrap(True)
-        lay.addWidget(self.info)
-        self.c_pin = QtWidgets.QCheckBox("Pinned in place (untick to adjust it)")
-        lay.addWidget(self.c_pin)
-        # ---- move
-        mv = QtWidgets.QGroupBox("Move")
-        g = QtWidgets.QGridLayout(mv)
-        # (a step of 100 mm in the unit the model shows)
-        self.step = QtWidgets.QLineEdit(f"{0.1 * _metres_to_shown(m):g}")
-        self.step.setMaximumWidth(70)
-        g.addWidget(QtWidgets.QLabel("Step"), 0, 0)
-        g.addWidget(self.step, 0, 1)
-        g.addWidget(QtWidgets.QLabel(self._lu), 0, 2)
-        self.b_left, self.b_right, self.b_up, self.b_down = (QtWidgets.QToolButton() for _ in range(4))
-        for b, t, tip in ((self.b_left, "\u2190", "Left by the step (the Left key)"),
-                          (self.b_right, "\u2192", "Right by the step (the Right key)"),
-                          (self.b_up, "\u2191", "Up by the step (the Up key)"),
-                          (self.b_down, "\u2193", "Down by the step (the Down key)")):
-            b.setText(t)
-            b.setToolTip(tip + "  - with Shift: ten steps")
-            b.setMinimumWidth(34)
-        g.addWidget(self.b_up, 0, 4)
-        g.addWidget(self.b_left, 1, 3)
-        g.addWidget(self.b_right, 1, 5)
-        g.addWidget(self.b_down, 2, 4)
-        self.du, self.dv = QtWidgets.QLineEdit("0"), QtWidgets.QLineEdit("0")
-        for w in (self.du, self.dv):
-            w.setMaximumWidth(70)
-        self.lab_u, self.lab_v = QtWidgets.QLabel("dX"), QtWidgets.QLabel("dY")
-        self.b_move = QtWidgets.QPushButton("Move by")
-        row = QtWidgets.QHBoxLayout()
-        for w in (self.lab_u, self.du, self.lab_v, self.dv, QtWidgets.QLabel(self._lu), self.b_move):
-            row.addWidget(w)
-        row.addStretch(1)
-        g.addLayout(row, 3, 0, 1, 6)
-        lay.addWidget(mv)
-        # ---- turn
-        rt = QtWidgets.QGroupBox("Rotate (about the middle of the drawing)")
-        g = QtWidgets.QGridLayout(rt)
-        self.astep = QtWidgets.QLineEdit("1")
-        self.astep.setMaximumWidth(60)
-        self.b_ccw, self.b_cw = QtWidgets.QToolButton(), QtWidgets.QToolButton()
-        self.b_ccw.setText("\u27f2 +")
-        self.b_cw.setText("\u27f3 \u2212")
-        self.b_ccw.setToolTip("Counter-clockwise by the step (Page Up)")
-        self.b_cw.setToolTip("Clockwise by the step (Page Down)")
-        self.angle = QtWidgets.QLineEdit()
-        self.angle.setMaximumWidth(70)
-        self.b_angle = QtWidgets.QPushButton("Set angle")
-        g.addWidget(QtWidgets.QLabel("Step"), 0, 0)
-        g.addWidget(self.astep, 0, 1)
-        g.addWidget(QtWidgets.QLabel("\u00b0"), 0, 2)
-        g.addWidget(self.b_ccw, 0, 3)
-        g.addWidget(self.b_cw, 0, 4)
-        g.addWidget(QtWidgets.QLabel("Angle"), 1, 0)
-        g.addWidget(self.angle, 1, 1)
-        g.addWidget(QtWidgets.QLabel("\u00b0"), 1, 2)
-        g.addWidget(self.b_angle, 1, 3, 1, 2)
-        g.setColumnStretch(5, 1)
-        lay.addWidget(rt)
-        # ---- size
-        sc = QtWidgets.QGroupBox("Resize (about the middle of the drawing)")
-        h = QtWidgets.QHBoxLayout(sc)
-        self.factor = QtWidgets.QLineEdit("1")
-        self.factor.setMaximumWidth(70)
-        self.b_scale = QtWidgets.QPushButton("Resize x")
-        h.addWidget(self.b_scale)
-        h.addWidget(self.factor)
-        h.addStretch(1)
-        lay.addWidget(sc)
-        # ---- with the mouse, in the window
-        ms = QtWidgets.QGroupBox("With the mouse in the window")
-        h = QtWidgets.QHBoxLayout(ms)
-        self.tools = {}
-        for key, text in (("ref_move", "Move"), ("ref_rotate", "Rotate"),
-                          ("ref_scale", "Scale by Length")):
-            b = QtWidgets.QPushButton(text)
-            b.clicked.connect(lambda _=False, k=key: self._tool(k))
-            h.addWidget(b)
-            self.tools[key] = b
-        lay.addWidget(ms)
-        self.note = QtWidgets.QLabel()
-        self.note.setWordWrap(True)
-        lay.addWidget(self.note)
-        h = QtWidgets.QHBoxLayout()
-        self.b_undo = QtWidgets.QPushButton("Undo")
-        self.b_redo = QtWidgets.QPushButton("Redo")
-        self.b_undo.setToolTip("Take back the last change of a drawing (Ctrl+Z) - the model is not touched")
-        self.b_redo.setToolTip("Do it again (Ctrl+Y)")
-        h.addWidget(self.b_undo)
-        h.addWidget(self.b_redo)
-        h.addStretch(1)
-        lay.addLayout(h)
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
-        bb.rejected.connect(self.close)
-        lay.addWidget(bb)
-        for b in self.findChildren(QtWidgets.QPushButton):
-            b.setAutoDefault(False)
-            b.setDefault(False)
-        # ---- what does what
-        self.b_left.clicked.connect(lambda: self.nudge(-1, 0))
-        self.b_right.clicked.connect(lambda: self.nudge(1, 0))
-        self.b_up.clicked.connect(lambda: self.nudge(0, 1))
-        self.b_down.clicked.connect(lambda: self.nudge(0, -1))
-        self.b_move.clicked.connect(self._move_by)
-        self.b_ccw.clicked.connect(lambda: self.turn(1))
-        self.b_cw.clicked.connect(lambda: self.turn(-1))
-        self.b_angle.clicked.connect(self._set_angle)
-        self.b_scale.clicked.connect(self._resize)
-        self.c_pin.clicked.connect(self._pin)
-        self.b_undo.clicked.connect(self.undo)
-        self.b_redo.clicked.connect(self.redo)
-        for seq, fn in (("Ctrl+Z", self.undo), ("Ctrl+Y", self.redo), ("Ctrl+Shift+Z", self.redo)):
-            sc = QtGui.QShortcut(QtGui.QKeySequence(seq), self)
-            sc.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
-            sc.activated.connect(fn)
-        self.ref.currentIndexChanged.connect(lambda _i: (self.refresh(), self._focus()))
-        self.doc.on_change(self._changed)
-        self._locked = False
-        self.fill(name)
-
-    # ---- apart from the model while open
-    def showEvent(self, ev):
-        super().showEvent(ev)
-        self._lock(True)
-
-    def hideEvent(self, ev):
-        self._lock(False)
-        super().hideEvent(ev)
-
-    def closeEvent(self, ev):
-        self._lock(False)
-        super().closeEvent(ev)
-
-    def _lock(self, on: bool):
-        on = bool(on)
-        if on == self._locked:
-            return
-        self._locked = on
-        w, st = self.window_, getattr(self.window_, "state", None)
-        try:
-            self.doc.reference_lock = "Adjust Reference" if on else None
-            if st is not None:
-                st.reference_chosen = self.choose if on else None
-                st.reference_focus = self.current() if on else None
-                if on:
-                    st.clear_selection()
-                st.set_tool("ref_adjust" if on else "select")
-            if hasattr(w, "references_redraw"):
-                w.references_redraw()
-            for vp in getattr(getattr(w, "views", None), "viewports", []):
-                vp.invalidate("references")
-            if hasattr(w, "_sync_undo_names"):
-                w._sync_undo_names()
-            if st is not None:
-                st.status.emit("Adjust Reference: the model is locked - only the drawings move" if on else
-                               "Adjust Reference closed: the model can be edited")
-        except RuntimeError:  # (the window is gone)
-            pass
-        self._sync_undo()
-
-    def _focus(self):
-        st = getattr(self.window_, "state", None)
-        if self._locked and st is not None:
-            st.reference_focus = self.current()
-            if hasattr(self.window_, "references_redraw"):
-                self.window_.references_redraw()
-
-    def choose(self, name: str):
-        """A click on a line of a drawing in the window: that one is adjusted."""
-        i = self.ref.findData(name)
-        if i >= 0:
-            self.ref.setCurrentIndex(i)
-
-    def undo(self) -> bool:
-        ok = self.doc.undo_placement()
-        self.note.setText(("Undone" if ok else "Nothing to undo of the drawings"))
-        self._after_history()
-        return ok
-
-    def redo(self) -> bool:
-        ok = self.doc.redo_placement()
-        self.note.setText(("Redone" if ok else "Nothing to redo"))
-        self._after_history()
-        return ok
-
-    def _after_history(self):
-        if hasattr(self.window_, "references_redraw"):
-            self.window_.references_redraw()
-        self.refresh()
-
-    def _sync_undo(self):
-        u, r = self.doc.placement_undo_name(), self.doc.placement_redo_name()
-        self.b_undo.setEnabled(bool(u))
-        self.b_redo.setEnabled(bool(r))
-        self.b_undo.setText(f"Undo {u}" if u else "Undo")
-        self.b_redo.setText(f"Redo {r}" if r else "Redo")
-
-    # ---- which reference
-    def fill(self, name: Optional[str] = None):
-        keep = name or self.current()
-        self.ref.blockSignals(True)
-        self.ref.clear()
-        for r in cadref.references_of(self.doc.model).values():
-            self.ref.addItem(f"{r.name}  ({r.source_label()})", r.name)
-        i = self.ref.findData(keep) if keep else -1
-        self.ref.setCurrentIndex(i if i >= 0 else 0)
-        self.ref.blockSignals(False)
-        self.refresh()
-
-    def current(self) -> Optional[str]:
-        return self.ref.currentData() if self.ref.count() else None
-
-    def _r(self):
-        return cadref.references_of(self.doc.model).get(self.current() or "")
-
-    def _changed(self, what: str):
-        try:
-            if what == "replaced":  # (another model: this panel was for the last one)
-                self.close()
-                return
-            if self.isVisible() and what in ("model", "references"):
-                names = {self.ref.itemData(i) for i in range(self.ref.count())}
-                if names != set(cadref.references_of(self.doc.model)):
-                    self.fill()
-                else:
-                    self.refresh()
-        except RuntimeError:  # (the panel is gone)
-            pass
-
-    def refresh(self):
-        self._sync_undo()
-        r = self._r()
-        on = r is not None
-        for w in self.findChildren(QtWidgets.QGroupBox):
-            w.setEnabled(on and not r.pinned)
-        self.c_pin.setEnabled(on)
-        if not on:
-            self.info.setText("No reference - References > Import Drawing")
-            return
-        u, v = {"plan": ("X", "Y"), "xz": ("X", "Z"), "yz": ("Y", "Z")}.get(r.view, ("X", "Y"))
-        self.lab_u.setText("d" + u)
-        self.lab_v.setText("d" + v)
-        self.c_pin.blockSignals(True)
-        self.c_pin.setChecked(bool(r.pinned))
-        self.c_pin.blockSignals(False)
-        where = "Plan: " + ", ".join(r.stories) if (r.view == "plan" and r.stories) else \
-            f"{'Plan' if r.view == 'plan' else 'Elevation'} at {r.level * self._k:g} {self._lu}"
-        base = r.to_plane((0.0, 0.0), self.doc.model.units.length)
-        self.info.setText(f"{where}.  The drawing's 0, 0 is at {u} = {base[0] * self._k:,.4g}, {v} = "
-                          f"{base[1] * self._k:,.4g} {self._lu}; turned {r.rotation:.4g}\u00b0; "
-                          + (f"1:{r.scale:g}" if cadref.kind_of(r) == "pdf" else f"in {r.unit}, x {r.scale:.6g}"))
-        self.angle.setText(f"{r.rotation:.6g}")
-
-    def _centre(self):
-        r = self._r()
-        m = self.doc.model
-        dwg, _ = cadref.drawing_of(r, m, getattr(self.doc, "path", None))
-        box = cadref.outline(r, dwg, m.units.length) if dwg is not None else None
-        if box is None:
-            return tuple(r.origin)
-        return (float(box[:, 0].mean()), float(box[:, 1].mean()))
-
-    def _do(self, fn, said: str) -> bool:
-        r = self._r()
-        if r is None:
-            return False
-        if r.pinned:
-            self.note.setText(f"{r.name} is pinned in place: untick Pinned to adjust it")
-            return False
-        try:
-            fn()
-        except (ModelError, ValueError) as exc:
-            self.note.setText(exc.message if hasattr(exc, "message") else str(exc))
-            return False
-        self.note.setText(said)
-        if hasattr(self.window_, "references_redraw"):
-            self.window_.references_redraw()
-        self.refresh()
-        return True
-
-    def _num(self, w: QtWidgets.QLineEdit) -> float:
-        return parse_number(w.text())
-
-    # ---- the changes
-    def nudge(self, du: int, dv: int, times: float = 1.0) -> bool:
-        try:
-            step = self._num(self.step) * times / self._k
-        except ValueError:
-            self.note.setText("The step is not a number")
-            return False
-        name = self.current()
-        return self._do(lambda: cadref.move_reference(self.doc, name, (0.0, 0.0), (du * step, dv * step)),
-                        f"{name} moved by {du * step * self._k:g}, {dv * step * self._k:g} {self._lu}")
-
-    def _move_by(self):
-        try:
-            du, dv = self._num(self.du) / self._k, self._num(self.dv) / self._k
-        except ValueError:
-            self.note.setText("Type the distances as numbers")
-            return
-        name = self.current()
-        self._do(lambda: cadref.move_reference(self.doc, name, (0.0, 0.0), (du, dv)), f"{name} moved")
-
-    def turn(self, sign: int, times: float = 1.0) -> bool:
-        try:
-            a = self._num(self.astep) * sign * times
-        except ValueError:
-            self.note.setText("The step of the angle is not a number")
-            return False
-        name = self.current()
-        c = self._centre()
-        return self._do(lambda: cadref.rotate_reference(self.doc, name, c, a), f"{name} turned by {a:g}\u00b0")
-
-    def _set_angle(self):
-        r = self._r()
-        try:
-            a = self._num(self.angle) - r.rotation
-        except (ValueError, AttributeError):
-            self.note.setText("Type the angle in degrees")
-            return
-        name = self.current()
-        c = self._centre()
-        self._do(lambda: cadref.rotate_reference(self.doc, name, c, a), f"{name} at {r.rotation + a:g}\u00b0")
-
-    def _resize(self):
-        try:
-            f = self._num(self.factor)
-        except ValueError:
-            self.note.setText("Type the factor as a number")
-            return
-        name = self.current()
-        c = self._centre()
-        self._do(lambda: cadref.scale_reference(self.doc, name, c, f), f"{name} resized x {f:g}")
-
-    def _pin(self, on: bool):
-        r = self._r()
-        if r is not None:
-            cadref.change_reference(self.doc, r.name, "Pin Reference", pinned=bool(on))
-            self.note.setText("")
-            self.refresh()
-
-    def _tool(self, key: str):
-        name = self.current()
-        if name:
-            self.window_.reference_tool(key, name)
-
-    def keyPressEvent(self, ev):
-        times = 10.0 if ev.modifiers() & QtCore.Qt.ShiftModifier else 1.0
-        if isinstance(self.focusWidget(), QtWidgets.QLineEdit) and ev.key() in (QtCore.Qt.Key_Return,
-                                                                                 QtCore.Qt.Key_Enter):
-            ev.accept()
-            return
-        moves = {QtCore.Qt.Key_Left: (-1, 0), QtCore.Qt.Key_Right: (1, 0), QtCore.Qt.Key_Up: (0, 1),
-                 QtCore.Qt.Key_Down: (0, -1)}
-        if ev.key() in moves and not isinstance(self.focusWidget(), QtWidgets.QLineEdit):
-            self.nudge(*moves[ev.key()], times)
-            ev.accept()
-            return
-        if ev.key() in (QtCore.Qt.Key_PageUp, QtCore.Qt.Key_PageDown):
-            self.turn(1 if ev.key() == QtCore.Qt.Key_PageUp else -1, times)
-            ev.accept()
-            return
-        super().keyPressEvent(ev)
-
-
-class SamePlaceDialog(QtWidgets.QDialog):
-    """Manage > Same Place As: the reference(s) ticked take the place of another one."""
-
-    def __init__(self, model, name: str, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Same Place As")
-        refs = cadref.references_of(model)
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.addWidget(QtWidgets.QLabel("Take the place of (its base point, rotation, scale and unit):"))
-        self.source = QtWidgets.QComboBox()
-        mine = cadref.kind_of(refs[name]) if name in refs else ""
-        others = sorted((r for n, r in refs.items() if n != name), key=lambda r: (cadref.kind_of(r) != mine, r.name))
-        for r in others:
-            self.source.addItem(f"{r.name}  ({r.source_label()})", r.name)
-        lay.addWidget(self.source)
-        lay.addWidget(QtWidgets.QLabel("For:"))
-        self.targets = QtWidgets.QListWidget()
-        for n, r in refs.items():
-            it = QtWidgets.QListWidgetItem(f"{n}  ({r.source_label()})")
-            it.setData(QtCore.Qt.UserRole, n)
-            it.setFlags(it.flags() | QtCore.Qt.ItemIsUserCheckable)
-            it.setCheckState(QtCore.Qt.Checked if n == name else QtCore.Qt.Unchecked)
-            self.targets.addItem(it)
-        lay.addWidget(self.targets, 1)
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-
-    def values(self) -> Tuple[str, List[str]]:
-        src = self.source.currentData()
-        ticked = [self.targets.item(i).data(QtCore.Qt.UserRole) for i in range(self.targets.count())
-                  if self.targets.item(i).checkState() == QtCore.Qt.Checked]
-        return src, [t for t in ticked if t != src]
 
 
 class ReferenceLayersDialog(QtWidgets.QDialog):
@@ -1509,11 +1149,15 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         row = QtWidgets.QHBoxLayout()
         self.b_add = QtWidgets.QPushButton("Import Drawing...")
         self.b_add.setToolTip("One file - or several (a plan a story): a row each, placed together")
+        self.b_edit = QtWidgets.QPushButton("Edit...")
+        self.b_edit.setToolTip("The import form again, as this reference is: where it is shown, its unit / scale "
+                               "(a length measured), its layers, where it lies (in numbers, by points, the same "
+                               "place as another) - also a double click on its row")
         self.b_del = QtWidgets.QPushButton("Delete")
         self.b_reload = QtWidgets.QPushButton("Reload")
         self.b_relink = QtWidgets.QPushButton("Choose File...")
         self.b_zoom = QtWidgets.QPushButton("Zoom To")
-        for b, fn in ((self.b_add, self._add), (self.b_del, self._delete),
+        for b, fn in ((self.b_add, self._add), (self.b_edit, self._edit), (self.b_del, self._delete),
                       (self.b_reload, self._reload),
                       (self.b_relink, self._relink), (self.b_zoom, self._zoom)):
             b.clicked.connect(fn)
@@ -1526,7 +1170,6 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         f = QtWidgets.QFormLayout(self.props)
         self.c_visible = QtWidgets.QCheckBox("Shown")
         self.c_snap = QtWidgets.QCheckBox("Snap to it")
-        self.c_pinned = QtWidgets.QCheckBox("Pinned in place")
         self.c_top = QtWidgets.QCheckBox("Drawn over the model (not hidden by extruded sections)")
         self.c_texts = QtWidgets.QCheckBox("Its texts are drawn")
         self.color = QtWidgets.QComboBox()
@@ -1535,66 +1178,34 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         self.strength = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.strength.setRange(10, 100)
         self.strength.setSingleStep(5)
-        self.unit = QtWidgets.QComboBox()
-        for u in UNIT_NAMES:
-            self.unit.addItem(UNIT_LABELS[u], u)
-        self.scale = QtWidgets.QLineEdit()
-        self.scale.setMaximumWidth(110)
-        self.scale_label = QtWidgets.QLabel("Extra scale")
-        self.page = QtWidgets.QSpinBox()
-        self.page.setKeyboardTracking(False)
-        self.page.setMaximumWidth(110)
-        self.page_label = QtWidgets.QLabel("Page of the PDF")
         self.size = QtWidgets.QLabel()
         self.c_link = QtWidgets.QCheckBox("Linked to the file")
         self.c_embed = QtWidgets.QCheckBox("Embedded (a copy in the model file)")
-        self.b_layers = QtWidgets.QPushButton("Layers...")
-        self.b_stories = QtWidgets.QPushButton("Stories...")
-        self.b_same = QtWidgets.QPushButton("Same Place As...")
-        self.b_adjust = QtWidgets.QPushButton("Adjust...")
-        self.b_adjust.setToolTip("Move, turn or resize it by steps or by numbers typed, in a panel that stays "
-                                 "open beside the window (this list closes)")
-        self.b_same.setToolTip("Put it (and others) where another reference is: the same base point, rotation and "
-                               "scale - the drawings of one project, aligned once")
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
-        for w in (self.c_visible, self.c_snap, self.c_pinned, self.c_top, self.c_texts):
+        for w in (self.c_visible, self.c_snap, self.c_top, self.c_texts):
             f.addRow(w)
         f.addRow("Colour", self.color)
         f.addRow("Strength", self.strength)
-        f.addRow("Drawing unit", self.unit)
-        f.addRow(self.scale_label, self.scale)
-        f.addRow(self.page_label, self.page)
         f.addRow("Size", self.size)
         f.addRow(self.c_link)
         f.addRow(self.c_embed)
-        h = QtWidgets.QHBoxLayout()
-        h.addWidget(self.b_layers)
-        h.addWidget(self.b_stories)
-        h.addWidget(self.b_same)
-        h.addWidget(self.b_adjust)
-        h.addStretch(1)
-        f.addRow(h)
+        self.b_edit2 = QtWidgets.QPushButton("Edit (where, unit / scale, layers, position)...")
+        self.b_edit2.clicked.connect(lambda: self._edit())
+        f.addRow(self.b_edit2)
         f.addRow(self.status)
         lay.addWidget(self.props, 2)
 
         self.c_visible.clicked.connect(lambda on: self._set(visible=bool(on)))
         self.c_snap.clicked.connect(lambda on: self._set(snap=bool(on)))
-        self.c_pinned.clicked.connect(lambda on: self._set(pinned=bool(on)))
         self.c_top.clicked.connect(lambda on: self._set(on_top=bool(on)))
         self.c_texts.clicked.connect(lambda on: self._set(texts=bool(on)))
         self.color.activated.connect(self._color)
         self.strength.sliderReleased.connect(lambda: self._set(strength=self.strength.value() / 100.0))
         self.strength.actionTriggered.connect(lambda _a: QtCore.QTimer.singleShot(0, self, self._strength_key))
-        self.page.valueChanged.connect(self._page)
-        self.unit.activated.connect(lambda _i: self._set(unit=self.unit.currentData()))
-        self.scale.editingFinished.connect(self._scale)
         self.c_link.clicked.connect(self._storage)
         self.c_embed.clicked.connect(self._storage)
-        self.b_layers.clicked.connect(self._layers)
-        self.b_stories.clicked.connect(self._stories)
-        self.b_same.clicked.connect(self._same_place)
-        self.b_adjust.clicked.connect(self._adjust)
+        self.table.cellDoubleClicked.connect(lambda _r, _c: self._edit())
         close = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         close.rejected.connect(self.reject)
         close.accepted.connect(self.accept)
@@ -1671,7 +1282,7 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         ref = self._ref()
         on = ref is not None
         self.props.setEnabled(on)
-        for b in (self.b_del, self.b_reload, self.b_relink, self.b_zoom):
+        for b in (self.b_edit, self.b_del, self.b_reload, self.b_relink, self.b_zoom):
             b.setEnabled(on)
         if not on:
             self.status.setText("")
@@ -1682,32 +1293,17 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         m = self.doc.model
         self.c_visible.setChecked(ref.visible)
         self.c_snap.setChecked(ref.snap)
-        self.c_pinned.setChecked(ref.pinned)
         self.c_top.setChecked(ref.on_top)
         self.c_texts.setChecked(getattr(ref, "texts", True))
         mode = ref.color if ref.color in ("gray", "layers") else "custom"
         self.color.setCurrentIndex([k for k, _ in COLOR_CHOICES].index(mode))
         self.strength.setValue(int(round(ref.strength * 100)))
-        self.unit.setCurrentIndex(UNIT_NAMES.index(ref.unit) if ref.unit in UNIT_NAMES else 2)
-        self.scale.setText(f"{ref.scale:.6g}")
         self.c_link.setChecked(bool(ref.path or ref.rel_path))
         self.c_embed.setChecked(bool(ref.embedded))
-        self.b_stories.setEnabled(ref.view == "plan" and bool(m.stories))
-        self.b_same.setEnabled(len(cadref.references_of(m)) > 1)
         dwg, why = cadref.drawing_of(ref, m, getattr(self.doc, "path", None))
-        self.b_layers.setEnabled(dwg is not None)
-        # a PDF sheet: millimetres of paper times its plot scale (no drawing unit to choose)
+        self.b_edit.setEnabled(dwg is not None)
+        self.b_edit2.setEnabled(dwg is not None)
         pdf = dwg.source == "pdf" if dwg is not None else ref.source_label().lower().endswith(".pdf")
-        self.unit.setEnabled(not pdf)
-        self.scale_label.setText("Plot scale  1 :" if pdf else "Extra scale")
-        pages = dwg.pages if (dwg is not None and pdf) else 1
-        self.page.blockSignals(True)
-        self.page.setRange(1, max(1, pages, int(ref.page)))
-        self.page.setValue(int(ref.page))
-        self.page.setSuffix(f"  of {pages}" if pdf else "")
-        self.page.blockSignals(False)
-        for w in (self.page, self.page_label):
-            w.setVisible(pdf and pages > 1)
         what = (getattr(dwg, "serial", None), ref.name)
         if what != self._preview_of:  # (the same drawing: the view of the picture is kept)
             self._preview_of = what
@@ -1721,7 +1317,9 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         else:
             w, h = dwg.size()
             f = ref.factor("m")
-            self.size.setText(f"{w * f:,.2f} x {h * f:,.2f} m")
+            self.size.setText(f"{w * f:,.2f} x {h * f:,.2f} m   (" + (f"1:{ref.scale:g}" + (
+                f", page {ref.page}" if dwg.pages > 1 else "") if pdf else f"in {ref.unit}" + (
+                f" x {ref.scale:.5g}" if abs(ref.scale - 1.0) > 1e-9 else "")) + ")")
             note = "The file was changed since it was read - Reload." if cadref.changed_on_disk(
                 ref, m, getattr(self.doc, "path", None)) else ""
             mp = getattr(self.doc, "path", None)
@@ -1784,44 +1382,6 @@ class ManageReferencesDialog(QtWidgets.QDialog):
             key = c.name()
         self._set(color=key)
 
-    def _scale(self):
-        ref = self._ref()
-        if ref is None:
-            return
-        try:
-            v = parse_number(self.scale.text())
-            if not v > 0:
-                raise ValueError
-        except ValueError:
-            self.scale.setText(f"{ref.scale:.6g}")
-            return
-        if abs(v - ref.scale) > 1e-12 * max(1.0, abs(v)):
-            self._set(scale=v)
-
-    def _page(self, number: int):
-        name = self.current()
-        ref = self._ref()
-        if ref is None or int(number) == int(ref.page):
-            return
-        path = getattr(self.doc, "path", None)
-        lu = self.doc.model.units.length
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
-        try:
-            got = {}
-            self._try(lambda: got.update(r=cadref.page_check(self.doc, name, int(number), path)))
-            reading = got.get("r")
-        finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
-        choice = ask_reading(self, self.windowTitle(), name, reading, lu) if reading is not None else None
-        if reading is not None and choice is not None:
-            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
-            try:
-                self._try(lambda: cadref.set_page(self.doc, name, int(number), path, choice))
-            finally:
-                QtWidgets.QApplication.restoreOverrideCursor()
-            self._note = reading_note(name, reading, choice, lu)
-        self.refresh(name)
-
     def _storage(self):
         name = self.current()
         if name:
@@ -1829,50 +1389,17 @@ class ManageReferencesDialog(QtWidgets.QDialog):
                                                  getattr(self.doc, "path", None)))
             self.refresh(name)
 
-    def _layers(self):
-        self.window_.reference_layers(self.current(), parent=self)
-        self.refresh()
-
-    def _stories(self):
-        ref = self._ref()
-        if ref is None:
-            return
-        from .strip_dialog import _story_box
-        dlg = QtWidgets.QDialog(self)
-        dlg.setWindowTitle(f"Stories - {ref.name}")
-        v = QtWidgets.QVBoxLayout(dlg)
-        box, lst = _story_box([s.name for s in self.doc.model.stories_bottom_up()], list(ref.stories),
-                              "Plans that show the drawing")
-        v.addWidget(box)
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        bb.accepted.connect(dlg.accept)
-        bb.rejected.connect(dlg.reject)
-        v.addWidget(bb)
-        if dlg.exec() == QtWidgets.QDialog.Accepted and lst.ticked():
-            self._set(stories=lst.ticked())
-
-    def _adjust(self):
+    def _edit(self):
+        """Edit: the import form again for the reference selected (this list waits; when
+        points are to be clicked in the model it closes - they follow)."""
         name = self.current()
-        if name:
-            self.adjust_after = name
+        if not name:
+            return
+        done = self.window_.reference_edit(name, parent=self)
+        if done == "put":
+            self.put_after = name
             self.accept()
-
-    def _same_place(self):
-        name = self.current()
-        m = self.doc.model
-        if not name or len(cadref.references_of(m)) < 2:
             return
-        dlg = SamePlaceDialog(m, name, self)
-        if dlg.exec() != QtWidgets.QDialog.Accepted:
-            return
-        src, targets = dlg.values()
-        got = {}
-        if self._try(lambda: got.update(done=cadref.copy_placement(self.doc, targets, src))):
-            done = got.get("done") or []
-            left = [t for t in targets if t not in done and t != src]
-            self._note = (f"{', '.join(done)}: in the same place as {src}" if done else "") + \
-                (f"  (not moved - another kind of file: {', '.join(left)})" if left else "")
-            self.window_.references_redraw()
         self.refresh(name)
 
     def _add(self):
@@ -1940,12 +1467,9 @@ class ReferenceCommandsMixin:
             "ref.manage": self.reference_manage,
             "ref.move": lambda: self.reference_tool("ref_move"),
             "ref.rotate": lambda: self.reference_tool("ref_rotate"),
-            "ref.scale": lambda: self.reference_tool("ref_scale"),
-            "ref.pin": self.reference_pin,
-            "ref.adjust": self.reference_adjust,
+            "ref.edit": self.reference_edit,
             "ref.undo": self.reference_undo,
             "ref.redo": self.reference_redo,
-            "ref.layers": self.reference_layers,
             "ref.zoom": self.reference_zoom,
             "ref.reload": self.reference_reload,
         }
@@ -2430,16 +1954,9 @@ class ReferenceCommandsMixin:
             self.sync_reference_actions()
         self.state.reference_target = name if name else None
         self.state.reference_redraw = self.references_redraw  # (the drawing(s) a command works on stand out)
+        if vp.config.kind != "3d":  # (the command starts on this window's plane - a plane taken over
+            self.state.tool.set_plane(vp.plane())  # later would end it, and the points picked with it)
         self.state.set_tool(tool)
-
-    def reference_pin(self):
-        name = self._pick_reference("Pin / Unpin Reference")
-        if not name:
-            return
-        ref = self.doc.model.references[name]
-        cadref.change_reference(self.doc, name, "Pin Reference" if not ref.pinned else "Unpin Reference",
-                                pinned=not ref.pinned)
-        self._info(f"Reference {name} " + ("pinned in place" if not ref.pinned else "unpinned - it can be moved"))
 
     def reference_undo(self) -> bool:
         """References > Undo Drawing Position: where the drawings lie has a history of its own
@@ -2459,29 +1976,80 @@ class ReferenceCommandsMixin:
             self.references_redraw()
         return ok
 
-    def reference_adjust(self, name: Optional[str] = None):
-        """References > Adjust: the panel that stays open (one of it) on ``name`` (else the
-        reference chosen in the window, else the first)."""
-        if not cadref.references_of(self.doc.model):
-            self._info("No reference yet - References > Import Drawing")
+    def reference_edit(self, name: Optional[str] = None, parent=None) -> Optional[str]:
+        """References > Edit Reference: the import form again, as the reference is - where it
+        is on, its unit / scale (a length measured), its layers, where it lies (in numbers, by
+        points picked, the same place as another, its own coordinates).  One undo step.
+        Returns "put" when clicks in the model are to follow (by points), "done", or None."""
+        m = self.doc.model
+        name = name if isinstance(name, str) and name else self._pick_reference("Edit Reference", parent)
+        ref = cadref.references_of(m).get(name) if name else None
+        if ref is None:
             return None
-        name = name if isinstance(name, str) and name else getattr(self.state, "reference_target", None)
-        dlg = getattr(self, "_adjust_dlg", None)
+        mpath = getattr(self.doc, "path", None)
+        dwg, why = cadref.drawing_of(ref, m, mpath)
+        if dwg is None:
+            QtWidgets.QMessageBox.warning(parent or self, "Edit Reference",
+                                          f"{why}\n\nManage References > Choose File finds it again.")
+            return None
+        pdf = cadref.kind_of(ref) == "pdf"
+        def pages(n, ref=ref):
+            d, w = cadref.drawing_of(cadref.replace(ref, page=int(n)), m, mpath)
+            if d is None:
+                raise DxfError(w)
+            return d
+        read_page = pages if pdf else None
+        dlg = PlaceReferenceDialog(m, cadref.linked_path(ref, mpath) or ref.path or ref.source_label(), dwg,
+                                   ref.view, ref.stories[0] if ref.stories else None, ref.level, False,
+                                   parent or self, read_page=read_page, plot_scale=ref.scale if pdf else None,
+                                   edit=ref)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        v = dlg.values()
         try:
-            if dlg is not None and dlg.doc is not self.doc:  # (another model opened since)
-                dlg.close()
-                dlg = None
-            if dlg is not None:
-                dlg.fill(name)
-        except RuntimeError:
-            dlg = None
-        if dlg is None:
-            dlg = AdjustReferenceDialog(self, name)
-            self._adjust_dlg = dlg
-        dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
-        return dlg
+            lu = m.units.length
+            old = cadref.replace(cadref.references_of(self.doc.model)[name])
+            src = cadref.references_of(self.doc.model).get(v["same_as"]) if v["same_as"] else None
+
+            def mutate(model):
+                r = model.references[name]
+                r.view = v["view"]
+                if v["view"] == "plan":
+                    r.stories = list(v["stories"])
+                    if r.stories and r.stories[0] in model.stories:
+                        r.level = model.stories[r.stories[0]].elevation
+                else:
+                    r.stories = []
+                    r.level = float(v["level"])
+                r.page = int(v["page"])  # (another page of a sheet: its plot scale as the form had it)
+                r.unit = v["unit"]
+                r.scale = float(v["scale"])
+                r.layers_off = list(v["layers_off"])
+                if v["keep"] is not None:  # (where it is - or at the numbers typed)
+                    x, y, ang = v["keep"]
+                    r.base, r.origin, r.rotation, r.pinned = (0.0, 0.0), (float(x), float(y)), float(ang) % 360.0, True
+                elif v["own"]:
+                    r.base, r.origin, r.rotation, r.pinned = (0.0, 0.0), (0.0, 0.0), 0.0, True
+                elif src is not None:
+                    for k_, val in cadref.placement_of(src).items():
+                        setattr(r, k_, val)
+                    r.pinned = True
+                elif v["pick"]:  # (stays where it is now; the clicks in the model put it in place)
+                    p = v["pick"][0]
+                    r.base, r.origin, r.pinned = tuple(p), tuple(old.to_plane(p, lu)), False
+            cadref._edit(self.doc, mutate, f"Edit Reference {name}")
+        except ModelError as exc:
+            QtWidgets.QMessageBox.warning(parent or self, "Edit Reference",
+                                          exc.message if hasattr(exc, "message") else str(exc))
+            return None
+        self.references_redraw()
+        if v["pick"] and v["align"]:
+            self.state.reference_put = {name: list(v["pick"])}
+            if parent is None:
+                self.reference_tool("ref_put", name)
+            return "put"
+        self._info(f"Reference {name} changed")
+        return "done"
 
     def reference_layers(self, name: Optional[str] = None, parent=None):
         name = name or self._pick_reference("Layers of a Reference", parent)
@@ -2514,9 +2082,9 @@ class ReferenceCommandsMixin:
             dlg.refresh(select)
         dlg.exec()
         self.sync_reference_actions()
-        adjust = getattr(dlg, "adjust_after", None)
-        if adjust and adjust in self.doc.model.references:
-            self.reference_adjust(adjust)
+        put = getattr(dlg, "put_after", None)
+        if put and put in self.doc.model.references:  # (Edit by points: the clicks in the model)
+            self.reference_tool("ref_put", put)
             return
         then = getattr(dlg, "align_after", None)
         if then and then in self.doc.model.references:

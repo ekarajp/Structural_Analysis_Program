@@ -800,36 +800,43 @@ def test_a_beam_traced_over_a_circle_has_its_joint_on_the_circle_after_save_and_
 
 @gui
 def test_manage_reads_a_decimal_comma_and_a_page_takes_its_scale(win, app, monkeypatch):
-    """Review U2 / R3 through the window: Extra scale "0,5" in a German locale; page 2 of 1:200."""
-    from PySide6 import QtCore
+    """Review U2 / R3 through the window (Edit Reference): an angle "12,5" in a German locale;
+    page 2 of 1:200 offers its own scale."""
+    from PySide6 import QtCore, QtWidgets
     from structstudio.app import ref_ui
     _plan(win, app)
     n = cadref.add_reference(win.doc, os.path.join(DATA, "plan.dxf"), stories=["Story1"])
     was = QtCore.QLocale()
     QtCore.QLocale.setDefault(QtCore.QLocale(QtCore.QLocale.German, QtCore.QLocale.Germany))
     try:
-        dlg = ref_ui.ManageReferencesDialog(win)
-        dlg.show()
-        app.processEvents()
         w0 = _width(win.doc, n)
-        dlg.scale.setText("0,5")
-        dlg._scale()
-        assert win.doc.model.references[n].scale == 0.5 and _width(win.doc, n) == pytest.approx(w0 / 2)
-        dlg.close()
+
+        def comma(d2):
+            d2.keep_angle.setText("12,5")
+            return QtWidgets.QDialog.Accepted
+        monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", comma)
+        assert win.reference_edit(n) == "done"
+        assert win.doc.model.references[n].rotation == pytest.approx(12.5) and _width(win.doc, n) != w0
     finally:
         QtCore.QLocale.setDefault(was)
     p = cadref.add_reference(win.doc, os.path.join(DATA, "mixed-scales.pdf"), stories=["Story1"])
-    dlg = ref_ui.ManageReferencesDialog(win)
-    dlg.show()
-    dlg.refresh(p)
-    app.processEvents()
     asked = []
     monkeypatch.setattr(ref_ui, "ask_reading", lambda *a: asked.append(a[3]) or a[3]["default"])
-    dlg.page.setValue(2)
+    seen = {}
+
+    def page2(d2):
+        d2.page.setValue(2)
+        app.processEvents()
+        seen["plot"] = d2.plot.text()
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", page2)
+    win.reference_edit(p)
     app.processEvents()
     r = win.doc.model.references[p]
-    assert (r.page, r.scale) == (2, 200.0) and dlg.size.text() == "7.06 x 7.06 m"
-    assert "1:200" in dlg.status.text() and asked and not asked[0]["ask"]
+    assert seen["plot"] == "200" and (r.page, r.scale) == (2, 200.0)
+    dlg = ref_ui.ManageReferencesDialog(win)
+    dlg.refresh(p)
+    assert dlg.size.text() == "7.06 x 7.06 m   (1:200, page 2)"
     dlg.close()
     dlg.deleteLater()
 
@@ -917,11 +924,10 @@ def test_enter_in_a_field_of_manage_presses_no_button_and_a_hidden_drawing_is_no
     dlg = ref_ui.ManageReferencesDialog(win)
     dlg.show()
     app.processEvents()
-    dlg.scale.setFocus()
-    dlg.scale.setText("2")
-    QtTest.QTest.keyClick(dlg.scale, QtCore.Qt.Key_Return)
+    dlg.color.setFocus()
+    QtTest.QTest.keyClick(dlg.color, QtCore.Qt.Key_Return)
     app.processEvents()
-    assert opened == [] and dlg.isVisible() and win.doc.model.references[n].scale == 2.0
+    assert opened == [] and dlg.isVisible()
     dlg.close()
     # hidden: Zoom To says so and leaves the view
     cadref.change_reference(win.doc, n, visible=False)
