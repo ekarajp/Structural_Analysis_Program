@@ -1,12 +1,15 @@
 """Putting a CAD reference in place on screen (References menu), CAD style:
 
-* **Align (2 Points)** - click a point of the drawing, then where it belongs in the model
-  (the drawing moves there); then a second point of the drawing and its place: the
-  drawing turns about the first.  When the two distances differ the command says by how
-  much and asks whether to resize the drawing too.  Enter after the first pair = moved only.
 * **Move** - a base point and where it goes (clicked, or typed: a distance toward the
   cursor, ``dx,dy``).
 * **Rotate** - a centre, a start direction and an end direction (or the angle typed).
+  Start on a point of the drawing and end on a point of the model (both snapped to
+  points): when they are not as far from the centre the command says by how much and
+  asks whether to resize the drawing too.
+
+(Align (2 Points) - move and turn in one - is no longer a command of its own, 2026-11-29:
+Import by points does it when a drawing comes in, Move then Rotate afterwards; its tool
+remains, under the clicks that put an imported drawing in place.)
 * **Scale by a Known Length** - two points of the drawing whose real distance is known,
   then that distance typed: the drawing is resized about the first point.  (Only the
   typed length resizes: a stray third click does nothing.)
@@ -339,9 +342,32 @@ class RotateRefTool(RefTool):
         c, q = self._uv(self.points[0]), self._uv(p)
         return math.degrees(math.atan2(q[1] - c[1], q[0] - c[0]))
 
-    def _turn(self, ang: float) -> bool:
-        cadref.rotate_reference(self.doc, self.ref, self._uv(self.points[0]), ang, force=True, pin=True)
-        return self._done(f"Reference {self.ref} turned by {((ang + 180) % 360) - 180:.2f}° (pinned in place)")
+    # (a point clicked on, not a direction only: the start and end then say a size too)
+    POINT_KINDS = ("joint", "end", "midpoint", "grid", "intersection", "center", "point")
+    SAME = 0.005  # the two distances agree within this (0.5 %): no question about the size
+
+    def _turn(self, ang: float, factor: Optional[float] = None) -> bool:
+        c = self._uv(self.points[0])
+        cadref.rotate_reference(self.doc, self.ref, c, ang, force=True, pin=True)
+        said = f"Reference {self.ref} turned by {((ang + 180) % 360) - 180:.2f}°"
+        if factor:
+            cadref.scale_reference(self.doc, self.ref, c, factor, force=True, pin=True)
+            said += f" and resized x {factor:.5g}"
+        return self._done(said + " (pinned in place)" + self._carry())
+
+    def ask_scale(self, drawn: float, real: float) -> Optional[bool]:
+        """The start (on the drawing) and the end (in the model) are not as far from the
+        centre: True = resize the drawing too, False = turn only, None = cancel."""
+        from PySide6 import QtWidgets
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, self.title,
+                                    f"From the centre the start point is {drawn:.4g} away, the end point {real:.4g} "
+                                    f"({(real / drawn - 1) * 100:+.2f} %).\n\nThe drawing unit may be wrong, or the "
+                                    "drawing is not to scale.")
+        yes = box.addButton(f"Turn and resize the drawing (x {real / drawn:.5g})", QtWidgets.QMessageBox.AcceptRole)
+        no = box.addButton("Turn only (keep its size)", QtWidgets.QMessageBox.NoRole)
+        box.addButton(QtWidgets.QMessageBox.Cancel)
+        box.exec()
+        return True if box.clickedButton() is yes else False if box.clickedButton() is no else None
 
     def click(self, pt, snap: Optional[SnapResult] = None) -> bool:
         p = self._p3(pt)
@@ -355,8 +381,21 @@ class RotateRefTool(RefTool):
             return False
         if len(self.points) == 1:
             self.points.append(p)
+            self._start_kind = getattr(snap, "kind", None)
             return False
-        return self._turn(self._angle(p) - self._angle(self.points[1]))
+        factor = None
+        if getattr(self, "_start_kind", None) in self.POINT_KINDS and getattr(snap, "kind", None) in self.POINT_KINDS:
+            # (from a point of the drawing to a point of the model, as Align did: is the size right?)
+            c = self._uv(self.points[0])
+            drawn = math.dist(c, self._uv(self.points[1]))
+            real = math.dist(c, self._uv(p))
+            if drawn > 1e-9 and real > 1e-9 and abs(real / drawn - 1.0) > self.SAME:
+                ans = self.ask_scale(drawn, real)
+                if ans is None:
+                    self.state.status.emit("Rotate Reference: cancelled - nothing changed")
+                    return False
+                factor = real / drawn if ans else None
+        return self._turn(self._angle(p) - self._angle(self.points[1]), factor)
 
     def typed(self, text: str, toward=None):
         if not self._fresh() or not self.points:
@@ -519,12 +558,12 @@ class PutRefTool(AlignRefTool):
 
     def cancel(self):
         """Esc: the command ends - the drawing stays where it is (after point 1: moved there,
-        pinned; before: where it was imported, not pinned - Adjust / Align put it in place)."""
+        pinned; before: where it was imported, not pinned - Move / Rotate / Adjust put it in place)."""
         moved = len(getattr(self, "points", ())) >= 2
         super().cancel()
         if getattr(self, "_preset", None):
             self.state.status.emit(f"Reference {self.ref}: " + ("moved to point 1 (pinned in place)" if moved else
-                                   "left where it is - References > Adjust or Align puts it in place"))
+                                   "left where it is - References > Move / Rotate (or Adjust) put it in place"))
             self._end(False)
 
     def _end(self, result: bool) -> bool:

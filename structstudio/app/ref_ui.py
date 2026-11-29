@@ -1115,7 +1115,7 @@ class AdjustReferenceDialog(QtWidgets.QDialog):
         ms = QtWidgets.QGroupBox("With the mouse in the window")
         h = QtWidgets.QHBoxLayout(ms)
         self.tools = {}
-        for key, text in (("ref_move", "Move"), ("ref_rotate", "Rotate"), ("ref_align", "Align (2 Points)"),
+        for key, text in (("ref_move", "Move"), ("ref_rotate", "Rotate"),
                           ("ref_scale", "Scale by Length")):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(lambda _=False, k=key: self._tool(k))
@@ -1938,7 +1938,6 @@ class ReferenceCommandsMixin:
         return {
             "ref.place": self.reference_place,
             "ref.manage": self.reference_manage,
-            "ref.align": lambda: self.reference_tool("ref_align"),
             "ref.move": lambda: self.reference_tool("ref_move"),
             "ref.rotate": lambda: self.reference_tool("ref_rotate"),
             "ref.scale": lambda: self.reference_tool("ref_scale"),
@@ -2234,7 +2233,7 @@ class ReferenceCommandsMixin:
                 self.state.reference_put = {name: [tuple(q) for q in v["pick"]]}
                 self.reference_tool("ref_put", name)
             else:
-                self.reference_tool("ref_align", name)
+                self.reference_tool("ref_move", name)  # (no point picked: moved into place in the model)
         return name
 
     def _drawing_near_model(self, dwg: Drawing) -> bool:
@@ -2439,7 +2438,7 @@ class ReferenceCommandsMixin:
             pick = getattr(self, "_place_pick", None)
             if pick:
                 self.state.reference_put = {then: pick}
-            self.reference_tool("ref_put" if pick else "ref_align", then)
+            self.reference_tool("ref_put" if pick else "ref_move", then)
 
     def reference_reload(self):
         m = self.doc.model

@@ -1291,9 +1291,8 @@ def test_the_references_menu_in_the_order_of_the_work(win, app):
     titles = [a.text().replace("&", "") for a in win.menuBar().actions()]
     assert titles[titles.index("Define") + 1:titles.index("Draw") + 1] == ["References", "Draw"]
     items = [(a.text(), a.shortcut().toString()) for a in win.menus["References"].actions() if not a.isSeparator()]
-    assert items == [("Import Drawing (DXF / PDF)...", ""), ("Align (2 Points)", ""),
-                     ("Scale by a Known Length", ""),
-                     ("Move", ""), ("Rotate", ""), ("Pin / Unpin", ""),
+    assert items == [("Import Drawing (DXF / PDF)...", ""),
+                     ("Move", ""), ("Rotate", ""), ("Scale by a Known Length", ""), ("Pin / Unpin", ""),
                      ("Adjust (Move / Rotate / Scale)...", ""), ("Undo Drawing Position", "Ctrl+Alt+Z"),
                      ("Redo Drawing Position", "Ctrl+Alt+Y"), ("Show in This Window", "Ctrl+Alt+R"),
                      ("Snap to References", "Ctrl+Alt+S"), ("Layers...", ""), ("Zoom to Reference", ""),
@@ -1398,11 +1397,11 @@ def test_snapping_to_the_drawing_and_the_model_first(win, app, monkeypatch, tmp_
 
 
 @gui
-def test_align_with_two_points_then_scale_by_a_known_length(win, app, monkeypatch, tmp_path):
+def test_moved_into_place_then_scale_by_a_known_length(win, app, monkeypatch, tmp_path):
     vp = _plan(win, app)
 
     def off_place(dlg):  # (by points with no point at all - the one offered taken away: in the middle of
-        dlg.pos_pick.setChecked(True)  # the window, Align asks for two points there)
+        dlg.pos_pick.setChecked(True)  # the window, Move then puts it in place)
         dlg.preview.clear_places()
         dlg.preview.set_default_place(None)
     name, seen = _place(win, app, monkeypatch, _dxf_file(tmp_path), off_place)
@@ -1410,17 +1409,17 @@ def test_align_with_two_points_then_scale_by_a_known_length(win, app, monkeypatc
     at = lambda xy: ref().to_plane(xy, "m")  # noqa: E731
     assert at((0.0, 0.0)) != pytest.approx((0.0, 0.0)) and not ref().pinned  # in the middle of the window
     tool = win.state.tool
-    assert tool.name == "ref_align"
-    # the drawing's grid crossings (0, 0) and (12000, 5000) onto the model's A-1 and C-2
+    assert tool.name == "ref_move" and tool.ref == name
+    # the drawing's grid crossing (0, 0) onto the model's A-1
     _click(vp, app, (*at((0.0, 0.0)), 3.5))
     _click(vp, app, (0.0, 0.0, 3.5))
-    assert at((0.0, 0.0)) == pytest.approx((0.0, 0.0), abs=1e-6) and "second point" in win.state.tool.hint()
-    _click(vp, app, (*at((12000.0, 5000.0)), 3.5))
-    _click(vp, app, (12.0, 5.0, 3.5))
-    assert at((12000.0, 5000.0)) == pytest.approx((12.0, 5.0), abs=1e-6) and ref().pinned
+    assert at((0.0, 0.0)) == pytest.approx((0.0, 0.0), abs=1e-6)
+    assert at((12000.0, 5000.0)) == pytest.approx((12.0, 5.0), abs=1e-6)
     assert ref().scale == 1.0 and ref().rotation == pytest.approx(0.0, abs=1e-6)
     # (where a drawing lies: a history of its own, apart from the model's)
-    assert win.doc.placement_undo_name() == "Align Reference"
+    assert win.doc.placement_undo_name() == "Move Reference"
+    win.state.set_tool("select")
+    cadref.change_reference(win.doc, name, "Pin Reference", pinned=True)
     # Scale: the 6 m bay of the drawing is really 6.6 m - the pinned reference asks first
     asked = []
     win.menu_actions["ref.scale"].trigger()
@@ -1442,26 +1441,40 @@ def test_align_with_two_points_then_scale_by_a_known_length(win, app, monkeypatc
 
 
 @gui
-def test_align_asks_about_the_scale_when_the_distances_differ(win, app, monkeypatch, tmp_path):
+def test_rotate_from_a_point_of_the_drawing_to_one_of_the_model_asks_about_the_size(win, app, monkeypatch, tmp_path):
+    """Align (2 Points) left the menus (2026-11-29): Rotate took over its question about the size."""
     vp = _plan(win, app)
     name, _ = _place(win, app, monkeypatch, _dxf_file(tmp_path))
+    assert "ref.align" not in win.menu_actions
     ref = lambda: win.doc.model.references[name]  # noqa: E731
     at = lambda xy: ref().to_plane(xy, "m")  # noqa: E731
-    for answer, scale in ((False, 1.0), (True, 12.0 / 13.0)):
+    for answer, scale in ((False, 1.0), (True, 12.0 / 13.0), (None, 1.0)):
         cadref.change_reference(win.doc, name, pinned=False, scale=1.0, rotation=0.0, origin=(0.0, 0.0), base=(0.0, 0.0))
-        win.menu_actions["ref.align"].trigger()
+        win.menu_actions["ref.rotate"].trigger()
         app.processEvents()
         tool = win.state.tool
         asked = []
         tool.ask_scale = lambda drawn, real: asked.append((round(drawn, 3), round(real, 3))) or answer
-        _click(vp, app, (0.0, 0.0, 3.5))
-        _click(vp, app, (0.0, 0.0, 3.5))
-        _click(vp, app, (*at((12000.0, -1000.0)), 3.5))  # an end of grid line C of the drawing: 12.04 from A-1
-        tool.points[2] = (*at((13000.0, 0.0)), 3.5)  # (the drawing's point 13 m out, the model's 12 m out)
-        _click(vp, app, (12.0, 0.0, 3.5))
+        _click(vp, app, (0.0, 0.0, 3.5))  # the centre: A-1
+        _click(vp, app, (*at((12000.0, -1000.0)), 3.5))  # start: an end of grid line C of the drawing (12.04 out)
+        tool.points[1] = (*at((13000.0, 0.0)), 3.5)  # (the drawing's point 13 m out, the model's 12 m out)
+        _click(vp, app, (12.0, 0.0, 3.5))  # end: the model's C-1
         assert asked == [(13.0, 12.0)]
-        assert ref().scale == pytest.approx(scale) and ref().pinned
+        assert ref().scale == pytest.approx(scale) and ref().pinned == (answer is not None)
         assert at((13000.0, 0.0)) == pytest.approx((12.0, 0.0) if answer else (13.0, 0.0), abs=1e-6)
+        win.state.set_tool("select")
+    # a direction only (the end not on a point): turned, nothing asked
+    cadref.change_reference(win.doc, name, pinned=False, scale=1.0, rotation=0.0, origin=(0.0, 0.0), base=(0.0, 0.0))
+    win.menu_actions["ref.rotate"].trigger()
+    app.processEvents()
+    tool = win.state.tool
+    asked = []
+    tool.ask_scale = lambda drawn, real: asked.append(1) or True
+    _click(vp, app, (0.0, 0.0, 3.5))
+    _click(vp, app, (*at((12000.0, -1000.0)), 3.5))
+    tool.click((-7.3, -0.61, 3.5), None)
+    assert not asked and ref().scale == 1.0 and abs(ref().rotation) > 1.0
+    win.state.set_tool("select")
 
 
 @gui
@@ -1623,25 +1636,25 @@ def test_the_tools_on_what_the_window_shows_and_after_an_undo(win, app, monkeypa
     app.processEvents()
     assert ref().scale == pytest.approx(2.0) and ref().pinned
     assert win.doc.undo_placement() and ref().scale == 1.0
-    # Undo in the middle of Align (after the first pair): the command starts again rather
-    # than turn the drawing about a point it is no longer at
+    # the drawing changed in the middle of Rotate (after its centre): the command starts again
+    # rather than turn the drawing about a point it is no longer at
     cadref.change_reference(win.doc, name, pinned=False)
-    win.menu_actions["ref.align"].trigger()
+    win.menu_actions["ref.rotate"].trigger()
     app.processEvents()
     tool = win.state.tool
     _click(vp, app, (0.0, 0.0, 3.5))
-    _click(vp, app, (3.0, 2.0, 3.5))
-    assert ref().origin == pytest.approx((3.0, 2.0), abs=0.02) and len(tool.points) == 2
-    assert win.doc.undo_placement() and ref().origin == (0.0, 0.0)
+    assert len(tool.points) == 1
+    cadref.move_reference(win.doc, name, (0.0, 0.0), (3.0, 2.0))  # (moved meanwhile - from Adjust, say)
     app.processEvents()
     del said[:]
-    _click(vp, app, (6.0, 0.0, 3.5))
+    _click(vp, app, (9.0, 2.0, 3.5))
     assert tool.points == [] and "changed meanwhile" in " ".join(said) and ref().rotation == 0.0
-    _click(vp, app, (6.0, 0.0, 3.5))  # the next click is the first point again
+    _click(vp, app, (9.0, 2.0, 3.5))  # the next click is the centre again
     assert len(tool.points) == 1
     win.state.set_tool("select")
     app.processEvents()
-    assert not ref().pinned and ref().origin == (0.0, 0.0)  # (cancelled before a pair was done: nothing pinned)
+    assert win.doc.undo_placement()
+    assert not ref().pinned and ref().origin == (0.0, 0.0)  # (cancelled before it turned: nothing pinned)
     # a snap chosen for one pick (Shift + right-click) finds the drawing only while Snap to References is on
     win.state.set_tool("beam")
     app.processEvents()
@@ -1703,7 +1716,7 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
         got["calibrated"] = (dlg.plot.text(), dlg.plot_note.text(), dlg.size.text())
         dlg.plot.setText("100")
         got["offered"] = dlg.preview.places()
-        dlg.preview.set_default_place(None)  # (here: put in place with the Align tool - its two points in the model)
+        dlg.preview.set_default_place(None)  # (here: no point - in the middle of the window, then Move)
         dlg.hide()
     name, seen = _place(win, app, monkeypatch, fn, answer)
     assert len(got["offered"]) == 1  # (by points: point 1 offered on the sheet from the start)
@@ -1718,15 +1731,13 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
     assert got["calibrated"] == ("200", "(set by the measured length)", "28.00 m x 14.00 m")
     ref = lambda: win.doc.model.references[name]  # noqa: E731
     assert (ref().unit, ref().scale, ref().page, ref().pinned) == ("mm", 100.0, 1, False)
-    assert win.state.tool.name == "ref_align" and len(vp._ref_actors) == 1
+    assert win.state.tool.name == "ref_move" and len(vp._ref_actors) == 1
     assert vp._ref_actors[0].GetMapper().GetInput().GetNumberOfLines() == 78
     assert win.qsettings.value("references/plot_scale") in (100.0, "100.0", "100")
-    # put in place with two points: the sheet's grid crossings A-1 and C-2 onto the model's
+    # moved into place: the sheet's grid crossing A-1 onto the model's (its C-2 then falls on the model's)
     at = lambda xy: ref().to_plane(xy, "m")  # noqa: E731
     _click(vp, app, (*at((60.0, 80.0)), 3.5))
     _click(vp, app, (0.0, 0.0, 3.5))
-    _click(vp, app, (*at((180.0, 130.0)), 3.5))
-    _click(vp, app, (12.0, 5.0, 3.5))
     assert at((180.0, 130.0)) == pytest.approx((12.0, 5.0), abs=1e-6) and ref().pinned and ref().scale == 100.0
     # snapping to the sheet's lines: a column corner
     win.state.set_tool("beam")
@@ -1926,12 +1937,12 @@ def test_texts_are_drawn_fit_shows_the_drawing_and_the_right_click_menu(win, app
     assert vp.reference_under(*map(int, vp._display((3.0, 3.6, 3.5)))) is None
     items = vp.reference_menu_items(name, "COLUMN")
     texts = [it[0] for it in items if it is not None]
-    assert texts[:5] == ["Align (2 Points)", "Scale by a Known Length", "Move", "Rotate", "Unpin"]  # (placed without Align: pinned at once)
-    assert texts[5:] == ["Adjust (Move / Rotate / Scale)...", 'Hide Layer "COLUMN"', "Layers...", "Snap to It", "Hide the Reference", "Manage References..."]
+    assert texts[:4] == ["Move", "Rotate", "Scale by a Known Length", "Unpin"]  # (placed without clicks: pinned at once)
+    assert texts[4:] == ["Adjust (Move / Rotate / Scale)...", 'Hide Layer "COLUMN"', "Layers...", "Snap to It", "Hide the Reference", "Manage References..."]
     next(it for it in items if it and it[0].startswith("Hide Layer"))[1]()
     assert "COLUMN" in ref().layers_off and win.doc.undo() and "COLUMN" not in ref().layers_off
-    items[0][1]()  # Align from the menu: the tool, on this reference
-    assert win.state.tool.name == "ref_align" and win.state.tool.ref == name
+    items[0][1]()  # Move from the menu: the tool, on this reference
+    assert win.state.tool.name == "ref_move" and win.state.tool.ref == name
     win.state.set_tool("select")
     assert vp.reference_menu_items("nothing", "COLUMN") == []
     # right-click on the window over a line of a drawing: the window's menu with the reference's commands as a

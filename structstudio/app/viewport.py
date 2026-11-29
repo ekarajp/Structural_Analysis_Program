@@ -1586,10 +1586,9 @@ class ModelViewport(QtWidgets.QWidget):
         if ref is None or not hasattr(win, "reference_tool"):
             return []
         doc = self.doc
-        return [("Align (2 Points)", lambda: win.reference_tool("ref_align", name), None),
-                ("Scale by a Known Length", lambda: win.reference_tool("ref_scale", name), None),
-                ("Move", lambda: win.reference_tool("ref_move", name), None),
+        return [("Move", lambda: win.reference_tool("ref_move", name), None),
                 ("Rotate", lambda: win.reference_tool("ref_rotate", name), None),
+                ("Scale by a Known Length", lambda: win.reference_tool("ref_scale", name), None),
                 ("Unpin" if ref.pinned else "Pin in Place",
                  lambda: cadref.change_reference(doc, name, "Pin Reference", pinned=not ref.pinned), None),
                 ("Adjust (Move / Rotate / Scale)...", lambda: win.reference_adjust(name), None),

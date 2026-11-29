@@ -245,10 +245,9 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
     ("Referen&ces", [
         ("Import Drawing (DXF / PDF)...", "ref.place"),
         "-",
-        ("Align (2 Points)", "ref.align"),
-        ("Scale by a Known Length", "ref.scale"),
         ("Move", "ref.move"),
         ("Rotate", "ref.rotate"),
+        ("Scale by a Known Length", "ref.scale"),
         ("Pin / Unpin", "ref.pin"),
         ("Adjust (Move / Rotate / Scale)...", "ref.adjust"),
         ("Undo Drawing Position", "ref.undo", "Ctrl+Alt+Z"),
