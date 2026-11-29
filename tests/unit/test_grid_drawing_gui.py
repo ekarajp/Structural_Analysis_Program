@@ -294,6 +294,33 @@ def test_grid_dimensions_in_plans_and_always_in_grid_mode(window):
     assert any(k.startswith("grid_dims") for k in vp._scene_keys)
 
 
+
+@gui
+def test_grid_dimensions_placed_top_left_by_default_and_chosen_from_the_menu(window):
+    vp = _plan(window)
+    o = vp.display_options
+    assert (o.grid_dim_x, o.grid_dim_y) == ("top", "left") and not o.grid_dimensions
+    assert window.grid_dim_actions[("grid_dim_x", "top")].isChecked()
+    window.grid_dim_actions[("grid_dim_x", "bottom")].trigger()  # View > Grid > Grid Dimensions Place
+    window.grid_dim_actions[("grid_dim_y", "both")].trigger()
+    QtWidgets.QApplication.processEvents()
+    o = vp.display_options
+    assert (o.grid_dim_x, o.grid_dim_y) == ("bottom", "both") and o.grid_dimensions  # (choosing shows them)
+    assert window.grid_dim_actions[("grid_dim_x", "bottom")].isChecked()
+    assert not window.grid_dim_actions[("grid_dim_x", "top")].isChecked()
+    vp.rebuild()
+    assert any(k.startswith("grid_dims") for k in vp._scene_keys)
+    # and in Set Display Options
+    from structstudio.app.display_dialog import DisplayOptionsDialog
+    d = DisplayOptionsDialog(vp.display_options)
+    assert d.grid_dim_x.currentData() == "bottom" and d.grid_dim_y.currentData() == "both"
+    d.grid_dim_x.setCurrentIndex(d.grid_dim_x.findData("top"))
+    assert d.result_options().grid_dim_x == "top"
+    d._defaults()
+    assert (d.result_options().grid_dim_x, d.result_options().grid_dim_y) == ("top", "left")
+    d.reject()
+
+
 @gui
 def test_quick_column_at_a_general_line_crossing(window):
     """A General line crossing B: the crossing is a grid point - snapped like the others."""

@@ -157,6 +157,8 @@ class DrawingPreview(QtWidgets.QWidget):
         # point 1 before any is picked (shown from the start: a click moves it - see default_place)
         self._place_default: Optional[Tuple[float, float]] = None
         self.show_places = True  # (the form: only while the drawing is placed by points)
+        self._cursor: Optional[Tuple[float, float]] = None  # the drawing's coordinates under the mouse
+        self.coord_unit = ""  # the unit its coordinates are in ("mm"; a sheet: "mm on the sheet")
         self._dim = None  # the start of a dimension being dragged
         self._hover: Optional[Tuple[float, float]] = None
         self._hover_kind: Optional[str] = None
@@ -558,6 +560,10 @@ class DrawingPreview(QtWidgets.QWidget):
 
     def mouseMoveEvent(self, ev):
         pos = ev.position()
+        if self.dwg is not None:
+            self._cursor = self.to_file(pos.x(), pos.y())
+            if self._drag is None and not (self._measuring and self._mode != "none"):
+                self.update()  # (the coordinates written follow the mouse)
         if self._press is not None and self._mode == "none":  # (no command: a drag moves the picture)
             if abs(pos.x() - self._press[0]) + abs(pos.y() - self._press[1]) > 5:
                 self._drag = (self._press[0], self._press[1], self._centre)
@@ -620,6 +626,7 @@ class DrawingPreview(QtWidgets.QWidget):
 
     def leaveEvent(self, ev):
         self._hover = None
+        self._cursor = None
         self.update()
 
     # ------------------------------------------------------------- painting
@@ -704,6 +711,8 @@ class DrawingPreview(QtWidgets.QWidget):
         if len(self._places) == 2 and self.show_places:
             p.setPen(QtGui.QPen(blue, 1, QtCore.Qt.DashLine))
             p.drawLine(QtCore.QPointF(*self.to_widget(self._places[0])), QtCore.QPointF(*self.to_widget(self._places[1])))
+        self._paint_origin(p, bg)
+        self._paint_coordinates(p, bg, ink)
         p.setPen(soft)
         hint = "wheel: zoom   right drag: move   double click: fit"
         if self._measuring:
@@ -715,6 +724,67 @@ class DrawingPreview(QtWidgets.QWidget):
         p.drawText(QtCore.QRectF(6, self.height() - 18, self.width() - 12, 16),
                    QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, hint)
         p.end()
+
+    def _number(self, v: float) -> str:
+        a = abs(v)
+        digits = 0 if a >= 1000 else 1 if a >= 100 else 2 if a >= 10 else 3
+        return f"{v:,.{digits}f}"
+
+    def _paint_origin(self, p: QtGui.QPainter, bg):
+        """The drawing's own 0, 0: its axes (X red, Y green) where it is on the picture."""
+        x, y = self.to_widget((0.0, 0.0))
+        if not (-2 <= x <= self.width() + 2 and -2 <= y <= self.height() + 2):
+            return
+        p.save()
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        L = 34.0
+        for (dx, dy), colour, name in (((L, 0.0), QtGui.QColor(210, 40, 40), "X"),
+                                       ((0.0, -L), QtGui.QColor(20, 150, 60), "Y")):
+            p.setPen(QtGui.QPen(colour, 2))
+            p.drawLine(QtCore.QPointF(x, y), QtCore.QPointF(x + dx, y + dy))
+            ux, uy = (dx / L, dy / L)
+            tip = QtCore.QPointF(x + dx, y + dy)
+            p.setBrush(colour)
+            p.drawPolygon(QtGui.QPolygonF([tip, QtCore.QPointF(tip.x() - 7 * ux - 3.5 * uy, tip.y() - 7 * uy + 3.5 * ux),
+                                           QtCore.QPointF(tip.x() - 7 * ux + 3.5 * uy, tip.y() - 7 * uy - 3.5 * ux)]))
+            p.drawText(QtCore.QPointF(x + dx + 4 * ux + (2 if name == "X" else -4), y + dy + 4 * uy + (4 if name == "X" else -2)),
+                       name)
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.setPen(QtGui.QPen(QtGui.QColor(60, 60, 60), 1.5))
+        p.drawRect(QtCore.QRectF(x - 3, y - 3, 6, 6))
+        p.restore()
+        self._label(p, (x - 22, y + 14), "0, 0", QtGui.QColor(60, 60, 60), bg)
+
+    def _paint_coordinates(self, p: QtGui.QPainter, bg, ink):
+        """Top left: the drawing's coordinates under the mouse (the snap point when one is
+        shown), and where its 0, 0 is when it is off the picture."""
+        lines = []
+        q = self._hover if (self._hover is not None and self._measuring and self._mode != "none") else self._cursor
+        unit = f" {self.coord_unit}" if self.coord_unit else ""
+        if q is not None:
+            lines.append(f"X = {self._number(q[0])}   Y = {self._number(q[1])}{unit}")
+            if self.dwg is not None and self.dwg.sheet and self._metres:  # (a sheet: and in the real size)
+                lines.append(f"real: {self._number(q[0] * self._metres)}, {self._number(q[1] * self._metres)} m")
+        x, y = self.to_widget((0.0, 0.0))
+        if self.dwg is not None and not (0 <= x <= self.width() and 0 <= y <= self.height()):
+            h = "left" if x < 0 else "right" if x > self.width() else ""
+            v = "above" if y < 0 else "below" if y > self.height() else ""
+            arrow = {("left", ""): "\u2190", ("right", ""): "\u2192", ("", "above"): "\u2191", ("", "below"): "\u2193",
+                     ("left", "above"): "\u2196", ("right", "above"): "\u2197", ("left", "below"): "\u2199",
+                     ("right", "below"): "\u2198"}.get((h, v), "")
+            lines.append(f"0, 0 of the drawing: off the picture {arrow} ({' and '.join(w for w in (h, v) if w)})")
+        if not lines:
+            return
+        fm = p.fontMetrics()
+        w = max(fm.horizontalAdvance(t) for t in lines) + 12
+        hgt = fm.height() * len(lines) + 6
+        box = QtCore.QRectF(6, 6, w, hgt)
+        back = QtGui.QColor(bg)
+        back.setAlpha(225)
+        p.fillRect(box, back)
+        p.setPen(QtGui.QPen(QtGui.QColor(ink), 1))
+        for k, t in enumerate(lines):
+            p.drawText(QtCore.QPointF(12, 6 + fm.ascent() + 3 + k * fm.height()), t)
 
     def _paint_snap(self, p: QtGui.QPainter, at, kind: Optional[str], bg):
         """The mark of a snap point as CAD draws it, and its name."""

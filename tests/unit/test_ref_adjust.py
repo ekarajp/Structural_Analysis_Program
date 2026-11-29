@@ -425,6 +425,15 @@ def test_the_picture_snaps_zooms_and_esc_ends_only_the_command(win, app, tmp_pat
     assert not pv.snap_on and near((1500.0, 0.0))[1] is None
     QtTest.QTest.keyClick(pv, QtCore.Qt.Key_F3)
     assert pv.snap_on
+    # the drawing's coordinates under the mouse (the snap point when one is shown), its 0, 0 marked
+    x, y = pv.to_widget((1500.0, 0.0))
+    QtTest.QTest.mouseMove(pv, QtCore.QPoint(round(x) + 1, round(y)))
+    app.processEvents()
+    assert pv.coord_unit == "mm" and pv._cursor is not None and pv._cursor[0] == pytest.approx(1500.0, abs=0.02 * 6000)
+    assert pv._hover == pytest.approx((1500.0, 0.0))
+    pv.repaint()
+    ox, oy = pv.to_widget((0.0, 0.0))
+    assert 0 <= ox <= pv.width() and 0 <= oy <= pv.height()
     # zoom in / out / fit, full screen and back
     k = pv._scale
     pv._buttons["in"].click()

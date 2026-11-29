@@ -662,6 +662,9 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
 
     def _size(self, *_):
         self.preview.set_metres_per_unit(self.metres_per_unit())
+        # (the coordinates written at the mouse: the drawing's own, in its unit)
+        self.preview.coord_unit = "mm on the sheet" if self.is_pdf else (self.unit.currentData() or "")
+        self.preview.update()
         if not self.is_pdf:
             text = size_text(self.dwg, self.unit.currentData(), self._extra)
             if abs(self._extra - 1.0) > 1e-9:
@@ -814,6 +817,12 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
              if offered else "click a point of the drawing (a grid crossing)") if n == 0 else
             "point 1 picked - a second one turns it to the model (or OK: moved only)" if n == 1 else
             "points 1 and 2 picked - OK, then click where they are in the model")
+        # (where they are in the drawing's own coordinates)
+        pts = self.preview.places()
+        if pts:
+            nb = self.preview._number
+            self.places_text.setText(self.places_text.text() + "   [" + "; ".join(
+                f"{k}: {nb(q[0])}, {nb(q[1])}" for k, q in enumerate(pts, 1)) + "]")
 
     def _grid_picked(self, view: str):
         box_, field, radio = (self.grid_xz, self.y_at, self.on_xz) if view == "xz" else \

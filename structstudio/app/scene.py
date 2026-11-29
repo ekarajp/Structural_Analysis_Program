@@ -868,7 +868,7 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
             if bubbles_on and gm.grid_lines and gm.stories:
                 out.actors["grid_bubbles" + sfx] = build_grid_bubbles(gm, None, z=float(plane[1]))
             if getattr(opts, "grid_dimensions", False) and opts.grid_lines and gi == 0:
-                for k, a in enumerate(build_grid_dimensions(gm, float(plane[1]))):
+                for k, a in enumerate(build_grid_dimensions(gm, float(plane[1]), opts.grid_dim_x, opts.grid_dim_y)):
                     out.actors[f"grid_dims_{k}"] = a
         elif plane is not None:
             if opts.grid_lines:
@@ -909,7 +909,8 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
                 out.actors["grid_bubbles" + sfx] = build_grid_bubbles(gm, story_g, z=levels[0] if levels else None)
             if getattr(opts, "grid_dimensions", False) and opts.grid_lines and gi == 0 and story is not None \
                     and story in model.stories:
-                for k, a in enumerate(build_grid_dimensions(gm, model.stories[story].elevation)):
+                for k, a in enumerate(build_grid_dimensions(gm, model.stories[story].elevation, opts.grid_dim_x,
+                                                            opts.grid_dim_y)):
                     out.actors[f"grid_dims_{k}"] = a
     # ---- reference lines (CYPE 3D) --------------------------------------------
     if base_on and getattr(opts, "reference_lines", False):
@@ -1692,10 +1693,13 @@ def build_grid_bubbles(model: Model, story: Optional[str] = None, z: Optional[fl
     return actor
 
 
-def build_grid_dimensions(model: Model, z: float) -> List[vtk.vtkProp]:
+def build_grid_dimensions(model: Model, z: float, x_side: str = "top", y_side: str = "left") -> List[vtk.vtkProp]:
     """Dimension chains of the Cartesian grid systems in a plan (Display > Grid dimensions,
-    always in Grid Mode): the X spacings under the grid, the Y spacings right of it, ticks
-    at the lines, the overall size further out.  Values in the display length unit."""
+    always in Grid Mode): the X spacings at the top (``x_side`` "top" | "bottom" | "both"),
+    the Y spacings at the left (``y_side`` "left" | "right" | "both"), ticks at the lines,
+    the overall size further out.  At the top and left - where the grid bubbles are - the
+    chains lie between the grid and its bubbles, as on a drawing.  Values in the display
+    length unit."""
     from ..model.grids import grid_geometry, to_global, CYLINDRICAL
     if not model.grid_lines:
         return []
@@ -1706,7 +1710,8 @@ def build_grid_dimensions(model: Model, z: float) -> List[vtk.vtkProp]:
         f = DisplayUnits.of(model).factor("coordinates")
     except Exception:  # noqa: BLE001
         f = 1.0
-    coords, texts, tpts = [], [], []
+    coords = []
+    labels: dict = {}  # how a label sits from its point -> [(point, text)]
     lines = vtk.vtkCellArray()
 
     def seg(a, b):
@@ -1716,6 +1721,8 @@ def build_grid_dimensions(model: Model, z: float) -> List[vtk.vtkProp]:
         lines.InsertCellPoint(n)
         lines.InsertCellPoint(n + 1)
     tick = 0.12 * ext
+    xs_side = {"top": ("top",), "bottom": ("bottom",), "both": ("top", "bottom")}.get(x_side, ("top",))
+    ys_side = {"left": ("left",), "right": ("right",), "both": ("left", "right")}.get(y_side, ("left",))
     for name, gs in model.grid_systems.items():
         if gs.type == CYLINDRICAL:
             continue
@@ -1729,24 +1736,43 @@ def build_grid_dimensions(model: Model, z: float) -> List[vtk.vtkProp]:
         c, s_ = math.cos(math.radians(gs.rotation or 0.0)), math.sin(math.radians(gs.rotation or 0.0))
         diag = ((c - s_) * tick * 0.5, (s_ + c) * tick * 0.5)  # 45 degree tick
 
-        def chain(vals, along, off):
-            P = (lambda t: to_global(gs, t, v0 - off)) if along == "x" else (lambda t: to_global(gs, u1 + off, t))
+        def chain(vals, side, off):
+            # the line of the chain at ``off`` past the grid on ``side``; its values written
+            # on the side of the grid, but at the top above the line (as read on a drawing)
+            just = None
+            if side == "bottom":
+                P = lambda t: to_global(gs, t, v0 - off)  # noqa: E731
+                T = lambda t: to_global(gs, t, v0 - off + 0.2 * ext)  # noqa: E731
+            elif side == "top":  # (above the line)
+                P = lambda t: to_global(gs, t, v1 + off)  # noqa: E731
+                T = lambda t: to_global(gs, t, v1 + off + 0.04 * ext)  # noqa: E731
+                just = ("center", "bottom")
+            elif side == "right":
+                P = lambda t: to_global(gs, u1 + off, t)  # noqa: E731
+                T = lambda t: to_global(gs, u1 + off - 0.2 * ext, t)  # noqa: E731
+            else:  # left: ending just left of the line
+                P = lambda t: to_global(gs, u0 - off, t)  # noqa: E731
+                T = lambda t: to_global(gs, u0 - off - 0.04 * ext, t)  # noqa: E731
+                just = ("right", "center")
             seg(P(vals[0]), P(vals[-1]))
             for t in vals:
                 q = P(t)
                 seg((q[0] - diag[0], q[1] - diag[1]), (q[0] + diag[0], q[1] + diag[1]))
             for a, b in zip(vals, vals[1:]):
-                q = P(0.5 * (a + b))
-                lift = to_global(gs, 0.5 * (a + b), v0 - off + 0.2 * ext) if along == "x" else \
-                    to_global(gs, u1 + off - 0.2 * ext, 0.5 * (a + b))
-                tpts.append((lift[0], lift[1], z))
-                texts.append(f"{(b - a) * f:.6g}")
-            del q
-        for vals, along in ((xs, "x"), (ys, "y")):
-            if len(vals) >= 2:
-                chain(vals, along, 0.7 * ext)
+                lift = T(0.5 * (a + b))
+                labels.setdefault(just, []).append(((lift[0], lift[1], z), f"{(b - a) * f:.6g}"))
+        for vals, sides in ((xs, xs_side), (ys, ys_side)):
+            if len(vals) < 2:
+                continue
+            for side in sides:
+                # (top / left: inside the run of the lines past the grid, short of the bubbles)
+                near, far = (0.7 * ext, 1.3 * ext) if side in ("bottom", "right") else \
+                    ((0.3, 0.62) if side == "top" else (0.2, 0.75))
+                if side in ("top", "left"):
+                    near, far = near * ext, far * ext
+                chain(vals, side, near)
                 if len(vals) > 2:
-                    chain([vals[0], vals[-1]], along, 1.3 * ext)
+                    chain([vals[0], vals[-1]], side, far)
     if not coords:
         return []
     poly = vtk.vtkPolyData()
@@ -1754,13 +1780,14 @@ def build_grid_dimensions(model: Model, z: float) -> List[vtk.vtkProp]:
     poly.SetLines(lines)
     col = COLORS["grid_text"]
     out = [_actor_from_polydata(poly, col, 1.0, lighting=False)]
-    pts = vtk.vtkPoints()
-    arr = vtk.vtkStringArray()
-    arr.SetName("labels")
-    for q, t in zip(tpts, texts):
-        pts.InsertNextPoint(*q)
-        arr.InsertNextValue(t)
-    out.append(_text_labels(pts, arr, col, _text_pt(0)))
+    for just, items in labels.items():
+        pts = vtk.vtkPoints()
+        arr = vtk.vtkStringArray()
+        arr.SetName("labels")
+        for q, t in items:
+            pts.InsertNextPoint(*q)
+            arr.InsertNextValue(t)
+        out.append(_text_labels(pts, arr, col, _text_pt(0), justify=just))
     return out
 
 

@@ -5,7 +5,7 @@ from typing import Dict
 
 from PySide6 import QtWidgets
 
-from .display import GRID_3D, GRID_3D_LABELS, GROUPS, DisplayOptions
+from .display import GRID_3D, GRID_3D_LABELS, GRID_DIM_LABELS, GRID_DIM_X, GRID_DIM_Y, GROUPS, DisplayOptions
 
 
 class DisplayOptionsDialog(QtWidgets.QDialog):
@@ -34,6 +34,21 @@ class DisplayOptionsDialog(QtWidgets.QDialog):
                     self.grid_3d.addItem(GRID_3D_LABELS[key], key)
                 self.grid_3d.setCurrentIndex(GRID_3D.index(self.options.grid_3d))
                 row.addWidget(self.grid_3d, 1)
+                v.addLayout(row)
+                # where the grid dimensions are written in plans
+                row = QtWidgets.QHBoxLayout()
+                row.addWidget(QtWidgets.QLabel("Grid dimensions: X spacings"))
+                self.grid_dim_x = QtWidgets.QComboBox()
+                for key in GRID_DIM_X:
+                    self.grid_dim_x.addItem(GRID_DIM_LABELS[key], key)
+                self.grid_dim_x.setCurrentIndex(GRID_DIM_X.index(self.options.grid_dim_x))
+                row.addWidget(self.grid_dim_x, 1)
+                row.addWidget(QtWidgets.QLabel("Y spacings"))
+                self.grid_dim_y = QtWidgets.QComboBox()
+                for key in GRID_DIM_Y:
+                    self.grid_dim_y.addItem(GRID_DIM_LABELS[key], key)
+                self.grid_dim_y.setCurrentIndex(GRID_DIM_Y.index(self.options.grid_dim_y))
+                row.addWidget(self.grid_dim_y, 1)
                 v.addLayout(row)
             v.addStretch(1)
             grid.addWidget(gb, k // 2, k % 2)
@@ -64,10 +79,14 @@ class DisplayOptionsDialog(QtWidgets.QDialog):
         for f, cb in self.boxes.items():
             cb.setChecked(bool(getattr(d, f)))
         self.grid_3d.setCurrentIndex(GRID_3D.index(d.grid_3d))
+        self.grid_dim_x.setCurrentIndex(GRID_DIM_X.index(d.grid_dim_x))
+        self.grid_dim_y.setCurrentIndex(GRID_DIM_Y.index(d.grid_dim_y))
 
     def result_options(self) -> DisplayOptions:
         o = self.options.copy()
         for f, cb in self.boxes.items():
             setattr(o, f, cb.isChecked())
         o.grid_3d = self.grid_3d.currentData()
+        o.grid_dim_x = self.grid_dim_x.currentData()
+        o.grid_dim_y = self.grid_dim_y.currentData()
         return o

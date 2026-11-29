@@ -504,6 +504,20 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             g3.addAction(a)
             self.grid3d_menu.addAction(a)
             self.grid3d_actions[k] = a
+        # where the grid dimensions are written in plans (choosing one shows them)
+        self.grid_dims_menu = QtWidgets.QMenu("Grid Dimensions Place (plans)", self)
+        self.grid_dim_actions = {}
+        from .display import GRID_DIM_LABELS, GRID_DIM_X, GRID_DIM_Y
+        for field_, keys, what in (("grid_dim_x", GRID_DIM_X, "X spacings"), ("grid_dim_y", GRID_DIM_Y, "Y spacings")):
+            grp = QtGui.QActionGroup(self)
+            for k in keys:
+                a = self._make(f"{what}: {GRID_DIM_LABELS[k]}",
+                               lambda _=False, f_=field_, k=k: self._grid_dims_at(f_, k), checkable=True,
+                               checked=(k in ("top", "left")))
+                grp.addAction(a)
+                self.grid_dims_menu.addAction(a)
+                self.grid_dim_actions[(field_, k)] = a
+            self.grid_dims_menu.addSeparator()
         self.act_axes = self._make("Show Axes", self.toggle_axes, checkable=True, checked=True,
                                    tip="Global axes marker in the corner of every window")
         self.act_deformed = self._make("Deformed shape", self.toggle_deformed, checkable=True)
@@ -1731,6 +1745,14 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self.act_mesh.setChecked(bool(getattr(vp.display_options, "analysis_mesh", False)))
             self.act_mesh.blockSignals(False)
 
+    def _grid_dims_at(self, field_: str, where: str):
+        """View > Grid > Grid Dimensions Place: the X / Y spacings written there in every window
+        (and the dimensions shown, if they were not)."""
+        self.views.set_option_all(field_, where)
+        if not getattr(self.viewport.display_options, "grid_dimensions", False):
+            self.views.set_option_all("grid_dimensions", True)
+        self._sync_display_actions()
+
     def _sync_display_actions(self):
         """View-menu check marks follow the display options of the active window."""
         if not hasattr(self, "act_grid"):
@@ -1742,7 +1764,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                      (self.act_extrude, o.extrude), (self.act_labels, o.frame_labels),
                      (self.act_reference, o.reference_lines),
                      *((a, getattr(o, k)) for k, a in self.reference_dir_actions.items()),
-                     *((a3, k == o.grid_3d) for k, a3 in self.grid3d_actions.items())):
+                     *((a3, k == o.grid_3d) for k, a3 in self.grid3d_actions.items()),
+                     *((ad, getattr(o, fk[0], None) == fk[1]) for fk, ad in self.grid_dim_actions.items())):
             a.blockSignals(True)
             a.setChecked(bool(v))
             a.blockSignals(False)

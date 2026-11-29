@@ -12,6 +12,9 @@ GRID_3D = ("all", "base", "top")
 VERSION = 6  # v6: vertical grid lines and the grid at every story in 3D on again; v2: line view by default, vertical grid lines in 3D; v3: 3D grid at every story; v4: joints shown;
 # v5: spring supports shown
 GRID_3D_LABELS = {"base": "At the base level", "all": "At every story / level", "top": "At the top level"}
+GRID_DIM_X = ("top", "bottom", "both")  # where the X spacings of the grid are written in plans
+GRID_DIM_Y = ("left", "right", "both")
+GRID_DIM_LABELS = {"top": "Top", "bottom": "Bottom", "left": "Left", "right": "Right", "both": "Both sides"}
 
 
 @dataclass
@@ -53,6 +56,8 @@ class DisplayOptions:
     grid_lines: bool = True
     grid_bubbles: bool = True
     grid_dimensions: bool = False  # plans: dimension chains of the grid spacings (always on in Grid Mode)
+    grid_dim_x: str = "top"  # where the X spacings are written: top | bottom | both
+    grid_dim_y: str = "left"  # where the Y spacings are written: left | right | both
     grid_3d: str = "all"  # 3D windows: grid at every level (base drawn stronger) / the base / the top
     grid_vertical: bool = True  # 3D windows: vertical lines at the grid intersections (column lines)
     story_plane: bool = True  # 3D windows: shade the plane of the story shown in the plan window
@@ -92,6 +97,10 @@ class DisplayOptions:
                     setattr(o, f.name, v)
         if o.grid_3d not in GRID_3D:
             o.grid_3d = "all"
+        if o.grid_dim_x not in GRID_DIM_X:
+            o.grid_dim_x = "top"
+        if o.grid_dim_y not in GRID_DIM_Y:
+            o.grid_dim_y = "left"
         return o
 
     def copy(self) -> "DisplayOptions":
