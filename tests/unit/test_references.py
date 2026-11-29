@@ -1294,7 +1294,7 @@ def test_the_references_menu_in_the_order_of_the_work(win, app):
     assert items == [("Import Drawing (DXF / PDF)...", ""),
                      ("Move", ""), ("Rotate", ""), ("Scale by a Known Length", ""), ("Pin / Unpin", ""),
                      ("Adjust (Move / Rotate / Scale)...", ""), ("Undo Drawing Position", "Ctrl+Alt+Z"),
-                     ("Redo Drawing Position", "Ctrl+Alt+Y"), ("Show in This Window", "Ctrl+Alt+R"),
+                     ("Redo Drawing Position", "Ctrl+Alt+Y"), ("Show in This Window", "Ctrl+Alt+R"), ("Drawings in This Window", ""),
                      ("Snap to References", "Ctrl+Alt+S"), ("Layers...", ""), ("Zoom to Reference", ""),
                      ("Reload Linked Drawings", ""), ("Manage References...", "")]
     assert all(a.isEnabled() for a in win.menus["References"].actions())  # none is only planned
@@ -1938,7 +1938,8 @@ def test_texts_are_drawn_fit_shows_the_drawing_and_the_right_click_menu(win, app
     items = vp.reference_menu_items(name, "COLUMN")
     texts = [it[0] for it in items if it is not None]
     assert texts[:4] == ["Move", "Rotate", "Scale by a Known Length", "Unpin"]  # (placed without clicks: pinned at once)
-    assert texts[4:] == ["Adjust (Move / Rotate / Scale)...", 'Hide Layer "COLUMN"', "Layers...", "Snap to It", "Hide the Reference", "Manage References..."]
+    assert texts[4:] == ["Adjust (Move / Rotate / Scale)...", 'Hide Layer "COLUMN"', "Layers...", "Snap to It", "Hide the Reference", "Show / Hide Drawings Here...",
+                         "Manage References..."]
     next(it for it in items if it and it[0].startswith("Hide Layer"))[1]()
     assert "COLUMN" in ref().layers_off and win.doc.undo() and "COLUMN" not in ref().layers_off
     items[0][1]()  # Move from the menu: the tool, on this reference

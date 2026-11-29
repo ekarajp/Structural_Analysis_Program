@@ -497,8 +497,9 @@ def test_the_picture_snaps_zooms_and_esc_ends_only_the_command(win, app, tmp_pat
 
 @gui
 def test_move_and_rotate_choose_the_drawing_one_or_all_together(win, app, tmp_path):
-    """Several drawings on one plan: the click on a line of one works on it; where lines of
-    several meet (or on none) a list asks which - one of them, or all together."""
+    """Several drawings on one plan: Move / Rotate always ask which (2026-11-29: the line clicked
+    may be of another drawing than the one to move) - the one clicked first and ready, any
+    other, or all together."""
     from structstudio.app.ref_tools import RefTool
     vp = _plan(win, app)
     d = win.doc
@@ -512,19 +513,19 @@ def test_move_and_rotate_choose_the_drawing_one_or_all_together(win, app, tmp_pa
     asked = []
     answer = {"pick": None}
 
-    def ask(self, names, near):
-        asked.append((sorted(names), near, sorted(win.state.reference_focus or [])))
-        got = answer["pick"](names)
-        return got
+    def ask(self, names, near, clicked=None):
+        asked.append((list(names), near, clicked))
+        return answer["pick"](names)
     RefTool.ask_which, keep = ask, RefTool.ask_which
     RefTool.confirm_unpin, keep_unpin = (lambda self, n: True), RefTool.confirm_unpin  # (pinned once moved)
     try:
-        # a line of one drawing only: that one, no question - drawn in full colour while it is worked on
+        # a line of one drawing: still asked - that one first and ready; it drawn in full colour
+        answer["pick"] = lambda names: [names[0]]
         win.reference_tool("ref_move")
         tool = win.state.tool
         tool.set_plane(vp.plane())
         _click(vp, app, (6.0, 2.5, z))
-        assert not asked and tool.ref == s and win.state.reference_focus == [s]
+        assert asked[-1] == ([s, a], True, s) and tool.ref == s and win.state.reference_focus == [s]
         vp.flush()
         assert cadref.FOCUS_COLOR in repr(vp._ref_sig)
         _click(vp, app, (7.0, 2.5, z))
@@ -534,17 +535,21 @@ def test_move_and_rotate_choose_the_drawing_one_or_all_together(win, app, tmp_pa
         # where lines of both meet: which one - the list (here: the architect's only)
         answer["pick"] = lambda names: [a]
         _click(vp, app, (3.0, 0.0, z))
-        assert asked[-1][:2] == ([a, s], True) and tool.ref == a and tool.others == []
+        assert sorted(asked[-1][0]) == sorted([a, s]) and asked[-1][1:] == (True, None)
+        assert tool.ref == a and tool.others == []
         _click(vp, app, (3.0, 1.0, z))
         assert at(a) == pytest.approx((0.0, 1.0), abs=0.05) and at(s) == pytest.approx((1.0, 0.0), abs=0.05)
+        # the line of one clicked, but the other one moved: chosen from the list
+        answer["pick"] = lambda names: [names[1]]
+        _click(vp, app, (0.0, 1.0, z))  # (on a line of the architect's only)
+        assert asked[-1] == ([a, s], True, a) and tool.ref == s
+        tool.cancel()
         # ... or all together: one step of the drawings' history
         answer["pick"] = lambda names: list(names)
         n_steps = len(d._place_undo)
-        _click(vp, app, (0.0, 1.0, z))  # (on a line of the architect's only - but now the list? no: one)
-        assert tool.ref == a
-        tool.cancel()
         _click(vp, app, (9.0, 5.0, z))  # on no line: the list of all the drawings here
-        assert asked[-1][:2] == ([a, s], False) and sorted(tool.names) == sorted([a, s])
+        assert sorted(asked[-1][0]) == sorted([a, s]) and asked[-1][1:] == (False, None)
+        assert sorted(tool.names) == sorted([a, s])
         _click(vp, app, (9.0, 7.0, z))
         assert at(a) == pytest.approx((0.0, 3.0), abs=0.05) and at(s) == pytest.approx((1.0, 2.0), abs=0.05)
         assert len(d._place_undo) == n_steps + 1 and d.placement_undo_name() == "Move Reference"
@@ -570,3 +575,44 @@ def test_move_and_rotate_choose_the_drawing_one_or_all_together(win, app, tmp_pa
     finally:
         RefTool.ask_which = keep
         RefTool.confirm_unpin = keep_unpin
+
+
+@gui
+def test_each_drawing_of_the_window_shown_or_hidden_on_its_own(win, app, tmp_path):
+    """References > Drawings in This Window: a row a drawing (ticked = shown), Only, Show / Hide
+    All Here - not all the window's drawings at once."""
+    from PySide6 import QtWidgets
+    vp = _plan(win, app)
+    d = win.doc
+    a = cadref.add_reference(d, _file(tmp_path, "arch.dxf"), stories=["Story1"])
+    s = cadref.add_reference(d, _file(tmp_path, "str.dxf"), stories=["Story1"])
+    other = cadref.add_reference(d, _file(tmp_path, "up.dxf"), stories=["Story2"])
+    m = d.model
+    assert win.drawings_here() == [a, s]  # (the plan's - not Story2's)
+    menu = win.ref_here_menu
+    win.fill_drawings_here(menu)
+    rows = {wa.defaultWidget().findChild(QtWidgets.QCheckBox).text().split()[0]: wa.defaultWidget()
+            for wa in menu.actions() if isinstance(wa, QtWidgets.QWidgetAction)}
+    assert sorted(rows) == sorted([a, s])
+    box = lambda n: rows[n].findChild(QtWidgets.QCheckBox)  # noqa: E731
+    only = lambda n: rows[n].findChild(QtWidgets.QToolButton)  # noqa: E731
+    box(s).setChecked(False)  # one hidden, the other still shown
+    vp.flush()
+    assert not m.references[s].visible and m.references[a].visible and len(vp._ref_actors) == 1
+    box(s).setChecked(True)
+    only(s).click()  # it alone
+    assert m.references[s].visible and not m.references[a].visible and not box(a).isChecked()
+    assert m.references[other].visible  # (another story's: untouched)
+    texts = [x.text() for x in menu.actions() if x.text()]
+    next(x for x in menu.actions() if x.text() == "Show All Here").trigger()
+    assert m.references[a].visible and m.references[s].visible and "Hide All Here" in texts
+    next(x for x in menu.actions() if x.text() == "Hide All Here").trigger()  # (both were shown)
+    assert not m.references[a].visible and not m.references[s].visible
+    assert d.undo() and d.model.references[a].visible and d.model.references[s].visible  # (one step: both back)
+    # the window hiding all its drawings (Ctrl+Alt+R): said in the list; ticking one shows the window's again
+    vp.set_references_hidden(True)
+    win.fill_drawings_here(menu)
+    assert any("all hidden in this window" in x.text() for x in menu.actions())
+    win.set_drawings_shown({a: True})
+    assert not vp.references_hidden
+    assert win.menu_actions["ref.here"].menu() is menu

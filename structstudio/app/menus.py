@@ -254,6 +254,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Redo Drawing Position", "ref.redo", "Ctrl+Alt+Y"),
         "-",
         ("Show in This Window", "ref.show_window", "Ctrl+Alt+R"),
+        ("Drawings in This Window", "ref.here"),
         ("Snap to References", "ref.snap", "Ctrl+Alt+S"),
         ("Layers...", "ref.layers"),
         ("Zoom to Reference", "ref.zoom"),

@@ -1603,6 +1603,7 @@ class ModelViewport(QtWidgets.QWidget):
                 ("Layers...", lambda: win.reference_layers(name), None),
                 ("Snap to It", lambda: cadref.change_reference(doc, name, snap=not ref.snap), bool(ref.snap)),
                 ("Hide the Reference", lambda: cadref.change_reference(doc, name, visible=False), None),
+                ("Show / Hide Drawings Here...", lambda: win.reference_here_popup(), None),
                 None,
                 ("Manage References...", lambda: win.reference_manage(name), None)]
 

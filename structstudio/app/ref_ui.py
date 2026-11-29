@@ -1960,7 +1960,89 @@ class ReferenceCommandsMixin:
         app = QtWidgets.QApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._reference_files_checked)
-        return {"ref.show_window": self.act_ref_show, "ref.snap": self.snap_actions["cad"]}
+        # each drawing of the active window shown / hidden on its own (a submenu that stays open)
+        self.act_ref_here = QtGui.QAction("Drawings in This Window", self)
+        self.ref_here_menu = QtWidgets.QMenu("Drawings in This Window", self)
+        self.ref_here_menu.aboutToShow.connect(lambda: self.fill_drawings_here(self.ref_here_menu))
+        self.act_ref_here.setMenu(self.ref_here_menu)
+        self.act_ref_here.setToolTip("Show / hide each drawing of the active window - or only one of them")
+        return {"ref.show_window": self.act_ref_show, "ref.snap": self.snap_actions["cad"],
+                "ref.here": self.act_ref_here}
+
+    def drawings_here(self, vp=None) -> List[str]:
+        """The references of the window's plan / elevation - shown or hidden."""
+        vp = vp or self.viewport
+        if vp is None or vp.config.kind == "3d":
+            return []
+        pl = vp.plane()
+        m = self.doc.model
+        tol = max(m.options.merge_tolerance, 1e-6) * 10
+        return [r.name for r in cadref.references_of(m).values()
+                if cadref.replace(r, visible=True).shown_on(pl.kind, pl.value, pl.story, tol, m.stories)]
+
+    def set_drawings_shown(self, shown: Dict[str, bool], title: str = "Show Reference") -> None:
+        """Each drawing named shown (True) or hidden - one step; a window that hid all its
+        drawings shows them again when one is to be shown."""
+        m = self.doc.model
+        change = {n: bool(v) for n, v in shown.items() if n in m.references and m.references[n].visible != bool(v)}
+        if any(shown.values()) and getattr(self.viewport, "references_hidden", False):
+            self.viewport.set_references_hidden(False)
+            self.sync_reference_actions()
+        if not change:
+            return
+
+        def mutate(model):
+            for n, v in change.items():
+                model.references[n].visible = v
+        self.doc.edit_design(mutate, "references")
+        self.references_redraw()
+
+    def fill_drawings_here(self, menu: QtWidgets.QMenu) -> None:
+        """A row a drawing of the active window: ticked = shown (the menu stays open to tick
+        several), "Only" = it alone; then all shown / all hidden."""
+        menu.clear()
+        names = self.drawings_here()
+        m = self.doc.model
+        if not names:
+            a = menu.addAction("No drawing on this plan / elevation" if self.viewport.config.kind != "3d" else
+                               "Open a plan / elevation window")
+            a.setEnabled(False)
+            return
+        if getattr(self.viewport, "references_hidden", False):
+            a = menu.addAction("(all hidden in this window - Show in This Window, Ctrl+Alt+R)")
+            a.setEnabled(False)
+        boxes = {}
+        for n in names:
+            r = m.references[n]
+            row = QtWidgets.QWidget()
+            h = QtWidgets.QHBoxLayout(row)
+            h.setContentsMargins(8, 2, 6, 2)
+            c = QtWidgets.QCheckBox(f"{n}   {r.source_label()}")
+            c.setChecked(bool(r.visible))
+            c.setToolTip("Ticked: shown (wherever it is on)")
+            only = QtWidgets.QToolButton()
+            only.setText("Only")
+            only.setToolTip(f"Show {n} alone - the other drawings here hidden")
+            h.addWidget(c, 1)
+            h.addWidget(only)
+            wa = QtWidgets.QWidgetAction(menu)
+            wa.setDefaultWidget(row)
+            menu.addAction(wa)
+            boxes[n] = c
+            c.toggled.connect(lambda on, n=n: self.set_drawings_shown({n: on}))
+            only.clicked.connect(lambda _=False, n=n: (self.set_drawings_shown({k: k == n for k in names}),
+                                                      [b.setChecked(k == n) for k, b in boxes.items()]))
+        menu.addSeparator()
+        menu.addAction("Show All Here", lambda: self.set_drawings_shown({k: True for k in names}))
+        menu.addAction("Hide All Here", lambda: self.set_drawings_shown({k: False for k in names}))
+        menu.addAction("Manage References...", lambda: self.reference_manage())
+
+    def reference_here_popup(self) -> None:
+        """The Drawings in This Window list at the mouse."""
+        menu = QtWidgets.QMenu(self)
+        menu.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        self.fill_drawings_here(menu)
+        menu.popup(QtGui.QCursor.pos())
 
     def _dropped_drawings(self, ev) -> List[str]:
         md = ev.mimeData()

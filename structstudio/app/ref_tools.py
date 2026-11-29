@@ -134,12 +134,18 @@ class RefTool(Tool):
             self._focus()
             return True
         near = self._near(p, shown)
-        if len(near) == 1:
+        if len(near) == 1 and not self.together:
             self.ref, self.others = near[0], []
             self._focus()
             return True
-        # lines of several drawings at the click - or of none: which one (a list to choose from)
-        picked = self.ask_which(near or shown, bool(near))
+        # which one - Move / Rotate always ask when the window shows several (the line clicked
+        # may be of another drawing than the one to move): the list, the one clicked first
+        # and ready (Enter); else where lines of several meet - or on none
+        if self.together:
+            picked = self.ask_which(near + [n for n in shown if n not in near], bool(near),
+                                    clicked=near[0] if len(near) == 1 else None)
+        else:
+            picked = self.ask_which(near or shown, bool(near))
         if not picked:
             self.state.status.emit(f"{self.title}: click a line of the drawing to work on (or choose it from the list)")
             self._focus([])
@@ -163,28 +169,39 @@ class RefTool(Tool):
                 out.append(n)
         return out
 
-    def ask_which(self, names: List[str], near: bool) -> Optional[List[str]]:
+    def ask_which(self, names: List[str], near: bool, clicked: Optional[str] = None) -> Optional[List[str]]:
         """Which drawing(s): a list at the cursor - each drawn in full colour while the
-        mouse is on it; Move / Rotate: all of them together too.  None: none chosen."""
+        mouse is on it (``clicked``: the one whose line was clicked, first and ready - Enter);
+        Move / Rotate: all of them together too.  None: none chosen."""
         from PySide6 import QtGui, QtWidgets
         m = self.model
         menu = QtWidgets.QMenu()
-        head = menu.addAction("Lines of several drawings here - which one?" if near else "Which drawing?")
+        head = menu.addAction(f"{self.title}: which drawing?" if clicked or not near else
+                              "Lines of several drawings here - which one?")
         head.setEnabled(False)
         menu.addSeparator()
         acts = {}
+        first = None
         for n in names:
             r = m.references[n]
             where = ", ".join(r.stories) if (r.view == "plan" and r.stories) else ""
             a = menu.addAction(f"{n}   {r.source_label()}" + (f"   ({where})" if where else "") +
-                               ("   [pinned]" if r.pinned else ""))
+                               ("   [pinned]" if r.pinned else "") + ("   - the line clicked" if n == clicked else ""))
             acts[a] = [n]
+            if n == clicked:
+                first = a
+                f = a.font()
+                f.setBold(True)
+                a.setFont(f)
         if self.together and len(names) > 1:
             menu.addSeparator()
             a = menu.addAction(f"All {len(names)} together")
             acts[a] = list(names)
         menu.hovered.connect(lambda a: a in acts and self._focus(acts[a]))
-        got = menu.exec(QtGui.QCursor.pos())
+        if first is not None:
+            menu.setActiveAction(first)
+            self._focus(acts[first])
+        got = menu.exec(QtGui.QCursor.pos(), first)
         return acts.get(got)
 
     def _unpin(self) -> bool:
