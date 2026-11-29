@@ -130,7 +130,7 @@ class CadReference:
     origin: Tuple[float, float] = (0.0, 0.0)  # length (model units)
     rotation: float = 0.0  # degrees, counter-clockwise in the view plane
     visible: bool = True
-    pinned: bool = True
+    pinned: bool = True  # (kept so that older model files read as they were - no longer used, 2026-11-29)
     snap: bool = True
     on_top: bool = True  # drawn over the model (False: under it)
     color: str = "gray"  # "gray" | "layers" (the drawing's own colours) | "#rrggbb"

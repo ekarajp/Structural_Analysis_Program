@@ -85,10 +85,10 @@ def test_a_model_step_that_also_moved_a_drawing_takes_back_only_its_own_change(t
     assert d.undo()  # its colour and unit back - the move after it stays
     assert ref().color != "layers" and ref().unit == "mm" and tuple(ref().origin) != (0.0, 0.0)
     assert d.redo() and ref().unit == "cm" and ref().color == "layers"
-    # pin / unpin is where it lies too
+    # a scale alone is where it lies too
     places = len(d._place_undo)
-    cadref.change_reference(d, name, "Pin Reference", pinned=True)
-    assert len(d._place_undo) == places + 1 and d.undo_placement() and not ref().pinned
+    cadref.change_reference(d, name, "Reference Scale", scale=2.0)
+    assert len(d._place_undo) == places + 1 and d.undo_placement() and ref().scale == 1.0
 
 
 @core
@@ -231,21 +231,20 @@ def test_points_picked_on_the_drawing_then_clicked_in_the_model(win, app, monkey
     tool.click((3.0, 10.0, z))  # and point 2 here: turned (the same distance - no question)
     r = m.references[name]
     assert r.to_plane((6000, 0), "m") == pytest.approx((3.0, 10.0)) and r.rotation == pytest.approx(90.0)
-    assert r.pinned
     win.state.set_tool("select")
-    # one point only: moved there, pinned
+    # one point only: moved there
     n2 = _import_by_points(win, monkeypatch, _file(tmp_path, "b.dxf"), [(6000.0, 5000.0)])
     tool = win.state.tool
     tool.set_plane(vp.plane())
     tool.click((12.0, 5.0, z))
     r2 = m.references[n2]
-    assert r2.to_plane((6000, 5000), "m") == pytest.approx((12.0, 5.0)) and r2.rotation == 0.0 and r2.pinned
+    assert r2.to_plane((6000, 5000), "m") == pytest.approx((12.0, 5.0)) and r2.rotation == 0.0
     # placed: the command is over - back to Select, no further click moves it
     app.processEvents()
     assert win.state.tool.name == "select" and not tool._preset
     tool.click((20.0, 9.0, z))
     assert m.references[n2].to_plane((6000, 5000), "m") == pytest.approx((12.0, 5.0))
-    # Esc before the click: the command ends, the drawing stays where it was imported (not pinned)
+    # Esc before the click: the command ends, the drawing stays where it was imported
     n3 = _import_by_points(win, monkeypatch, _file(tmp_path, "c.dxf"), [(0.0, 0.0)])
     assert win.state.tool.name == "ref_put"
     win.state.tool.set_plane(vp.plane())
@@ -253,7 +252,7 @@ def test_points_picked_on_the_drawing_then_clicked_in_the_model(win, app, monkey
     at = m.references[n3].to_plane((0, 0), "m")
     win.views.active.escape()
     app.processEvents()
-    assert win.state.tool.name == "select" and not m.references[n3].pinned
+    assert win.state.tool.name == "select"
     assert m.references[n3].to_plane((0, 0), "m") == pytest.approx(at)
 
 
@@ -292,11 +291,11 @@ def test_edit_reference_is_the_import_form_again(win, app, monkeypatch, tmp_path
     coordinates, the same place as another, or by points (then the clicks in the model)."""
     from PySide6 import QtWidgets
     from structstudio.app import ref_ui
-    vp = _plan(win, app)
+    _plan(win, app)
     d = win.doc
-    name = cadref.add_reference(d, _file(tmp_path), stories=["Story1"], pinned=False)
-    cadref.move_reference(d, name, (0.0, 0.0), (2.0, 3.0), force=True)
-    cadref.rotate_reference(d, name, (2.0, 3.0), 30.0, force=True)
+    name = cadref.add_reference(d, _file(tmp_path), stories=["Story1"])
+    cadref.move_reference(d, name, (0.0, 0.0), (2.0, 3.0))
+    cadref.rotate_reference(d, name, (2.0, 3.0), 30.0)
     r = lambda: d.model.references[name]  # noqa: E731
     seen = {}
 
@@ -317,7 +316,7 @@ def test_edit_reference_is_the_import_form_again(win, app, monkeypatch, tmp_path
     assert win.reference_edit(name) == "done"
     assert seen["keep"] and (seen["x"], seen["y"], seen["a"]) == ("2", "3", "30") and "Edit Reference" in seen["title"]
     assert r().to_plane((0, 0), "m") == pytest.approx((2.0, 3.0)) and r().rotation == pytest.approx(30.0)
-    assert r().pinned and len(d._undo) == steps + 1
+    assert len(d._undo) == steps  # (nothing changed: no step)
     # typed numbers
     monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", answer("pos_keep", keep_x="5", keep_y="1", keep_angle="0"))
     win.reference_edit(name)
@@ -346,7 +345,7 @@ def test_edit_reference_is_the_import_form_again(win, app, monkeypatch, tmp_path
     tool.set_plane(act.plane())
     tool.click((4.0, 4.0, act.plane().value))
     app.processEvents()
-    assert r().to_plane((0, 0), "m") == pytest.approx((4.0, 4.0)) and r().pinned
+    assert r().to_plane((0, 0), "m") == pytest.approx((4.0, 4.0))
     assert win.state.tool.name == "select"
 
 
@@ -491,7 +490,6 @@ def test_move_and_rotate_choose_the_drawing_one_or_all_together(win, app, tmp_pa
         asked.append((list(names), near, clicked))
         return answer["pick"](names)
     RefTool.ask_which, keep = ask, RefTool.ask_which
-    RefTool.confirm_unpin, keep_unpin = (lambda self, n: True), RefTool.confirm_unpin  # (pinned once moved)
     try:
         # a line of one drawing: still asked - that one first and ready; it drawn in full colour
         answer["pick"] = lambda names: [names[0]]
@@ -537,8 +535,6 @@ def test_move_and_rotate_choose_the_drawing_one_or_all_together(win, app, tmp_pa
         win.reference_tool("ref_rotate")
         tool = win.state.tool
         tool.set_plane(vp.plane())
-        for nm in (a, s):
-            cadref.change_reference(d, nm, "Pin Reference", pinned=False)
         _click(vp, app, (20.0, 20.0, z))  # (no line: the list - all)
         _click(vp, app, (21.0, 20.0, z))
         vp._typed = "90"
@@ -548,7 +544,6 @@ def test_move_and_rotate_choose_the_drawing_one_or_all_together(win, app, tmp_pa
         win.state.set_tool("select")
     finally:
         RefTool.ask_which = keep
-        RefTool.confirm_unpin = keep_unpin
 
 
 @gui

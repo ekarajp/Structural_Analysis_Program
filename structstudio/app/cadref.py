@@ -1072,11 +1072,11 @@ def _edit(doc, func, name: Optional[str] = None):
 
 
 FOCUS_COLOR = "#ff8c1a"  # the drawing being adjusted (Adjust Reference)
-_PLACE_ONLY = frozenset(("base", "origin", "rotation", "scale", "unit", "pinned"))
+_PLACE_ONLY = frozenset(("base", "origin", "rotation", "scale", "unit"))
 
 
 def _place(doc, func, name: str):
-    """Where a drawing lies (move / turn / resize / align / pin): a step of the document's
+    """Where a drawing lies (move / turn / resize / align): a step of the document's
     placement history, apart from the model's (Undo of the model never moves a drawing)."""
     if hasattr(doc, "edit_placement"):
         doc.edit_placement(func, name)
@@ -1098,14 +1098,14 @@ def add_reference(doc, path: str, view: str = "plan", stories: Sequence[str] = (
                   unit: Optional[str] = None, embed: bool = False, link: bool = True,
                   origin: Optional[Tuple[float, float]] = None, base: Optional[Tuple[float, float]] = None,
                   layers_off: Optional[Sequence[str]] = None, name: Optional[str] = None, page: int = 1,
-                  scale: Optional[float] = None, pinned: bool = False, rotation: float = 0.0) -> str:
+                  scale: Optional[float] = None, rotation: float = 0.0) -> str:
     """Place the drawing of file ``path`` (a DXF file, or page ``page`` of a PDF) as a
     reference; returns its name.  ``embed``: a copy goes into the model file; ``link``:
     the file is read from where it is (and can be reloaded).  ``scale``: the plot scale
     of a PDF sheet (100 = 1:100; without it the scale the PDF states, else 100).  Raises
     ModelError when the file cannot be read."""
     mutate, made = _prepared(path, view, stories, level, unit, embed, link, origin, base, layers_off, name, page,
-                             scale, pinned, rotation)
+                             scale, rotation)
     _edit(doc, mutate, "Place Reference")
     return made[0]
 
@@ -1137,7 +1137,7 @@ def _prepared(path: str, view: str = "plan", stories: Sequence[str] = (), level:
               unit: Optional[str] = None, embed: bool = False, link: bool = True,
               origin: Optional[Tuple[float, float]] = None, base: Optional[Tuple[float, float]] = None,
               layers_off: Optional[Sequence[str]] = None, name: Optional[str] = None, page: int = 1,
-              scale: Optional[float] = None, pinned: bool = False, rotation: float = 0.0):
+              scale: Optional[float] = None, rotation: float = 0.0):
     """(the change that places it, [its name once made]) - the file read, checked."""
     if not (embed or link):
         link = True
@@ -1182,7 +1182,6 @@ def _prepared(path: str, view: str = "plan", stories: Sequence[str] = (), level:
         ref.base = tuple(float(v) for v in (base or (0.0, 0.0)))
         ref.origin = tuple(float(v) for v in (origin or (0.0, 0.0)))
         ref.rotation = float(rotation) % 360.0
-        ref.pinned = bool(pinned)  # (else pinned once it has been put in place)
         if blob is not None:
             model.attachments[blob.key] = blob
         model.references[nm] = ref
@@ -1231,7 +1230,6 @@ def copy_placement(doc, names: Sequence[str], source: str) -> List[str]:
             r = model.references[nm]
             for k, v in place.items():
                 setattr(r, k, v)
-            r.pinned = True
 
     _place(doc, mutate, f"Same Place as {source}")
     return todo
@@ -1361,7 +1359,7 @@ def delete_references(doc, names: Sequence[str]) -> int:
 
 
 def change_reference(doc, name: str, title: str = "Reference", **changes) -> None:
-    """Set fields of a reference (visible, pinned, snap, on_top, color, strength,
+    """Set fields of a reference (visible, snap, on_top, color, strength,
     layers_off, stories, level, unit, scale ...)."""
     def mutate(model: Model):
         ref = model.references[name]
@@ -1372,7 +1370,7 @@ def change_reference(doc, name: str, title: str = "Reference", **changes) -> Non
         if "stories" in changes and ref.view == "plan" and ref.stories and ref.stories[0] in model.stories:
             ref.level = model.stories[ref.stories[0]].elevation
 
-    if changes and set(changes) <= _PLACE_ONLY:  # (pin / unpin, its unit: where the drawing lies)
+    if changes and set(changes) <= _PLACE_ONLY:  # (its unit, scale ...: where the drawing lies)
         _place(doc, mutate, title)
         return
     _edit(doc, mutate, title)
@@ -1659,16 +1657,12 @@ def set_page(doc, name: str, page: int, model_path: Optional[str] = None, choice
     return reading
 
 
-def _movable(model: Model, name: str, force: bool = False) -> CadReference:
-    """The reference to move: a pinned one is refused, unless ``force`` (the command asked
-    the user) - then it is unpinned."""
+def _movable(model: Model, name: str) -> CadReference:
+    """The reference to move.  (No pin, 2026-11-29: a drawing lies where it is put - only the
+    References commands move it, and the model's edits / Undo never do.)"""
     ref = references_of(model).get(name)
     if ref is None:
         raise ModelError("UNKNOWN_REFERENCE", f"No reference {name!r}")
-    if ref.pinned and not force:
-        raise ModelError("REFERENCE_PINNED", f"Reference {name} is pinned in place - unpin it first "
-                                             "(Manage References > Edit, or Move / Rotate asks)")
-    ref.pinned = False
     return ref
 
 
@@ -1677,35 +1671,31 @@ def _names(name) -> List[str]:
     return [name] if isinstance(name, str) else list(name)
 
 
-def move_reference(doc, name, p_from, p_to, force: bool = False, pin: Optional[bool] = None) -> None:
+def move_reference(doc, name, p_from, p_to) -> None:
     """Shift a reference (or several together: ``name`` a list) in its view plane: point
-    ``p_from`` of its picture goes to ``p_to``.  ``pin``: pinned (or not) once moved."""
+    ``p_from`` of its picture goes to ``p_to``."""
     du, dv = p_to[0] - p_from[0], p_to[1] - p_from[1]
 
     def mutate(model: Model):
         for n in _names(name):
-            r = _movable(model, n, force)
+            r = _movable(model, n)
             r.origin = (r.origin[0] + du, r.origin[1] + dv)
-            if pin is not None:
-                r.pinned = bool(pin)
 
     _place(doc, mutate, "Move Reference")
 
 
-def rotate_reference(doc, name, center, angle_deg: float, force: bool = False, pin: Optional[bool] = None) -> None:
+def rotate_reference(doc, name, center, angle_deg: float) -> None:
     """Turn a reference (or several together) about plane point ``center``."""
     def mutate(model: Model):
         for n in _names(name):
-            r = _movable(model, n, force)
+            r = _movable(model, n)
             r.rebase(center, model.units.length)
             r.rotation = (r.rotation + float(angle_deg)) % 360.0
-            if pin is not None:
-                r.pinned = bool(pin)
 
     _place(doc, mutate, "Rotate Reference")
 
 
-def scale_reference(doc, name, fixed, factor: float, force: bool = False, pin: Optional[bool] = None) -> None:
+def scale_reference(doc, name, fixed, factor: float) -> None:
     """Resize a reference (or several together) about plane point ``fixed`` (which stays
     where it is)."""
     if not (factor > 0 and math.isfinite(factor)):
@@ -1713,17 +1703,14 @@ def scale_reference(doc, name, fixed, factor: float, force: bool = False, pin: O
 
     def mutate(model: Model):
         for n in _names(name):
-            r = _movable(model, n, force)
+            r = _movable(model, n)
             r.rebase(fixed, model.units.length)
             r.scale = float(r.scale) * float(factor)
-            if pin is not None:
-                r.pinned = bool(pin)
 
     _place(doc, mutate, "Scale Reference")
 
 
-def scale_by_length(doc, name: str, p1, p2, real_length: float, force: bool = False,
-                    pin: Optional[bool] = None) -> float:
+def scale_by_length(doc, name: str, p1, p2, real_length: float) -> float:
     """The picture's distance p1 - p2 is really ``real_length``: resize about p1.  Returns
     the factor applied."""
     L = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
@@ -1732,21 +1719,18 @@ def scale_by_length(doc, name: str, p1, p2, real_length: float, force: bool = Fa
     if not (real_length > 0 and math.isfinite(real_length)):
         raise ModelError("BAD_VALUE", "The length must be a positive number")
     f = float(real_length) / L
-    scale_reference(doc, name, p1, f, force, pin)
+    scale_reference(doc, name, p1, f)
     return f
 
 
-def align_reference(doc, name: str, p1, q1, p2, q2, scale: bool = False, force: bool = False,
-                    pin: Optional[bool] = None) -> float:
+def align_reference(doc, name: str, p1, q1, p2, q2, scale: bool = False) -> float:
     """Two points of the picture onto two points of the model (see
     :func:`structstudio.model.references.align_two_points`); returns |q1 q2| / |p1 p2|."""
     out = []
 
     def mutate(model: Model):
-        r = _movable(model, name, force)
+        r = _movable(model, name)
         out.append(align_two_points(r, model.units.length, p1, q1, p2, q2, scale))
-        if pin is not None:
-            r.pinned = bool(pin)
 
     _place(doc, mutate, "Align Reference")
     return out[0] if out else 1.0

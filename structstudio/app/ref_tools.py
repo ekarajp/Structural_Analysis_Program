@@ -16,7 +16,7 @@ remains, under the clicks that put an imported drawing in place.)
 
 Each tool works in the plan / elevation window that shows the reference.  With several
 references in the window the first click chooses the one whose line is clicked.  A
-pinned reference asks before it is moved, and is pinned again when it is in place.
+drawing is never pinned: it lies where it is put, and only these commands move it.
 When the reference is changed under a command that is half done (Undo, the Manage
 form), the command starts again rather than go on from points that no longer fit.
 """
@@ -34,7 +34,7 @@ XYZ = Tuple[float, float, float]
 
 
 class RefTool(Tool):
-    """Base of the reference tools: which reference, the pinned question, the outline."""
+    """Base of the reference tools: which reference, the outline."""
 
     views = ("plan", "xz", "yz")
     takes_typed_points = True
@@ -45,7 +45,6 @@ class RefTool(Tool):
         self.state = state
         self.ref: Optional[str] = None
         self.others: List[str] = []  # (moved / turned together with self.ref)
-        self._confirmed = False
         self._seen = None
         self._generation = getattr(self.doc, "generation", None)
         want = getattr(state, "reference_target", None)
@@ -77,7 +76,6 @@ class RefTool(Tool):
         """Done: the next click chooses again (unless the command was started for one)."""
         if not getattr(self, "_fixed", False):
             self.ref, self.others = None, []
-            self._confirmed = False
             self._focus([])
 
     def cancel(self):
@@ -102,7 +100,6 @@ class RefTool(Tool):
             return True
         self.points = []
         self._raw_last = None
-        self._confirmed = False
         if self.ref not in cadref.references_of(self.model):
             self.ref = None
         self.state.status.emit(f"{self.title}: the reference was changed meanwhile - start again: {self.step()}")
@@ -204,27 +201,6 @@ class RefTool(Tool):
         got = menu.exec(QtGui.QCursor.pos(), first)
         return acts.get(got)
 
-    def _unpin(self) -> bool:
-        """A pinned reference (one of those worked on): ask once.  True: go on (they are
-        unpinned by the command)."""
-        refs = cadref.references_of(self.model)
-        pinned = [n for n in self.names if n in refs and refs[n].pinned]
-        # (Pin is no command of its own any longer, 2026-11-29: a drawing chosen to be moved is
-        # moved - the list asks which one first; the question is left for scripts that ask it)
-        if not pinned or self._confirmed or not getattr(self, "ask_pinned", False):
-            return True
-        if self.confirm_unpin(", ".join(pinned)):
-            self._confirmed = True
-            return True
-        self._release()
-        return False
-
-    def confirm_unpin(self, name: str) -> bool:
-        from PySide6 import QtWidgets
-        box = QtWidgets.QMessageBox
-        return box.question(None, self.title, f"Reference {name} is pinned in place.\n\nUnpin it and go on?",
-                            box.Yes | box.No, box.Yes) == box.Yes
-
     def _uv(self, p) -> Tuple[float, float]:
         return self.plane.to2(p)
 
@@ -301,7 +277,7 @@ class MoveRefTool(RefTool):
         if not self._fresh():
             return False
         if not self.points:
-            if not self._choose(p) or not self._unpin():
+            if not self._choose(p):
                 return False
             self.points = [p]
             self._raw_last = p
@@ -309,7 +285,7 @@ class MoveRefTool(RefTool):
             return False
         a = self.points[0]
         who = self._who()
-        cadref.move_reference(self.doc, self.names, self._uv(a), self._uv(p), force=True, pin=True)
+        cadref.move_reference(self.doc, self.names, self._uv(a), self._uv(p))
         done = self._done(f"{who} moved")
         self._release()
         return done
@@ -344,20 +320,13 @@ class AlignRefTool(RefTool):
     def cancel(self):
         if len(getattr(self, "points", ())) >= 2 and getattr(self, "ref", None) and \
                 self._generation == getattr(self.doc, "generation", None) and self._seen == self._stamp():
-            self._pin()  # the first pair is done: it is in place
-            self._carry()
+            self._carry()  # (the first pair is done: it is in place)
         super().cancel()
 
     def finish(self) -> bool:
         if len(self.points) >= 2 and self._fresh():
-            self._pin()
             return self._done(f"Reference {self.ref} moved" + self._carry())
         return False
-
-    def _pin(self):
-        ref = cadref.references_of(self.model).get(self.ref)
-        if ref is not None and not ref.pinned:
-            cadref.change_reference(self.doc, self.ref, "Pin Reference", pinned=True)
 
     def ask_scale(self, drawn: float, real: float) -> Optional[bool]:
         """The two distances differ: True = resize the drawing, False = turn it only,
@@ -379,13 +348,13 @@ class AlignRefTool(RefTool):
             return False
         n = len(self.points)
         if n == 0:
-            if not self._choose(p) or not self._unpin():
+            if not self._choose(p):
                 return False
             self.points = [p]
             self._mark()
             return False
         if n == 1:
-            cadref.move_reference(self.doc, self.ref, self._uv(self.points[0]), self._uv(p), force=True)
+            cadref.move_reference(self.doc, self.ref, self._uv(self.points[0]), self._uv(p))
             self.points = [p, p]  # (the drawing's first point is now at p)
             self._mark()
             return False
@@ -405,7 +374,7 @@ class AlignRefTool(RefTool):
                 self.points = self.points[:3]
                 return False
             scale = bool(answer)
-        cadref.align_reference(self.doc, self.ref, q1, q1, p2, q2, scale=scale, force=True, pin=True)
+        cadref.align_reference(self.doc, self.ref, q1, q1, p2, q2, scale=scale)
         return self._done(f"Reference {self.ref} aligned" + (f", resized x {real / drawn:.5g}" if scale else "") +
                           "" + self._carry())
 
@@ -457,10 +426,10 @@ class RotateRefTool(RefTool):
     def _turn(self, ang: float, factor: Optional[float] = None) -> bool:
         c = self._uv(self.points[0])
         names, who = self.names, self._who()
-        cadref.rotate_reference(self.doc, names, c, ang, force=True, pin=True)
+        cadref.rotate_reference(self.doc, names, c, ang)
         said = f"{who} turned by {((ang + 180) % 360) - 180:.2f}°"
         if factor:
-            cadref.scale_reference(self.doc, names, c, factor, force=True, pin=True)
+            cadref.scale_reference(self.doc, names, c, factor)
             said += f" and resized x {factor:.5g}"
         done = self._done(said + "" + self._carry())
         self._release()
@@ -485,7 +454,7 @@ class RotateRefTool(RefTool):
         if not self._fresh():
             return False
         if not self.points:
-            if not self._choose(p) or not self._unpin():
+            if not self._choose(p):
                 return False
             self.points = [p]
             self._mark()
@@ -558,7 +527,7 @@ class ScaleRefTool(RefTool):
         if not self._fresh():
             return False
         if not self.points:
-            if not self._choose(p) or not self._unpin():
+            if not self._choose(p):
                 return False
             self.points = [p]
             self._mark()
@@ -576,8 +545,7 @@ class ScaleRefTool(RefTool):
     def _scale(self, real: float) -> bool:
         if len(self.points) < 2:
             raise ValueError("Click the two ends of a line of the drawing first")
-        f = cadref.scale_by_length(self.doc, self.ref, self._uv(self.points[0]), self._uv(self.points[1]), real,
-                                   force=True, pin=True)
+        f = cadref.scale_by_length(self.doc, self.ref, self._uv(self.points[0]), self._uv(self.points[1]), real)
         return self._done(f"Reference {self.ref} resized x {f:.6g}")
 
     def typed(self, text: str, toward=None):
@@ -621,7 +589,6 @@ class PutRefTool(AlignRefTool):
         pts = put.pop(self.ref, None) if self.ref else None
         if pts:
             self._preset = [(float(q[0]), float(q[1])) for q in pts][:2]
-            self._confirmed = True  # (just imported: no question about the pin)
 
     def _ensure(self) -> None:
         """The first point picked on the drawing, as it lies now in this window."""
@@ -650,7 +617,6 @@ class PutRefTool(AlignRefTool):
         if len(self.points) == 1:
             super().click(pt, snap)  # (moved: the first point is where it was clicked)
             if len(self._preset) < 2:
-                self._pin()
                 return self._end(self._done(f"Reference {self.ref} placed" + self._carry()))
             ref = cadref.references_of(self.model)[self.ref]
             self.points.append(self.plane.to3(ref.to_plane(self._preset[1], self.model.units.length)))
@@ -661,7 +627,7 @@ class PutRefTool(AlignRefTool):
         return done
 
     def finish(self) -> bool:
-        """Enter / right-click after point 1: moved only (pinned) - and the command ends."""
+        """Enter / right-click after point 1: moved only - and the command ends."""
         done = super().finish()
         if getattr(self, "_preset", None) and (done or not self.points):
             return self._end(done)
@@ -669,7 +635,7 @@ class PutRefTool(AlignRefTool):
 
     def cancel(self):
         """Esc: the command ends - the drawing stays where it is (after point 1: moved there,
-        pinned; before: where it was imported, not pinned - Move / Rotate put it in place)."""
+        before: where it was imported - Move / Rotate put it in place)."""
         moved = len(getattr(self, "points", ())) >= 2
         super().cancel()
         if getattr(self, "_preset", None):

@@ -76,12 +76,12 @@ def test_several_references_are_placed_in_one_undo_step_or_none(tmp_path):
     d = _doc()
     f1, f2 = _files(tmp_path, ["a.dxf", "b.dxf"])
     steps = len(d._undo)
-    names = cadref.add_references(d, [{"path": f1, "stories": ["Story1"], "pinned": True},
+    names = cadref.add_references(d, [{"path": f1, "stories": ["Story1"]},
                                       {"path": f2, "stories": ["Story2"], "base": (5, 5), "origin": (1, 2),
                                        "rotation": 30.0}])
     assert len(d._undo) == steps + 1
     r1, r2 = (d.model.references[n] for n in names)
-    assert (r1.stories, r1.level, r1.pinned) == (["Story1"], 3.5, True)
+    assert (r1.stories, r1.level) == (["Story1"], 3.5)
     assert (r2.stories, r2.level, r2.base, r2.origin, r2.rotation) == (["Story2"], 7.0, (5.0, 5.0), (1.0, 2.0), 30.0)
     d.undo()
     assert not set(names) & set(d.model.references)
@@ -100,7 +100,7 @@ def test_references_take_the_place_of_another_one_and_keep_their_story(tmp_path)
     n1 = cadref.add_reference(d, f1, stories=["Story1"])
     n2 = cadref.add_reference(d, f2, stories=["Story2"])
     n3 = cadref.add_reference(d, f3, stories=["Story2"], unit="cm")
-    cadref.align_reference(d, n1, (0, 0), (3, 4), (6, 0), (3, 10), force=True, pin=True)  # turned 90 deg, moved
+    cadref.align_reference(d, n1, (0, 0), (3, 4), (6, 0), (3, 10))  # turned 90 deg, moved
     steps, places = len(d._undo), len(d._place_undo)
     done = cadref.copy_placement(d, [n2, n3], n1)
     # one step of where the drawings lie (their own history: the model's is untouched)
@@ -108,7 +108,7 @@ def test_references_take_the_place_of_another_one_and_keep_their_story(tmp_path)
     src = d.model.references[n1]
     for n in (n2, n3):
         r = d.model.references[n]
-        assert cadref.placement_of(r) == cadref.placement_of(src) and r.pinned and r.stories == ["Story2"]
+        assert cadref.placement_of(r) == cadref.placement_of(src) and r.stories == ["Story2"]
     # the same file coordinates lie at the same place of the plan
     assert d.model.references[n2].to_plane((6000, 0), "m") == pytest.approx(src.to_plane((6000, 0), "m"))
     # a PDF sheet does not take the place of a DXF drawing
@@ -201,7 +201,7 @@ def test_several_files_in_one_import_a_row_each_the_one_shown_placed_by_points(w
     other = next(n for n in m.references if n != lead)
     r1 = m.references[other]
     assert (r2.stories, r1.stories) == (["Story2"], ["Story1"]) and r2.source_label() == "Story2.dxf"
-    assert cadref.placement_of(r1) == cadref.placement_of(r2) and not r1.pinned
+    assert cadref.placement_of(r1) == cadref.placement_of(r2)
     # clicked in the model on the plan of its story: point 1 there - the other goes with it
     vp = win.viewport
     tool = win.state.tool
@@ -210,8 +210,8 @@ def test_several_files_in_one_import_a_row_each_the_one_shown_placed_by_points(w
     tool.click((0.0, 0.0, 7.0))
     app.processEvents()
     r2, r1 = m.references[lead], m.references[other]
-    assert r2.to_plane((0, 0), "m") == pytest.approx((0.0, 0.0)) and r2.pinned
-    assert cadref.placement_of(r1) == cadref.placement_of(r2) and r1.pinned
+    assert r2.to_plane((0, 0), "m") == pytest.approx((0.0, 0.0))
+    assert cadref.placement_of(r1) == cadref.placement_of(r2)
     assert win.state.tool.name == "select"
     assert not any(a.text().startswith("Import by Story") for a in win.menu_actions.values())
 
@@ -222,7 +222,7 @@ def test_several_files_as_elevations_in_the_same_place_as_another_reference(win,
     from structstudio.app import ref_ui
     _plan(win, app)
     base = cadref.add_reference(win.doc, _files(tmp_path, ["plan.dxf"])[0], stories=["Story1"])
-    cadref.move_reference(win.doc, base, (0, 0), (2.0, 3.0), force=True, pin=True)
+    cadref.move_reference(win.doc, base, (0, 0), (2.0, 3.0))
     files = _files(tmp_path, ["ELEV-A.dxf", "ELEV-C.dxf"])
     seen = {}
 
@@ -240,7 +240,6 @@ def test_several_files_as_elevations_in_the_same_place_as_another_reference(win,
     assert seen["head"] == "Grid line" and got == [("yz", 0.0, "ELEV-A.dxf"), ("yz", 12.0, "ELEV-C.dxf")]
     for n in names:
         assert cadref.placement_of(m.references[n]) == cadref.placement_of(m.references[base])
-        assert m.references[n].pinned
 
 
 @gui
@@ -251,7 +250,7 @@ def test_same_place_as_in_manage_and_an_elevation_chosen_by_its_grid_line(win, a
     f1, f2, f3 = _files(tmp_path, ["a.dxf", "b.dxf", "c.dxf"])
     n1 = cadref.add_reference(win.doc, f1, stories=["Story1"])
     n2 = cadref.add_reference(win.doc, f2, stories=["Story2"])
-    cadref.rotate_reference(win.doc, n1, (0, 0), 30.0, force=True, pin=True)
+    cadref.rotate_reference(win.doc, n1, (0, 0), 30.0)
     dlg = ref_ui.ManageReferencesDialog(win)
     dlg.refresh(n2)
     seen = {}
@@ -266,7 +265,7 @@ def test_same_place_as_in_manage_and_an_elevation_chosen_by_its_grid_line(win, a
     m = win.doc.model
     assert n1 in seen["choices"] and n2 not in seen["choices"]  # (not the one being edited)
     assert cadref.placement_of(m.references[n2]) == cadref.placement_of(m.references[n1])
-    assert m.references[n2].pinned and m.references[n2].stories == ["Story2"]
+    assert m.references[n2].stories == ["Story2"]
     dlg.close()
     # Place: Elevation Y-Z at the grid line B (x = 6)
     dwg = cadref.read_drawing(f3)
@@ -292,6 +291,6 @@ def test_same_place_as_in_manage_and_an_elevation_chosen_by_its_grid_line(win, a
     monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", place)
     steps = len(win.doc._undo)
     n3 = win.reference_place()
-    assert len(win.doc._undo) == steps + 1 and m.references[n3].pinned
+    assert len(win.doc._undo) == steps + 1
     assert cadref.placement_of(win.doc.model.references[n3]) == cadref.placement_of(win.doc.model.references[n1])
     del QtCore

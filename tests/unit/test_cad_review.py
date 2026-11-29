@@ -889,7 +889,7 @@ def test_place_is_one_undo_step_and_start_align_from_manage_starts_the_tool(win,
     _plan(win, app)
     steps = len(win.doc._undo)
     name, _ = _place(win, app, monkeypatch, os.path.join(DATA, "plan.dxf"), lambda d: d.align.setChecked(False))
-    assert win.doc.model.references[name].pinned and len(win.doc._undo) == steps + 1
+    assert len(win.doc._undo) == steps + 1
     win.doc.undo()
     assert name not in win.doc.model.references
     # Manage > Place Drawing... with Start Align ticked: the list closes, the Align tool starts

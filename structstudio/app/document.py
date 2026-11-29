@@ -87,7 +87,7 @@ class Document:
         self._saved_places = self._placements()
 
     # ------------------------------------------------------------- placements
-    PLACE_FIELDS = ("base", "origin", "rotation", "scale", "unit", "pinned")
+    PLACE_FIELDS = ("base", "origin", "rotation", "scale", "unit")
 
     def _placements(self, model: Optional[Model] = None) -> dict:
         refs = getattr(model if model is not None else self.model, "references", None) or {}

@@ -370,7 +370,7 @@ class DrawingPreview(QtWidgets.QWidget):
             from ..model.references import CadReference
             from . import cadref
             # (the drawing as a reference lying at its own coordinates: one file unit = one "m")
-            ref = CadReference("preview", unit="m", layers_off=sorted(self._off), pinned=False)
+            ref = CadReference("preview", unit="m", layers_off=sorted(self._off))
             self._snapper = cadref.RefSnapper([(ref, self.dwg)], "m")
         return self._snapper
 

@@ -1794,7 +1794,7 @@ class ReferenceCommandsMixin:
                     d = o["drawing"]
                     sp = {"path": o["path"], "page": o["page"], "view": v["view"], "embed": v["embed"],
                           "link": v["link"], "origin": origin, "base": base, "rotation": rotation,
-                          "pinned": not v["align"], "unit": unit,
+                          "unit": unit,
                           "layers_off": v["layers_off"] if o["lead"] else dlg.layers_for(d)}
                     if v["view"] == "plan":
                         sp["stories"] = [o["key"]]
@@ -1811,10 +1811,9 @@ class ReferenceCommandsMixin:
                     self.state.reference_followers = dict(getattr(self.state, "reference_followers", None) or {})
                     self.state.reference_followers[name] = followers
             else:
-                # (pinned at once when it is not to be aligned: one undo step for the Place)
                 name = cadref.add_reference(self.doc, path, v["view"], v["stories"], level, unit, v["embed"],
                                             v["link"], origin, base, v["layers_off"], page=v["page"], scale=scale,
-                                            pinned=not v["align"], rotation=rotation)
+                                            rotation=rotation)
         except ModelError as exc:
             QtWidgets.QMessageBox.warning(parent or self, PLACE_TITLE,
                                           exc.message if hasattr(exc, "message") else str(exc))
@@ -2027,16 +2026,15 @@ class ReferenceCommandsMixin:
                 r.layers_off = list(v["layers_off"])
                 if v["keep"] is not None:  # (where it is - or at the numbers typed)
                     x, y, ang = v["keep"]
-                    r.base, r.origin, r.rotation, r.pinned = (0.0, 0.0), (float(x), float(y)), float(ang) % 360.0, True
+                    r.base, r.origin, r.rotation = (0.0, 0.0), (float(x), float(y)), float(ang) % 360.0
                 elif v["own"]:
-                    r.base, r.origin, r.rotation, r.pinned = (0.0, 0.0), (0.0, 0.0), 0.0, True
+                    r.base, r.origin, r.rotation = (0.0, 0.0), (0.0, 0.0), 0.0
                 elif src is not None:
                     for k_, val in cadref.placement_of(src).items():
                         setattr(r, k_, val)
-                    r.pinned = True
                 elif v["pick"]:  # (stays where it is now; the clicks in the model put it in place)
                     p = v["pick"][0]
-                    r.base, r.origin, r.pinned = tuple(p), tuple(old.to_plane(p, lu)), False
+                    r.base, r.origin = tuple(p), tuple(old.to_plane(p, lu))
             cadref._edit(self.doc, mutate, f"Edit Reference {name}")
         except ModelError as exc:
             QtWidgets.QMessageBox.warning(parent or self, "Edit Reference",

@@ -337,7 +337,7 @@ def test_saved_with_the_model_linked_and_embedded_and_in_other_units(tmp_path):
     fn = _dxf_file(tmp_path)
     name = cadref.add_reference(d, fn, stories=["Story1", "Story2"], embed=True, origin=(1.0, 2.0), base=(0.0, 0.0))
     ref = d.model.references[name]
-    assert (ref.unit, ref.stories, ref.level, ref.pinned) == ("mm", ["Story1", "Story2"], 3.5, False)
+    assert (ref.unit, ref.stories, ref.level) == ("mm", ["Story1", "Story2"], 3.5)
     assert ref.path == os.path.abspath(fn) and ref.embedded in d.model.attachments
     assert sorted(ref.layers_off) == ["FROZEN", "NOTES"]  # as in the file
     blob = d.model.attachments[ref.embedded]
@@ -461,25 +461,16 @@ def test_move_turn_scale_and_the_pin(tmp_path):
     f = cadref.scale_by_length(d, name, at((6000.0, 0.0)), at((0.0, 0.0)), 6.3)
     assert f == pytest.approx(1.05) and ref().scale == pytest.approx(1.05)
     assert at((6000.0, 0.0)) == pytest.approx((10.0, 10.0)) and at((0.0, 0.0)) == pytest.approx((10.0, 3.7))
-    cadref.align_reference(d, name, at((0.0, 0.0)), (0.0, 0.0), at((12000.0, 0.0)), (12.0, 0.0), scale=True, pin=True)
+    cadref.align_reference(d, name, at((0.0, 0.0)), (0.0, 0.0), at((12000.0, 0.0)), (12.0, 0.0), scale=True)
     assert at((0.0, 0.0)) == pytest.approx((0.0, 0.0), abs=1e-9) and at((12000.0, 5000.0)) == pytest.approx((12.0, 5.0))
-    assert ref().scale == pytest.approx(1.0) and ref().rotation == pytest.approx(0.0, abs=1e-9) and ref().pinned
-    # pinned: every way of moving it is refused (and nothing changes) until it is unpinned or forced
-    was = (ref().origin, ref().rotation, ref().scale)
-    for go in (lambda: cadref.move_reference(d, name, (0, 0), (1, 1)),
-               lambda: cadref.rotate_reference(d, name, (0, 0), 5.0),
-               lambda: cadref.scale_reference(d, name, (0, 0), 2.0),
-               lambda: cadref.align_reference(d, name, (0, 0), (1, 1), (1, 0), (2, 1))):
-        with pytest.raises(ModelError) as e:
-            go()
-        assert e.value.code == "REFERENCE_PINNED"
-    assert (ref().origin, ref().rotation, ref().scale) == was and ref().pinned
-    cadref.move_reference(d, name, (0.0, 0.0), (1.0, 0.0), force=True, pin=True)
-    assert at((0.0, 0.0)) == pytest.approx((1.0, 0.0)) and ref().pinned
+    assert ref().scale == pytest.approx(1.0) and ref().rotation == pytest.approx(0.0, abs=1e-9)
+    # no pin (2026-11-29): a drawing is moved whenever these are asked to - nothing else moves it
+    cadref.move_reference(d, name, (0.0, 0.0), (1.0, 0.0))
+    assert at((0.0, 0.0)) == pytest.approx((1.0, 0.0))
     with pytest.raises(ModelError):
-        cadref.scale_reference(d, name, (0, 0), 0.0, force=True)
+        cadref.scale_reference(d, name, (0, 0), 0.0)
     with pytest.raises(ModelError):
-        cadref.scale_by_length(d, name, (0, 0), (0, 0), 5.0, force=True)
+        cadref.scale_by_length(d, name, (0, 0), (0, 0), 5.0)
 
 
 @core
@@ -892,7 +883,7 @@ def test_a_pdf_sheet_as_a_reference_page_and_plot_scale(pypdf, tmp_path):
     fn = _plan_pdf(tmp_path, pages=2)
     name = cadref.add_reference(d, fn, stories=["Story1"], embed=True, scale=100.0, base=(60.0, 80.0))
     ref = d.model.references[name]
-    assert (ref.unit, ref.scale, ref.page) == ("mm", 100.0, 1) and ref.pinned is False
+    assert (ref.unit, ref.scale, ref.page) == ("mm", 100.0, 1)
     dwg, _ = cadref.drawing_of(ref, d.model)
     assert dwg.source == "pdf" and len(dwg.seg) == 78 and dwg.layers == ["Pen 0.18 mm #ff0000", "Pen 0.35 mm #000000"]
     # sheet millimetres x the plot scale = the building: the grid crossing C-2 at (12, 5) m
@@ -1315,8 +1306,8 @@ def test_placed_through_the_menu_shown_on_its_story_only(win, app, monkeypatch, 
                     "stories": ["Story1"], "layers": ["FROZEN", "NOTES"]}
     ref = win.doc.model.references[name]
     assert (ref.view, ref.stories, ref.unit, ref.origin, ref.base) == ("plan", ["Story1"], "mm", (0.0, 0.0), (0.0, 0.0))
-    # (its own coordinates fall on the model: in place as it is - pinned, no clicks asked for)
-    assert win.state.tool.name == "select" and ref.pinned
+    # (its own coordinates fall on the model: in place as it is, no clicks asked for)
+    assert win.state.tool.name == "select"
     assert len(vp._ref_actors) == 1
     lines = vp._ref_actors[0].GetMapper().GetInput()
     assert lines.GetNumberOfLines() == 5 + 24 + 1 + 48  # grid, columns, wall, the circle (NOTES / FROZEN are off)
@@ -1406,7 +1397,7 @@ def test_moved_into_place_then_scale_by_a_known_length(win, app, monkeypatch, tm
     name, seen = _place(win, app, monkeypatch, _dxf_file(tmp_path), off_place)
     ref = lambda: win.doc.model.references[name]  # noqa: E731
     at = lambda xy: ref().to_plane(xy, "m")  # noqa: E731
-    assert at((0.0, 0.0)) != pytest.approx((0.0, 0.0)) and not ref().pinned  # in the middle of the window
+    assert at((0.0, 0.0)) != pytest.approx((0.0, 0.0))  # in the middle of the window
     tool = win.state.tool
     assert tool.name == "ref_move" and tool.ref == name
     # the drawing's grid crossing (0, 0) onto the model's A-1
@@ -1418,19 +1409,11 @@ def test_moved_into_place_then_scale_by_a_known_length(win, app, monkeypatch, tm
     # (where a drawing lies: a history of its own, apart from the model's)
     assert win.doc.placement_undo_name() == "Move Reference"
     win.state.set_tool("select")
-    cadref.change_reference(win.doc, name, "Pin Reference", pinned=True)
-    # Scale (the tool - no menu item since 2026-11-29: Edit measures a length): the 6 m bay is really 6.6 m;
-    # a pinned reference asks first where asked to (scripts: Pin is no command of its own any longer)
-    asked = []
+    # Scale (the tool - no menu item since 2026-11-29: Edit measures a length): the 6 m bay is really 6.6 m
     win.reference_tool("ref_scale")
     app.processEvents()
     tool = win.state.tool
     assert tool.name == "ref_scale"
-    tool.ask_pinned = True
-    tool.confirm_unpin = lambda n: asked.append(n) or False
-    _click(vp, app, (0.0, 0.0, 3.5))
-    assert asked == [name] and tool.points == []  # answered No: nothing started
-    tool.confirm_unpin = lambda n: asked.append(n) or True
     _click(vp, app, (0.0, 0.0, 3.5))
     _click(vp, app, (6.0, 0.0, 3.5))
     assert "6 m long now" in tool.hint() and "type its real length" in tool.hint()
@@ -1438,7 +1421,7 @@ def test_moved_into_place_then_scale_by_a_known_length(win, app, monkeypatch, tm
     vp._apply_typed()
     app.processEvents()
     assert ref().scale == pytest.approx(1.1) and at((6000.0, 0.0)) == pytest.approx((6.6, 0.0), abs=1e-6)
-    assert at((0.0, 0.0)) == pytest.approx((0.0, 0.0), abs=1e-6) and ref().pinned
+    assert at((0.0, 0.0)) == pytest.approx((0.0, 0.0), abs=1e-6)
 
 
 @gui
@@ -1450,7 +1433,7 @@ def test_rotate_from_a_point_of_the_drawing_to_one_of_the_model_asks_about_the_s
     ref = lambda: win.doc.model.references[name]  # noqa: E731
     at = lambda xy: ref().to_plane(xy, "m")  # noqa: E731
     for answer, scale in ((False, 1.0), (True, 12.0 / 13.0), (None, 1.0)):
-        cadref.change_reference(win.doc, name, pinned=False, scale=1.0, rotation=0.0, origin=(0.0, 0.0), base=(0.0, 0.0))
+        cadref.change_reference(win.doc, name, scale=1.0, rotation=0.0, origin=(0.0, 0.0), base=(0.0, 0.0))
         win.menu_actions["ref.rotate"].trigger()
         app.processEvents()
         tool = win.state.tool
@@ -1461,11 +1444,11 @@ def test_rotate_from_a_point_of_the_drawing_to_one_of_the_model_asks_about_the_s
         tool.points[1] = (*at((13000.0, 0.0)), 3.5)  # (the drawing's point 13 m out, the model's 12 m out)
         _click(vp, app, (12.0, 0.0, 3.5))  # end: the model's C-1
         assert asked == [(13.0, 12.0)]
-        assert ref().scale == pytest.approx(scale) and ref().pinned == (answer is not None)
+        assert ref().scale == pytest.approx(scale)
         assert at((13000.0, 0.0)) == pytest.approx((12.0, 0.0) if answer else (13.0, 0.0), abs=1e-6)
         win.state.set_tool("select")
     # a direction only (the end not on a point): turned, nothing asked
-    cadref.change_reference(win.doc, name, pinned=False, scale=1.0, rotation=0.0, origin=(0.0, 0.0), base=(0.0, 0.0))
+    cadref.change_reference(win.doc, name, scale=1.0, rotation=0.0, origin=(0.0, 0.0), base=(0.0, 0.0))
     win.menu_actions["ref.rotate"].trigger()
     app.processEvents()
     tool = win.state.tool
@@ -1484,7 +1467,6 @@ def test_rotate_takes_the_typed_angle_as_degrees_also_with_lengths_shown_in_mm(w
     name, _ = _place(win, app, monkeypatch, _dxf_file(tmp_path))
     win.doc.model.display_units = {"coordinates": "mm"}
     assert vp._length_unit()[1] == pytest.approx(1000.0)
-    cadref.change_reference(win.doc, name, pinned=False)
     win.menu_actions["ref.rotate"].trigger()
     app.processEvents()
     _click(vp, app, (0.0, 0.0, 3.5))
@@ -1617,7 +1599,6 @@ def test_the_tools_on_what_the_window_shows_and_after_an_undo(win, app, monkeypa
     assert not vp.references_hidden and len(vp._ref_actors) == 1 and win.menu_actions["ref.show_window"].isChecked()
     # ... and hidden while the tool is on: a click moves nothing that cannot be seen
     tool = win.state.tool
-    tool.confirm_unpin = lambda n: True
     win.menu_actions["ref.show_window"].trigger()
     app.processEvents()
     _click(vp, app, (0.0, 0.0, 3.5))
@@ -1629,7 +1610,6 @@ def test_the_tools_on_what_the_window_shows_and_after_an_undo(win, app, monkeypa
     win.reference_tool("ref_scale")
     app.processEvents()
     tool = win.state.tool
-    tool.confirm_unpin = lambda n: True
     _click(vp, app, (0.0, 0.0, 3.5))
     _click(vp, app, (6.0, 0.0, 3.5))
     steps = len(win.doc._undo)
@@ -1639,11 +1619,10 @@ def test_the_tools_on_what_the_window_shows_and_after_an_undo(win, app, monkeypa
     vp._typed = "12"
     vp._apply_typed()
     app.processEvents()
-    assert ref().scale == pytest.approx(2.0) and ref().pinned
+    assert ref().scale == pytest.approx(2.0)
     assert win.doc.undo_placement() and ref().scale == 1.0
     # the drawing changed in the middle of Rotate (after its centre): the command starts again
     # rather than turn the drawing about a point it is no longer at
-    cadref.change_reference(win.doc, name, pinned=False)
     win.menu_actions["ref.rotate"].trigger()
     app.processEvents()
     tool = win.state.tool
@@ -1659,7 +1638,7 @@ def test_the_tools_on_what_the_window_shows_and_after_an_undo(win, app, monkeypa
     win.state.set_tool("select")
     app.processEvents()
     assert win.doc.undo_placement()
-    assert not ref().pinned and ref().origin == (0.0, 0.0)  # (cancelled before it turned: nothing pinned)
+    assert ref().origin == (0.0, 0.0) and ref().rotation == 0.0  # (cancelled before it turned)
     # a snap chosen for one pick (Shift + right-click) finds the drawing only while Snap to References is on
     win.state.set_tool("beam")
     app.processEvents()
@@ -1735,7 +1714,7 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
     assert got["measured"][0] == 60.0 and got["measured"][1].startswith("Measured: 6 m") and got["measured"][2]
     assert got["calibrated"] == ("200", "(set by the measured length)", "28.00 m x 14.00 m")
     ref = lambda: win.doc.model.references[name]  # noqa: E731
-    assert (ref().unit, ref().scale, ref().page, ref().pinned) == ("mm", 100.0, 1, False)
+    assert (ref().unit, ref().scale, ref().page) == ("mm", 100.0, 1)
     assert win.state.tool.name == "ref_move" and len(vp._ref_actors) == 1
     assert vp._ref_actors[0].GetMapper().GetInput().GetNumberOfLines() == 78
     assert win.qsettings.value("references/plot_scale") in (100.0, "100.0", "100")
@@ -1743,7 +1722,7 @@ def test_a_pdf_sheet_placed_through_the_menu_its_page_and_plot_scale(win, app, m
     at = lambda xy: ref().to_plane(xy, "m")  # noqa: E731
     _click(vp, app, (*at((60.0, 80.0)), 3.5))
     _click(vp, app, (0.0, 0.0, 3.5))
-    assert at((180.0, 130.0)) == pytest.approx((12.0, 5.0), abs=1e-6) and ref().pinned and ref().scale == 100.0
+    assert at((180.0, 130.0)) == pytest.approx((12.0, 5.0), abs=1e-6) and ref().scale == 100.0
     # snapping to the sheet's lines: a column corner
     win.state.set_tool("beam")
     app.processEvents()
