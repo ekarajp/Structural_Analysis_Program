@@ -166,7 +166,9 @@ def win(app, tmp_path):
 
 
 @gui
-def test_place_by_story_aligns_the_first_and_the_others_go_with_it(win, app, monkeypatch, tmp_path):
+def test_several_files_in_one_import_a_row_each_the_one_shown_placed_by_points(win, app, monkeypatch, tmp_path):
+    """Import Drawing with several files (Import by Story folded into it, 2026-11-29): a row each,
+    matched to the stories by name; the row shown is placed by points, the others follow it."""
     from PySide6 import QtCore, QtWidgets
     from structstudio.app import ref_ui
     _plan(win, app)
@@ -176,58 +178,66 @@ def test_place_by_story_aligns_the_first_and_the_others_go_with_it(win, app, mon
     def run(dlg):
         dlg.show()
         app.processEvents()
-        seen["rows"] = [dlg.table.item(r, 1).text() for r in range(dlg.table.rowCount())]
-        seen["files"] = [os.path.basename(dlg._box(r).currentData() or "") for r in range(dlg.table.rowCount())]
-        seen["status"] = dlg.table.item(0, 4).text()
-        dlg.table.item(2, 0).setCheckState(QtCore.Qt.Unchecked)  # (no drawing for the base)
+        t = dlg.rows_table
+        seen["files"] = [t.item(r, 1).text() for r in range(t.rowCount())]
+        seen["stories"] = [t.cellWidget(r, 3).currentText() for r in range(t.rowCount())]
+        seen["head"] = t.horizontalHeaderItem(3).text()
+        t.item(0, 0).setCheckState(QtCore.Qt.Unchecked)  # (no drawing for the base)
+        t.setCurrentCell(2, 1)  # Story2.dxf shown: the one placed by points
+        app.processEvents()
+        seen["shown"] = dlg.path
+        dlg.pos_pick.setChecked(True)
+        dlg.preview._places = [(0.0, 0.0)]
         return QtWidgets.QDialog.Accepted
-    monkeypatch.setattr(ref_ui.PlaceByStoryDialog, "exec", run)
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", run)
     steps = len(win.doc._undo)
-    names = win.reference_place_by_story(files)
+    lead = win.reference_place(path=files)
     app.processEvents()
-    assert seen["rows"] == ["Story2", "Story1", "Base"]
-    assert seen["files"] == ["Story2.dxf", "L01 plan.dxf", "Base.dxf"] and "m" in seen["status"]
-    assert len(names) == 2 and len(win.doc._undo) == steps + 1
+    assert seen["files"] == ["Base.dxf", "L01 plan.dxf", "Story2.dxf"] and seen["head"] == "Story"
+    assert seen["stories"] == ["Base", "Story1", "Story2"] and seen["shown"].endswith("Story2.dxf")
     m = win.doc.model
-    r2, r1 = m.references[names[0]], m.references[names[1]]
-    assert (r2.stories, r1.stories) == (["Story2"], ["Story1"])
+    assert len(m.references) == 2 and len(win.doc._undo) == steps + 1
+    r2 = m.references[lead]
+    other = next(n for n in m.references if n != lead)
+    r1 = m.references[other]
+    assert (r2.stories, r1.stories) == (["Story2"], ["Story1"]) and r2.source_label() == "Story2.dxf"
     assert cadref.placement_of(r1) == cadref.placement_of(r2) and not r1.pinned
-    # the first is aligned: the window is its story's plan, the Align tool on it
+    # clicked in the model on the plan of its story: point 1 there - the other goes with it
     vp = win.viewport
-    assert vp.config.kind == "plan" and vp.config.story == "Story2" and win.state.tool.name == "ref_align"
     tool = win.state.tool
-    p = r2.to_plane((0, 0), "m")
+    assert vp.config.kind == "plan" and vp.plane().story == "Story2" and tool.name == "ref_put"
     tool.set_plane(vp.plane())
-    tool.click((p[0], p[1], 7.0))
     tool.click((0.0, 0.0, 7.0))
-    assert tool.finish()  # (moved only: Enter)
-    r2, r1 = m.references[names[0]], m.references[names[1]]
-    assert r2.to_plane((0, 0), "m") == pytest.approx((0.0, 0.0))
-    assert cadref.placement_of(r1) == cadref.placement_of(r2) and r1.pinned and r2.pinned
-    assert r1.to_plane((0, 0), "m") == pytest.approx((0.0, 0.0))
-    win.state.set_tool("select")
+    app.processEvents()
+    r2, r1 = m.references[lead], m.references[other]
+    assert r2.to_plane((0, 0), "m") == pytest.approx((0.0, 0.0)) and r2.pinned
+    assert cadref.placement_of(r1) == cadref.placement_of(r2) and r1.pinned
+    assert win.state.tool.name == "select"
+    assert not any(a.text().startswith("Import by Story") for a in win.menu_actions.values())
 
 
 @gui
-def test_place_by_story_for_elevations_and_where_another_reference_is(win, app, monkeypatch, tmp_path):
+def test_several_files_as_elevations_in_the_same_place_as_another_reference(win, app, monkeypatch, tmp_path):
     from PySide6 import QtWidgets
     from structstudio.app import ref_ui
     _plan(win, app)
     base = cadref.add_reference(win.doc, _files(tmp_path, ["plan.dxf"])[0], stories=["Story1"])
     cadref.move_reference(win.doc, base, (0, 0), (2.0, 3.0), force=True, pin=True)
     files = _files(tmp_path, ["ELEV-A.dxf", "ELEV-C.dxf"])
+    seen = {}
 
     def run(dlg):
-        dlg.mode.setCurrentIndex(2)  # (Y-Z at the grid lines along Y: A, B, C)
-        dlg.match_by_name()
+        dlg.on_yz.setChecked(True)  # (Y-Z at the grid lines along Y: A, B, C)
+        seen["head"] = dlg.rows_table.horizontalHeaderItem(3).text()
         dlg.pos_same.setChecked(True)
         dlg.same_as.setCurrentIndex(dlg.same_as.findData(base))
         return QtWidgets.QDialog.Accepted
-    monkeypatch.setattr(ref_ui.PlaceByStoryDialog, "exec", run)
-    names = win.reference_place_by_story(files)
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", run)
+    win.reference_place(path=files)
     m = win.doc.model
+    names = [n for n in m.references if n != base]
     got = sorted((m.references[n].view, m.references[n].level, m.references[n].source_label()) for n in names)
-    assert got == [("yz", 0.0, "ELEV-A.dxf"), ("yz", 12.0, "ELEV-C.dxf")]
+    assert seen["head"] == "Grid line" and got == [("yz", 0.0, "ELEV-A.dxf"), ("yz", 12.0, "ELEV-C.dxf")]
     for n in names:
         assert cadref.placement_of(m.references[n]) == cadref.placement_of(m.references[base])
         assert m.references[n].pinned
@@ -268,7 +278,8 @@ def test_same_place_as_in_manage_and_an_elevation_chosen_by_its_grid_line(win, a
     pd.same_as.setCurrentIndex(pd.same_as.findData(n1))
     assert pd.values()["same_as"] == n1 and not pd.values()["align"]
     pd.reject()
-    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (f3, "")))
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileNames",
+                        staticmethod(lambda *a, **k: ([f3], "")))
 
     def place(d3):
         d3.pos_same.setChecked(True)

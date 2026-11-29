@@ -1268,7 +1268,8 @@ def _place(win, app, monkeypatch, path, answer=None):
     from PySide6 import QtWidgets
     from structstudio.app import ref_ui
     seen = {}
-    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (path, "")))
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileNames",
+                        staticmethod(lambda *a, **k: ([path], "")))
 
     def run(dlg):
         seen.update(size=dlg.size.text(), unit=dlg.unit.currentData(), note=dlg.unit_note.text(),
@@ -1290,7 +1291,7 @@ def test_the_references_menu_in_the_order_of_the_work(win, app):
     titles = [a.text().replace("&", "") for a in win.menuBar().actions()]
     assert titles[titles.index("Define") + 1:titles.index("Draw") + 1] == ["References", "Draw"]
     items = [(a.text(), a.shortcut().toString()) for a in win.menus["References"].actions() if not a.isSeparator()]
-    assert items == [("Import Drawing (DXF / PDF)...", ""), ("Import by Story...", ""), ("Align (2 Points)", ""),
+    assert items == [("Import Drawing (DXF / PDF)...", ""), ("Align (2 Points)", ""),
                      ("Scale by a Known Length", ""),
                      ("Move", ""), ("Rotate", ""), ("Pin / Unpin", ""),
                      ("Adjust (Move / Rotate / Scale)...", ""), ("Undo Drawing Position", "Ctrl+Alt+Z"),

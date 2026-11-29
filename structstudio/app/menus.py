@@ -244,7 +244,6 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
     # drawing - in the order they are used (place, put in place, what is shown, the files)
     ("Referen&ces", [
         ("Import Drawing (DXF / PDF)...", "ref.place"),
-        ("Import by Story...", "ref.place_story"),
         "-",
         ("Align (2 Points)", "ref.align"),
         ("Scale by a Known Length", "ref.scale"),

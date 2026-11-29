@@ -886,8 +886,8 @@ def test_place_is_one_undo_step_and_start_align_from_manage_starts_the_tool(win,
     win.doc.undo()
     assert name not in win.doc.model.references
     # Manage > Place Drawing... with Start Align ticked: the list closes, the Align tool starts
-    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName",
-                        staticmethod(lambda *a, **k: (os.path.join(DATA, "plan.dxf"), "")))
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileNames",
+                        staticmethod(lambda *a, **k: ([os.path.join(DATA, "plan.dxf")], "")))
     monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec",
                         lambda dlg: (dlg.pos_pick.setChecked(True), QtWidgets.QDialog.Accepted)[1])
 
@@ -912,6 +912,8 @@ def test_enter_in_a_field_of_manage_presses_no_button_and_a_hidden_drawing_is_no
     opened = []
     monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName",
                         staticmethod(lambda *a, **k: opened.append(1) or ("", "")))
+    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileNames",
+                        staticmethod(lambda *a, **k: opened.append(1) or ([], "")))
     dlg = ref_ui.ManageReferencesDialog(win)
     dlg.show()
     app.processEvents()
@@ -955,25 +957,38 @@ def test_the_right_click_finds_a_drawing_whatever_its_snapping(win, app, tmp_pat
 
 @gui
 def test_several_files_dropped_are_all_placed_and_the_result_said(win, app, monkeypatch, tmp_path):
-    """Review U7: five DXF files dropped, four placed, nothing said of the fifth."""
-    from PySide6 import QtWidgets
+    """Review U7: five DXF files dropped, four placed, nothing said of the fifth.  Since 2026-11-29
+    several files come in one form (a row each): the ones ticked are placed, in one undo step."""
+    from PySide6 import QtCore, QtWidgets
     from structstudio.app import ref_ui
     _plan(win, app)
     files = []
     for k in range(5):
-        f = tmp_path / f"f{k}.dxf"
+        f = tmp_path / f"Story{k}.dxf"
         f.write_text(dxf(line(0, k, 10, k), insunits=6), encoding="ascii")
         files.append(str(f))
-    answers = iter([1, 1, 0, 1, 1])  # (the third one cancelled)
-    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec",
-                        lambda dlg: (dlg.align.setChecked(False), QtWidgets.QDialog.Accepted if next(answers)
-                                     else QtWidgets.QDialog.Rejected)[1])
-    said = []
-    monkeypatch.setattr(QtWidgets.QMessageBox, "information", staticmethod(lambda *a, **k: said.append(a[2])))
-    done = win.reference_place_files(files)
-    assert [bool(n) for _f, n in done] == [True, True, False, True, True]
-    assert len(win.doc.model.references) == 4
-    assert said and "f2.dxf" in said[0] and "Not imported" in said[0] and "f4.dxf (" in said[0]
+    seen = {}
+
+    def run(dlg):
+        t = dlg.rows_table
+        seen["rows"] = t.rowCount()
+        for r in range(t.rowCount()):  # (a story each: Story1 / Story2 are in the model - the others chosen)
+            box = t.cellWidget(r, 3)
+            if box.currentData() is None:
+                box.setCurrentIndex(1)
+        t.item(2, 0).setCheckState(QtCore.Qt.Unchecked)  # (the third one left out)
+        dlg.align.setChecked(False)
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", run)
+    steps = len(win.doc._undo)
+    lead = win.reference_place_files(files)
+    m = win.doc.model
+    assert seen["rows"] == 5 and lead in m.references and len(m.references) == 4
+    assert len(win.doc._undo) == steps + 1
+    assert "Story2.dxf" not in {r.source_label() for r in m.references.values()}
+    # cancelled: none
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", lambda dlg: QtWidgets.QDialog.Rejected)
+    assert win.reference_place_files(files) is None and len(m.references) == 4
 
 
 @gui

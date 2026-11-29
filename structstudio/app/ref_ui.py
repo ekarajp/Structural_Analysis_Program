@@ -292,11 +292,19 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
 
     def __init__(self, model, path: str, dwg: Drawing, view: str = "plan", story: Optional[str] = None,
                  ordinate: float = 0.0, near_model: bool = True, parent=None,
-                 read_page: Optional[Callable[[int], Drawing]] = None, plot_scale: Optional[float] = None):
+                 read_page: Optional[Callable[[int], Drawing]] = None, plot_scale: Optional[float] = None,
+                 files: Sequence[str] = ()):
         super().__init__(parent)
         self.setWindowTitle(PLACE_TITLE)
         self.model, self.dwg, self.path = model, dwg, path
         self.is_pdf = dwg.source == "pdf"
+        # several files (a plan a story, an elevation a grid line): a row each - matched to the
+        # stories by their names -, the one shown is the one placed by points, the others go
+        # where it goes (one undo step)
+        self.files = [os.path.normpath(f) for f in files] if len(files) > 1 else []
+        self.multi = bool(self.files)
+        self._dwgs: Dict[tuple, object] = {(os.path.normpath(path), int(dwg.page)): dwg}
+        self._shown = (os.path.normpath(path), int(dwg.page))
         self._read_page = read_page
         self._extra = 1.0  # a DXF drawing not drawn 1 : 1 (set by a measured length)
         k, unit = _du(model)
@@ -388,15 +396,16 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         self.b_clear.clicked.connect(lambda: (self.preview.clear_places(), self._places_changed()))
         self.real.returnPressed.connect(self._calibrate)
         form = QtWidgets.QFormLayout()
-        name = QtWidgets.QLabel(os.path.basename(path))
-        name.setToolTip(path)
-        form.addRow("File", name)
+        name = QtWidgets.QLabel(os.path.basename(path) if not self.multi else
+                                f"{len(self.files)} files - a row each under Place on")
+        name.setToolTip(path if not self.multi else "\n".join(self.files))
+        form.addRow("File" if not self.multi else "Files", name)
         self.page = QtWidgets.QSpinBox()
         self.page.setRange(1, max(1, int(dwg.pages)))
         self.page.setValue(int(dwg.page))
         self.page.setSuffix(f"  of {dwg.pages}")
         self.page.setKeyboardTracking(False)
-        if self.is_pdf and dwg.pages > 1:
+        if self.is_pdf and dwg.pages > 1 and not self.multi:
             form.addRow("Page", self.page)
         self.info = QtWidgets.QLabel(drawing_text(dwg) + (f"\n{dwg.note}" if getattr(dwg, "note", "") else ""))
         self.info.setWordWrap(True)
@@ -478,6 +487,35 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         if not names:  # (no stories: a plan at a level)
             self.stories.hide()
             self.on_plan.setText("Plan at the level of the window")
+        if self.multi:  # (a row each file: the story - the grid line - it is for)
+            self.on_plan.setText("Plans of the stories")
+            self.on_xz.setText("Elevations X-Z at the grid lines along X")
+            self.on_yz.setText("Elevations Y-Z at the grid lines along Y")
+            for w in (self.stories, self.y_at, self.x_at, self.grid_xz, self.grid_yz):
+                w.hide()
+            for lab in where.findChildren(QtWidgets.QLabel):
+                lab.hide()
+            self.rows_table = QtWidgets.QTableWidget(0, 4)
+            self.rows_table.setHorizontalHeaderLabels(["Use", "File", "Page", "Story"])
+            self.rows_table.verticalHeader().hide()
+            self.rows_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+            self.rows_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+            self.rows_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+            self.rows_table.horizontalHeader().setStretchLastSection(True)
+            self.rows_table.setMinimumHeight(150)
+            self.rows_table.setToolTip("The story (grid line) of each file - matched by the names of the files; "
+                                       "click a row to see that drawing on the right (the one shown is the one "
+                                       "placed by points: the others go where it goes)")
+            g.addWidget(self.rows_table, 4, 0, 1, 4)
+            self.rows_note = QtWidgets.QLabel()
+            self.rows_note.setWordWrap(True)
+            g.addWidget(self.rows_note, 5, 0, 1, 4)
+            if view not in ("xz", "yz"):
+                self.on_plan.setChecked(True)
+            self._fill_rows()
+            self.rows_table.currentCellChanged.connect(lambda r, _c, _r0, _c0: self._show_row(r))
+            for r in (self.on_plan, self.on_xz, self.on_yz):
+                r.toggled.connect(lambda on: on and self._fill_rows())
         # what belongs to a choice not made is greyed: only the one ticked can be filled in
         for r in (self.on_plan, self.on_xz, self.on_yz):
             r.toggled.connect(lambda _on: self._where_enabled())
@@ -684,6 +722,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         try:
             dwg = self._read_page(int(number))
             why = ""
+            self._shown = (self._shown[0], int(number))
         except DxfError as exc:
             dwg, why = None, str(exc)
         finally:
@@ -694,15 +733,22 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
             self.page.setValue(int(self.dwg.page))
             self.page.blockSignals(False)
             return
+        self._show_drawing(dwg)
+
+    def _show_drawing(self, dwg: Drawing, keep_scale: bool = False):
+        """Another drawing on the right (a page of the PDF, another file of the rows): its
+        lines, sheet and layers."""
         typed = self.plot.text()
         self.dwg = dwg
         self.info.setText(drawing_text(dwg))
         self.sheet.setText(sheet_text(dwg))
-        if dwg.plot_scale:
-            self._offer_scale()
-        else:
-            self.plot.setText(typed)
-            self.plot_note.setText("(the file does not say: read a dimension on the picture and measure it)")
+        if self.is_pdf:
+            if dwg.plot_scale and not keep_scale:
+                self._offer_scale()
+            else:
+                self.plot.setText(typed)
+                if not dwg.plot_scale:
+                    self.plot_note.setText("(the file does not say: read a dimension on the picture and measure it)")
         old = self.layers
         self.layers = LayerList(dwg, dwg.layers_off)
         self.layers.list.setMaximumHeight(140)
@@ -715,6 +761,131 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         for w in (self.real, self.real_unit, self.b_set):
             w.setEnabled(False)
         self._size()
+
+    # ---- several files: a row each
+    def _targets(self) -> List[Tuple[str, str, float]]:
+        """[(key, name, value)]: the stories (from the top) or the grid lines the rows go to."""
+        view = "plan" if self.on_plan.isChecked() else "xz" if self.on_xz.isChecked() else "yz"
+        return cadref.story_rows(self.model) if view == "plan" else cadref.grid_rows(self.model, view)
+
+    def _drawing(self, path: str, page: int = 1):
+        """The drawing of a file (page) of the rows, read once; a string: why it cannot be."""
+        key = (os.path.normpath(path), int(page))
+        if key not in self._dwgs:
+            try:
+                self._dwgs[key] = cadref.read_drawing(path, int(page))
+            except DxfError as exc:
+                self._dwgs[key] = str(exc)
+        return self._dwgs[key]
+
+    def _fill_rows(self):
+        """A row a file: its story (grid line) matched by its name (cadref.guess_rows)."""
+        t = self.rows_table
+        targets = self._targets()
+        plan = self.on_plan.isChecked()
+        t.setHorizontalHeaderLabels(["Use", "File", "Page", "Story" if plan else "Grid line"])
+        got = cadref.guess_rows([(k, n) for k, n, _v in targets], self.files, "plan" if plan else "grid")
+        by_file = {os.path.normpath(f): key for key, (f, _pg) in got.items()}
+        keep = t.currentRow()
+        t.blockSignals(True)
+        t.setRowCount(0)
+        for r, f in enumerate(self.files):
+            t.insertRow(r)
+            use = QtWidgets.QTableWidgetItem()
+            use.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+            t.setItem(r, 0, use)
+            it = QtWidgets.QTableWidgetItem(os.path.basename(f))
+            it.setToolTip(f)
+            it.setData(QtCore.Qt.UserRole, f)
+            t.setItem(r, 1, it)
+            d = self._drawing(f, 1)
+            page = QtWidgets.QSpinBox()
+            page.setRange(1, int(getattr(d, "pages", 1)) if not isinstance(d, str) else 1)
+            page.setEnabled(page.maximum() > 1)
+            page.setKeyboardTracking(False)
+            page.valueChanged.connect(lambda _v, row=r: self._row_page(row))
+            t.setCellWidget(r, 2, page)
+            box = QtWidgets.QComboBox()
+            box.addItem("(choose)", None)
+            for key, name, v in targets:
+                box.addItem(name if plan else f"{name}   ({'Y' if self.on_xz.isChecked() else 'X'} = "
+                            f"{v * self._k:g} {self._shown_unit})", key)
+            i = box.findData(by_file.get(os.path.normpath(f)))
+            box.setCurrentIndex(max(0, i))
+            box.currentIndexChanged.connect(lambda _i, row=r: self._row_target(row))
+            t.setCellWidget(r, 3, box)
+            use.setCheckState(QtCore.Qt.Checked if (i > 0 and not isinstance(d, str)) else QtCore.Qt.Unchecked)
+            if isinstance(d, str):
+                use.setFlags(QtCore.Qt.ItemIsEnabled)
+                it.setText(f"{os.path.basename(f)}  (cannot be read: {d})")
+        t.resizeColumnsToContents()
+        t.blockSignals(False)
+        row = keep if 0 <= keep < t.rowCount() else 0
+        t.setCurrentCell(row, 1)
+        n = sum(1 for r in range(t.rowCount()) if t.cellWidget(r, 3).currentData() is not None)
+        self.rows_note.setText(f"{n} of {len(self.files)} matched by their names - check them, choose the others; "
+                               "the row shown on the right is placed by points, the others go where it goes"
+                               if targets else ("The model has no stories." if plan else
+                                                "The model has no grid lines in that direction."))
+
+    def _row_target(self, r: int):
+        box = self.rows_table.cellWidget(r, 3)
+        it = self.rows_table.item(r, 0)
+        if box.currentData() is not None and (it.flags() & QtCore.Qt.ItemIsUserCheckable):
+            it.setCheckState(QtCore.Qt.Checked)
+
+    def _row_page(self, r: int):
+        if r == self.rows_table.currentRow():
+            self._show_row(r)
+
+    def _row_source(self, r: int) -> Tuple[str, int]:
+        return self.rows_table.item(r, 1).data(QtCore.Qt.UserRole), self.rows_table.cellWidget(r, 2).value()
+
+    def _show_row(self, r: int):
+        """The drawing of row ``r`` on the right (the one placed by points)."""
+        if not self.multi or r < 0 or r >= self.rows_table.rowCount():
+            return
+        path, page = self._row_source(r)
+        d = self._drawing(path, page)
+        if isinstance(d, str) or (os.path.normpath(path), int(page)) == self._shown:
+            return
+        self._shown = (os.path.normpath(path), int(page))
+        self.path = path
+        self._show_drawing(d, keep_scale=True)
+        self._places_changed()
+
+    def rows(self) -> List[dict]:
+        """[{path, page, key, name, value, drawing, lead}] of the rows ticked with a story
+        (grid line).  ValueError: what is wrong."""
+        out = []
+        targets = {k: (n, v) for k, n, v in self._targets()}
+        for r in range(self.rows_table.rowCount()):
+            if self.rows_table.item(r, 0).checkState() != QtCore.Qt.Checked:
+                continue
+            key = self.rows_table.cellWidget(r, 3).currentData()
+            path, page = self._row_source(r)
+            if key is None:
+                raise ValueError(f"Choose the {'story' if self.on_plan.isChecked() else 'grid line'} of "
+                                 f"{os.path.basename(path)} (or untick it).")
+            d = self._drawing(path, page)
+            if isinstance(d, str):
+                raise ValueError(f"{os.path.basename(path)}: {d}")
+            n, v = targets.get(key, (key, 0.0))
+            out.append({"path": path, "page": int(page), "key": key, "name": n, "value": v, "drawing": d,
+                        "lead": (os.path.normpath(path), int(page)) == self._shown})
+        if not out:
+            raise ValueError("Tick a file and choose its story (grid line).")
+        if not any(o["lead"] for o in out):
+            out[0]["lead"] = True
+        return out
+
+    def layers_for(self, dwg: Drawing) -> List[str]:
+        """The layers off of another drawing of the rows: its own as read, with those turned
+        off (on) in the one shown turned off (on) too."""
+        mine = set(self.layers.off())
+        read = set(self.dwg.layers_off)
+        off, on = mine - read, read - mine
+        return sorted((set(dwg.layers_off) | off) - on)
 
     def accept(self):
         try:
@@ -729,7 +900,12 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         stories = [self.stories.item(i).text() for i in range(self.stories.count())
                    if self.stories.item(i).checkState() == QtCore.Qt.Checked][::-1]
         level = 0.0
-        if view == "plan":
+        rows = self.rows() if self.multi else None
+        if rows is not None:  # (each row its story / grid line)
+            lead = next(o for o in rows if o["lead"])
+            stories = [lead["key"]] if view == "plan" else []
+            level = lead["value"] if view != "plan" else 0.0
+        elif view == "plan":
             if self.stories.count() and not stories:
                 raise ValueError("Tick the story (or stories) whose plan shows the drawing.")
         else:
@@ -754,7 +930,8 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                 "own": self.pos_own.isChecked(), "link": self.link.isChecked(),
                 # (put in place by clicks in the model: by points only)
                 "align": self.align.isChecked() and self.pos_pick.isChecked(),
-                "embed": self.embed.isChecked(), "layers_off": self.layers.off(), "same_as": same, "pick": pick}
+                "embed": self.embed.isChecked(), "layers_off": self.layers.off(), "same_as": same, "pick": pick,
+                "rows": rows}
 
     def _click_mode(self, mode: str):
         """What a click in the picture does: "measure" | "pick" (the points to place it by)
@@ -831,325 +1008,6 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         if v is not None:
             field.setText(f"{v * self._k:g}")
             radio.setChecked(True)
-
-
-class PlaceByStoryDialog(QtWidgets.QDialog):
-    """References > Place by Story: a drawing (a DXF file, a page of a PDF) for each story -
-    or for each grid line, as elevations - in one form: the files matched to the rows by
-    their names (and the titles of the pages), checked by hand; placed together (one undo
-    step), in the same place - the first aligned, the others with it."""
-
-    MODES = (("plan", "Plans of the stories"), ("xz", "Elevations X-Z at the grid lines along X"),
-             ("yz", "Elevations Y-Z at the grid lines along Y"))
-
-    def __init__(self, window, files: Sequence[str] = (), mode: str = "plan", parent=None):
-        super().__init__(parent or window)
-        self.setWindowTitle("Import by Story")
-        self.window_, self.doc = window, window.doc
-        self.files: List[str] = []
-        self._dwg: Dict[tuple, object] = {}  # (file, page) -> Drawing | the reason it cannot be read
-        k, self._unit_label = _du(self.doc.model)
-        self._k = k
-        lay = QtWidgets.QVBoxLayout(self)
-        top = QtWidgets.QHBoxLayout()
-        self.mode = QtWidgets.QComboBox()
-        for key, label in self.MODES:
-            self.mode.addItem(label, key)
-        self.mode.setCurrentIndex([kk for kk, _ in self.MODES].index(mode if mode in ("plan", "xz", "yz") else "plan"))
-        top.addWidget(QtWidgets.QLabel("Import"))
-        top.addWidget(self.mode)
-        top.addStretch(1)
-        self.b_files = QtWidgets.QPushButton("Add Files...")
-        self.b_guess = QtWidgets.QPushButton("Match by Name")
-        self.b_pages = QtWidgets.QPushButton("Pages in Order")
-        self.b_guess.setToolTip("Each row gets the file whose name says its story / grid line (\"L02\", \"2F\", "
-                                "\"Story2\", \"ELEV-A\") - or the page of a PDF whose title says it")
-        self.b_pages.setToolTip("The pages of the first PDF of several pages, one a row: page 1 to the lowest story "
-                                "(the first grid line), and so on")
-        for b in (self.b_files, self.b_guess, self.b_pages):
-            top.addWidget(b)
-        lay.addLayout(top)
-        self.table = QtWidgets.QTableWidget(0, 5)
-        self.table.verticalHeader().hide()
-        self.table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        lay.addWidget(self.table, 1)
-        # ---- for them all
-        form = QtWidgets.QFormLayout()
-        self.default_scale = QtWidgets.QLineEdit("100")
-        self.default_scale.setMaximumWidth(80)
-        form.addRow("Plot scale of a page that states none  1 :", self.default_scale)
-        keep = QtWidgets.QHBoxLayout()
-        self.link = QtWidgets.QCheckBox("Linked")
-        self.link.setChecked(True)
-        self.embed = QtWidgets.QCheckBox("Embedded")
-        keep.addWidget(self.link)
-        keep.addWidget(self.embed)
-        keep.addStretch(1)
-        form.addRow("Keep the drawings", keep)
-        lay.addLayout(form)
-        pos = QtWidgets.QGroupBox("Position (the drawings of one project are drawn in the same coordinates)")
-        v = QtWidgets.QVBoxLayout(pos)
-        self.pos_align = QtWidgets.QRadioButton("Align the first (2 points) - the others go with it")
-        self.pos_own = QtWidgets.QRadioButton("The drawings' own coordinates (their 0, 0 at the model's 0, 0)")
-        self.pos_same = QtWidgets.QRadioButton("The same place as")
-        self.same_as = QtWidgets.QComboBox()
-        for r in cadref.references_of(self.doc.model).values():
-            self.same_as.addItem(f"{r.name}  ({r.source_label()})", r.name)
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(self.pos_same)
-        row.addWidget(self.same_as, 1)
-        v.addWidget(self.pos_align)
-        v.addWidget(self.pos_own)
-        v.addLayout(row)
-        for w in (self.pos_same, self.same_as):
-            w.setEnabled(self.same_as.count() > 0)
-        self.same_as.activated.connect(lambda _i: self.pos_same.setChecked(True))
-        self.pos_align.setChecked(True)
-        lay.addWidget(pos)
-        self.note = QtWidgets.QLabel()
-        self.note.setWordWrap(True)
-        lay.addWidget(self.note)
-        self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setText("Import")
-        self.buttons.accepted.connect(self._accept)
-        self.buttons.rejected.connect(self.reject)
-        for b in self.buttons.buttons():
-            b.setAutoDefault(False)
-        lay.addWidget(self.buttons)
-        self.b_files.clicked.connect(self._add_files)
-        self.b_guess.clicked.connect(self.match_by_name)
-        self.b_pages.clicked.connect(self.pages_in_order)
-        self.mode.currentIndexChanged.connect(lambda _i: self._fill_rows())
-        self._fill_rows()
-        if files:
-            self.add_files(files)
-            self.match_by_name()
-        screen = self.screen().availableGeometry() if self.screen() is not None else QtCore.QRect(0, 0, 1280, 800)
-        self.resize(min(980, screen.width() - 40), min(680, screen.height() - 70))
-
-    # ---- the rows: stories or grid lines
-    def kind(self) -> str:
-        return self.mode.currentData()
-
-    def rows(self) -> List[Tuple[str, str, float]]:
-        m = self.doc.model
-        return cadref.story_rows(m) if self.kind() == "plan" else cadref.grid_rows(m, self.kind())
-
-    def _fill_rows(self):
-        rows = self.rows()
-        self.table.setRowCount(0)
-        self.table.setHorizontalHeaderLabels(["Use", "Story" if self.kind() == "plan" else "Grid line", "File",
-                                              "Page", "Drawing"])
-        for r, (key, name, v) in enumerate(rows):
-            self.table.insertRow(r)
-            use = QtWidgets.QTableWidgetItem()
-            use.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled)
-            use.setCheckState(QtCore.Qt.Unchecked)
-            self.table.setItem(r, 0, use)
-            label = name if self.kind() == "plan" else \
-                f"{name}   ({'Y' if self.kind() == 'xz' else 'X'} = {v * self._k:g} {self._unit_label})"
-            it = QtWidgets.QTableWidgetItem(label)
-            it.setData(QtCore.Qt.UserRole, key)
-            it.setFlags(QtCore.Qt.ItemIsEnabled)
-            self.table.setItem(r, 1, it)
-            box = QtWidgets.QComboBox()
-            box.addItem("(none)", "")
-            for f in self.files:
-                box.addItem(os.path.basename(f), f)
-            box.currentIndexChanged.connect(lambda _i, row=r: self._file_changed(row))
-            self.table.setCellWidget(r, 2, box)
-            page = QtWidgets.QSpinBox()
-            page.setRange(1, 1)
-            page.setKeyboardTracking(False)
-            page.valueChanged.connect(lambda _v, row=r: self._status(row))
-            self.table.setCellWidget(r, 3, page)
-            self.table.setItem(r, 4, QtWidgets.QTableWidgetItem(""))
-        self.table.resizeColumnsToContents()
-        self.table.setColumnWidth(2, max(self.table.columnWidth(2), 220))
-        self.note.setText("" if rows else ("The model has no stories." if self.kind() == "plan" else
-                                           "The model has no grid lines in that direction."))
-
-    def _box(self, r: int) -> QtWidgets.QComboBox:
-        return self.table.cellWidget(r, 2)
-
-    def _page(self, r: int) -> QtWidgets.QSpinBox:
-        return self.table.cellWidget(r, 3)
-
-    def set_row(self, key: str, path: str, page: int = 1):
-        """Row ``key`` (a story, a grid line) gets file ``path`` (and page) and is ticked."""
-        for r in range(self.table.rowCount()):
-            if self.table.item(r, 1).data(QtCore.Qt.UserRole) == key:
-                box = self._box(r)
-                i = box.findData(path)
-                if i < 0:
-                    self.add_files([path])
-                    i = box.findData(path)
-                box.setCurrentIndex(i)
-                self._page(r).setValue(int(page))
-                self.table.item(r, 0).setCheckState(QtCore.Qt.Checked)
-                self._status(r)
-                return
-
-    # ---- the files
-    def _add_files(self):
-        start = os.path.dirname(self.files[-1]) if self.files else ""
-        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Drawings for the stories", start, FILE_FILTER)
-        if paths:
-            self.add_files(paths)
-            self.match_by_name()
-
-    def add_files(self, paths: Sequence[str]):
-        for p in paths:
-            p = os.path.normpath(p)
-            if p not in self.files and p.lower().endswith((".dxf", ".pdf")):
-                self.files.append(p)
-                for r in range(self.table.rowCount()):
-                    self._box(r).addItem(os.path.basename(p), p)
-
-    def _drawing(self, path: str, page: int = 1):
-        key = (path, int(page))
-        if key not in self._dwg:
-            try:
-                self._dwg[key] = cadref.read_drawing(path, page)
-            except DxfError as exc:
-                self._dwg[key] = str(exc)
-        return self._dwg[key]
-
-    def _pages_of(self, path: str) -> int:
-        d = self._drawing(path, 1)
-        return int(getattr(d, "pages", 1)) if not isinstance(d, str) else 1
-
-    def _file_changed(self, r: int):
-        path = self._box(r).currentData()
-        page = self._page(r)
-        page.blockSignals(True)
-        page.setRange(1, self._pages_of(path) if path else 1)
-        page.blockSignals(False)
-        if path:
-            self.table.item(r, 0).setCheckState(QtCore.Qt.Checked)
-        self._status(r)
-
-    def _status(self, r: int):
-        path = self._box(r).currentData()
-        it = self.table.item(r, 4)
-        if not path:
-            it.setText("")
-            return
-        d = self._drawing(path, self._page(r).value())
-        if isinstance(d, str):
-            it.setText(f"cannot be read: {d}")
-            return
-        if d.source == "pdf":
-            it.setText(f"sheet {d.sheet[0]:.0f} x {d.sheet[1]:.0f} mm, "
-                       + (f"1:{d.plot_scale:g} as the page states" if d.plot_scale else "the page states no scale")
-                       + (f" ({scales_note(d).strip('()').split(' - ')[0]})" if scales_note(d) else ""))
-        else:
-            it.setText(size_text(d, d.guess_unit(), 1.0) + ("" if d.unit else "  (unit guessed)"))
-
-    def match_by_name(self):
-        """Each row the file (or PDF page) whose name says it (cadref.guess_rows)."""
-        rows = [(key, name) for key, name, _v in self.rows()]
-        texts = {}
-        for f in self.files:  # the titles of the pages of a PDF of several pages
-            if f.lower().endswith(".pdf") and self._pages_of(f) > 1:
-                for pg in range(1, min(self._pages_of(f), 120) + 1):
-                    d = self._drawing(f, pg)
-                    if not isinstance(d, str):
-                        texts[(f, pg)] = " ".join(t[4] for t in d.texts)
-        got = cadref.guess_rows(rows, self.files, "plan" if self.kind() == "plan" else "grid", texts)
-        for key, (path, page) in got.items():
-            self.set_row(key, path, page)
-        n = len(got)
-        self.note.setText(f"{n} row{'s' if n != 1 else ''} matched by name - check them, choose the others by hand"
-                          if self.files else "Add the files of the drawings first")
-
-    def pages_in_order(self):
-        """The pages of the first PDF of several pages, one a row from the bottom (stories) /
-        in order (grid lines)."""
-        pdf = next((f for f in self.files if f.lower().endswith(".pdf") and self._pages_of(f) > 1), None)
-        if pdf is None:
-            self.note.setText("No PDF of several pages among the files")
-            return
-        order = list(range(self.table.rowCount()))
-        if self.kind() == "plan":
-            order.reverse()  # (the rows are from the top)
-        for n, r in enumerate(order[:self._pages_of(pdf)], 1):
-            self.set_row(self.table.item(r, 1).data(QtCore.Qt.UserRole), pdf, n)
-        self.note.setText(f"Pages 1 to {min(len(order), self._pages_of(pdf))} of {os.path.basename(pdf)} given in "
-                          "order - check them")
-
-    # ---- what is placed
-    def choices(self) -> List[dict]:
-        """[{key, name, level, path, page, drawing}] of the rows ticked with a file."""
-        out = []
-        for r, (key, name, v) in enumerate(self.rows()):
-            if self.table.item(r, 0).checkState() != QtCore.Qt.Checked:
-                continue
-            path = self._box(r).currentData()
-            if not path:
-                continue
-            out.append({"key": key, "name": name, "level": v, "path": path, "page": self._page(r).value(),
-                        "drawing": self._drawing(path, self._page(r).value())})
-        return out
-
-    def specs(self) -> Tuple[List[dict], str, Optional[str]]:
-        """(the references to place - cadref.add_references -, the position: "align" | "own" |
-        "same", the reference whose place is taken).  ValueError: what is wrong (said)."""
-        chosen = self.choices()
-        if not chosen:
-            raise ValueError("Tick a row and choose its file.")
-        bad = [c for c in chosen if isinstance(c["drawing"], str)]
-        if bad:
-            raise ValueError(f"{os.path.basename(bad[0]['path'])} (page {bad[0]['page']}): {bad[0]['drawing']}")
-        if not (self.link.isChecked() or self.embed.isChecked()):
-            raise ValueError("Tick Linked, Embedded, or both.")
-        kinds = {c["drawing"].source for c in chosen}
-        how = "align" if self.pos_align.isChecked() else "own" if self.pos_own.isChecked() else "same"
-        same = self.same_as.currentData() if how == "same" else None
-        if how != "own" and len(kinds) > 1:
-            raise ValueError("DXF drawings and PDF sheets have no place in common: place them in two goes "
-                             "(or with their own coordinates).")
-        if how == "own" and "pdf" in kinds:
-            raise ValueError("A PDF sheet has no coordinates of the building: align it, or put it in the same "
-                             "place as another sheet.")
-        if how == "same":
-            src = self.doc.model.references.get(same or "")
-            if src is None:
-                raise ValueError("Choose the reference whose place they take.")
-            if cadref.kind_of(src) not in kinds:
-                raise ValueError(f"{same} is a {'PDF sheet' if cadref.kind_of(src) == 'pdf' else 'DXF drawing'}: "
-                                 "the drawings chosen are not")
-        try:
-            default = parse_number(self.default_scale.text().split(":")[-1])
-            if not default > 0:
-                raise ValueError
-        except ValueError:
-            raise ValueError("The plot scale of a page that states none is not a positive number.") from None
-        view = self.kind()
-        out = []
-        for c in chosen:
-            d = c["drawing"]
-            sp = {"path": c["path"], "page": c["page"], "view": view, "embed": self.embed.isChecked(),
-                  "link": self.link.isChecked()}
-            if view == "plan":
-                sp["stories"] = [c["key"]]
-            else:
-                sp["level"] = c["level"]
-            if d.source == "pdf":
-                sp["scale"] = float(d.plot_scale or default)
-            else:
-                sp["unit"] = d.guess_unit()
-            out.append(sp)
-        return out, how, same
-
-    def _accept(self):
-        try:
-            self.specs()
-        except ValueError as exc:
-            QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
-            return
-        self.accept()
 
 
 class AdjustReferenceDialog(QtWidgets.QDialog):
@@ -1650,12 +1508,12 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         left.addWidget(self.preview, 2)
         row = QtWidgets.QHBoxLayout()
         self.b_add = QtWidgets.QPushButton("Import Drawing...")
-        self.b_story = QtWidgets.QPushButton("Import by Story...")
+        self.b_add.setToolTip("One file - or several (a plan a story): a row each, placed together")
         self.b_del = QtWidgets.QPushButton("Delete")
         self.b_reload = QtWidgets.QPushButton("Reload")
         self.b_relink = QtWidgets.QPushButton("Choose File...")
         self.b_zoom = QtWidgets.QPushButton("Zoom To")
-        for b, fn in ((self.b_add, self._add), (self.b_story, self._add_by_story), (self.b_del, self._delete),
+        for b, fn in ((self.b_add, self._add), (self.b_del, self._delete),
                       (self.b_reload, self._reload),
                       (self.b_relink, self._relink), (self.b_zoom, self._zoom)):
             b.clicked.connect(fn)
@@ -1993,12 +1851,6 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         if dlg.exec() == QtWidgets.QDialog.Accepted and lst.ticked():
             self._set(stories=lst.ticked())
 
-    def _add_by_story(self):
-        names = self.window_.reference_place_by_story(parent=self)
-        self.refresh(names[0] if names else None)
-        if names and getattr(self.window_.state.tool, "name", "") == "ref_align":
-            self.accept()  # (the first is aligned in the window: this list closes)
-
     def _adjust(self):
         name = self.current()
         if name:
@@ -2085,7 +1937,6 @@ class ReferenceCommandsMixin:
     def reference_commands(self) -> Dict[str, Callable]:
         return {
             "ref.place": self.reference_place,
-            "ref.place_story": self.reference_place_by_story,
             "ref.manage": self.reference_manage,
             "ref.align": lambda: self.reference_tool("ref_align"),
             "ref.move": lambda: self.reference_tool("ref_move"),
@@ -2134,68 +1985,6 @@ class ReferenceCommandsMixin:
         # (after the drop has returned to the program it came from)
         QtCore.QTimer.singleShot(0, lambda: self.reference_place_files(files))
 
-    def reference_place_by_story(self, files: Sequence[str] = (), mode: Optional[str] = None,
-                                 parent=None) -> List[str]:
-        """References > Place by Story: a drawing for each story (or grid line) in one form
-        (PlaceByStoryDialog); placed in one undo step - aligned once: the first is aligned
-        in the window, the others follow it.  Returns the references made."""
-        m = self.doc.model
-        if mode is None:
-            kind = self.viewport.config.kind
-            mode = kind if kind in ("xz", "yz") else "plan"
-        if not isinstance(files, (list, tuple)):
-            files = ()
-        dlg = PlaceByStoryDialog(self, files, mode, parent or self)
-        if dlg.exec() != QtWidgets.QDialog.Accepted:
-            return []
-        specs, how, same = dlg.specs()
-        if how == "same":
-            place = cadref.placement_of(m.references[same])
-            for sp in specs:
-                sp.update(base=place["base"], origin=place["origin"], rotation=place["rotation"], scale=place["scale"],
-                          pinned=True)
-                if "unit" in sp:
-                    sp["unit"] = place["unit"]
-        elif how == "own":
-            for sp in specs:
-                sp["pinned"] = True
-        else:  # all where the first goes: in the middle of its window, to be aligned
-            first = dlg.choices()[0]["drawing"]
-            e = first.extents
-            base = (0.5 * (e[0] + e[2]), 0.5 * (e[1] + e[3]))
-            target = self._window_for(specs[0])
-            origin = self._window_centre(target) if target is not None else (0.0, 0.0)
-            for sp in specs:
-                sp.update(base=base, origin=origin, pinned=False)
-                if "unit" in sp:
-                    sp["unit"] = specs[0].get("unit", sp["unit"])
-        try:
-            names = cadref.add_references(self.doc, specs, "Import by Story")
-        except ModelError as exc:
-            QtWidgets.QMessageBox.warning(parent or self, "Import by Story",
-                                          exc.message if hasattr(exc, "message") else str(exc))
-            return []
-        k, lu = _du(m)
-        where = ", ".join(f"{n} ({sp['stories'][0]})" if sp.get("stories") else
-                          f"{n} ({'Y' if sp['view'] == 'xz' else 'X'} = {sp.get('level', 0.0) * k:g} {lu})"
-                          for n, sp in zip(names, specs))
-        target = self._window_for(specs[0])
-        if target is not None:
-            self.views.set_active(target)
-            if getattr(target, "references_hidden", False):
-                target.set_references_hidden(False)
-        if how == "align" and target is not None:
-            self.state.reference_followers = dict(getattr(self.state, "reference_followers", None) or {})
-            self.state.reference_followers[names[0]] = names[1:]
-            self.reference_zoom(names[0], window=target)
-            self.reference_tool("ref_align", names[0])
-            self._info(f"Imported: {where} - align {names[0]} (2 points): the others go with it")
-        else:
-            if target is not None:
-                self.reference_zoom(names[0], window=target, only_if_out=True)
-            self._info(f"Imported: {where}" + (" - References > Align puts them in place" if how == "align" else ""))
-        return names
-
     def _window_for(self, spec: dict):
         """A window of the plan of the story / the elevation of a reference to be placed,
         turned there (the active one when it is of that kind)."""
@@ -2217,22 +2006,11 @@ class ReferenceCommandsMixin:
             vp.set_view(view, ordinate=spec.get("level", 0.0))
         return vp
 
-    def reference_place_files(self, files: Sequence[str]) -> List[Tuple[str, Optional[str]]]:
-        """Place each of several files (dropped on the window), one form each; then what
-        became of each is said.  Returns [(file, reference or None)]."""
-        done: List[Tuple[str, Optional[str]]] = []
-        many = len(files) > 1
-        for f in files:
-            done.append((f, self.reference_place(path=f, start_align=not many)))
-        if many:
-            placed = [f"{os.path.basename(f)} ({n})" for f, n in done if n]
-            not_placed = [os.path.basename(f) for f, n in done if not n]
-            text = (f"Imported: {', '.join(placed)}" if placed else "Nothing imported") + \
-                (f".  Not imported (cancelled or not readable): {', '.join(not_placed)}" if not_placed else "") + \
-                (".  References > Align puts each in place." if placed else ".")
-            self._info(text)
-            QtWidgets.QMessageBox.information(self, PLACE_TITLE, text)
-        return done
+    def reference_place_files(self, files: Sequence[str]) -> Optional[str]:
+        """Files dropped on the window: Import Drawing with them (several: one form, a row each).
+        Returns the reference made (several: the one placed by points)."""
+        files = list(files)
+        return self.reference_place(path=files if len(files) > 1 else files[0]) if files else None
 
     def _reference_files_checked(self, state=None):
         """Back in the program: a linked drawing that was saved again meanwhile is told
@@ -2292,8 +2070,26 @@ class ReferenceCommandsMixin:
         start = settings.value("references/folder", "") if settings is not None else ""
         if not start and getattr(self.doc, "path", None):
             start = os.path.dirname(self.doc.path)
-        if not (isinstance(path, str) and path):  # (a file dropped on the window comes with its path)
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(parent or self, PLACE_TITLE, start or "", FILE_FILTER)
+        files: List[str] = []
+        if isinstance(path, (list, tuple)):  # (several files dropped / chosen)
+            files, path = list(path), None
+        elif not (isinstance(path, str) and path):  # (a file dropped on the window comes with its path)
+            files, _ = QtWidgets.QFileDialog.getOpenFileNames(parent or self, PLACE_TITLE, start or "", FILE_FILTER)
+        if files:
+            dwgs = [f for f in files if f.lower().endswith(".dwg")]
+            files = [f for f in files if not f.lower().endswith(".dwg")]
+            if dwgs and not files:
+                path = dwgs[0]
+            elif len(files) == 1:
+                path, files = files[0], []
+            elif files:
+                kinds = {os.path.splitext(f)[1].lower() for f in files}
+                if len(kinds) > 1:
+                    QtWidgets.QMessageBox.information(parent or self, PLACE_TITLE,
+                                                      "DXF drawings and PDF sheets have no place in common: import "
+                                                      "the DXF files together, then the PDF files.")
+                    return None
+                path = files[0]
         if not path:
             return None
         if path.lower().endswith(".dwg"):
@@ -2310,7 +2106,7 @@ class ReferenceCommandsMixin:
             QtWidgets.QMessageBox.warning(parent or self, PLACE_TITLE,
                                           "The drawing has no lines in its model space to show.")
             return None
-        return self._place_drawing(path, dwg, parent, start_align)
+        return self._place_drawing(path, dwg, parent, start_align, files=files)
 
     def _read_drawing(self, path: str, page: int = 1, parent=None, first: bool = False) -> Optional[Drawing]:
         """The drawing of a file (a page of a PDF) with the wait cursor; None: it cannot be
@@ -2326,7 +2122,11 @@ class ReferenceCommandsMixin:
             if QtWidgets.QApplication.overrideCursor() is not None:
                 QtWidgets.QApplication.restoreOverrideCursor()
 
-    def _place_drawing(self, path: str, dwg: Drawing, parent=None, start_align: bool = True) -> Optional[str]:
+    def _place_drawing(self, path: str, dwg: Drawing, parent=None, start_align: bool = True,
+                       files: Sequence[str] = ()) -> Optional[str]:
+        """The Import Drawing form for ``path`` (or for several ``files``: a row each, the one
+        shown placed by points, the others where it goes) and what it says done.  Returns the
+        reference made (several: the one placed by points)."""
         m = self.doc.model
         vp = self.viewport
         kind = vp.config.kind
@@ -2346,11 +2146,12 @@ class ReferenceCommandsMixin:
         # (a sheet has no coordinates of the model: it starts in the middle of the window)
         dlg = PlaceReferenceDialog(m, path, dwg, view, story, pl.value if pl is not None and view != "plan" else 0.0,
                                    (not pdf) and self._drawing_near_model(dwg), parent or self,
-                                   read_page=lambda n: cadref.read_drawing(path, n), plot_scale=last)
+                                   read_page=lambda n: cadref.read_drawing(path, n), plot_scale=last, files=files)
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return None
         v = dlg.values()
-        dwg = dlg.dwg  # (another page of the PDF may have been chosen)
+        dwg = dlg.dwg  # (another page of the PDF - another file of the rows - may have been chosen)
+        path = dlg.path
         if pdf and settings is not None and v["scale"]:
             settings.setValue("references/plot_scale", float(v["scale"]))
         level = v["level"]
@@ -2378,11 +2179,35 @@ class ReferenceCommandsMixin:
             e = dwg.extents
             base = tuple(v["pick"][0]) if v.get("pick") else (0.5 * (e[0] + e[2]), 0.5 * (e[1] + e[3]))
             origin = self._window_centre(target) if target is not None else (0.0, 0.0)
+        followers: List[str] = []
         try:
-            # (pinned at once when it is not to be aligned: one undo step for the Place)
-            name = cadref.add_reference(self.doc, path, v["view"], v["stories"], level, unit, v["embed"],
-                                        v["link"], origin, base, v["layers_off"], page=v["page"], scale=scale,
-                                        pinned=not v["align"], rotation=rotation)
+            if v.get("rows"):  # several files: all in one undo step, where the one shown goes
+                specs = []
+                for o in v["rows"]:
+                    d = o["drawing"]
+                    sp = {"path": o["path"], "page": o["page"], "view": v["view"], "embed": v["embed"],
+                          "link": v["link"], "origin": origin, "base": base, "rotation": rotation,
+                          "pinned": not v["align"], "unit": unit,
+                          "layers_off": v["layers_off"] if o["lead"] else dlg.layers_for(d)}
+                    if v["view"] == "plan":
+                        sp["stories"] = [o["key"]]
+                    else:
+                        sp["level"] = o["value"]
+                    # (a sheet that states its own plot scale keeps it - the one shown: as set)
+                    sp["scale"] = scale if (o["lead"] or src is not None or not pdf) else float(d.plot_scale or scale)
+                    specs.append(sp)
+                made = cadref.add_references(self.doc, specs, PLACE_TITLE)
+                k = next(i for i, o in enumerate(v["rows"]) if o["lead"])
+                name = made[k]
+                followers = [n for i, n in enumerate(made) if i != k]
+                if v["align"] and followers:  # (put in place by points: the others follow it)
+                    self.state.reference_followers = dict(getattr(self.state, "reference_followers", None) or {})
+                    self.state.reference_followers[name] = followers
+            else:
+                # (pinned at once when it is not to be aligned: one undo step for the Place)
+                name = cadref.add_reference(self.doc, path, v["view"], v["stories"], level, unit, v["embed"],
+                                            v["link"], origin, base, v["layers_off"], page=v["page"], scale=scale,
+                                            pinned=not v["align"], rotation=rotation)
         except ModelError as exc:
             QtWidgets.QMessageBox.warning(parent or self, PLACE_TITLE,
                                           exc.message if hasattr(exc, "message") else str(exc))
@@ -2393,8 +2218,15 @@ class ReferenceCommandsMixin:
             self.reference_zoom(name, window=target, only_if_out=v["own"] or src is not None)
         shown = real_size_text(dwg, v["scale"]) + f" at 1:{v['scale']:g}" if pdf else \
             size_text(dwg, v["unit"], v["scale"])
-        self._info(f"Reference {name}: {os.path.basename(path)} imported ({shown})"
-                   + ("" if target is not None else " - open a plan / elevation window to see it"))
+        if followers:
+            where = ", ".join(f"{n} ({o['name']})" for n, o in zip([name] + followers,
+                                                                  [o for o in v["rows"] if o["lead"]] +
+                                                                  [o for o in v["rows"] if not o["lead"]]))
+            self._info(f"Imported: {where}" + (f" - click where point 1 of {name} is in the model: the others go "
+                                               "with it" if v["align"] else ""))
+        else:
+            self._info(f"Reference {name}: {os.path.basename(path)} imported ({shown})"
+                       + ("" if target is not None else " - open a plan / elevation window to see it"))
         self._place_wants_align = name if v["align"] else None  # (Manage > Import starts it once it is closed)
         self._place_pick = [tuple(q) for q in v["pick"]] if v.get("pick") else None
         if v["align"] and start_align and target is not None:
