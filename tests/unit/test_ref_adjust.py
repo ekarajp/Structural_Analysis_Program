@@ -616,3 +616,23 @@ def test_each_drawing_of_the_window_shown_or_hidden_on_its_own(win, app, tmp_pat
     win.set_drawings_shown({a: True})
     assert not vp.references_hidden
     assert win.menu_actions["ref.here"].menu() is menu
+    # the window's own header: a CAD button (shown when its plan has drawings) - click = all here
+    # on / off, the arrow = the same list for this window
+    app.processEvents()
+    b = vp.ref_button
+    assert b.isVisibleTo(vp) and b.isChecked()
+    b.click()
+    assert vp.references_hidden and not b.isChecked() and vp._ref_actors == []
+    b.click()
+    assert not vp.references_hidden and len(vp._ref_actors) == 2
+    win.set_drawings_shown({a: False})
+    app.processEvents()
+    assert b.text() == "CAD 1/2"
+    vp._fill_ref_button_menu()
+    assert sum(isinstance(x, QtWidgets.QWidgetAction) for x in b.menu().actions()) == 2
+    vp.set_view("plan", story="Story2")  # (Story2: one drawing)
+    app.processEvents()
+    assert b.isVisibleTo(vp) and b.text() == "CAD"
+    vp.set_view("3d")
+    app.processEvents()
+    assert not b.isVisibleTo(vp)

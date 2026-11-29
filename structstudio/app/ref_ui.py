@@ -1988,6 +1988,7 @@ class ReferenceCommandsMixin:
         if any(shown.values()) and getattr(self.viewport, "references_hidden", False):
             self.viewport.set_references_hidden(False)
             self.sync_reference_actions()
+            self.viewport._sync_ref_button()
         if not change:
             return
 
@@ -1997,18 +1998,19 @@ class ReferenceCommandsMixin:
         self.doc.edit_design(mutate, "references")
         self.references_redraw()
 
-    def fill_drawings_here(self, menu: QtWidgets.QMenu) -> None:
-        """A row a drawing of the active window: ticked = shown (the menu stays open to tick
-        several), "Only" = it alone; then all shown / all hidden."""
+    def fill_drawings_here(self, menu: QtWidgets.QMenu, vp=None) -> None:
+        """A row a drawing of the active window (``vp``: of that window): ticked = shown (the
+        menu stays open to tick several), "Only" = it alone; then all shown / all hidden."""
         menu.clear()
-        names = self.drawings_here()
+        vp = vp or self.viewport
+        names = self.drawings_here(vp)
         m = self.doc.model
         if not names:
-            a = menu.addAction("No drawing on this plan / elevation" if self.viewport.config.kind != "3d" else
+            a = menu.addAction("No drawing on this plan / elevation" if vp.config.kind != "3d" else
                                "Open a plan / elevation window")
             a.setEnabled(False)
             return
-        if getattr(self.viewport, "references_hidden", False):
+        if getattr(vp, "references_hidden", False):
             a = menu.addAction("(all hidden in this window - Show in This Window, Ctrl+Alt+R)")
             a.setEnabled(False)
         boxes = {}
@@ -2553,6 +2555,7 @@ class ReferenceCommandsMixin:
 
     def reference_show_window(self, on: bool = True):
         self.viewport.set_references_hidden(not on)
+        self.viewport._sync_ref_button()
         n = len(cadref.references_of(self.doc.model))
         self._info(("References shown" if on else "References hidden") + " in this window" +
                    ("" if n else " (there is none yet)"))

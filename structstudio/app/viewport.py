@@ -396,6 +396,20 @@ class ModelViewport(QtWidgets.QWidget):
         fit = QtWidgets.QToolButton()
         fit.setText("Fit")
         fit.clicked.connect(self.fit)
+        # the CAD drawings of this window: click = shown / hidden here, the arrow = each one
+        # (shown only when the window's plan / elevation has drawings)
+        self.ref_button = QtWidgets.QToolButton()
+        self.ref_button.setText("CAD")
+        self.ref_button.setCheckable(True)
+        self.ref_button.setChecked(True)
+        self.ref_button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+        self.ref_button.setToolTip("CAD drawings in this window: click = show / hide them all here; "
+                                   "the arrow = each one on its own (Only, Show / Hide All Here)")
+        self._ref_button_menu = QtWidgets.QMenu(self.ref_button)
+        self._ref_button_menu.aboutToShow.connect(self._fill_ref_button_menu)
+        self.ref_button.setMenu(self._ref_button_menu)
+        self.ref_button.clicked.connect(self._ref_button_clicked)
+        self.ref_button.setVisible(False)
         # one story / grid line up or down (plans: next story above / below; elevations: the
         # next grid line) - also Page Up / Page Down in the window
         # drawn as light chips with dark arrows: they stay visible on the coloured
@@ -419,6 +433,7 @@ class ModelViewport(QtWidgets.QWidget):
         hl.addWidget(self.step_down)
         hl.addWidget(self.title, 1)
         hl.addWidget(self.results_box)
+        hl.addWidget(self.ref_button)
         hl.addWidget(fit)  # (display settings: the toolbar's button / View menu, one place for all windows)
         layout.addWidget(self.header)
 
@@ -1464,11 +1479,57 @@ class ModelViewport(QtWidgets.QWidget):
             out.append((ref, dwg, why))
         return out
 
+    def drawings_here(self) -> List[str]:
+        """The references of this window's plan / elevation - shown or hidden."""
+        from . import cadref
+        if self.config.kind == "3d":
+            return []
+        m = self.doc.model
+        if not getattr(m, "references", None):
+            return []
+        pl = self.plane()
+        tol = max(m.options.merge_tolerance, 1e-6) * 10
+        return [r.name for r in cadref.references_of(m).values()
+                if cadref.replace(r, visible=True).shown_on(pl.kind, pl.value, pl.story, tol, m.stories)]
+
+    def _sync_ref_button(self):
+        b = getattr(self, "ref_button", None)
+        if b is None:
+            return
+        try:
+            here = self.drawings_here()
+        except Exception:  # (the model half made)
+            here = []
+        b.setVisible(bool(here))
+        b.blockSignals(True)
+        b.setChecked(not self.references_hidden)
+        b.blockSignals(False)
+        if here:
+            m = self.doc.model
+            shown = sum(1 for n in here if m.references[n].visible)
+            b.setText("CAD" if shown == len(here) else f"CAD {shown}/{len(here)}")
+
+    def _ref_button_clicked(self, on: bool):
+        win = self.window()
+        self.activate()
+        if hasattr(win, "reference_show_window"):
+            win.reference_show_window(bool(on))
+        else:
+            self.set_references_hidden(not on)
+        self._sync_ref_button()
+
+    def _fill_ref_button_menu(self):
+        win = self.window()
+        self.activate()
+        if hasattr(win, "fill_drawings_here"):
+            win.fill_drawings_here(self._ref_button_menu, self)
+
     def _build_references(self):
         """The lines of the references again - only when what is shown changed (a drawing
         of 100 000 lines is not made again for every edit of the model)."""
         from . import cadref
         import dataclasses
+        self._sync_ref_button()
         shown = self.shown_references()
         pl = self.plane() if shown else None
         bg, ink = scene.COLORS["background_top"], scene.COLORS["text"]
