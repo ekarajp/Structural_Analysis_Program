@@ -2345,6 +2345,7 @@ class ReferenceCommandsMixin:
             vp.set_references_hidden(False)
             self.sync_reference_actions()
         self.state.reference_target = name if name else None
+        self.state.reference_redraw = self.references_redraw  # (the drawing(s) a command works on stand out)
         self.state.set_tool(tool)
 
     def reference_pin(self):

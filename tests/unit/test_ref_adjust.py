@@ -493,3 +493,80 @@ def test_the_picture_snaps_zooms_and_esc_ends_only_the_command(win, app, tmp_pat
     dlg.on_plan.setChecked(True)
     dlg.reject()
     assert not dlg.isVisible()
+
+
+@gui
+def test_move_and_rotate_choose_the_drawing_one_or_all_together(win, app, tmp_path):
+    """Several drawings on one plan: the click on a line of one works on it; where lines of
+    several meet (or on none) a list asks which - one of them, or all together."""
+    from structstudio.app.ref_tools import RefTool
+    vp = _plan(win, app)
+    d = win.doc
+    a = cadref.add_reference(d, _file(tmp_path, "arch.dxf", lines=((0, 0, 12000, 0), (0, 0, 0, 5000))),
+                             stories=["Story1"])
+    s = cadref.add_reference(d, _file(tmp_path, "str.dxf", lines=((0, 0, 12000, 0), (6000, 0, 6000, 5000))),
+                             stories=["Story1"])
+    m = d.model
+    at = lambda n, xy=(0, 0): m.references[n].to_plane(xy, "m")  # noqa: E731
+    z = vp.plane().value
+    asked = []
+    answer = {"pick": None}
+
+    def ask(self, names, near):
+        asked.append((sorted(names), near, sorted(win.state.reference_focus or [])))
+        got = answer["pick"](names)
+        return got
+    RefTool.ask_which, keep = ask, RefTool.ask_which
+    RefTool.confirm_unpin, keep_unpin = (lambda self, n: True), RefTool.confirm_unpin  # (pinned once moved)
+    try:
+        # a line of one drawing only: that one, no question - drawn in full colour while it is worked on
+        win.reference_tool("ref_move")
+        tool = win.state.tool
+        tool.set_plane(vp.plane())
+        _click(vp, app, (6.0, 2.5, z))
+        assert not asked and tool.ref == s and win.state.reference_focus == [s]
+        vp.flush()
+        assert cadref.FOCUS_COLOR in repr(vp._ref_sig)
+        _click(vp, app, (7.0, 2.5, z))
+        assert at(s) == pytest.approx((1.0, 0.0), abs=0.05) and at(a) == pytest.approx((0.0, 0.0), abs=0.05)
+        # done: the next move chooses again (nothing highlighted meanwhile)
+        assert tool.ref is None and not win.state.reference_focus
+        # where lines of both meet: which one - the list (here: the architect's only)
+        answer["pick"] = lambda names: [a]
+        _click(vp, app, (3.0, 0.0, z))
+        assert asked[-1][:2] == ([a, s], True) and tool.ref == a and tool.others == []
+        _click(vp, app, (3.0, 1.0, z))
+        assert at(a) == pytest.approx((0.0, 1.0), abs=0.05) and at(s) == pytest.approx((1.0, 0.0), abs=0.05)
+        # ... or all together: one step of the drawings' history
+        answer["pick"] = lambda names: list(names)
+        n_steps = len(d._place_undo)
+        _click(vp, app, (0.0, 1.0, z))  # (on a line of the architect's only - but now the list? no: one)
+        assert tool.ref == a
+        tool.cancel()
+        _click(vp, app, (9.0, 5.0, z))  # on no line: the list of all the drawings here
+        assert asked[-1][:2] == ([a, s], False) and sorted(tool.names) == sorted([a, s])
+        _click(vp, app, (9.0, 7.0, z))
+        assert at(a) == pytest.approx((0.0, 3.0), abs=0.05) and at(s) == pytest.approx((1.0, 2.0), abs=0.05)
+        assert len(d._place_undo) == n_steps + 1 and d.placement_undo_name() == "Move Reference"
+        # nothing chosen: nothing moves
+        answer["pick"] = lambda names: None
+        _click(vp, app, (9.0, 5.0, z))
+        assert tool.points == [] and tool.ref is None
+        win.state.set_tool("select")
+        # Rotate both together about a point
+        answer["pick"] = lambda names: list(names)
+        win.reference_tool("ref_rotate")
+        tool = win.state.tool
+        tool.set_plane(vp.plane())
+        for nm in (a, s):
+            cadref.change_reference(d, nm, "Pin Reference", pinned=False)
+        _click(vp, app, (20.0, 20.0, z))  # (no line: the list - all)
+        _click(vp, app, (21.0, 20.0, z))
+        vp._typed = "90"
+        vp._apply_typed()
+        app.processEvents()
+        assert m.references[a].rotation == pytest.approx(90.0) and m.references[s].rotation == pytest.approx(90.0)
+        win.state.set_tool("select")
+    finally:
+        RefTool.ask_which = keep
+        RefTool.confirm_unpin = keep_unpin

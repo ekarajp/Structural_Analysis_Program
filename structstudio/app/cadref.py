@@ -1672,42 +1672,52 @@ def _movable(model: Model, name: str, force: bool = False) -> CadReference:
     return ref
 
 
-def move_reference(doc, name: str, p_from, p_to, force: bool = False, pin: Optional[bool] = None) -> None:
-    """Shift a reference in its view plane: point ``p_from`` of its picture goes to
-    ``p_to``.  ``pin``: pinned (or not) once moved."""
+def _names(name) -> List[str]:
+    """One reference (its name) or several (moved together: one step)."""
+    return [name] if isinstance(name, str) else list(name)
+
+
+def move_reference(doc, name, p_from, p_to, force: bool = False, pin: Optional[bool] = None) -> None:
+    """Shift a reference (or several together: ``name`` a list) in its view plane: point
+    ``p_from`` of its picture goes to ``p_to``.  ``pin``: pinned (or not) once moved."""
     du, dv = p_to[0] - p_from[0], p_to[1] - p_from[1]
 
     def mutate(model: Model):
-        r = _movable(model, name, force)
-        r.origin = (r.origin[0] + du, r.origin[1] + dv)
-        if pin is not None:
-            r.pinned = bool(pin)
+        for n in _names(name):
+            r = _movable(model, n, force)
+            r.origin = (r.origin[0] + du, r.origin[1] + dv)
+            if pin is not None:
+                r.pinned = bool(pin)
 
     _place(doc, mutate, "Move Reference")
 
 
-def rotate_reference(doc, name: str, center, angle_deg: float, force: bool = False, pin: Optional[bool] = None) -> None:
+def rotate_reference(doc, name, center, angle_deg: float, force: bool = False, pin: Optional[bool] = None) -> None:
+    """Turn a reference (or several together) about plane point ``center``."""
     def mutate(model: Model):
-        r = _movable(model, name, force)
-        r.rebase(center, model.units.length)
-        r.rotation = (r.rotation + float(angle_deg)) % 360.0
-        if pin is not None:
-            r.pinned = bool(pin)
+        for n in _names(name):
+            r = _movable(model, n, force)
+            r.rebase(center, model.units.length)
+            r.rotation = (r.rotation + float(angle_deg)) % 360.0
+            if pin is not None:
+                r.pinned = bool(pin)
 
     _place(doc, mutate, "Rotate Reference")
 
 
-def scale_reference(doc, name: str, fixed, factor: float, force: bool = False, pin: Optional[bool] = None) -> None:
-    """Resize a reference about plane point ``fixed`` (which stays where it is)."""
+def scale_reference(doc, name, fixed, factor: float, force: bool = False, pin: Optional[bool] = None) -> None:
+    """Resize a reference (or several together) about plane point ``fixed`` (which stays
+    where it is)."""
     if not (factor > 0 and math.isfinite(factor)):
         raise ModelError("BAD_VALUE", "The scale must be a positive number")
 
     def mutate(model: Model):
-        r = _movable(model, name, force)
-        r.rebase(fixed, model.units.length)
-        r.scale = float(r.scale) * float(factor)
-        if pin is not None:
-            r.pinned = bool(pin)
+        for n in _names(name):
+            r = _movable(model, n, force)
+            r.rebase(fixed, model.units.length)
+            r.scale = float(r.scale) * float(factor)
+            if pin is not None:
+                r.pinned = bool(pin)
 
     _place(doc, mutate, "Scale Reference")
 

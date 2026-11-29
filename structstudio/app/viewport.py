@@ -1473,10 +1473,15 @@ class ModelViewport(QtWidgets.QWidget):
         pl = self.plane() if shown else None
         bg, ink = scene.COLORS["background_top"], scene.COLORS["text"]
         m = self.doc.model
-        focus = getattr(self.state, "reference_focus", None) if getattr(self.doc, "reference_lock", None) else None
-        if focus is not None:  # (Adjust Reference: the drawing adjusted in full colour, the others faint)
-            shown = [(cadref.replace(ref, color=cadref.FOCUS_COLOR, strength=1.0) if ref.name == focus else
-                      cadref.replace(ref, strength=min(ref.strength, 0.25)), dwg, why) for ref, dwg, why in shown]
+        locked = bool(getattr(self.doc, "reference_lock", None))
+        focus = getattr(self.state, "reference_focus", None)
+        tool = getattr(getattr(self.state, "tool", None), "name", "")
+        if focus is not None and (locked or tool.startswith("ref_")):
+            # (the drawing(s) a command works on in full colour - Adjust Reference: the others faint)
+            focus = {focus} if isinstance(focus, str) else set(focus)
+            shown = [(cadref.replace(ref, color=cadref.FOCUS_COLOR, strength=1.0) if ref.name in focus else
+                      (cadref.replace(ref, strength=min(ref.strength, 0.25)) if locked else ref), dwg, why)
+                     for ref, dwg, why in shown]
         sig = tuple((dataclasses.astuple(ref), getattr(dwg, "serial", None), pl.kind, float(pl.value), m.units.length, tuple(bg), tuple(ink))
                     for ref, dwg, _ in shown)
         if sig == getattr(self, "_ref_sig", None):

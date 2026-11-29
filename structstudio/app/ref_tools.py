@@ -39,17 +39,50 @@ class RefTool(Tool):
     views = ("plan", "xz", "yz")
     takes_typed_points = True
     target: Optional[str] = None  # the reference worked on (None: chosen by the first click)
+    together = False  # several drawings can be worked on at once (Move, Rotate)
 
     def activate(self, state) -> None:
         self.state = state
         self.ref: Optional[str] = None
+        self.others: List[str] = []  # (moved / turned together with self.ref)
         self._confirmed = False
         self._seen = None
         self._generation = getattr(self.doc, "generation", None)
         want = getattr(state, "reference_target", None)
-        if want in cadref.references_of(self.model):
+        self._fixed = want in cadref.references_of(self.model)  # (started for one drawing: it stays chosen)
+        if self._fixed:
             self.ref = want
+            self._focus()
         state.reference_target = None
+
+    # ---- the drawing(s) worked on, drawn in full colour
+    @property
+    def names(self) -> List[str]:
+        return ([self.ref] if self.ref else []) + [n for n in getattr(self, "others", []) if n != self.ref]
+
+    def _focus(self, names=None) -> None:
+        st = getattr(self, "state", None)
+        if st is None:
+            return
+        names = self.names if names is None else names
+        st.reference_focus = list(names) or None
+        redraw = getattr(st, "reference_redraw", None)
+        if callable(redraw):
+            try:
+                redraw()
+            except RuntimeError:
+                pass
+
+    def _release(self) -> None:
+        """Done: the next click chooses again (unless the command was started for one)."""
+        if not getattr(self, "_fixed", False):
+            self.ref, self.others = None, []
+            self._confirmed = False
+            self._focus([])
+
+    def cancel(self):
+        super().cancel()
+        self._release()
 
     # ---- the reference as this command last left it
     def _stamp(self):
@@ -98,29 +131,73 @@ class RefTool(Tool):
                                              "switch to the story / elevation it is on)")
         if len(shown) == 1:
             self.ref = shown[0]
+            self._focus()
             return True
-        m = self.model
-        items = []
-        for n in shown:
-            dwg, _ = cadref.drawing_of(m.references[n], m, getattr(self.doc, "path", None))
-            if dwg is not None:
-                items.append((m.references[n], dwg))
-        sn = cadref.RefSnapper([(cadref.replace(r, snap=True), d) for r, d in items], m.units.length)
-        hit = sn.which(self.plane.to2(p), float(min(self.tolerance, 1e6)))
-        if hit is None:
-            self.state.status.emit("Several references here: click a line of the one to work on")
+        near = self._near(p, shown)
+        if len(near) == 1:
+            self.ref, self.others = near[0], []
+            self._focus()
+            return True
+        # lines of several drawings at the click - or of none: which one (a list to choose from)
+        picked = self.ask_which(near or shown, bool(near))
+        if not picked:
+            self.state.status.emit(f"{self.title}: click a line of the drawing to work on (or choose it from the list)")
+            self._focus([])
             return False
-        self.ref = hit
+        self.ref, self.others = picked[0], list(picked[1:])
+        self._focus()
         return True
 
+    def _near(self, p: XYZ, shown: List[str]) -> List[str]:
+        """The drawings with a line near point ``p``."""
+        m = self.model
+        tol = float(min(self.tolerance, 1e6))
+        out = []
+        for n in shown:
+            ref = m.references[n]
+            dwg, _ = cadref.drawing_of(ref, m, getattr(self.doc, "path", None))
+            if dwg is None:
+                continue
+            sn = cadref.RefSnapper([(cadref.replace(ref, snap=True), dwg)], m.units.length)
+            if sn.which(self.plane.to2(p), tol) is not None:
+                out.append(n)
+        return out
+
+    def ask_which(self, names: List[str], near: bool) -> Optional[List[str]]:
+        """Which drawing(s): a list at the cursor - each drawn in full colour while the
+        mouse is on it; Move / Rotate: all of them together too.  None: none chosen."""
+        from PySide6 import QtGui, QtWidgets
+        m = self.model
+        menu = QtWidgets.QMenu()
+        head = menu.addAction("Lines of several drawings here - which one?" if near else "Which drawing?")
+        head.setEnabled(False)
+        menu.addSeparator()
+        acts = {}
+        for n in names:
+            r = m.references[n]
+            where = ", ".join(r.stories) if (r.view == "plan" and r.stories) else ""
+            a = menu.addAction(f"{n}   {r.source_label()}" + (f"   ({where})" if where else "") +
+                               ("   [pinned]" if r.pinned else ""))
+            acts[a] = [n]
+        if self.together and len(names) > 1:
+            menu.addSeparator()
+            a = menu.addAction(f"All {len(names)} together")
+            acts[a] = list(names)
+        menu.hovered.connect(lambda a: a in acts and self._focus(acts[a]))
+        got = menu.exec(QtGui.QCursor.pos())
+        return acts.get(got)
+
     def _unpin(self) -> bool:
-        """A pinned reference: ask once.  True: go on (it is unpinned by the command)."""
-        ref = cadref.references_of(self.model).get(self.ref)
-        if ref is None or not ref.pinned or self._confirmed:
+        """A pinned reference (one of those worked on): ask once.  True: go on (they are
+        unpinned by the command)."""
+        refs = cadref.references_of(self.model)
+        pinned = [n for n in self.names if n in refs and refs[n].pinned]
+        if not pinned or self._confirmed:
             return True
-        if self.confirm_unpin(self.ref):
+        if self.confirm_unpin(", ".join(pinned)):
             self._confirmed = True
             return True
+        self._release()
         return False
 
     def confirm_unpin(self, name: str) -> bool:
@@ -133,24 +210,31 @@ class RefTool(Tool):
         return self.plane.to2(p)
 
     def _outline(self, shift=(0.0, 0.0), turn: float = 0.0, about=None, factor: float = 1.0):
-        """The box of the reference moved / turned / resized, as preview lines."""
+        """The box of the reference(s) moved / turned / resized, as preview lines."""
         m = self.model
-        ref = cadref.references_of(m).get(self.ref)
-        if ref is None:
-            return []
-        dwg, _ = cadref.drawing_of(ref, m, getattr(self.doc, "path", None))
-        if dwg is None:
-            return []
-        box = cadref.outline(ref, dwg, m.units.length)
-        if box is None:
-            return []
-        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
-        ax, ay = about if about is not None else (0.0, 0.0)
-        pts = []
-        for u, v in box.tolist():
-            du, dv = (u - ax) * factor, (v - ay) * factor
-            pts.append(self.plane.to3((ax + c * du - s * dv + shift[0], ay + s * du + c * dv + shift[1])))
-        return [(pts[k], pts[(k + 1) % 4]) for k in range(4)]
+        out = []
+        for name in self.names:
+            ref = cadref.references_of(m).get(name)
+            if ref is None:
+                continue
+            dwg, _ = cadref.drawing_of(ref, m, getattr(self.doc, "path", None))
+            if dwg is None:
+                continue
+            box = cadref.outline(ref, dwg, m.units.length)
+            if box is None:
+                continue
+            c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+            ax, ay = about if about is not None else (0.0, 0.0)
+            pts = []
+            for u, v in box.tolist():
+                du, dv = (u - ax) * factor, (v - ay) * factor
+                pts.append(self.plane.to3((ax + c * du - s * dv + shift[0], ay + s * du + c * dv + shift[1])))
+            out += [(pts[k], pts[(k + 1) % 4]) for k in range(4)]
+        return out
+
+    def _who(self) -> str:
+        n = self.names
+        return f"Reference {n[0]}" if len(n) <= 1 else f"References {', '.join(n)}"
 
     def hint(self, state=None) -> str:
         return next_step(self.title, self.step(), "Esc = cancel")
@@ -186,6 +270,7 @@ class RefTool(Tool):
 class MoveRefTool(RefTool):
     name = "ref_move"
     title = "Move Reference"
+    together = True
 
     def step(self) -> str:
         if not self.points:
@@ -204,8 +289,11 @@ class MoveRefTool(RefTool):
             self._mark()
             return False
         a = self.points[0]
-        cadref.move_reference(self.doc, self.ref, self._uv(a), self._uv(p), force=True, pin=True)
-        return self._done(f"Reference {self.ref} moved (pinned in place)")
+        who = self._who()
+        cadref.move_reference(self.doc, self.names, self._uv(a), self._uv(p), force=True, pin=True)
+        done = self._done(f"{who} moved (pinned in place)")
+        self._release()
+        return done
 
     def preview(self, cursor) -> Preview:
         pv = Preview(marker=None if cursor is None else self._p3(cursor))
@@ -325,6 +413,7 @@ class AlignRefTool(RefTool):
 class RotateRefTool(RefTool):
     name = "ref_rotate"
     title = "Rotate Reference"
+    together = True
 
     @property
     def typed_is_angle(self) -> bool:
@@ -348,12 +437,15 @@ class RotateRefTool(RefTool):
 
     def _turn(self, ang: float, factor: Optional[float] = None) -> bool:
         c = self._uv(self.points[0])
-        cadref.rotate_reference(self.doc, self.ref, c, ang, force=True, pin=True)
-        said = f"Reference {self.ref} turned by {((ang + 180) % 360) - 180:.2f}°"
+        names, who = self.names, self._who()
+        cadref.rotate_reference(self.doc, names, c, ang, force=True, pin=True)
+        said = f"{who} turned by {((ang + 180) % 360) - 180:.2f}°"
         if factor:
-            cadref.scale_reference(self.doc, self.ref, c, factor, force=True, pin=True)
+            cadref.scale_reference(self.doc, names, c, factor, force=True, pin=True)
             said += f" and resized x {factor:.5g}"
-        return self._done(said + " (pinned in place)" + self._carry())
+        done = self._done(said + " (pinned in place)" + self._carry())
+        self._release()
+        return done
 
     def ask_scale(self, drawn: float, real: float) -> Optional[bool]:
         """The start (on the drawing) and the end (in the model) are not as far from the
