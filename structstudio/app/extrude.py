@@ -134,6 +134,8 @@ class _MeshBuilder:
     def __init__(self):
         self.pts: List[np.ndarray] = []
         self.cells: List[List[int]] = []
+        self.ids: List[int] = []  # the solid (member / area) of each cell: "SolidId" (cut faces of the view limits)
+        self.item = 0
         self.n = 0
 
     def prism(self, bottom: np.ndarray, top: np.ndarray):
@@ -147,6 +149,7 @@ class _MeshBuilder:
         for i in range(k):
             j = (i + 1) % k
             self.cells.append([base + i, base + j, base + k + j, base + k + i])
+        self.ids.extend([self.item] * (k + 2))
 
     def face(self, poly: np.ndarray, reverse: bool = False):
         base = self.n
@@ -154,6 +157,7 @@ class _MeshBuilder:
         self.n += len(poly)
         ids = list(range(base, base + len(poly)))
         self.cells.append(ids[::-1] if reverse else ids)
+        self.ids.append(self.item)
 
     def quad(self, *corners):
         self.face(np.array(corners, float))
@@ -172,6 +176,10 @@ class _MeshBuilder:
         poly = vtk.vtkPolyData()
         poly.SetPoints(pts)
         poly.SetPolys(polys)
+        if len(self.ids) == len(self.cells):
+            sid = numpy_support.numpy_to_vtk(np.asarray(self.ids, dtype=np.int32), deep=True)
+            sid.SetName("SolidId")
+            poly.GetCellData().AddArray(sid)
         if triangulate:
             tf = vtk.vtkTriangleFilter()
             tf.SetInputData(poly)
@@ -276,7 +284,8 @@ def _chunked_polydata(solids, triangulate: bool = False) -> Optional[vtk.vtkPoly
         pd = _SOLID_CACHE.get(ck)
         if pd is None:
             mb = _MeshBuilder()
-            for _k, ops in part:
+            for item, (_k, ops) in enumerate(part):
+                mb.item = item  # (each member / area a solid of its own: its cut face is its own)
                 for op in ops:
                     if len(op) == 2:  # (bottom ring, top ring) of a prism
                         mb.prism(op[0], op[1])
@@ -296,7 +305,16 @@ def _chunked_polydata(solids, triangulate: bool = False) -> Optional[vtk.vtkPoly
         app.AddInputData(pd)
     app.Update()
     out = vtk.vtkPolyData()
-    out.ShallowCopy(app.GetOutput())
+    out.ShallowCopy(app.GetOutput())  # (the append's own arrays: not those of the cached pieces)
+    arr = out.GetCellData().GetArray("SolidId")
+    if arr is not None:  # (the pieces count their solids from 0: one count for the whole)
+        ids = numpy_support.vtk_to_numpy(arr)
+        k0 = 0
+        for i, pd in enumerate(pieces):
+            n = pd.GetNumberOfCells()
+            ids[k0:k0 + n] += i * _SOLID_CHUNK
+            k0 += n
+        arr.Modified()
     return out
 
 

@@ -551,6 +551,7 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
                 solid, missing = frame_solids(model, names)
                 if solid is not None:
                     out.actors[key] = _actor_from_polydata(solid, color)
+                    out.actors[key]._cut_solid = True  # (the view limits fill its cut faces)
                 if solid is not None and opts.edges:
                     fe = vtk.vtkFeatureEdges()
                     fe.SetInputData(solid)
@@ -652,6 +653,7 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
                     if opts.fill_areas:
                         out.actors[key + "_solid"] = _actor_from_polydata(
                             solid, color, opacity=min(1.0, opacity + 0.25) * (0.6 if story else 1.0))
+                        out.actors[key + "_solid"]._cut_solid = True  # (the view limits fill its cut faces)
                     if not (opts.edges or not opts.fill_areas):
                         continue
                     sedges = vtk.vtkFeatureEdges()

@@ -65,6 +65,41 @@ def test_the_planes_and_the_saved_form():
     assert lim.text(1000.0, "mm") == "X 1000.. mm (whole members inside)"
 
 
+@core
+def test_the_cut_faces_are_solid():
+    """Cut away through the extruded members and slabs: each section filled (not a hollow
+    shell) - a column cut across shows its 0.4 x 0.4 section, a slab cut along X its
+    thickness x its width - with the outline, and a hair to the kept side of the plane."""
+    import numpy as np
+    from vtkmodules.util import numpy_support as ns
+    from structstudio.app import vtk_lite as vtk
+    from structstudio.app.extrude import area_solids, frame_solids
+    from structstudio.app.view_limits import cut_faces, plane_list
+
+    def area(pd):
+        mp = vtk.vtkMassProperties()
+        tri = vtk.vtkTriangleFilter()
+        tri.SetInputData(pd)
+        mp.SetInputConnection(tri.GetOutputPort())
+        mp.Update()
+        return mp.GetSurfaceArea()
+    m = _doc().model
+    cols = [n for n, f in m.frames.items() if f.type == "Column"]
+    solid, _ = frame_solids(m, cols)
+    polys, lines = cut_faces(solid, plane_list(ViewLimits(z=(None, 2.0))), 1e-5)
+    n_cols = len([n for n in cols if m.points[m.frames[n].point_i].z < 2.0 < m.points[m.frames[n].point_j].z])
+    assert n_cols == 6 and area(polys) == pytest.approx(n_cols * 0.4 * 0.4, rel=1e-6)
+    assert lines.GetNumberOfCells() == n_cols * 4  # (the outline of each section)
+    z = ns.vtk_to_numpy(polys.GetPoints().GetData())[:, 2]
+    assert np.allclose(z, 2.0 - 1e-5)  # (just on the kept side: the plane does not take it away)
+    slabs = area_solids(m, [a for a in m.areas.values() if a.type == "Floor"])
+    polys, _ = cut_faces(slabs, plane_list(ViewLimits(x=(3.0, None))), 1e-5)
+    n_slabs = len([a for a in m.areas.values() if a.type == "Floor"
+                   and min(m.points[p].x for p in a.points) < 3.0 < max(m.points[p].x for p in a.points)])
+    assert n_slabs and area(polys) == pytest.approx(n_slabs * 0.15 * 5.0, rel=1e-6)
+    assert cut_faces(solid, [], 1e-5) == (None, None)
+
+
 # ------------------------------------------------------------------- the window
 def test_gui_in_subprocess():
     import shutil
@@ -161,6 +196,15 @@ def test_limits_through_the_form_the_toolbar_and_the_window_header(win, app, mon
     mps = _mappers(vp)
     assert mps and all(mp.GetClippingPlanes() is not None and mp.GetClippingPlanes().GetNumberOfItems() == 4
                        for mp in mps if hasattr(mp, "SetClippingPlanes"))
+    # extruded: the cut faces filled, with their outlines; gone with the limits off
+    win.act_extrude.trigger()
+    assert win.act_extrude.isChecked()
+    app.processEvents()
+    vp.flush()
+    vp.render()
+    faces = [c[1] for c in vp._caps.values() if c[1] is not None]
+    assert faces and all(f.GetVisibility() and not f.GetPickable() for f in faces)
+    assert all(vp.renderer.HasViewProp(f) for f in faces)
     # the header: Limits, click = off (kept), again = on
     b = vp.limits_button
     assert b.isVisibleTo(vp) and b.isChecked() and "X 0..3" in b.toolTip()
@@ -168,6 +212,7 @@ def test_limits_through_the_form_the_toolbar_and_the_window_header(win, app, mon
     app.processEvents()
     vp.render()
     assert not vp.view_limits.on and vp.hidden_now() == (set(), set(), set())
+    assert not vp._caps and not any(vp.renderer.HasViewProp(f) for f in faces)
     assert all(mp.GetClippingPlanes() is None or mp.GetClippingPlanes().GetNumberOfItems() == 0 for mp in _mappers(vp))
     b.click()
     app.processEvents()

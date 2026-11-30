@@ -1206,6 +1206,76 @@ class ModelViewport(QtWidgets.QWidget):
             elif mp.GetClippingPlanes() is not planes:
                 mp.SetClippingPlanes(planes)
         self._clipping = planes is not None
+        self._sync_cut_faces(lim if planes is not None else None, key, planes)
+
+    def _sync_cut_faces(self, lim, key, planes) -> None:
+        """Cut away: the faces where the limits cut the solids (extruded members, slabs,
+        walls) filled - solid, not hollow shells - with their outlines.  Kept per solid
+        drawing until it or the limits change."""
+        from .view_limits import cut_faces, plane_list
+        caps = getattr(self, "_caps", None)
+        if caps is None:
+            caps = self._caps = {}
+        live = {}
+        if planes is not None:
+            acts = self.renderer.GetActors()
+            acts.InitTraversal()
+            for _ in range(acts.GetNumberOfItems()):
+                a = acts.GetNextActor()
+                if a is not None and getattr(a, "_cut_solid", False):
+                    live[id(a)] = a
+        stale = [k for k, c in caps.items() if k not in live or c[3] is not live[k].GetMapper().GetInput()
+                 or c[0] != (key, c[3].GetMTime())]
+        for k in stale:
+            for extra in caps.pop(k)[1:3]:
+                if extra is not None:
+                    self.renderer.RemoveActor(extra)
+        if not live:
+            return
+        pl = plane_list(lim)
+        b = self.renderer.ComputeVisiblePropBounds()
+        size = max(b[1] - b[0], b[3] - b[2], b[5] - b[4], 1e-6) if b[0] <= b[1] else 1.0
+        for k, a in live.items():
+            src = a.GetMapper().GetInput()
+            if k in caps or src is None:
+                if k in caps:  # (shown with the solid)
+                    for extra in caps[k][1:3]:
+                        if extra is not None:
+                            extra.SetVisibility(a.GetVisibility())
+                continue
+            polys, lines = cut_faces(src, pl, 1e-5 * size)
+            face = edge = None
+            if polys is not None:
+                face = vtk.vtkActor()
+                m = vtk.vtkPolyDataMapper()
+                m.SetInputData(polys)
+                m.ScalarVisibilityOff()
+                m.SetClippingPlanes(planes)
+                face.SetMapper(m)
+                pr = face.GetProperty()
+                c = a.GetProperty().GetColor()
+                pr.SetColor(*(0.8 * v for v in c))  # (a cut face: a little darker than the sides)
+                pr.SetOpacity(a.GetProperty().GetOpacity())
+                pr.SetAmbient(0.45)
+                pr.SetDiffuse(0.6)
+                face.PickableOff()
+                self.renderer.AddActor(face)
+            if lines is not None:
+                edge = vtk.vtkActor()
+                m = vtk.vtkPolyDataMapper()
+                m.SetInputData(lines)
+                m.ScalarVisibilityOff()
+                m.SetClippingPlanes(planes)
+                edge.SetMapper(m)
+                edge.GetProperty().SetColor(0.15, 0.15, 0.15)
+                edge.GetProperty().LightingOff()
+                edge.PickableOff()
+                self.renderer.AddActor(edge)
+            for extra in (face, edge):
+                if extra is not None:
+                    extra._cut_face = True
+                    extra.SetVisibility(a.GetVisibility())
+            caps[k] = ((key, src.GetMTime()), face, edge, src)
 
     # ------------------------------------------------- object visibility (View menu)
     def _set_hidden(self, frames, areas, points):

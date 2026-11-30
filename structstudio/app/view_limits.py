@@ -288,3 +288,96 @@ class ViewLimitsDialog(QtWidgets.QDialog):
 
     def sizeHint(self):  # noqa: N802 (Qt name)
         return QtCore.QSize(440, super().sizeHint().height())
+
+
+def plane_list(limits: Optional[ViewLimits]):
+    """[(origin, normal)] of the cut-away planes (the kept side: where the normal points)."""
+    out = []
+    if limits is None or not limits.active() or not limits.cut:
+        return out
+    for k, r in enumerate((limits.x, limits.y, limits.z)):
+        if r is None:
+            continue
+        for v, sign in ((r[0], 1.0), (r[1], -1.0)):
+            if v is None:
+                continue
+            o, n = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
+            o[k], n[k] = float(v), sign
+            out.append((tuple(o), tuple(n)))
+    return out
+
+
+def cut_faces(solid, planes, eps: float):
+    """The faces a solid drawing shows where the limits cut it: for every plane, the
+    section of each solid (its cells carry "SolidId": a member or an area) filled, a
+    hair to the kept side of the plane (so the plane itself does not take it away) -
+    and their outlines.  (polys, lines) vtkPolyData, or (None, None)."""
+    import numpy as np
+    from vtkmodules.util import numpy_support as ns
+    from . import vtk_lite as vtk
+    if solid is None or solid.GetNumberOfCells() == 0 or not planes:
+        return None, None
+    has_ids = solid.GetCellData().GetArray("SolidId") is not None
+    app_p, app_l = vtk.vtkAppendPolyData(), vtk.vtkAppendPolyData()
+    n_p = n_l = 0
+    for o, n in planes:
+        pl = vtk.vtkPlane()
+        pl.SetOrigin(*o)
+        pl.SetNormal(*n)
+        cutter = vtk.vtkCutter()
+        cutter.SetCutFunction(pl)
+        cutter.SetInputData(solid)
+        cutter.GenerateTrianglesOff()
+        cutter.Update()
+        cut = cutter.GetOutput()
+        if cut.GetNumberOfCells() == 0:
+            continue
+        lines = cut.GetLines()
+        conn = ns.vtk_to_numpy(lines.GetConnectivityArray()) if hasattr(lines, "GetConnectivityArray") else None
+        offs = ns.vtk_to_numpy(lines.GetOffsetsArray()) if hasattr(lines, "GetOffsetsArray") else None
+        if conn is None or offs is None or len(offs) < 2:
+            continue
+        pts = ns.vtk_to_numpy(cut.GetPoints().GetData())
+        segs = [(int(conn[offs[i]]), int(conn[offs[i + 1] - 1])) for i in range(len(offs) - 1)]
+        if has_ids and cut.GetCellData().GetArray("SolidId") is not None:
+            sid = ns.vtk_to_numpy(cut.GetCellData().GetArray("SolidId"))
+        else:
+            sid = np.zeros(len(segs), dtype=int)
+        shift = np.asarray(n, float) * eps
+        groups: Dict[int, list] = {}
+        for k, sg in enumerate(segs):
+            groups.setdefault(int(sid[k]), []).append(sg)
+        for sgs in groups.values():
+            used = sorted({i for sg in sgs for i in sg})
+            index = {i: j for j, i in enumerate(used)}
+            P = vtk.vtkPoints()
+            P.SetData(ns.numpy_to_vtk(np.ascontiguousarray(pts[used] + shift, dtype=float), deep=True))
+            L = vtk.vtkCellArray()
+            for a, b in sgs:
+                L.InsertNextCell(2)
+                L.InsertCellPoint(index[a])
+                L.InsertCellPoint(index[b])
+            loop = vtk.vtkPolyData()
+            loop.SetPoints(P)
+            loop.SetLines(L)
+            tri = vtk.vtkContourTriangulator()
+            tri.SetInputData(loop)
+            tri.Update()
+            face = tri.GetOutput()
+            if face.GetNumberOfCells():
+                app_p.AddInputData(face)
+                n_p += 1
+            app_l.AddInputData(loop)
+            n_l += 1
+    if not n_p and not n_l:
+        return None, None
+    polys = lines_out = None
+    if n_p:
+        app_p.Update()
+        polys = vtk.vtkPolyData()
+        polys.ShallowCopy(app_p.GetOutput())
+    if n_l:
+        app_l.Update()
+        lines_out = vtk.vtkPolyData()
+        lines_out.ShallowCopy(app_l.GetOutput())
+    return polys, lines_out
