@@ -1,7 +1,8 @@
 """3-D Cut Box: the view limits of a 3-D window adjusted with the mouse.
 
 The toolbar's 3-D Cut button (or View > 3D Cut Box) shows a box around the part of the
-building the window shows, a handle in the middle of each face.  Dragging a handle moves
+building the window shows, a handle in the middle of each face with a double arrow along
+the way it moves.  Dragging a handle moves
 that face along its axis and cuts the model as it goes; near a grid line or a story level
 the face holds to it (Shift: free).  The value is shown by the cursor.  The cut faces are
 filled when the mouse is let go.  Esc / Enter / the button again: done (the cut stays).
@@ -23,6 +24,7 @@ from .view_limits import ViewLimits, model_extent
 BOX_COLOR = (0.88, 0.28, 0.22)
 HANDLE_COLOR = (0.88, 0.28, 0.22)
 HOT_COLOR = (1.0, 0.78, 0.1)
+ARROW_COLOR = (0.75, 0.2, 0.15)
 HANDLE_PIXELS = 12  # how near (pixels) the cursor takes a handle
 SNAP_PIXELS = 10  # how near a face holds to a grid line / level
 FACES = [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]  # (axis, 0 = low side / 1 = high side)
@@ -162,6 +164,41 @@ class CutBoxEditor:
             ha.PickableOff()
             self.ren.AddActor(ha)
             self.actors.append(ha)
+            # the way it moves: a double arrow along its axis (out of the box and into it)
+            ax, _side = FACES[k]
+            e = np.zeros(3)
+            e[ax] = 1.0
+            c = np.array(self.face_center(b, k))
+            color = HOT_COLOR if k == face else ARROW_COLOR
+            stem = vtk.vtkLineSource()
+            stem.SetPoint1(*(c - e * 5.0 * r))
+            stem.SetPoint2(*(c + e * 5.0 * r))
+            for src, lit in ((stem, False),) + tuple((self._cone(c + sgn * e * 5.0 * r, sgn * e, r), True)
+                                                     for sgn in (1.0, -1.0)):
+                aa = vtk.vtkActor()
+                am = vtk.vtkPolyDataMapper()
+                am.SetInputConnection(src.GetOutputPort())
+                aa.SetMapper(am)
+                aa.GetProperty().SetColor(*color)
+                aa.GetProperty().SetLineWidth(2.5)
+                if not lit:
+                    aa.GetProperty().LightingOff()
+                else:
+                    aa.GetProperty().SetAmbient(0.5)
+                aa.PickableOff()
+                self.ren.AddActor(aa)
+                self.actors.append(aa)
+
+    @staticmethod
+    def _cone(tip_base, direction, r):
+        """An arrow head at ``tip_base`` pointing along ``direction``."""
+        cone = vtk.vtkConeSource()
+        cone.SetHeight(3.2 * r)
+        cone.SetRadius(1.4 * r)
+        cone.SetResolution(16)
+        cone.SetDirection(*direction)
+        cone.SetCenter(*(np.asarray(tip_base) + np.asarray(direction) * 1.6 * r))
+        return cone
 
     def sync_camera(self) -> None:
         """(the box lies outside the building: its depth range too)"""

@@ -318,6 +318,11 @@ def test_the_cut_box_dragged_with_the_mouse(win, app, monkeypatch):
     cb = vp.cut_box
     assert vp.config.kind == "3d" and cb.active and act.isChecked() and cb.ren is not None
     assert vp.view_limits is None  # (nothing cut until a face is dragged)
+    # the box's 12 edges, and on each face a handle with a double arrow (a stem, two heads) along its axis
+    assert len(cb.actors) == 1 + 6 * 4
+    heads = [a for a in cb.actors if a.GetMapper().GetInputAlgorithm().GetClassName() == "vtkConeSource"]
+    dirs = sorted({tuple(abs(v) for v in h.GetMapper().GetInputAlgorithm().GetDirection()) for h in heads})
+    assert len(heads) == 12 and dirs == [(0.0, 0.0, 1.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0)]
     vp.fit()
     vp.render()
     b = cb.bounds()
