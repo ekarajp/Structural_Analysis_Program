@@ -314,9 +314,13 @@ def test_edit_reference_is_the_import_form_again(win, app, monkeypatch, tmp_path
     monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", answer("pos_keep"))
     steps = len(d._undo)
     assert win.reference_edit(name) == "done"
-    assert not seen["keep"] and (seen["x"], seen["y"], seen["a"]) == ("2", "3", "30")  # (by points at first) and "Edit Reference" in seen["title"]
+    assert seen["keep"] and (seen["x"], seen["y"], seen["a"]) == ("2", "3", "30")  # (edited: where it is) and "Edit Reference" in seen["title"]
     assert r().to_plane((0, 0), "m") == pytest.approx((2.0, 3.0)) and r().rotation == pytest.approx(30.0)
     assert len(d._undo) == steps  # (nothing changed: no step)
+    # OK as the form opens (where it is): nothing to click in the model afterwards
+    monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", lambda dlg: QtWidgets.QDialog.Accepted)
+    assert win.reference_edit(name) == "done" and win.state.tool.name == "select"
+    assert r().to_plane((0, 0), "m") == pytest.approx((2.0, 3.0)) and len(d._undo) == steps
     # typed numbers
     monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", answer("pos_keep", keep_x="5", keep_y="1", keep_angle="0"))
     win.reference_edit(name)

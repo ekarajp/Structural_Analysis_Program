@@ -573,7 +573,8 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         for r in getattr(model, "references", {}).values():
             if cadref.kind_of(r) == kind and (edit is None or r.name != edit.name):
                 self.same_as.addItem(f"{r.name}  ({r.source_label()})", r.name)
-        self.pos_pick.setChecked(True)  # (by points at first, also when edited - 2026-11-30)
+        # (a new drawing: by points at first; one edited: where it is - Apply then moves nothing, 2026-11-30)
+        (self.pos_keep if edit is not None else self.pos_pick).setChecked(True)
         self.pos_own.setVisible(not self.is_pdf)  # (a sheet has no coordinates of the building)
         # (by points, the clicks in the model follow OK - Esc there leaves it where it is; scripts and
         # tests can turn that off: not a choice on the form)

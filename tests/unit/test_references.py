@@ -1554,7 +1554,7 @@ def test_the_list_of_references_and_the_layers(win, app, monkeypatch, tmp_path):
     steps = len(win.doc._undo)
     dlg._edit()
     assert seen["title"] == f"Edit Reference {name} - plan.dxf" and len(win.doc._undo) == steps
-    assert seen["as_is"] == ("mm", 1.0, False, "0", "0", ["FROZEN", "NOTES"], "Apply")  # (by points at first)
+    assert seen["as_is"] == ("mm", 1.0, True, "0", "0", ["FROZEN", "NOTES"], "Apply")  # (edited: where it is)
 
     def edit_ok(d2):
         d2.unit.setCurrentIndex(d2.unit.findData("cm"))
