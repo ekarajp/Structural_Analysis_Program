@@ -39,6 +39,13 @@ def _default_config(k: int) -> ViewConfig:
     return ViewConfig.from_dict(DEFAULT_CONFIGS[k % len(DEFAULT_CONFIGS)].to_dict())
 
 
+def fresh_config(config: ViewConfig) -> ViewConfig:
+    """A window as it starts (2026-11-30): its kind of view (plan / 3-D / elevation) kept, all
+    else at the defaults - what is shown (Display Options: object visibility, extruded,
+    labels ...), results, the view limits, the story / grid line / level."""
+    return ViewConfig(config.kind if config.kind in ("plan", "3d", "xz", "yz") else "3d")
+
+
 class DockTitleBar(QtWidgets.QWidget):
     """A model window's title bar.  Dragging it is handled by ViewportArea (clear drop
     targets: title = tab, sides = beside / above / below) instead of Qt's own dock drag,
@@ -551,6 +558,9 @@ class ViewportArea(QtWidgets.QWidget):
                         configs.append(ViewConfig.from_dict(d))
             except (ValueError, TypeError):
                 pass
+            # the program starts at the defaults: only the windows' arrangement and kinds of
+            # view come back from the last time, not what they showed
+            configs = [fresh_config(c) for c in configs]
             raw = self.qsettings.value("windows/docks", "")
             try:
                 d = json.loads(raw) if raw else None
@@ -559,6 +569,16 @@ class ViewportArea(QtWidgets.QWidget):
             except (ValueError, TypeError):
                 dock_state = None
         return layout_name, configs, dock_state
+
+    def reset_views(self):
+        """A new model: every window as it starts (fresh_config), nothing made invisible,
+        no 3-D Cut Box."""
+        for vp in self.viewports:
+            if getattr(vp, "_cut_box", None) is not None and vp._cut_box.active:
+                vp.set_cut_box(False)
+            vp.hidden = (set(), set(), set())
+            vp._hidden_history.clear()
+            vp.set_config(fresh_config(vp.config))
 
     def save(self):
         if self.qsettings is None or not getattr(self, "docks", None):

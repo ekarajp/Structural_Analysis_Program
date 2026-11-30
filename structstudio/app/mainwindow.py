@@ -2538,6 +2538,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                 QtWidgets.QMessageBox.warning(self, "New model", str(exc))
                 return
             self.doc.set_new(model)  # (unsaved: Close / New / Open ask before it is thrown away)
+            self.views.reset_views()  # (a new model: the windows show it as they start)
+            self._sync_display_actions()
             for vp in self.views.viewports:
                 vp.apply_camera()
             self.logger.log(f"New model: {len(model.grid_lines)} grid lines, {len(model.stories)} stories")
