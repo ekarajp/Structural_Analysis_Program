@@ -241,7 +241,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                     v.set_cut_box(False)
 
     def view_limits(self, vp=None):
-        """View > Set Building View Limits: the part of the building a 3-D window shows
+        """3D Cut by Numbers (the 3-D Cut Box's right-click menu and the window's Limits button;
+        no View-menu item of its own since 2026-11-30): the part of the building a 3-D window shows
         (this window if it is 3-D, else a 3-D window of the layout, else this one turned
         to 3-D)."""
         from .view_limits import ViewLimitsDialog
@@ -506,7 +507,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                                       checked=False, icon_name="extrude",
                                       tip="Draw members with their real cross-sections and areas with their "
                                           "thickness (Ctrl+E)")
-        self.act_limits = self._make("Set Building View Limits...", lambda: self.view_limits(),
+        self.act_limits = self._make("3D Cut by Numbers...", lambda: self.view_limits(),
                                      tip="Building View Limits by numbers: X / Y / Z limits or by stories "
                                          "(this 3-D window)")
         self.act_cutbox = self._make("3D Cut Box (drag the faces)", self.toggle_cut_box, checkable=True, checked=False,

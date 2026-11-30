@@ -421,7 +421,8 @@ class ModelViewport(QtWidgets.QWidget):
         self.limits_button.setChecked(True)
         self.limits_button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
         lm = QtWidgets.QMenu(self.limits_button)
-        lm.addAction("Set Building View Limits...", lambda: self._limits_dialog())
+        lm.addAction("3D Cut Box (drag the faces)", lambda: self.set_cut_box(True))
+        lm.addAction("Set by Numbers...", lambda: self._limits_dialog())
         lm.addAction("Show All (no limits)", lambda: self.set_view_limits(None))
         self.limits_button.setMenu(lm)
         self.limits_button.clicked.connect(self._limits_on)
@@ -1244,8 +1245,8 @@ class ModelViewport(QtWidgets.QWidget):
             b.setChecked(lim.on)
             b.blockSignals(False)
             unit, k = self._length_unit()
-            b.setToolTip(f"View limits: {lim.text(k, unit)} - click: {'off' if lim.on else 'on'} "
-                         "(kept); the arrow: Set / Show All")
+            b.setToolTip(f"3-D cut: {lim.text(k, unit)} - click: {'off' if lim.on else 'on'} "
+                         "(kept); the arrow: the cut box / numbers / Show All")
 
     def _apply_clipping(self) -> None:
         """Cut away: the box's planes on every object drawn (a 3-D window with limits)."""

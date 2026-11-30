@@ -1,4 +1,5 @@
-"""View > Set Building View Limits: a box of X / Y / Z ranges that a 3-D window shows.
+"""The 3-D cut (View > 3D Cut Box, or by numbers from its menu): a box of X / Y / Z ranges
+that a 3-D window shows.
 
 Two ways (``cut``):
 
@@ -154,7 +155,7 @@ class ViewLimitsDialog(QtWidgets.QDialog):
     def __init__(self, model, limits: Optional[ViewLimits], k: float = 1.0, unit: str = "",
                  window_title: str = "", parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Set Building View Limits" + (f" - {window_title}" if window_title else ""))
+        self.setWindowTitle("3D Cut by Numbers" + (f" - {window_title}" if window_title else ""))
         self.model, self._k, self._unit = model, float(k or 1.0), unit
         self.cleared = False
         lim = limits or ViewLimits()
