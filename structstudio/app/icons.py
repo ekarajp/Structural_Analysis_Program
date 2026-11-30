@@ -78,25 +78,27 @@ def _draw(name: str, p: QtGui.QPainter):
     if name == "select":
         _arrow(p)
     elif name == "view_limits":
-        # a building frame in 3-D cut by a plane: the part beyond the plane faint
-        faint = QtGui.QColor(INK)
-        faint.setAlpha(70)
-        for x0, pen in ((4, _pen(INK, 1.6)), (12, _pen(INK, 1.6)), (20, _pen(faint, 1.2)), (28, _pen(faint, 1.2))):
-            p.setPen(pen)
-            p.drawLine(q(x0, 28), q(x0, 8))
-        for y in (8, 15, 22):
-            p.setPen(_pen(BEAM, 2.0))
-            p.drawLine(q(4, y), q(16, y))
-            p.setPen(_pen(faint, 1.2))
-            p.drawLine(q(16, y), q(28, y))
-        p.setPen(_pen(INK, 1.4))
-        p.drawLine(q(2, 28), q(30, 28))
-        cut = QtGui.QColor(220, 60, 50)
-        p.setPen(_pen(cut, 1.6, QtCore.Qt.DashLine))
-        fill = QtGui.QColor(cut)
-        fill.setAlpha(45)
-        p.setBrush(fill)
-        p.drawPolygon(QtGui.QPolygonF([q(14, 30), q(18, 26), q(18, 3), q(14, 7)]))
+        # 3-D cut away: a block with its near top corner cut out - the cut faces red, the
+        # box that cuts it dashed
+        def iso(x, y, z):  # unit cube -> the icon's 32 grid (x to the right-down, y to the left-down)
+            return q(16 + (x - y) * 12.5, 6.5 + (x + y) * 6.5 + (1 - z) * 12.5)
+
+        def face(pts, color):
+            p.setBrush(color)
+            p.drawPolygon(QtGui.QPolygonF([iso(*v) for v in pts]))
+        p.setPen(_pen(INK, 1.1))
+        top, side_x, side_y = QtGui.QColor(206, 216, 228), QtGui.QColor(150, 166, 186), QtGui.QColor(120, 137, 160)
+        cut = QtGui.QColor(226, 72, 56)
+        h = 0.5  # the corner on the right of the top cut out: x >= h, y <= h, z >= h
+        face([(0, 0, 1), (h, 0, 1), (h, h, 1), (1, h, 1), (1, 1, 1), (0, 1, 1)], top)
+        face([(0, 1, 1), (1, 1, 1), (1, 1, 0), (0, 1, 0)], side_y)
+        face([(1, 0, 0), (1, 0, h), (1, h, h), (1, h, 1), (1, 1, 1), (1, 1, 0)], side_x)
+        face([(h, 0, 1), (h, h, 1), (h, h, h), (h, 0, h)], cut)  # the cut faces
+        face([(h, 0, h), (h, h, h), (1, h, h), (1, 0, h)], cut.lighter(120))
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.setPen(_pen(cut, 1.1, QtCore.Qt.DashLine))  # the corner taken away
+        for a, b in (((h, 0, 1), (1, 0, 1)), ((1, 0, 1), (1, h, 1)), ((1, 0, 1), (1, 0, h))):
+            p.drawLine(iso(*a), iso(*b))
     elif name == "check_model":
         # a small frame with a check mark: Analyze > Check Model
         p.setPen(_pen(INK, 1.6))

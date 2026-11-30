@@ -941,6 +941,8 @@ class ModelViewport(QtWidgets.QWidget):
 
     def set_view(self, kind: str, story: Optional[str] = None, grid: Optional[str] = None,
                  z: Optional[float] = None, ordinate: Optional[float] = None):
+        if kind != "3d" and getattr(self, "_cut_box", None) is not None and self._cut_box.active:
+            self.set_cut_box(False)  # (the 3-D Cut Box is for 3-D windows)
         self.config.kind = kind
         if story:
             self.config.story = story
@@ -1150,9 +1152,72 @@ class ModelViewport(QtWidgets.QWidget):
         """New limits (a ViewLimits, or None: the whole building) - this window only."""
         self.config.limits = limits.to_dict() if limits is not None and limits.any() else None
         self._sync_limits_button()
+        if getattr(self, "_cut_box", None) is not None and self._cut_box.active:
+            self._cut_box.redraw()
         self.invalidate("scene", "overlays")
         self.request_render()
         self.view_changed.emit(self)
+
+    @property
+    def cut_box(self):
+        cb = getattr(self, "_cut_box", None)
+        if cb is None:
+            from .cut_box import CutBoxEditor
+            cb = self._cut_box = CutBoxEditor(self)
+        return cb
+
+    def set_cut_box(self, on: bool) -> None:
+        """3-D Cut Box on / off in this window (3-D only; off: the cut stays)."""
+        on = bool(on) and self.config.kind == "3d"
+        if on:
+            self.cut_box.start()
+            self.state.status.emit("3-D Cut: drag a face's handle (it holds to grid lines and levels; "
+                                   "Shift: free) - right click: more - Esc / Enter: done")
+        else:
+            self.cut_box.stop()
+        win = self.window()
+        act = getattr(win, "act_cutbox", None)
+        if act is not None and act.isChecked() != on:
+            act.blockSignals(True)
+            act.setChecked(on)
+            act.blockSignals(False)
+        self.request_render()
+
+    def cut_box_menu(self, x: int, y: int) -> None:
+        menu = self.make_cut_box_menu(x, y)
+        h = self.vtk_widget.height()
+        dpr = view_dpr(self)
+        menu.exec(self.vtk_widget.mapToGlobal(QtCore.QPoint(int(x / dpr), int(h - y / dpr))))
+
+    def make_cut_box_menu(self, x: int, y: int):
+        """The 3-D Cut Box's right-click menu (the face under the cursor: back to the building)."""
+        from .cut_box import FACES
+        menu = QtWidgets.QMenu(self)
+        face = self.cut_box.handle_at(x, y)
+        lim = self.view_limits
+        menu.addAction("Set by Numbers...", lambda: self._limits_dialog())
+        way = menu.addAction("Cut Away at the Faces")
+        way.setCheckable(True)
+        way.setChecked(lim is None or lim.cut)
+        whole = menu.addAction("Whole Members Only")
+        whole.setCheckable(True)
+        whole.setChecked(lim is not None and not lim.cut)
+
+        def set_cut(cut):
+            cur = self.view_limits
+            if cur is not None:
+                cur.cut = cut
+                self.set_view_limits(cur)
+        way.triggered.connect(lambda: set_cut(True))
+        whole.triggered.connect(lambda: set_cut(False))
+        if face is not None:
+            ax, side = FACES[face]
+            menu.addAction(f"This Face Back to the Building ({'XYZ'[ax]} {'low' if side == 0 else 'high'})",
+                           lambda: self.cut_box.reset_face(face))
+        menu.addAction("Show All (no cut)", lambda: self.set_view_limits(None))
+        menu.addSeparator()
+        menu.addAction("Done", lambda: self.set_cut_box(False))
+        return menu
 
     def _limits_dialog(self) -> None:
         win = self.window()
@@ -1186,7 +1251,10 @@ class ModelViewport(QtWidgets.QWidget):
         """Cut away: the box's planes on every object drawn (a 3-D window with limits)."""
         from .view_limits import clipping_planes
         lim = self.view_limits
-        key = repr(getattr(self.config, "limits", None)) if lim is not None else None
+        if lim is not None and getattr(self, "_cut_dragging", False) and not lim.cut:
+            lim.cut = True  # (a face being dragged: drawn cut by the planes, the members left out at the end)
+        key = repr((getattr(self.config, "limits", None), getattr(self, "_cut_dragging", False))) \
+            if lim is not None else None
         if key is not None and key == getattr(self, "_clip_key", None):
             planes = getattr(self, "_clip_planes", None)
         else:
@@ -1230,7 +1298,7 @@ class ModelViewport(QtWidgets.QWidget):
             for extra in caps.pop(k)[1:3]:
                 if extra is not None:
                     self.renderer.RemoveActor(extra)
-        if not live:
+        if not live or getattr(self, "_cut_dragging", False):  # (the cut faces: when the face is let go)
             return
         pl = plane_list(lim)
         b = self.renderer.ComputeVisiblePropBounds()
@@ -2773,6 +2841,8 @@ class ModelViewport(QtWidgets.QWidget):
                     cube.set_visible(show)
                 cube.sync()
             self._apply_clipping()
+            if getattr(self, "_cut_box", None) is not None and self._cut_box.active:
+                self._cut_box.sync_camera()
             self.vtk_widget.GetRenderWindow().Render()
 
     # ------------------------------------------------- frame scheduling
@@ -3320,6 +3390,9 @@ class ModelViewport(QtWidgets.QWidget):
         x, y = self.interactor.GetEventPosition()
         if self._cube_event("press", x, y):
             return
+        cb = getattr(self, "_cut_box", None)  # (made when the 3-D Cut Box is first used)
+        if cb is not None and cb.active and cb.press(x, y):  # 3-D Cut Box: a face's handle
+            return
         mode = getattr(self.state, "nav_mode", None)
         hot_reshape = self.state.tool.name == "reshape" and getattr(self.state.tool, "hot", None) is not None
         if (self.interactor.GetShiftKey() and not hot_reshape) or mode in ("rotate", "pan", "zoom_window"):
@@ -3482,6 +3555,9 @@ class ModelViewport(QtWidgets.QWidget):
         x0, y0 = self.interactor.GetEventPosition()
         if self._cube_event("release", x0, y0):
             return
+        cb = getattr(self, "_cut_box", None)
+        if cb is not None and cb.release():
+            return
         if self._nav is not None:
             self._end_nav()
             return
@@ -3601,6 +3677,9 @@ class ModelViewport(QtWidgets.QWidget):
         st = self.state
         if self._nav is None and self._press is None and self._cube_event("move", x, y):
             return
+        cb = getattr(self, "_cut_box", None)
+        if self._nav is None and cb is not None and cb.move(x, y, free=bool(self.interactor.GetShiftKey())):
+            return
         if self._nav is not None:
             self._drag_nav(x, y)
             return
@@ -3685,6 +3764,10 @@ class ModelViewport(QtWidgets.QWidget):
         x, y = self.interactor.GetEventPosition()
         if not moved and abs(x - self._right_press[0]) <= 3 and abs(y - self._right_press[1]) <= 3:
             st = self.state
+            if getattr(self, "_cut_box", None) is not None and self._cut_box.active:  # 3-D Cut Box: its own menu
+                self._right_press = None
+                self.cut_box_menu(x, y)
+                return
             if (self.interactor.GetShiftKey() or self.interactor.GetControlKey()) and self._takes_points():
                 self._right_press = None
                 self.snap_menu(x, y)  # CAD: Shift / Ctrl + right-click = object snap menu
@@ -4010,6 +4093,9 @@ class ModelViewport(QtWidgets.QWidget):
     def _on_key(self, obj, event):
         key = self.interactor.GetKeySym()
         st = self.state
+        if getattr(self, "_cut_box", None) is not None and self._cut_box.active and key in ("Escape", "Return", "KP_Enter"):  # 3-D Cut Box: done (the cut stays)
+            self.set_cut_box(False)
+            return
         ctrl = bool(self.interactor.GetControlKey())
         if not ctrl and self._accepts_typing():
             ch = self._typed_char(key or "")

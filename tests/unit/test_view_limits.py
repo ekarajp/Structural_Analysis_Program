@@ -213,7 +213,7 @@ def test_limits_through_the_form_the_toolbar_and_the_window_header(win, app, mon
     from structstudio.app import view_limits
     act = win.menu_actions["view.limits"]
     assert act.isEnabled() and not act.property("planned") and act.text() == "Set Building View Limits..."
-    assert act in win.findChild(QtWidgets.QToolBar, "display").actions()  # (the toolbar's button)
+    assert win.menu_actions["view.cut_box"] in win.findChild(QtWidgets.QToolBar, "display").actions()
     vp = win.views.active
     vp.set_view("plan", story="Story1")
     app.processEvents()
@@ -299,3 +299,85 @@ def test_a_number_not_read_keeps_the_form_open(win, app):
     dlg.hi["y"].setText("1")  # (the wrong way round: taken as 1 .. 4)
     assert dlg.values().y == (1.0, 4.0)
     dlg.deleteLater()
+
+
+@gui
+def test_the_cut_box_dragged_with_the_mouse(win, app, monkeypatch):
+    """The toolbar's 3-D Cut: a box with a handle on each face; dragging one cuts the model
+    there (live), holds to grid lines and story levels (Shift: free), the value by the
+    cursor; let go: the members left out and the cut faces made.  Right click: its menu;
+    Esc: done, the cut stays."""
+    act = win.menu_actions["view.cut_box"]
+    assert act.isCheckable() and act.property("icon_name") == "view_limits"
+    vp = win.views.active
+    vp.set_view("plan", story="Story1")
+    app.processEvents()
+    act.trigger()
+    app.processEvents()
+    vp = win.views.active
+    cb = vp.cut_box
+    assert vp.config.kind == "3d" and cb.active and act.isChecked() and cb.ren is not None
+    assert vp.view_limits is None  # (nothing cut until a face is dragged)
+    vp.fit()
+    vp.render()
+    b = cb.bounds()
+    assert b[0] < 0.0 and b[1] > 12.0 and b[5] > 7.0  # (around the building)
+    hx = cb.face_center(b, 1)  # the X high face
+    x, y = vp._display(hx)
+    assert cb.handle_at(x, y) == 1 and cb.handle_at(x + 200, y + 200) != 1
+    assert cb.press(x, y) and vp._cut_dragging
+    tx, ty = vp._display((8.3, hx[1], hx[2]))
+    assert cb.move(tx, ty, free=True)
+    assert vp.view_limits.x[1] == pytest.approx(8.3, abs=1e-6) and vp.view_limits.x[0] is None
+    assert cb.label.GetVisibility() and "X = 8.300 m" in cb.label.GetInput()
+    tx, ty = vp._display((6.12, hx[1], hx[2]))
+    cb.move(tx, ty)  # near grid line 2 (X 6): held there
+    assert vp.view_limits.x[1] == 6.0 and "grid" in cb.label.GetInput()
+    vp.render()  # (live: the planes cut; the cut faces when it is let go)
+    assert not vp._caps
+    assert cb.release() and not vp._cut_dragging and not cb.label.GetVisibility()
+    app.processEvents()
+    vp.render()
+    m = win.doc.model
+    assert vp.hidden_now()[0] and all(min(m.points[m.frames[n].point_i].x, m.points[m.frames[n].point_j].x) > 6.0
+                                     for n in vp.hidden_now()[0])
+    assert vp.limits_button.isVisibleTo(vp)
+    # Z top face to a story level
+    b = cb.bounds()
+    zc = cb.face_center(b, 5)
+    x, y = vp._display(zc)
+    assert cb.press(x, y)
+    tx, ty = vp._display((zc[0], zc[1], 3.55))
+    cb.move(tx, ty)
+    cb.release()
+    assert vp.view_limits.z == (None, 3.5)
+    # through the window's own mouse events: the X low face to grid line 2 as well
+    x, y = vp._display(cb.face_center(cb.bounds(), 0))
+    vp.interactor.SetEventInformation(int(x), int(y), 0, 0)
+    vp._on_left_press(None, None)
+    assert cb.drag is not None and cb.drag["face"] == 0
+    tx, ty = vp._display((5.9, hx[1], hx[2]))
+    vp.interactor.SetEventInformation(int(tx), int(ty), 0, 0)
+    vp._on_mouse_move(None, None)
+    vp._on_left_release(None, None)
+    assert cb.drag is None
+    assert vp.view_limits.x[0] < 6.0 and vp.view_limits.x[1] == 6.0  # (never past the other face)
+    cb.reset_face(0)
+    assert vp.view_limits.x == (None, 6.0)
+    # the right-click menu
+    x, y = vp._display(cb.face_center(cb.bounds(), 5))
+    menu = vp.make_cut_box_menu(int(x), int(y))
+    seen = [a.text() for a in menu.actions() if a.text()]
+    assert seen[:3] == ["Set by Numbers...", "Cut Away at the Faces", "Whole Members Only"]
+    assert "This Face Back to the Building (Z high)" in seen and "Show All (no cut)" in seen and "Done" in seen
+    cb.reset_face(5)
+    assert vp.view_limits.z is None and vp.view_limits.x == (None, 6.0)
+    # Esc: done - the box goes, the cut stays, the button is up again
+    vp.interactor.SetKeySym("Escape")
+    vp._on_key(None, None)
+    assert not cb.active and not act.isChecked() and vp.view_limits.x == (None, 6.0)
+    # on again, then a plan: the box goes with the 3-D view
+    act.trigger()
+    assert cb.active
+    vp.set_view("plan", story="Story1")
+    assert not cb.active and not act.isChecked()

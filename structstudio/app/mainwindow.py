@@ -214,11 +214,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._on_doc_change("model")
         self._sync_display_actions()
 
-    def view_limits(self, vp=None):
-        """View > Set Building View Limits: the part of the building a 3-D window shows
-        (this window if it is 3-D, else a 3-D window of the layout, else this one turned
-        to 3-D)."""
-        from .view_limits import ViewLimitsDialog
+    def _limits_window(self, vp=None):
+        """The 3-D window the view limits are for: this one if it is 3-D, else a 3-D window
+        of the layout, else this one turned to 3-D."""
         vp = vp or self.views.active
         if vp.config.kind != "3d":
             other = next((v for v in self.views.viewports if v.config.kind == "3d"), None)
@@ -227,6 +225,27 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                 vp.activate()
             else:
                 vp.set_view("3d")
+        return vp
+
+    def toggle_cut_box(self, checked: bool):
+        """View > 3D Cut Box: drag the faces of a box in a 3-D window (off: the cut stays)."""
+        if checked:
+            vp = self._limits_window()
+            for v in self.views.viewports:
+                if v is not vp and getattr(v, "_cut_box", None) is not None and v._cut_box.active:
+                    v.set_cut_box(False)
+            vp.set_cut_box(True)
+        else:
+            for v in self.views.viewports:
+                if getattr(v, "_cut_box", None) is not None and v._cut_box.active:
+                    v.set_cut_box(False)
+
+    def view_limits(self, vp=None):
+        """View > Set Building View Limits: the part of the building a 3-D window shows
+        (this window if it is 3-D, else a 3-D window of the layout, else this one turned
+        to 3-D)."""
+        from .view_limits import ViewLimitsDialog
+        vp = self._limits_window(vp)
         unit, k = vp._length_unit()
         had = vp.view_limits
         dlg = ViewLimitsDialog(self.doc.model, had, k, unit, vp.title.text(), self)
@@ -235,7 +254,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         lim = dlg.values()
         vp.set_view_limits(lim)
         vp.flush()
-        vp.fit()
+        if getattr(vp, "_cut_box", None) is None or not vp._cut_box.active:  # (dragging the box: the view as it is)
+            vp.fit()
         self.statusBar().showMessage("View limits: " + (lim.text(k, unit) if lim is not None
                                                               else "the whole building"), 8000)
 
@@ -486,9 +506,15 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                                       checked=False, icon_name="extrude",
                                       tip="Draw members with their real cross-sections and areas with their "
                                           "thickness (Ctrl+E)")
-        self.act_limits = self._make("Set Building View Limits...", lambda: self.view_limits(), icon_name="view_limits",
-                                     tip="Building View Limits: show only a part of the building in this 3-D "
-                                         "window - cut away at X / Y / Z limits or by stories")
+        self.act_limits = self._make("Set Building View Limits...", lambda: self.view_limits(),
+                                     tip="Building View Limits by numbers: X / Y / Z limits or by stories "
+                                         "(this 3-D window)")
+        self.act_cutbox = self._make("3D Cut Box (drag the faces)", self.toggle_cut_box, checkable=True, checked=False,
+                                     icon_name="view_limits",
+                                     tip="3-D Cut: a box around the building - drag the handle of a face to cut "
+                                         "the model there (it holds to grid lines and levels; Shift: free).  "
+                                         "Esc / Enter or this button again: done, the cut stays.  The model is "
+                                         "not changed.")
         self.act_display = self._make("Set Display Options...", lambda: self.views.edit_display(), "Ctrl+W",
                                       icon_name="display",
                                       tip="Display Settings")
@@ -613,7 +639,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             "edit.move": self.act_move, "edit.divide_frames": self.act_divide, "edit.replicate": self.act_replicate,
             "analyze.run": self.act_run, "analyze.lock": self.act_lock,
             "analyze.check_mesh": self.act_check_mesh, "analyze.use_fine_mesh": self.act_use_fine,
-            "view.display": self.act_display, "view.limits": self.act_limits, "view.zoom_window": self.nav_actions["zoom_window"],
+            "view.display": self.act_display, "view.limits": self.act_limits, "view.cut_box": self.act_cutbox, "view.zoom_window": self.nav_actions["zoom_window"],
             "view.full": self.act_full_view, "view.zoom_in": self.act_zoom_in, "view.zoom_out": self.act_zoom_out,
             "view.pan": self.nav_actions["pan"], "view.rotate": self.nav_actions["rotate"],
             "view.default_3d": self.act_default_3d, "view.3d": self.view_actions["3d"],
@@ -734,7 +760,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.nav_toolbar = nav
         # ---- display: how the model is drawn, and its load assignments
         disp = bar("Display", "display")
-        for a in (self.act_display, self.act_grid, self.act_extrude, self.act_limits):
+        for a in (self.act_display, self.act_grid, self.act_extrude, self.act_cutbox):
             disp.addAction(a)
         disp.addSeparator()
         disp.addWidget(QtWidgets.QLabel(" Loads "))
