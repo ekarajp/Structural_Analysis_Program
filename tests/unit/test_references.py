@@ -1265,7 +1265,9 @@ def _place(win, app, monkeypatch, path, answer=None):
     def run(dlg):
         seen.update(size=dlg.size.text(), unit=dlg.unit.currentData(), note=dlg.unit_note.text(),
                     own=dlg.pos_own.isChecked(), view=dlg.values()["view"], stories=dlg.values()["stories"],
-                    layers=dlg.layers.off())
+                    layers=dlg.layers.off(), pick=dlg.pos_pick.isChecked())
+        if not dlg.is_pdf:  # (by points at first since 2026-11-30: these drawings lie on the model's own
+            dlg.pos_own.setChecked(True)  # coordinates - the answer may choose otherwise)
         if answer:
             answer(dlg)
         return QtWidgets.QDialog.Accepted
@@ -1302,11 +1304,11 @@ def test_placed_through_the_menu_shown_on_its_story_only(win, app, monkeypatch, 
     vp = _plan(win, app)
     fn = _dxf_file(tmp_path)
     name, seen = _place(win, app, monkeypatch, fn)
-    assert seen == {"size": "14.00 m x 7.00 m", "unit": "mm", "note": "(from the file)", "own": True, "view": "plan",
-                    "stories": ["Story1"], "layers": ["FROZEN", "NOTES"]}
+    assert seen == {"size": "14.00 m x 7.00 m", "unit": "mm", "note": "(from the file)", "own": False, "view": "plan",
+                    "stories": ["Story1"], "layers": ["FROZEN", "NOTES"], "pick": True}  # (by points at first)
     ref = win.doc.model.references[name]
     assert (ref.view, ref.stories, ref.unit, ref.origin, ref.base) == ("plan", ["Story1"], "mm", (0.0, 0.0), (0.0, 0.0))
-    # (its own coordinates fall on the model: in place as it is, no clicks asked for)
+    # (its own coordinates chosen: in place as it is, no clicks asked for)
     assert win.state.tool.name == "select"
     assert len(vp._ref_actors) == 1
     lines = vp._ref_actors[0].GetMapper().GetInput()
@@ -1552,7 +1554,7 @@ def test_the_list_of_references_and_the_layers(win, app, monkeypatch, tmp_path):
     steps = len(win.doc._undo)
     dlg._edit()
     assert seen["title"] == f"Edit Reference {name} - plan.dxf" and len(win.doc._undo) == steps
-    assert seen["as_is"] == ("mm", 1.0, True, "0", "0", ["FROZEN", "NOTES"], "Apply")
+    assert seen["as_is"] == ("mm", 1.0, False, "0", "0", ["FROZEN", "NOTES"], "Apply")  # (by points at first)
 
     def edit_ok(d2):
         d2.unit.setCurrentIndex(d2.unit.findData("cm"))
@@ -1560,6 +1562,7 @@ def test_the_list_of_references_and_the_layers(win, app, monkeypatch, tmp_path):
         items = {d2.layers.list.item(k).data(QtCore.Qt.UserRole): d2.layers.list.item(k)
                  for k in range(d2.layers.list.count())}
         items["GRID"].setCheckState(QtCore.Qt.Unchecked)
+        d2.pos_keep.setChecked(True)
         d2.keep_x.setText("2")
         d2.keep_angle.setText("90")
         return QtWidgets.QDialog.Accepted

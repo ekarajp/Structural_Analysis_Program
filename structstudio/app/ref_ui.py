@@ -573,8 +573,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         for r in getattr(model, "references", {}).values():
             if cadref.kind_of(r) == kind and (edit is None or r.name != edit.name):
                 self.same_as.addItem(f"{r.name}  ({r.source_label()})", r.name)
-        (self.pos_keep if edit is not None else
-         self.pos_own if near_model and not self.is_pdf else self.pos_pick).setChecked(True)
+        self.pos_pick.setChecked(True)  # (by points at first, also when edited - 2026-11-30)
         self.pos_own.setVisible(not self.is_pdf)  # (a sheet has no coordinates of the building)
         # (by points, the clicks in the model follow OK - Esc there leaves it where it is; scripts and
         # tests can turn that off: not a choice on the form)
@@ -1190,9 +1189,6 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         f.addRow("Size", self.size)
         f.addRow(self.c_link)
         f.addRow(self.c_embed)
-        self.b_edit2 = QtWidgets.QPushButton("Edit (where, unit / scale, layers, position)...")
-        self.b_edit2.clicked.connect(lambda: self._edit())
-        f.addRow(self.b_edit2)
         f.addRow(self.status)
         lay.addWidget(self.props, 2)
 
@@ -1302,7 +1298,6 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         self.c_embed.setChecked(bool(ref.embedded))
         dwg, why = cadref.drawing_of(ref, m, getattr(self.doc, "path", None))
         self.b_edit.setEnabled(dwg is not None)
-        self.b_edit2.setEnabled(dwg is not None)
         pdf = dwg.source == "pdf" if dwg is not None else ref.source_label().lower().endswith(".pdf")
         what = (getattr(dwg, "serial", None), ref.name)
         if what != self._preview_of:  # (the same drawing: the view of the picture is kept)
@@ -1487,7 +1482,7 @@ class ReferenceCommandsMixin:
         # each drawing of the active window shown / hidden on its own (a submenu that stays open)
         self.act_ref_here = QtGui.QAction("Drawings in This Window", self)
         self.ref_here_menu = QtWidgets.QMenu("Drawings in This Window", self)
-        self.ref_here_menu.aboutToShow.connect(lambda: self.fill_drawings_here(self.ref_here_menu))
+        self.ref_here_menu.aboutToShow.connect(lambda: self.fill_drawings_here(self.ref_here_menu, manage=False))
         self.act_ref_here.setMenu(self.ref_here_menu)
         self.act_ref_here.setToolTip("Show / hide each drawing of the active window - or only one of them")
         return {"ref.show_window": self.act_ref_show, "ref.snap": self.snap_actions["cad"],
@@ -1522,7 +1517,7 @@ class ReferenceCommandsMixin:
         self.doc.edit_design(mutate, "references")
         self.references_redraw()
 
-    def fill_drawings_here(self, menu: QtWidgets.QMenu, vp=None) -> None:
+    def fill_drawings_here(self, menu: QtWidgets.QMenu, vp=None, manage: bool = True) -> None:
         """A row a drawing of the active window (``vp``: of that window): ticked = shown (the
         menu stays open to tick several), "Only" = it alone; then all shown / all hidden."""
         menu.clear()
@@ -1561,7 +1556,8 @@ class ReferenceCommandsMixin:
         menu.addSeparator()
         menu.addAction("Show All Here", lambda: self.set_drawings_shown({k: True for k in names}))
         menu.addAction("Hide All Here", lambda: self.set_drawings_shown({k: False for k in names}))
-        menu.addAction("Manage References...", lambda: self.reference_manage())
+        if manage:  # (not in the References menu's own list: Manage References is just below it there)
+            menu.addAction("Manage References...", lambda: self.reference_manage())
 
     def reference_here_popup(self) -> None:
         """The Drawings in This Window list at the mouse."""

@@ -314,7 +314,7 @@ def test_edit_reference_is_the_import_form_again(win, app, monkeypatch, tmp_path
     monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", answer("pos_keep"))
     steps = len(d._undo)
     assert win.reference_edit(name) == "done"
-    assert seen["keep"] and (seen["x"], seen["y"], seen["a"]) == ("2", "3", "30") and "Edit Reference" in seen["title"]
+    assert not seen["keep"] and (seen["x"], seen["y"], seen["a"]) == ("2", "3", "30")  # (by points at first) and "Edit Reference" in seen["title"]
     assert r().to_plane((0, 0), "m") == pytest.approx((2.0, 3.0)) and r().rotation == pytest.approx(30.0)
     assert len(d._undo) == steps  # (nothing changed: no step)
     # typed numbers
@@ -550,7 +550,7 @@ def test_move_and_rotate_choose_the_drawing_one_or_all_together(win, app, tmp_pa
 def test_each_drawing_of_the_window_shown_or_hidden_on_its_own(win, app, tmp_path):
     """References > Drawings in This Window: a row a drawing (ticked = shown), Only, Show / Hide
     All Here - not all the window's drawings at once."""
-    from PySide6 import QtWidgets
+    from PySide6 import QtGui, QtWidgets
     vp = _plan(win, app)
     d = win.doc
     a = cadref.add_reference(d, _file(tmp_path, "arch.dxf"), stories=["Story1"])
@@ -599,6 +599,15 @@ def test_each_drawing_of_the_window_shown_or_hidden_on_its_own(win, app, tmp_pat
     assert b.text() == "Ref 1/2"
     vp._fill_ref_button_menu()
     assert sum(isinstance(x, QtWidgets.QWidgetAction) for x in b.menu().actions()) == 2
+    # (the names read in the menu's colour - not the header's white, which left them blank, 2026-11-30)
+    boxes = [w for x in b.menu().actions() if isinstance(x, QtWidgets.QWidgetAction)
+             for w in x.defaultWidget().findChildren(QtWidgets.QCheckBox)]
+    for box in boxes:
+        box.ensurePolished()
+        assert box.text() and box.palette().color(box.foregroundRole()) != QtGui.QColor("white")
+    assert [x.text() for x in b.menu().actions()][-1] == "Manage References..."
+    win.ref_here_menu.aboutToShow.emit()
+    assert "Manage References..." not in [x.text() for x in win.ref_here_menu.actions()]  # (just below it)
     vp.set_view("plan", story="Story2")  # (Story2: one drawing)
     app.processEvents()
     assert b.isVisibleTo(vp) and b.text() == "Ref"

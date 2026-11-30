@@ -406,6 +406,8 @@ class ModelViewport(QtWidgets.QWidget):
         self.ref_button.setToolTip("Reference drawings (DXF / PDF) in this window: click = show / hide them all "
                                    "here; the arrow = each one on its own (Only, Show / Hide All Here)")
         self._ref_button_menu = QtWidgets.QMenu(self.ref_button)
+        # (the header's white text is for the header only: the list's names in the menu's own colour)
+        self._ref_button_menu.setStyleSheet("QCheckBox, QLabel { color: palette(window-text); }")
         self._ref_button_menu.aboutToShow.connect(self._fill_ref_button_menu)
         self.ref_button.setMenu(self._ref_button_menu)
         self.ref_button.clicked.connect(self._ref_button_clicked)

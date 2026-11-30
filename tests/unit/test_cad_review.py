@@ -812,6 +812,7 @@ def test_manage_reads_a_decimal_comma_and_a_page_takes_its_scale(win, app, monke
         w0 = _width(win.doc, n)
 
         def comma(d2):
+            d2.pos_keep.setChecked(True)
             d2.keep_angle.setText("12,5")
             return QtWidgets.QDialog.Accepted
         monkeypatch.setattr(ref_ui.PlaceReferenceDialog, "exec", comma)
@@ -825,6 +826,7 @@ def test_manage_reads_a_decimal_comma_and_a_page_takes_its_scale(win, app, monke
     seen = {}
 
     def page2(d2):
+        d2.pos_keep.setChecked(True)
         d2.page.setValue(2)
         app.processEvents()
         seen["plot"] = d2.plot.text()
