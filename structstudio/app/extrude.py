@@ -134,7 +134,12 @@ class _MeshBuilder:
     def __init__(self):
         self.pts: List[np.ndarray] = []
         self.cells: List[List[int]] = []
-        self.ids: List[int] = []  # the solid (member / area) of each cell: "SolidId" (cut faces of the view limits)
+        # the solid of each cell ("SolidId", the cut faces of the view limits): every prism a solid
+        # of its own (a convex piece of a section: a hollow box or pipe is cut as its walls, the
+        # void stays open); the faces of an area with openings one solid (its holes stay holes)
+        self.ids: List[int] = []
+        self.next_id = 0
+        self._face_item = None
         self.item = 0
         self.n = 0
 
@@ -149,7 +154,8 @@ class _MeshBuilder:
         for i in range(k):
             j = (i + 1) % k
             self.cells.append([base + i, base + j, base + k + j, base + k + i])
-        self.ids.extend([self.item] * (k + 2))
+        self.ids.extend([self.next_id] * (k + 2))
+        self.next_id += 1
 
     def face(self, poly: np.ndarray, reverse: bool = False):
         base = self.n
@@ -157,7 +163,10 @@ class _MeshBuilder:
         self.n += len(poly)
         ids = list(range(base, base + len(poly)))
         self.cells.append(ids[::-1] if reverse else ids)
-        self.ids.append(self.item)
+        if self._face_item is None or self._face_item[0] != self.item:
+            self._face_item = (self.item, self.next_id)
+            self.next_id += 1
+        self.ids.append(self._face_item[1])
 
     def quad(self, *corners):
         self.face(np.array(corners, float))
@@ -309,10 +318,12 @@ def _chunked_polydata(solids, triangulate: bool = False) -> Optional[vtk.vtkPoly
     arr = out.GetCellData().GetArray("SolidId")
     if arr is not None:  # (the pieces count their solids from 0: one count for the whole)
         ids = numpy_support.vtk_to_numpy(arr)
-        k0 = 0
-        for i, pd in enumerate(pieces):
+        k0 = base = 0
+        for pd in pieces:
             n = pd.GetNumberOfCells()
-            ids[k0:k0 + n] += i * _SOLID_CHUNK
+            if n:
+                ids[k0:k0 + n] += base
+                base = int(ids[k0:k0 + n].max()) + 1
             k0 += n
         arr.Modified()
     return out

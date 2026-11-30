@@ -100,6 +100,58 @@ def test_the_cut_faces_are_solid():
     assert cut_faces(solid, [], 1e-5) == (None, None)
 
 
+@core
+def test_a_hollow_section_is_cut_hollow_and_an_opening_stays_open():
+    """The cut face is the real section: the void of a box / pipe (steel or concrete) and of
+    an opening in a slab is left open - its area is that of the section, not of its outline."""
+    import numpy as np
+    from structstudio.app import vtk_lite as vtk
+    from structstudio.app.extrude import area_solids, frame_solids, section_profile
+    from structstudio.app.view_limits import cut_faces, plane_list
+    from structstudio.model.properties import FrameSection
+
+    def area(pd):
+        mp = vtk.vtkMassProperties()
+        tri = vtk.vtkTriangleFilter()
+        tri.SetInputData(pd)
+        mp.SetInputConnection(tri.GetOutputPort())
+        mp.Update()
+        return mp.GetSurfaceArea()
+
+    def shoelace(pc):
+        x, y = pc[:, 0], pc[:, 1]
+        return 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+    m = _doc().model
+    col = next(n for n, f in m.frames.items() if f.type == "Column" and m.points[f.point_i].z == 0.0)
+    mat = m.frame_sections[m.frames[col].section].material
+    for sec, real in ((FrameSection("BOX", mat, shape="Box", t3=0.4, t2=0.3, tf=0.02, tw=0.015),
+                       0.4 * 0.3 - 0.36 * 0.27),
+                      (FrameSection("PIPE", mat, shape="Pipe", t3=0.4, tw=0.02), None),
+                      (FrameSection("CBOX", mat, shape="Concrete Box", t3=1.0, t2=0.8, tf=0.2, tw=0.15),
+                       1.0 * 0.8 - 0.6 * 0.5),
+                      (FrameSection("WF", mat, shape="I", t3=0.4, t2=0.2, tf=0.013, tw=0.008),
+                       2 * 0.2 * 0.013 + (0.4 - 0.026) * 0.008)):
+        m.frame_sections[sec.name] = sec
+        m.frames[col].section = sec.name
+        pieces = section_profile(sec)
+        expect = sum(shoelace(pc) for pc in pieces)
+        if real is not None:
+            assert expect == pytest.approx(real, rel=1e-9)
+        solid, _ = frame_solids(m, [col])
+        polys, _ = cut_faces(solid, plane_list(ViewLimits(z=(None, 1.0))), 1e-5)
+        assert area(polys) == pytest.approx(expect, rel=1e-6), sec.name
+    assert area(polys) < 0.4 * 0.2  # (an I: not its bounding rectangle)
+    # a 1 x 1 opening in a slab 6 x 5, cut along X 3 through the opening: 5 - 1 of slab
+    slab = next(a for a in m.areas.values() if a.type == "Floor"
+                and {round(m.points[p].x, 6) for p in a.points} == {0.0, 6.0})
+    z = m.points[slab.points[0]].z
+    m.add_area([(2.5, 2.0, z), (3.5, 2.0, z), (3.5, 3.0, z), (2.5, 3.0, z)], None, name="HOLE", type="Opening")
+    t = m.shell_sections[slab.section].thickness
+    solid = area_solids(m, [slab])
+    polys, _ = cut_faces(solid, plane_list(ViewLimits(x=(3.0, None))), 1e-5)
+    assert area(polys) == pytest.approx(t * (5.0 - 1.0), rel=1e-6)
+
+
 # ------------------------------------------------------------------- the window
 def test_gui_in_subprocess():
     import shutil

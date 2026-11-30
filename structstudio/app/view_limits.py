@@ -309,7 +309,9 @@ def plane_list(limits: Optional[ViewLimits]):
 
 def cut_faces(solid, planes, eps: float):
     """The faces a solid drawing shows where the limits cut it: for every plane, the
-    section of each solid (its cells carry "SolidId": a member or an area) filled, a
+    section of each solid (its cells carry "SolidId": a convex piece of a member's
+    section, or an area with its openings) filled as it really is - the void of a
+    hollow box / pipe and an opening stay open - a
     hair to the kept side of the plane (so the plane itself does not take it away) -
     and their outlines.  (polys, lines) vtkPolyData, or (None, None)."""
     import numpy as np
@@ -344,6 +346,29 @@ def cut_faces(solid, planes, eps: float):
         else:
             sid = np.zeros(len(segs), dtype=int)
         shift = np.asarray(n, float) * eps
+        # the outline: a segment two pieces share (inside the wall of a box / pipe, between
+        # the flange and the web of an I) is no edge of the section - only the real ones
+        q = np.round(pts / max(eps, 1e-12)).astype(np.int64)
+        keyc: Dict[tuple, int] = {}
+        for a, b in segs:
+            ka, kb = tuple(q[a]), tuple(q[b])
+            k2 = (ka, kb) if ka <= kb else (kb, ka)
+            keyc[k2] = keyc.get(k2, 0) + 1
+        edge = [(a, b) for a, b in segs if keyc[(tuple(q[a]), tuple(q[b])) if tuple(q[a]) <= tuple(q[b])
+                                                else (tuple(q[b]), tuple(q[a]))] == 1]
+        if edge:
+            E = vtk.vtkPoints()
+            E.SetData(ns.numpy_to_vtk(np.ascontiguousarray(pts + shift, dtype=float), deep=True))
+            EL = vtk.vtkCellArray()
+            for a, b in edge:
+                EL.InsertNextCell(2)
+                EL.InsertCellPoint(a)
+                EL.InsertCellPoint(b)
+            epd = vtk.vtkPolyData()
+            epd.SetPoints(E)
+            epd.SetLines(EL)
+            app_l.AddInputData(epd)
+            n_l += 1
         groups: Dict[int, list] = {}
         for k, sg in enumerate(segs):
             groups.setdefault(int(sid[k]), []).append(sg)
@@ -367,8 +392,6 @@ def cut_faces(solid, planes, eps: float):
             if face.GetNumberOfCells():
                 app_p.AddInputData(face)
                 n_p += 1
-            app_l.AddInputData(loop)
-            n_l += 1
     if not n_p and not n_l:
         return None, None
     polys = lines_out = None
