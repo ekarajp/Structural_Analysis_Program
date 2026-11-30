@@ -306,6 +306,8 @@ class ViewConfig:
     tower: Optional[str] = None
     # several towers: a plan also shows the other towers' stories at its level (a podium)
     same_level: bool = True
+    # 3-D: View > Set Building View Limits (a box of X / Y / Z ranges, see view_limits)
+    limits: Optional[dict] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -313,7 +315,7 @@ class ViewConfig:
     @classmethod
     def from_dict(cls, d: dict) -> "ViewConfig":
         return cls(**{k: d[k] for k in ("kind", "story", "grid", "results", "display", "z", "ordinate", "tower",
-                                                  "same_level")
+                                                  "same_level", "limits")
                      if k in d})
 
 
@@ -412,6 +414,18 @@ class ModelViewport(QtWidgets.QWidget):
         self.ref_button.setMenu(self._ref_button_menu)
         self.ref_button.clicked.connect(self._ref_button_clicked)
         self.ref_button.setVisible(False)
+        # View > Set Building View Limits on (3-D): click = off / on again, the arrow = set / show all
+        self.limits_button = QtWidgets.QToolButton()
+        self.limits_button.setText("Limits")
+        self.limits_button.setCheckable(True)
+        self.limits_button.setChecked(True)
+        self.limits_button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+        lm = QtWidgets.QMenu(self.limits_button)
+        lm.addAction("Set Building View Limits...", lambda: self._limits_dialog())
+        lm.addAction("Show All (no limits)", lambda: self.set_view_limits(None))
+        self.limits_button.setMenu(lm)
+        self.limits_button.clicked.connect(self._limits_on)
+        self.limits_button.setVisible(False)
         # one story / grid line up or down (plans: next story above / below; elevations: the
         # next grid line) - also Page Up / Page Down in the window
         # drawn as light chips with dark arrows: they stay visible on the coloured
@@ -436,6 +450,7 @@ class ModelViewport(QtWidgets.QWidget):
         hl.addWidget(self.title, 1)
         hl.addWidget(self.results_box)
         hl.addWidget(self.ref_button)
+        hl.addWidget(self.limits_button)
         hl.addWidget(fit)  # (display settings: the toolbar's button / View menu, one place for all windows)
         layout.addWidget(self.header)
 
@@ -648,6 +663,7 @@ class ModelViewport(QtWidgets.QWidget):
                     self.where_box.setCurrentIndex(names.index(c.grid))
         self.where_box.setVisible(c.kind != "3d")
         self.where_box.blockSignals(False)
+        self._sync_limits_button()
         for b in (self.step_up, self.step_down):
             b.setVisible(c.kind != "3d")
         if c.kind == "plan":
@@ -1105,10 +1121,91 @@ class ModelViewport(QtWidgets.QWidget):
         base = scene.make_visibility(self.doc.model, self.config.story if self.config.kind == "plan" else None,
                                      self._scene_plane(), tower=self.tower_filter(),
                                      same_level=self._plan_same_level())
-        hf, ha, _ = self.hidden
+        hf, ha, _ = self.hidden_now()
         if not (hf or ha):
             return base
         return lambda obj: base(obj) and obj.name not in (hf if hasattr(obj, "point_i") else ha)
+
+    # ------------------------------------------------- building view limits (3-D)
+    @property
+    def view_limits(self):
+        """The limits this window shows the building within (3-D windows; None: all)."""
+        from .view_limits import ViewLimits
+        if self.config.kind != "3d":
+            return None
+        return ViewLimits.from_dict(getattr(self.config, "limits", None))
+
+    def hidden_now(self):
+        """(frames, areas, points) not drawn: those made invisible and those the view
+        limits leave out."""
+        lim = self.view_limits
+        if lim is None or not lim.active():
+            return self.hidden
+        from .view_limits import hidden_sets
+        lf, la, lp = hidden_sets(self.doc.model, lim)
+        hf, ha, hp = self.hidden
+        return hf | lf, ha | la, hp | lp
+
+    def set_view_limits(self, limits) -> None:
+        """New limits (a ViewLimits, or None: the whole building) - this window only."""
+        self.config.limits = limits.to_dict() if limits is not None and limits.any() else None
+        self._sync_limits_button()
+        self.invalidate("scene", "overlays")
+        self.request_render()
+        self.view_changed.emit(self)
+
+    def _limits_dialog(self) -> None:
+        win = self.window()
+        self.activate()
+        if hasattr(win, "view_limits"):
+            win.view_limits(self)
+
+    def _limits_on(self, on: bool) -> None:
+        """The header's Limits button: the limits off / on again (kept)."""
+        lim = self.view_limits
+        if lim is None:
+            return
+        lim.on = bool(on)
+        self.set_view_limits(lim)
+
+    def _sync_limits_button(self) -> None:
+        b = getattr(self, "limits_button", None)
+        if b is None:
+            return
+        lim = self.view_limits
+        b.setVisible(lim is not None and lim.any())
+        if lim is not None and lim.any():
+            b.blockSignals(True)
+            b.setChecked(lim.on)
+            b.blockSignals(False)
+            unit, k = self._length_unit()
+            b.setToolTip(f"View limits: {lim.text(k, unit)} - click: {'off' if lim.on else 'on'} "
+                         "(kept); the arrow: Set / Show All")
+
+    def _apply_clipping(self) -> None:
+        """Cut away: the box's planes on every object drawn (a 3-D window with limits)."""
+        from .view_limits import clipping_planes
+        lim = self.view_limits
+        key = repr(getattr(self.config, "limits", None)) if lim is not None else None
+        if key is not None and key == getattr(self, "_clip_key", None):
+            planes = getattr(self, "_clip_planes", None)
+        else:
+            planes = clipping_planes(lim) if lim is not None else None
+            self._clip_key, self._clip_planes = key, planes
+        if planes is None and not getattr(self, "_clipping", False):
+            return
+        acts = self.renderer.GetActors()
+        acts.InitTraversal()
+        for _ in range(acts.GetNumberOfItems()):
+            a = acts.GetNextActor()
+            mp = a.GetMapper() if a is not None else None
+            if mp is None or not hasattr(mp, "SetClippingPlanes"):
+                continue
+            if planes is None:
+                mp.RemoveAllClippingPlanes()
+            elif mp.GetClippingPlanes() is not planes:
+                mp.SetClippingPlanes(planes)
+        self._clipping = planes is not None
 
     # ------------------------------------------------- object visibility (View menu)
     def _set_hidden(self, frames, areas, points):
@@ -1317,6 +1414,10 @@ class ModelViewport(QtWidgets.QWidget):
             cam.SetPosition(*(np.array(cam.GetPosition()) * r))
             cam.SetFocalPoint(*(np.array(cam.GetFocalPoint()) * r))
             cam.SetParallelScale(cam.GetParallelScale() * r)
+            lim = self.view_limits
+            if lim is not None:  # (the limits in the new unit too)
+                self.config.limits = lim.scaled(r).to_dict()
+                self.invalidate("scene", "overlays")
             self.renderer.ResetCameraClippingRange()
             return
         if what == "model":
@@ -1440,7 +1541,7 @@ class ModelViewport(QtWidgets.QWidget):
         return scene.build_model_actors(self.doc.model, st.show_labels, st.extruded, st.frames, story=story,
                                         selected_areas=st.areas, selected_points=st.points,
                                         plane=self._scene_plane(), options=opts,
-                                        hidden=self.hidden, layers=layers, tower=self.tower_filter(),
+                                        hidden=self.hidden_now(), layers=layers, tower=self.tower_filter(),
                                         same_level=self._plan_same_level())
 
     def _build_scene(self):
@@ -2556,7 +2657,7 @@ class ModelViewport(QtWidgets.QWidget):
         vis = scene.visible_sets(self.doc.model, self.config.story if kind == "plan" else None, self._scene_plane(),
                                  tower=self.tower_filter() if hasattr(self, "tower_filter") else None,
                                  same_level=bool(getattr(self.config, "same_level", True)))
-        hf, ha, hp = self.hidden
+        hf, ha, hp = self.hidden_now()
         if vis is None:
             if not (hf or ha or hp):
                 return None, None, None
@@ -2601,6 +2702,7 @@ class ModelViewport(QtWidgets.QWidget):
                 if show != cube.visible:
                     cube.set_visible(show)
                 cube.sync()
+            self._apply_clipping()
             self.vtk_widget.GetRenderWindow().Render()
 
     # ------------------------------------------------- frame scheduling
@@ -2774,7 +2876,18 @@ class ModelViewport(QtWidgets.QWidget):
         self.render()
 
     def fit(self):
-        self.renderer.ResetCamera()
+        lim = self.view_limits
+        if lim is not None and lim.active():  # (the part of the building shown)
+            b = list(self.renderer.ComputeVisiblePropBounds())
+            for k, (lo, hi) in enumerate(lim.bounds()):
+                b[2 * k] = max(b[2 * k], lo)
+                b[2 * k + 1] = min(b[2 * k + 1], hi)
+            if all(b[2 * k] <= b[2 * k + 1] for k in range(3)):
+                self.renderer.ResetCamera(*b)
+            else:
+                self.renderer.ResetCamera()
+        else:
+            self.renderer.ResetCamera()
         self._fit_references()
         if getattr(self, "_legend_room", False):
             self._legend_room = False

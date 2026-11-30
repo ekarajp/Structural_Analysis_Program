@@ -1,0 +1,204 @@
+"""View > Set Building View Limits (2026-11-30): a 3-D window shows the part of the
+building inside X / Y / Z limits - cut away at them (the members across are cut by the
+drawing's clipping planes), or whole members inside only.  The model is not changed.
+The window part runs in a child interpreter, as the other window tests."""
+import os
+import subprocess
+import sys
+
+import pytest
+
+from structstudio.app.document import Document
+from structstudio.app.templates import new_building
+from structstudio.app.view_limits import ViewLimits, clipping_planes, hidden_sets
+
+CHILD = os.environ.get("STRUCTSTUDIO_GUI_CHILD") == "1"
+gui = pytest.mark.skipif(not CHILD, reason="runs in the child interpreter (test_gui_in_subprocess)")
+core = pytest.mark.skipif(CHILD, reason="parent only")
+
+
+def _doc():  # X 0, 6, 12 - Y 0, 5 - Z 0, 3.5, 7
+    return Document(new_building(x_spacings=(6, 6), y_spacings=(5,), story_heights=(3.5, 3.5), grid_only=False))
+
+
+def _cols(m, names):
+    return {n for n in names if m.frames[n].type == "Column"}
+
+
+@core
+def test_what_the_limits_leave_out():
+    m = _doc().model
+    assert hidden_sets(m, None) == (set(), set(), set())
+    # whole members: those wholly in X 0..6 (the columns on X 0 and 6, the beams between them)
+    hf, ha, hp = hidden_sets(m, ViewLimits(x=(0.0, 6.0), cut=False))
+    shown = set(m.frames) - hf
+    xs = {(m.points[m.frames[n].point_i].x, m.points[m.frames[n].point_j].x) for n in shown}
+    assert xs and all(0.0 <= a <= 6.0 and 0.0 <= b <= 6.0 for a, b in xs)
+    assert any(m.points[m.frames[n].point_i].x == 12.0 for n in hf)
+    assert all(m.points[p].x > 6.0 for p in hp)
+    # cut away: the members across X 3 are kept (to be cut), only those wholly beyond go
+    hf2, _, _ = hidden_sets(m, ViewLimits(x=(None, 3.0)))
+    across = [n for n, f in m.frames.items() if m.points[f.point_i].x != m.points[f.point_j].x
+              and min(m.points[f.point_i].x, m.points[f.point_j].x) < 3.0]
+    assert across and not set(across) & hf2
+    assert all(min(m.points[m.frames[n].point_i].x, m.points[m.frames[n].point_j].x) > 3.0 for n in hf2)
+    # Z by stories: the first story only (0 .. 3.5): its columns, not those above
+    hf3, _, _ = hidden_sets(m, ViewLimits(z=(0.0, 3.5), cut=False))
+    upper = {n for n in _cols(m, m.frames) if m.points[m.frames[n].point_j].z > 3.6}
+    assert upper and upper <= hf3 and not (_cols(m, m.frames) - upper) & hf3
+    # turned off: nothing left out, the limits kept
+    off = ViewLimits(x=(0.0, 6.0), on=False)
+    assert hidden_sets(m, off) == (set(), set(), set()) and off.any() and not off.active()
+
+
+@core
+def test_the_planes_and_the_saved_form():
+    assert clipping_planes(ViewLimits(x=(0.0, 6.0), cut=False)) is None  # (whole members: nothing cut)
+    pl = clipping_planes(ViewLimits(x=(0.0, 6.0), z=(None, 3.5)))
+    assert pl.GetNumberOfItems() == 3
+    normals = sorted(tuple(pl.GetItem(i).GetNormal()) for i in range(3))
+    assert normals == [(-1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0)]
+    lim = ViewLimits(x=(1.0, None), cut=False)
+    again = ViewLimits.from_dict(lim.to_dict())
+    assert again == lim and ViewLimits.from_dict(None) is None
+    assert lim.scaled(1000.0).x == (1000.0, None)
+    assert lim.text(1000.0, "mm") == "X 1000.. mm (whole members inside)"
+
+
+# ------------------------------------------------------------------- the window
+def test_gui_in_subprocess():
+    import shutil
+    pytest.importorskip("vtk")
+    pytest.importorskip("PySide6.QtWidgets")
+    if CHILD:
+        pytest.skip("the child")
+    env = dict(os.environ, STRUCTSTUDIO_GUI_CHILD="1")
+    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__]
+    if not env.get("DISPLAY") and shutil.which("xvfb-run"):
+        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24"] + cmd
+        env.pop("QT_QPA_PLATFORM", None)
+    else:
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=900)
+    lines = [ln for ln in (proc.stdout + proc.stderr).splitlines() if "WARN|" not in ln]
+    assert "passed" in proc.stdout and "failed" not in proc.stdout and "error" not in proc.stdout.lower(), \
+        "\n".join(lines[-60:])
+
+
+@pytest.fixture(scope="module")
+def app():
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    if not os.environ.get("DISPLAY"):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def win(app, tmp_path):
+    from PySide6 import QtCore
+    from structstudio.app.mainwindow import MainWindow
+    w = MainWindow(_doc(), QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat))
+    w.resize(1500, 950)
+    w.show()
+    app.processEvents()
+    yield w
+    w.doc.dirty = False
+    w.views.finalize()
+    w.close()
+    w.deleteLater()
+    app.processEvents()
+
+
+def _mappers(vp):
+    acts = vp.renderer.GetActors()
+    acts.InitTraversal()
+    out = []
+    for _ in range(acts.GetNumberOfItems()):
+        a = acts.GetNextActor()
+        if a is not None and a.GetMapper() is not None:
+            out.append(a.GetMapper())
+    return out
+
+
+@gui
+def test_limits_through_the_form_the_toolbar_and_the_window_header(win, app, monkeypatch):
+    from PySide6 import QtWidgets
+    from structstudio.app import view_limits
+    act = win.menu_actions["view.limits"]
+    assert act.isEnabled() and not act.property("planned") and act.text() == "Set Building View Limits..."
+    assert act in win.findChild(QtWidgets.QToolBar, "display").actions()  # (the toolbar's button)
+    vp = win.views.active
+    vp.set_view("plan", story="Story1")
+    app.processEvents()
+    seen = {}
+
+    def answer(dlg):
+        seen.update(title=dlg.windowTitle(), x=(dlg.lo["x"].text(), dlg.hi["x"].text()),
+                    ticked=[dlg.checks[a].isChecked() for a in "xyz"], cut=dlg.cut.isChecked())
+        dlg.checks["x"].setChecked(True)
+        dlg.hi["x"].setText("3")
+        dlg.story_lo.setCurrentIndex(1)  # Story1 .. Story1: Z 0 .. 3.5
+        dlg.story_hi.setCurrentIndex(1)
+        dlg._use_stories()
+        seen["z"] = (dlg.lo["z"].text(), dlg.hi["z"].text())
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(view_limits.ViewLimitsDialog, "exec", answer)
+    m = win.doc.model
+    before = (len(m.frames), len(m.areas), len(m.points))
+    act.trigger()
+    app.processEvents()
+    vp = win.views.active
+    assert vp.config.kind == "3d"  # (a plan window: turned to 3-D, the limits are for 3-D)
+    assert seen["x"] == ("0", "12") and seen["ticked"] == [False, False, False] and seen["cut"]
+    assert seen["z"] == ("0", "3.5")
+    lim = vp.view_limits
+    assert lim.x == (0.0, 3.0) and lim.z == (0.0, 3.5) and lim.cut
+    # the model as it was; the window: members beyond left out, those across cut by the planes
+    assert (len(m.frames), len(m.areas), len(m.points)) == before
+    hf, _, _ = vp.hidden_now()
+    assert hf and vp.hidden == (set(), set(), set())
+    vp.render()
+    mps = _mappers(vp)
+    assert mps and all(mp.GetClippingPlanes() is not None and mp.GetClippingPlanes().GetNumberOfItems() == 4
+                       for mp in mps if hasattr(mp, "SetClippingPlanes"))
+    # the header: Limits, click = off (kept), again = on
+    b = vp.limits_button
+    assert b.isVisibleTo(vp) and b.isChecked() and "X 0..3" in b.toolTip()
+    b.click()
+    app.processEvents()
+    vp.render()
+    assert not vp.view_limits.on and vp.hidden_now() == (set(), set(), set())
+    assert all(mp.GetClippingPlanes() is None or mp.GetClippingPlanes().GetNumberOfItems() == 0 for mp in _mappers(vp))
+    b.click()
+    app.processEvents()
+    assert vp.view_limits.active() and vp.hidden_now()[0] == hf
+    # whole members only: no planes, those not wholly inside left out
+    vp.set_view_limits(view_limits.ViewLimits(x=(0.0, 6.0), cut=False))
+    app.processEvents()
+    vp.render()
+    vp.render()  # (the same limits again: no planes kept from before - this raised once)
+    assert all(mp.GetClippingPlanes() is None or mp.GetClippingPlanes().GetNumberOfItems() == 0 for mp in _mappers(vp))
+    assert vp.hidden_now()[0] == hidden_sets(m, vp.view_limits)[0]
+    # Show All (the form's button): no limits, no header button
+    monkeypatch.setattr(view_limits.ViewLimitsDialog, "exec", lambda dlg: dlg._show_all() or 1)
+    win.view_limits(vp)
+    app.processEvents()
+    assert vp.view_limits is None and not b.isVisibleTo(vp) and vp.config.limits is None
+    # kept with the window's settings
+    vp.set_view_limits(view_limits.ViewLimits(y=(0.0, 2.0)))
+    from structstudio.app.viewport import ViewConfig
+    assert ViewConfig.from_dict(vp.config.to_dict()).limits == vp.config.limits
+
+
+@gui
+def test_a_number_not_read_keeps_the_form_open(win, app):
+    from structstudio.app.view_limits import ViewLimitsDialog
+    dlg = ViewLimitsDialog(win.doc.model, None, 1.0, "m")
+    dlg.checks["y"].setChecked(True)
+    dlg.lo["y"].setText("abc")
+    dlg._ok()
+    assert "Y: 'abc' is not a number" in dlg.error.text() and dlg.result() == 0
+    dlg.lo["y"].setText("4")
+    dlg.hi["y"].setText("1")  # (the wrong way round: taken as 1 .. 4)
+    assert dlg.values().y == (1.0, 4.0)
+    dlg.deleteLater()

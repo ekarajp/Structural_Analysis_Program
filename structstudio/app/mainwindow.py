@@ -214,6 +214,31 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._on_doc_change("model")
         self._sync_display_actions()
 
+    def view_limits(self, vp=None):
+        """View > Set Building View Limits: the part of the building a 3-D window shows
+        (this window if it is 3-D, else a 3-D window of the layout, else this one turned
+        to 3-D)."""
+        from .view_limits import ViewLimitsDialog
+        vp = vp or self.views.active
+        if vp.config.kind != "3d":
+            other = next((v for v in self.views.viewports if v.config.kind == "3d"), None)
+            if other is not None:
+                vp = other
+                vp.activate()
+            else:
+                vp.set_view("3d")
+        unit, k = vp._length_unit()
+        had = vp.view_limits
+        dlg = ViewLimitsDialog(self.doc.model, had, k, unit, vp.title.text(), self)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return
+        lim = dlg.values()
+        vp.set_view_limits(lim)
+        vp.flush()
+        vp.fit()
+        self.statusBar().showMessage("View limits: " + (lim.text(k, unit) if lim is not None
+                                                              else "the whole building"), 8000)
+
     @property
     def viewport(self) -> ModelViewport:
         """The active model window."""
@@ -461,6 +486,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                                       checked=False, icon_name="extrude",
                                       tip="Draw members with their real cross-sections and areas with their "
                                           "thickness (Ctrl+E)")
+        self.act_limits = self._make("Set Building View Limits...", lambda: self.view_limits(), icon_name="view_limits",
+                                     tip="Building View Limits: show only a part of the building in this 3-D "
+                                         "window - cut away at X / Y / Z limits or by stories")
         self.act_display = self._make("Set Display Options...", lambda: self.views.edit_display(), "Ctrl+W",
                                       icon_name="display",
                                       tip="Display Settings")
@@ -585,7 +613,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             "edit.move": self.act_move, "edit.divide_frames": self.act_divide, "edit.replicate": self.act_replicate,
             "analyze.run": self.act_run, "analyze.lock": self.act_lock,
             "analyze.check_mesh": self.act_check_mesh, "analyze.use_fine_mesh": self.act_use_fine,
-            "view.display": self.act_display, "view.zoom_window": self.nav_actions["zoom_window"],
+            "view.display": self.act_display, "view.limits": self.act_limits, "view.zoom_window": self.nav_actions["zoom_window"],
             "view.full": self.act_full_view, "view.zoom_in": self.act_zoom_in, "view.zoom_out": self.act_zoom_out,
             "view.pan": self.nav_actions["pan"], "view.rotate": self.nav_actions["rotate"],
             "view.default_3d": self.act_default_3d, "view.3d": self.view_actions["3d"],
@@ -706,7 +734,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.nav_toolbar = nav
         # ---- display: how the model is drawn, and its load assignments
         disp = bar("Display", "display")
-        for a in (self.act_display, self.act_grid, self.act_extrude):
+        for a in (self.act_display, self.act_grid, self.act_extrude, self.act_limits):
             disp.addAction(a)
         disp.addSeparator()
         disp.addWidget(QtWidgets.QLabel(" Loads "))

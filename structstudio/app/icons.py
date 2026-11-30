@@ -77,6 +77,26 @@ def _draw(name: str, p: QtGui.QPainter):
     q = QtCore.QPointF
     if name == "select":
         _arrow(p)
+    elif name == "view_limits":
+        # a building frame in 3-D cut by a plane: the part beyond the plane faint
+        faint = QtGui.QColor(INK)
+        faint.setAlpha(70)
+        for x0, pen in ((4, _pen(INK, 1.6)), (12, _pen(INK, 1.6)), (20, _pen(faint, 1.2)), (28, _pen(faint, 1.2))):
+            p.setPen(pen)
+            p.drawLine(q(x0, 28), q(x0, 8))
+        for y in (8, 15, 22):
+            p.setPen(_pen(BEAM, 2.0))
+            p.drawLine(q(4, y), q(16, y))
+            p.setPen(_pen(faint, 1.2))
+            p.drawLine(q(16, y), q(28, y))
+        p.setPen(_pen(INK, 1.4))
+        p.drawLine(q(2, 28), q(30, 28))
+        cut = QtGui.QColor(220, 60, 50)
+        p.setPen(_pen(cut, 1.6, QtCore.Qt.DashLine))
+        fill = QtGui.QColor(cut)
+        fill.setAlpha(45)
+        p.setBrush(fill)
+        p.drawPolygon(QtGui.QPolygonF([q(14, 30), q(18, 26), q(18, 3), q(14, 7)]))
     elif name == "check_model":
         # a small frame with a check mark: Analyze > Check Model
         p.setPen(_pen(INK, 1.6))
@@ -788,4 +808,4 @@ ICON_NAMES = ("joint_load", "frame_load", "area_load", "select", "select_window"
               "tables", "properties_panel", "copy", "reshape", "rotate", "mirror", "offset", "trim", "extend",
               "file_new", "file_open", "file_save", "materials", "frame_sections", "slab_sections", "wall_sections",
               "load_patterns", "load_cases", "combos", "undeformed", "deformed", "reactions", "frame_forces",
-              "lock", "unlock", "check_mesh", "check_model")
+              "lock", "unlock", "check_mesh", "check_model", "view_limits")

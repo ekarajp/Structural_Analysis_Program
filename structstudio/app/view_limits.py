@@ -1,0 +1,290 @@
+"""View > Set Building View Limits: a box of X / Y / Z ranges that a 3-D window shows.
+
+Two ways (``cut``):
+
+* cut away (default) - the members that cross the box are cut at its faces (clipping
+  planes of the drawing), those wholly outside are left out;
+* whole members - the members wholly inside the box are drawn, the rest are left out.
+
+Only what the window draws changes: the model, its analysis and the other windows are
+as they were.  The limits are kept in the window's settings (``ViewConfig.limits``) in
+model units, ``None`` on a side for no limit there.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, Optional, Sequence, Set, Tuple
+
+from PySide6 import QtCore, QtWidgets
+
+Range = Optional[Tuple[Optional[float], Optional[float]]]
+AXES = ("x", "y", "z")
+
+
+@dataclass
+class ViewLimits:
+    x: Range = None
+    y: Range = None
+    z: Range = None
+    cut: bool = True  # cut through the members at the faces (else: whole members inside only)
+    on: bool = True  # (the window's header button turns them off and on again)
+
+    @classmethod
+    def from_dict(cls, d: Optional[dict]) -> Optional["ViewLimits"]:
+        if not d:
+            return None
+
+        def rng(v):
+            if v is None:
+                return None
+            lo, hi = v
+            return (None if lo is None else float(lo), None if hi is None else float(hi))
+        return cls(rng(d.get("x")), rng(d.get("y")), rng(d.get("z")), bool(d.get("cut", True)),
+                   bool(d.get("on", True)))
+
+    def to_dict(self) -> dict:
+        return {"x": None if self.x is None else list(self.x), "y": None if self.y is None else list(self.y),
+                "z": None if self.z is None else list(self.z), "cut": self.cut, "on": self.on}
+
+    def any(self) -> bool:
+        return any(r is not None and (r[0] is not None or r[1] is not None) for r in (self.x, self.y, self.z))
+
+    def active(self) -> bool:
+        return self.on and self.any()
+
+    def scaled(self, f: float) -> "ViewLimits":
+        """The same limits in other units (the model's length unit changed)."""
+        def s(r):
+            return None if r is None else tuple(None if v is None else v * f for v in r)
+        return ViewLimits(s(self.x), s(self.y), s(self.z), self.cut, self.on)
+
+    def bounds(self) -> Tuple[Tuple[float, float], ...]:
+        """(lo, hi) on X, Y, Z: -inf / +inf where there is no limit."""
+        out = []
+        for r in (self.x, self.y, self.z):
+            lo = r[0] if r is not None and r[0] is not None else float("-inf")
+            hi = r[1] if r is not None and r[1] is not None else float("inf")
+            out.append((lo, hi))
+        return tuple(out)
+
+    def text(self, k: float = 1.0, unit: str = "") -> str:
+        """A short description (the window's header tip)."""
+        parts = []
+        for name, r in zip("XYZ", (self.x, self.y, self.z)):
+            if r is None or (r[0] is None and r[1] is None):
+                continue
+            lo = "" if r[0] is None else f"{r[0] * k:g}"
+            hi = "" if r[1] is None else f"{r[1] * k:g}"
+            parts.append(f"{name} {lo}..{hi}")
+        way = "cut away" if self.cut else "whole members inside"
+        return f"{', '.join(parts)} {unit} ({way})".replace("  ", " ")
+
+
+def _tol(model) -> float:
+    try:
+        return max(float(model.options.merge_tolerance), 1e-9)
+    except Exception:
+        return 1e-6
+
+
+def hidden_sets(model, limits: Optional[ViewLimits]) -> Tuple[Set[str], Set[str], Set[str]]:
+    """(frames, areas, points) the limits leave out: outside the box (cut away) or not
+    wholly inside it (whole members)."""
+    if limits is None or not limits.active():
+        return set(), set(), set()
+    (x0, x1), (y0, y1), (z0, z1) = limits.bounds()
+    t = _tol(model)
+    pts = model.points
+    inside: Dict[str, bool] = {}
+    for n, p in pts.items():
+        inside[n] = (x0 - t <= p.x <= x1 + t) and (y0 - t <= p.y <= y1 + t) and (z0 - t <= p.z <= z1 + t)
+
+    def keep(names: Sequence[str]) -> bool:
+        ps = [pts[n] for n in names if n in pts]
+        if not ps:
+            return True
+        if not limits.cut:
+            return all(inside.get(n, False) for n in names if n in pts)
+        # cut away: kept unless its box lies wholly outside the limits on one side
+        for lo, hi, vals in ((x0, x1, [p.x for p in ps]), (y0, y1, [p.y for p in ps]),
+                             (z0, z1, [p.z for p in ps])):
+            if max(vals) < lo - t or min(vals) > hi + t:
+                return False
+        return True
+    hf = {n for n, f in model.frames.items() if not keep((f.point_i, f.point_j))}
+    ha = {n for n, a in model.areas.items() if not keep(list(a.points))}
+    hp = {n for n, ok in inside.items() if not ok}
+    return hf, ha, hp
+
+
+def clipping_planes(limits: Optional[ViewLimits]):
+    """The planes that cut the drawing at the box (cut away), or None."""
+    if limits is None or not limits.active() or not limits.cut:
+        return None
+    from . import vtk_lite as vtk
+    planes = vtk.vtkPlaneCollection()
+    for k, r in enumerate((limits.x, limits.y, limits.z)):
+        if r is None:
+            continue
+        for v, sign in ((r[0], 1.0), (r[1], -1.0)):
+            if v is None:
+                continue
+            o, n = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
+            o[k], n[k] = float(v), sign  # (the drawing on the side the normal points to is kept)
+            pl = vtk.vtkPlane()
+            pl.SetOrigin(*o)
+            pl.SetNormal(*n)
+            planes.AddItem(pl)
+    return planes if planes.GetNumberOfItems() else None
+
+
+def model_extent(model) -> Tuple[Tuple[float, float], ...]:
+    """(lo, hi) of the joints on X, Y, Z (0, 0 for an empty model)."""
+    ps = list(model.points.values())
+    if not ps:
+        return (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)
+    return ((min(p.x for p in ps), max(p.x for p in ps)), (min(p.y for p in ps), max(p.y for p in ps)),
+            (min(p.z for p in ps), max(p.z for p in ps)))
+
+
+class ViewLimitsDialog(QtWidgets.QDialog):
+    """X / Y / Z from - to (each limit on its own), the Z range also by stories, and the way
+    the box is shown.  ``values()``: a ViewLimits or None (Show All)."""
+
+    def __init__(self, model, limits: Optional[ViewLimits], k: float = 1.0, unit: str = "",
+                 window_title: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Set Building View Limits" + (f" - {window_title}" if window_title else ""))
+        self.model, self._k, self._unit = model, float(k or 1.0), unit
+        self.cleared = False
+        lim = limits or ViewLimits()
+        ext = model_extent(model)
+        lay = QtWidgets.QVBoxLayout(self)
+        note = QtWidgets.QLabel("Show only the part of the building inside these limits in this window "
+                                "(3-D).  The model is not changed.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        box = QtWidgets.QGroupBox(f"Limits ({unit})" if unit else "Limits")
+        g = QtWidgets.QGridLayout(box)
+        g.addWidget(QtWidgets.QLabel("From"), 0, 2)
+        g.addWidget(QtWidgets.QLabel("To"), 0, 3)
+        self.checks: Dict[str, QtWidgets.QCheckBox] = {}
+        self.lo: Dict[str, QtWidgets.QLineEdit] = {}
+        self.hi: Dict[str, QtWidgets.QLineEdit] = {}
+        for row, (ax, r, (e0, e1)) in enumerate(zip(AXES, (lim.x, lim.y, lim.z), ext), 1):
+            cb = QtWidgets.QCheckBox(ax.upper())
+            cb.setToolTip(f"Limit {ax.upper()} (unticked: the whole building along {ax.upper()})")
+            lo, hi = QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
+            set_ = r is not None and (r[0] is not None or r[1] is not None)
+            lo.setText(self._show(r[0] if set_ and r[0] is not None else e0))
+            hi.setText(self._show(r[1] if set_ and r[1] is not None else e1))
+            for e in (lo, hi):
+                e.setMaximumWidth(110)
+            cb.setChecked(bool(set_))
+            cb.toggled.connect(lambda on, a=ax: self._enabled(a))
+            self.checks[ax], self.lo[ax], self.hi[ax] = cb, lo, hi
+            g.addWidget(cb, row, 0)
+            g.addWidget(lo, row, 2)
+            g.addWidget(hi, row, 3)
+            self._enabled(ax)
+        # Z by stories: the floor of the lower one (the story below's level) to the level of the upper one
+        levels = list(model.levels()) if hasattr(model, "levels") else []
+        self.levels = levels
+        srow = QtWidgets.QHBoxLayout()
+        srow.addWidget(QtWidgets.QLabel("Z by stories:"))
+        self.story_lo, self.story_hi = QtWidgets.QComboBox(), QtWidgets.QComboBox()
+        for name, z in levels:
+            self.story_lo.addItem(name, z)
+            self.story_hi.addItem(name, z)
+        if levels:
+            self.story_hi.setCurrentIndex(len(levels) - 1)
+        srow.addWidget(self.story_lo)
+        srow.addWidget(QtWidgets.QLabel("to"))
+        srow.addWidget(self.story_hi)
+        b_st = QtWidgets.QPushButton("Use")
+        b_st.setToolTip("Z from the floor of the first story (the level below it) to the level of the second")
+        b_st.clicked.connect(self._use_stories)
+        srow.addWidget(b_st)
+        srow.addStretch(1)
+        for w in (self.story_lo, self.story_hi, b_st):
+            w.setEnabled(bool(levels))
+        g.addLayout(srow, 4, 0, 1, 4)
+        lay.addWidget(box)
+        way = QtWidgets.QGroupBox("Members across the limits")
+        v = QtWidgets.QVBoxLayout(way)
+        self.cut = QtWidgets.QRadioButton("Cut away at the limits (members across them are cut)")
+        self.whole = QtWidgets.QRadioButton("Whole members only (those wholly inside the limits)")
+        (self.cut if lim.cut else self.whole).setChecked(True)
+        v.addWidget(self.cut)
+        v.addWidget(self.whole)
+        lay.addWidget(way)
+        self.error = QtWidgets.QLabel("")
+        self.error.setStyleSheet("color: #c0392b;")
+        lay.addWidget(self.error)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.b_all = bb.addButton("Show All", QtWidgets.QDialogButtonBox.ResetRole)
+        self.b_all.setToolTip("No limits: the whole building again")
+        self.b_all.clicked.connect(self._show_all)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _show(self, v: float) -> str:
+        return f"{v * self._k:.6g}"
+
+    def _enabled(self, ax: str):
+        on = self.checks[ax].isChecked()
+        self.lo[ax].setEnabled(on)
+        self.hi[ax].setEnabled(on)
+
+    def _use_stories(self):
+        i, j = sorted((self.story_lo.currentIndex(), self.story_hi.currentIndex()))
+        if i < 0:
+            return
+        z_lo = self.levels[i - 1][1] if i > 0 else self.levels[i][1]  # (a story: from the level below it)
+        z_hi = self.levels[j][1]
+        self.lo["z"].setText(self._show(z_lo))
+        self.hi["z"].setText(self._show(z_hi))
+        self.checks["z"].setChecked(True)
+
+    def _show_all(self):
+        self.cleared = True
+        self.accept()
+
+    def values(self) -> Optional[ViewLimits]:
+        """The limits in model units (ValueError for a number not read); None: Show All."""
+        if self.cleared:
+            return None
+        from .numbers import parse_number
+        out = {}
+        for ax in AXES:
+            if not self.checks[ax].isChecked():
+                out[ax] = None
+                continue
+            vals = []
+            for e in (self.lo[ax], self.hi[ax]):
+                t = e.text().strip()
+                if not t:
+                    vals.append(None)
+                    continue
+                try:
+                    vals.append(parse_number(t) / self._k)
+                except (TypeError, ValueError):
+                    raise ValueError(f"{ax.upper()}: '{t}' is not a number") from None
+            lo, hi = vals
+            if lo is not None and hi is not None and lo > hi:
+                lo, hi = hi, lo
+            out[ax] = None if (lo is None and hi is None) else (lo, hi)
+        lim = ViewLimits(out["x"], out["y"], out["z"], cut=self.cut.isChecked())
+        return lim if lim.any() else None
+
+    def _ok(self):
+        try:
+            self.values()
+        except ValueError as e:
+            self.error.setText(str(e))
+            return
+        self.accept()
+
+    def sizeHint(self):  # noqa: N802 (Qt name)
+        return QtCore.QSize(440, super().sizeHint().height())
