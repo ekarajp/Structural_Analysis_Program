@@ -1,13 +1,16 @@
-"""3-D Cut Box: the view limits of a 3-D window adjusted with the mouse.
+"""3-D Cut: the view limits of a 3-D window, a box adjusted with the mouse.
 
-The toolbar's 3-D Cut button (or View > 3D Cut Box) shows a box around the part of the
-building the window shows, a handle in the middle of each face with a double arrow along
-the way it moves.  Dragging a handle moves
-that face along its axis and cuts the model as it goes; near a grid line or a story level
-the face holds to it (Shift: free).  The value is shown by the cursor.  The cut faces are
-filled when the mouse is let go.  Esc / Enter / the button again: done (the cut stays).
-Right click: Set by numbers..., Cut away / Whole members, the face back to the building,
-Show All.
+The toolbar's 3D Cut Box button (View > 3D Cut Box) turns the cut of the active 3-D
+window on and off: off, nothing is cut - all is seen; on, the box it had (all the
+building at first) cuts the model.  While it is on, the box is drawn faintly with a
+small handle in the middle of each face; near a handle the handle grows and shows its
+double arrow (the way the face moves).  Dragging it moves that face along its axis and
+cuts the model as it goes; near a grid line or a story level the face holds to it
+(Shift: free).  The value is shown by the cursor; the cut faces are filled when the
+mouse is let go.  The box is not drawn while another command (drawing, editing) runs,
+nor after Esc / Hide Handles (the cut stays).  On a handle, right click: Reset Box,
+This Face Back to the Building, Set by Numbers, Cut Away / Whole Members, Hide Handles,
+Turn 3D Cut Off - the same as the window's "3D Cut" button.
 
 Only what the window shows changes (``ViewConfig.limits``); the model is not changed.
 """
@@ -21,10 +24,11 @@ import numpy as np
 from . import vtk_lite as vtk
 from .view_limits import ViewLimits, model_extent
 
-BOX_COLOR = (0.88, 0.28, 0.22)
-HANDLE_COLOR = (0.88, 0.28, 0.22)
-HOT_COLOR = (1.0, 0.78, 0.1)
-ARROW_COLOR = (0.75, 0.2, 0.15)
+# magenta: not the colours of the members (columns orange, beams blue, slabs grey-blue,
+# supports green, references grey) - the box and its handles read apart from the model
+BOX_COLOR = (0.82, 0.12, 0.78)
+HANDLE_COLOR = (0.82, 0.12, 0.78)
+HOT_COLOR = (1.0, 0.25, 0.95)
 HANDLE_PIXELS = 12  # how near (pixels) the cursor takes a handle
 SNAP_PIXELS = 10  # how near a face holds to a grid line / level
 FACES = [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]  # (axis, 0 = low side / 1 = high side)
@@ -41,6 +45,14 @@ class CutBoxEditor:
         self.ren = None
         self.actors: List = []
         self.label = None
+        self.handles = True  # (Esc / Hide Handles: the box not drawn, the cut stays)
+
+    def shown(self) -> bool:
+        """The box drawn and its handles taken: on, handles not hidden, no other command running."""
+        if not self.active or not self.handles:
+            return False
+        tool = getattr(self.vp.state, "tool", None)
+        return tool is None or getattr(tool, "name", "select") == "select" or self.drag is not None
 
     # ----------------------------------------------------------------- the box
     def extent(self) -> List[float]:
@@ -113,6 +125,10 @@ class CutBoxEditor:
         for a in self.actors:
             self.ren.RemoveActor(a)
         self.actors = []
+        if not self.shown():
+            if self.label is not None:
+                self.label.SetVisibility(False)
+            return
         b = self.bounds()
         size = max(b[1] - b[0], b[3] - b[2], b[5] - b[4], 1e-6)
         # the 12 edges
@@ -124,7 +140,8 @@ class CutBoxEditor:
         m.SetInputData(cube.GetOutput())
         edges.SetMapper(m)
         edges.GetProperty().SetColor(*BOX_COLOR)
-        edges.GetProperty().SetLineWidth(1.6)
+        edges.GetProperty().SetOpacity(0.45)  # (faint: the box is seen, the work is not hidden)
+        edges.GetProperty().SetLineWidth(1.0)
         edges.GetProperty().LightingOff()
         edges.PickableOff()
         self.ren.AddActor(edges)
@@ -147,12 +164,13 @@ class CutBoxEditor:
             pa.PickableOff()
             self.ren.AddActor(pa)
             self.actors.append(pa)
-        # the handles: a small ball in the middle of each face
+        # the handles: a small dot in the middle of each face; the one near the cursor (or
+        # dragged) bigger, with its double arrow along its axis (out of the box and into it)
         r = 0.018 * size
         for k in range(6):
             s = vtk.vtkSphereSource()
             s.SetCenter(*self.face_center(b, k))
-            s.SetRadius(r)
+            s.SetRadius(r if k == face else 0.6 * r)
             s.SetThetaResolution(16)
             s.SetPhiResolution(12)
             ha = vtk.vtkActor()
@@ -164,12 +182,13 @@ class CutBoxEditor:
             ha.PickableOff()
             self.ren.AddActor(ha)
             self.actors.append(ha)
-            # the way it moves: a double arrow along its axis (out of the box and into it)
+            if k != face:
+                continue
             ax, _side = FACES[k]
             e = np.zeros(3)
             e[ax] = 1.0
             c = np.array(self.face_center(b, k))
-            color = HOT_COLOR if k == face else ARROW_COLOR
+            color = HOT_COLOR
             stem = vtk.vtkLineSource()
             stem.SetPoint1(*(c - e * 5.0 * r))
             stem.SetPoint2(*(c + e * 5.0 * r))
@@ -226,7 +245,7 @@ class CutBoxEditor:
         return best
 
     def press(self, x: float, y: float) -> bool:
-        if not self.active:
+        if not self.shown():
             return False
         k = self.handle_at(x, y)
         if k is None:
@@ -251,7 +270,7 @@ class CutBoxEditor:
         return True
 
     def move(self, x: float, y: float, free: bool = False) -> bool:
-        if not self.active:
+        if not self.shown():
             return False
         if self.drag is None:
             k = self.handle_at(x, y)
@@ -332,6 +351,18 @@ class CutBoxEditor:
         self.vp.config.limits = lim.to_dict()  # (drawn by the planes while dragging; set in full at the end)
         self.vp._sync_limits_button()
 
+    def reset_box(self) -> None:
+        """The box round all the building again: nothing cut (the cut stays on)."""
+        lim = self.vp.view_limits
+        self.vp.set_view_limits(ViewLimits(cut=lim.cut if lim is not None else True, on=True))
+        self.redraw()
+
+    def set_handles(self, on: bool) -> None:
+        self.handles = bool(on)
+        self.hot = None
+        self.redraw()
+        self.vp.request_render()
+
     def reset_face(self, face: int) -> None:
         lim = self.vp.view_limits
         if lim is None:
@@ -342,8 +373,7 @@ class CutBoxEditor:
             r = list(rs[ax])
             r[side] = None
             rs[ax] = None if r == [None, None] else tuple(r)
-        new = ViewLimits(rs[0], rs[1], rs[2], cut=lim.cut, on=lim.on)
-        self.vp.set_view_limits(new if new.any() else None)
+        self.vp.set_view_limits(ViewLimits(rs[0], rs[1], rs[2], cut=lim.cut, on=lim.on))
         self.redraw()
 
     def snaps(self, ax: int):

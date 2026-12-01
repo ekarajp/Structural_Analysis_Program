@@ -228,17 +228,10 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         return vp
 
     def toggle_cut_box(self, checked: bool):
-        """View > 3D Cut Box: drag the faces of a box in a 3-D window (off: the cut stays)."""
-        if checked:
-            vp = self._limits_window()
-            for v in self.views.viewports:
-                if v is not vp and getattr(v, "_cut_box", None) is not None and v._cut_box.active:
-                    v.set_cut_box(False)
-            vp.set_cut_box(True)
-        else:
-            for v in self.views.viewports:
-                if getattr(v, "_cut_box", None) is not None and v._cut_box.active:
-                    v.set_cut_box(False)
+        """View > 3D Cut Box: the 3-D cut of the active 3-D window on / off (off: nothing
+        cut, all seen - the box kept for the next time)."""
+        vp = self._limits_window() if checked else self.views.active
+        vp.set_cut(checked)
 
     def view_limits(self, vp=None):
         """3D Cut by Numbers (the 3-D Cut Box's right-click menu and the window's Limits button;
@@ -253,12 +246,17 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
         lim = dlg.values()
+        if lim is None:  # (Show All: the box round all the building - the 3D Cut stays on)
+            from .view_limits import ViewLimits
+            lim = ViewLimits()
+        lim.on = True
         vp.set_view_limits(lim)
+        vp.set_cut(True)
         vp.flush()
         if getattr(vp, "_cut_box", None) is None or not vp._cut_box.active:  # (dragging the box: the view as it is)
             vp.fit()
-        self.statusBar().showMessage("View limits: " + (lim.text(k, unit) if lim is not None
-                                                              else "the whole building"), 8000)
+        self.statusBar().showMessage("3D Cut: " + (lim.text(k, unit) if lim.any() else "nothing cut (the box round "
+                                                                                    "all the building)"), 8000)
 
     @property
     def viewport(self) -> ModelViewport:
@@ -512,10 +510,10 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                                          "(this 3-D window)")
         self.act_cutbox = self._make("3D Cut Box", self.toggle_cut_box, checkable=True, checked=False,
                                      icon_name="view_limits",
-                                     tip="3-D Cut: a box around the building - drag the handle of a face to cut "
-                                         "the model there (it holds to grid lines and levels; Shift: free).  "
-                                         "Esc / Enter or this button again: done, the cut stays.  The model is "
-                                         "not changed.")
+                                     tip="3D Cut on / off in this 3-D window - off: nothing cut, all seen (the box "
+                                         "kept).  On: drag the handle of a face of the box to cut the model there "
+                                         "(it holds to grid lines and levels; Shift: free); right click on a handle: "
+                                         "Reset Box and more; Esc: hide the handles.  The model is not changed.")
         self.act_display = self._make("Set Display Options...", lambda: self.views.edit_display(), "Ctrl+W",
                                       icon_name="display",
                                       tip="Display Settings")
@@ -1758,6 +1756,10 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._sync_display_actions()
         self.sync_reference_actions()
         self._sync_result_toolbar(vp)
+        if hasattr(vp, "sync_cut_action") and hasattr(self, "act_cutbox"):
+            self.act_cutbox.blockSignals(True)
+            self.act_cutbox.setChecked(vp.cut_on())
+            self.act_cutbox.blockSignals(False)
 
     def _sync_result_toolbar(self, vp):
         """Another window became active: the Results / Loads toolbar shows what that
