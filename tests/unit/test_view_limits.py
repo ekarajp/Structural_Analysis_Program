@@ -216,6 +216,7 @@ def test_limits_through_the_form_the_toolbar_and_the_window_header(win, app, mon
     view_menu = next(a.menu() for a in win.menuBar().actions() if a.text().replace("&", "") == "View")
     texts = [a.text() for a in view_menu.actions()]
     assert "3D Cut Box" in texts and not any("View Limits" in t for t in texts)  # (one way in the menu)
+    assert not any("Rendered View" in t for t in texts) and texts[-1] == "Refresh View"  # (2026-12-02: gone)
     assert win.menu_actions["view.cut_box"] in win.findChild(QtWidgets.QToolBar, "display").actions()
     vp = win.views.active
     vp.set_view("plan", story="Story1")

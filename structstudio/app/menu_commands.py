@@ -74,7 +74,6 @@ class MenuCommandsMixin:
             "view.show_all": lambda: self.viewport.show_all_objects(),
             "view.refresh_window": lambda: self.viewport.rebuild(),
             "view.refresh_view": self.view_refresh_all,
-            "view.rendered": lambda: self.views.apply_display(self._with(extrude=True), self.viewport),
             # Define
             "define.materials": lambda: self._define("materials", "Materials", dialogs.material_factory),
             "define.rebar": self.define_rebar_sizes,

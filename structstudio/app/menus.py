@@ -200,9 +200,6 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         "-",
         ("Refresh Window", "view.refresh_window", "Ctrl+Shift+W"),
         ("Refresh View", "view.refresh_view", "Ctrl+Shift+V"),
-        "-",
-        ("Show Rendered View (DirectX)", "view.rendered"),
-        ("Show Rendered View (Ray Tracing)", "view.raytrace"),
     ]),
     ("&Define", [
         ("Material Properties...", "define.materials"),
