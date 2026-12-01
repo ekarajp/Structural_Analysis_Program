@@ -421,7 +421,7 @@ class ModelViewport(QtWidgets.QWidget):
         self.limits_button.setChecked(True)
         self.limits_button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
         lm = QtWidgets.QMenu(self.limits_button)
-        lm.addAction("3D Cut Box (drag the faces)", lambda: self.set_cut_box(True))
+        lm.addAction("3D Cut Box", lambda: self.set_cut_box(True))
         lm.addAction("Set by Numbers...", lambda: self._limits_dialog())
         lm.addAction("Show All (no limits)", lambda: self.set_view_limits(None))
         self.limits_button.setMenu(lm)

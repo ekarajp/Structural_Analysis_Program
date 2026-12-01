@@ -176,7 +176,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Set 3D View...", "view.3d", "Ctrl+Shift+F3"),
         ("Set Plan View...", "view.plan", "Ctrl+Shift+F1"),
         ("Set Elevation View...", "view.elevation", "Ctrl+Shift+F2"),
-        ("3D Cut Box (drag the faces)", "view.cut_box"),
+        ("3D Cut Box", "view.cut_box"),
         ("Set Display Options...", "view.display", "Ctrl+W"),
         "-",
         ("Rubber Band Zoom", "view.zoom_window", "F2"),

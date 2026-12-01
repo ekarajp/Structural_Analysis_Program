@@ -215,7 +215,7 @@ def test_limits_through_the_form_the_toolbar_and_the_window_header(win, app, mon
     assert act.isEnabled() and not act.property("planned") and act.text() == "3D Cut by Numbers..."
     view_menu = next(a.menu() for a in win.menuBar().actions() if a.text().replace("&", "") == "View")
     texts = [a.text() for a in view_menu.actions()]
-    assert "3D Cut Box (drag the faces)" in texts and not any("View Limits" in t for t in texts)  # (one way in the menu)
+    assert "3D Cut Box" in texts and not any("View Limits" in t for t in texts)  # (one way in the menu)
     assert win.menu_actions["view.cut_box"] in win.findChild(QtWidgets.QToolBar, "display").actions()
     vp = win.views.active
     vp.set_view("plan", story="Story1")
@@ -312,6 +312,7 @@ def test_the_cut_box_dragged_with_the_mouse(win, app, monkeypatch):
     Esc: done, the cut stays."""
     act = win.menu_actions["view.cut_box"]
     assert act.isCheckable() and act.property("icon_name") == "view_limits"
+    assert act.text() == "3D Cut Box"  # (the tooltip tells how: drag the faces)
     vp = win.views.active
     vp.set_view("plan", story="Story1")
     app.processEvents()

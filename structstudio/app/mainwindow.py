@@ -510,7 +510,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.act_limits = self._make("3D Cut by Numbers...", lambda: self.view_limits(),
                                      tip="Building View Limits by numbers: X / Y / Z limits or by stories "
                                          "(this 3-D window)")
-        self.act_cutbox = self._make("3D Cut Box (drag the faces)", self.toggle_cut_box, checkable=True, checked=False,
+        self.act_cutbox = self._make("3D Cut Box", self.toggle_cut_box, checkable=True, checked=False,
                                      icon_name="view_limits",
                                      tip="3-D Cut: a box around the building - drag the handle of a face to cut "
                                          "the model there (it holds to grid lines and levels; Shift: free).  "
