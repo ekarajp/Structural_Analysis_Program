@@ -625,7 +625,9 @@ class Tool:
         z = self.model.stories[story].elevation if story in self.model.stories else 0.0
         self.set_plane(Plane("plan", z, story))
 
-    def set_plane(self, plane: Plane):
+    def set_plane(self, plane: Plane, view=None):
+        if view is not None:  # (the window worked in: what it shows - see shown_objects)
+            self.view = view
         if not plane.same(self.plane) and not (self.points and self.keeps_points_across_planes):
             self.cancel()
         self.plane = plane
@@ -2026,11 +2028,20 @@ class MeasureTool(Tool):
         super().__init__(doc, settings)
         self.result = ""
 
+    def _units(self):
+        """(factor, label) of the lengths shown: Display Units of coordinates."""
+        try:
+            from ..display_units import DisplayUnits
+            du = DisplayUnits.of(self.model)
+            return du.factor("coordinates"), du.label("coordinates")
+        except Exception:
+            return 1.0, self.model.units.length
+
     def click(self, pt, snap: Optional[SnapResult] = None) -> bool:
         from .commands import measure
         self.points.append(self._p3(pt))
         if self.needed and len(self.points) >= self.needed:
-            self.result = measure(self.points, self.kind)
+            self.result = measure(self.points, self.kind, self._units())
             self.prompt = f"{self.result}   - click to measure again"
             self.points = []
             return True
@@ -2040,7 +2051,7 @@ class MeasureTool(Tool):
     def finish(self) -> bool:
         from .commands import measure
         if self.kind == "area" and len(self.points) >= 3:
-            self.result = measure(self.points, "area")
+            self.result = measure(self.points, "area", self._units())
             self.prompt = f"{self.result}   - click to measure again"
             self.points = []
             return True
@@ -2059,7 +2070,7 @@ class MeasureTool(Tool):
             pv.lines.append((pts[-1], pts[0]))
         if self.points and cursor is not None:
             from .commands import measure
-            pv.text = measure(pts, self.kind if self.kind != "angle" or len(pts) >= 3 else "line")
+            pv.text = measure(pts, self.kind if self.kind != "angle" or len(pts) >= 3 else "line", self._units())
         return pv
 
 

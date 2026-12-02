@@ -389,8 +389,11 @@ def test_a_change_of_units_and_its_undo_keep_the_drawings_where_they_lie(tmp_pat
     d.change_units("kN mm")
     r = lambda: d.model.references[name]  # noqa: E731
     assert r().to_plane((0, 0), "mm") == pytest.approx((3000.0, 4000.0))
-    assert not d.can_undo_placement  # (its history was in the other units)
+    # (2026-12-02, audit X02: the move before it stays in the history - put in the new units)
+    assert d.can_undo_placement
     assert d.undo() and d.model.units.length == "m" and r().to_plane((0, 0), "m") == pytest.approx((3.0, 4.0))
+    assert d.undo() and r().to_plane((0, 0), "m") == pytest.approx((0.0, 0.0))  # the move, in m
+    assert d.redo() and r().to_plane((0, 0), "m") == pytest.approx((3.0, 4.0))
     assert d.redo() and r().to_plane((0, 0), "mm") == pytest.approx((3000.0, 4000.0))
 
 
@@ -432,7 +435,14 @@ def test_the_picture_snaps_zooms_and_esc_ends_only_the_command(win, app, tmp_pat
     assert pv.snap_on
     # the drawing's coordinates under the mouse (the snap point when one is shown), its 0, 0 marked
     x, y = pv.to_widget((1500.0, 0.0))
-    QtTest.QTest.mouseMove(pv, QtCore.QPoint(round(x) + 1, round(y)))
+    # (the move sent to the widget itself: QTest.mouseMove on Windows moves the real cursor and
+    # the event comes when the system sends it - an inactive window may get it late or not at
+    # all, audit 2026-12-02; the same point and snap either way)
+    from PySide6 import QtGui, QtWidgets
+    pos = QtCore.QPointF(round(x) + 1, round(y))
+    ev = QtGui.QMouseEvent(QtCore.QEvent.MouseMove, pos, QtCore.QPointF(pv.mapToGlobal(pos.toPoint())),
+                           QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier)
+    QtWidgets.QApplication.sendEvent(pv, ev)
     app.processEvents()
     assert pv.coord_unit == "mm" and pv._cursor is not None and pv._cursor[0] == pytest.approx(1500.0, abs=0.02 * 6000)
     assert pv._hover == pytest.approx((1500.0, 0.0))
@@ -597,19 +607,25 @@ def test_each_drawing_of_the_window_shown_or_hidden_on_its_own(win, app, tmp_pat
     assert sorted(rows) == sorted([a, s])
     box = lambda n: rows[n].findChild(QtWidgets.QCheckBox)  # noqa: E731
     only = lambda n: rows[n].findChild(QtWidgets.QToolButton)  # noqa: E731
+    # (2026-12-02, audit R07: in THIS window - the model and the other windows untouched)
+    steps = len(d._undo)
     box(s).setChecked(False)  # one hidden, the other still shown
     vp.flush()
-    assert not m.references[s].visible and m.references[a].visible and len(vp._ref_actors) == 1
+    assert s in vp.refs_off and a not in vp.refs_off and len(vp._ref_actors) == 1
+    assert all(r.visible for r in m.references.values()) and len(d._undo) == steps  # (the model as it was)
     box(s).setChecked(True)
     only(s).click()  # it alone
-    assert m.references[s].visible and not m.references[a].visible and not box(a).isChecked()
-    assert m.references[other].visible  # (another story's: untouched)
+    assert vp.refs_off == {a} and not box(a).isChecked()
+    assert other not in vp.refs_off and m.references[other].visible  # (another story's: untouched)
     texts = [x.text() for x in menu.actions() if x.text()]
     next(x for x in menu.actions() if x.text() == "Show All Here").trigger()
-    assert m.references[a].visible and m.references[s].visible and "Hide All Here" in texts
+    assert not vp.refs_off and "Hide All Here" in texts
     next(x for x in menu.actions() if x.text() == "Hide All Here").trigger()  # (both were shown)
-    assert not m.references[a].visible and not m.references[s].visible
-    assert d.undo() and d.model.references[a].visible and d.model.references[s].visible  # (one step: both back)
+    assert vp.refs_off == {a, s} and all(r.visible for r in m.references.values())
+    vp2 = next(w for w in win.views.viewports if w is not vp)
+    vp2.set_view("plan", story="Story1")
+    assert {r.name for r, *_ in vp2.shown_references()} == {a, s}  # (another window: its own)
+    next(x for x in menu.actions() if x.text() == "Show All Here").trigger()
     # the window hiding all its drawings (Ctrl+Alt+R): said in the list; ticking one shows the window's again
     vp.set_references_hidden(True)
     win.fill_drawings_here(menu)

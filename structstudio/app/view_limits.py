@@ -88,9 +88,41 @@ def _tol(model) -> float:
         return 1e-6
 
 
-def hidden_sets(model, limits: Optional[ViewLimits]) -> Tuple[Set[str], Set[str], Set[str]]:
+def _solid_pads(model) -> Tuple[Dict[str, float], Dict[str, float]]:
+    """(frame -> size of its section, area -> its thickness): how far the solid of a member
+    can reach beyond its axis / plane (Extruded view; more is harmless - the planes cut it)."""
+    import numpy as np
+    rad: Dict[str, float] = {}
+    pf: Dict[str, float] = {}
+    for n, f in model.frames.items():
+        sn = f.section
+        if sn not in rad:
+            r = 0.0
+            sec = model.frame_sections.get(sn)
+            if sec is not None:
+                try:
+                    from ..model.section_shapes import section_outline_cached
+                    for loop in section_outline_cached(sec) or []:
+                        L = np.asarray(loop, float)
+                        if L.size:
+                            r = max(r, float(np.max(np.linalg.norm(L.reshape(-1, 2), axis=1))))
+                except Exception:
+                    r = 0.0
+            rad[sn] = r
+        pf[n] = 2.0 * rad[sn]  # (a member drawn off its axis - cardinal point, offsets: up to its size)
+    pa: Dict[str, float] = {}
+    for n, a in model.areas.items():
+        sec = model.shell_sections.get(a.section) if a.section else None
+        # (the whole thickness: a slab is drawn below its level, not about its mid-surface)
+        pa[n] = float(getattr(sec, "thickness", 0.0) or 0.0) if sec is not None else 0.0
+    return pf, pa
+
+
+def hidden_sets(model, limits: Optional[ViewLimits], solid: bool = False) -> Tuple[Set[str], Set[str], Set[str]]:
     """(frames, areas, points) the limits leave out: outside the box (cut away) or not
-    wholly inside it (whole members)."""
+    wholly inside it (whole members).  ``solid`` (the Extruded view, cut away): a member
+    whose solid reaches into the box is kept though its axis / mid-surface is outside (a
+    cut through the concrete of a column beside its axis: the column vanished)."""
     if limits is None or not limits.active():
         return set(), set(), set()
     (x0, x1), (y0, y1), (z0, z1) = limits.bounds()
@@ -100,12 +132,20 @@ def hidden_sets(model, limits: Optional[ViewLimits]) -> Tuple[Set[str], Set[str]
     for n, p in pts.items():
         inside[n] = (x0 - t <= p.x <= x1 + t) and (y0 - t <= p.y <= y1 + t) and (z0 - t <= p.z <= z1 + t)
 
-    def keep(names: Sequence[str]) -> bool:
+    pf, pa = _solid_pads(model) if (solid and limits.cut) else ({}, {})
+
+    def keep(names: Sequence[str], pad: float = 0.0) -> bool:
         ps = [pts[n] for n in names if n in pts]
         if not ps:
             return True
         if not limits.cut:
             return all(inside.get(n, False) for n in names if n in pts)
+        if pad > 0.0:  # (the solid: within ``pad`` of its axis - kept when it reaches into the box)
+            for lo, hi, vals in ((x0, x1, [p.x for p in ps]), (y0, y1, [p.y for p in ps]),
+                                 (z0, z1, [p.z for p in ps])):
+                if max(vals) < lo - t - pad or min(vals) > hi + t + pad:
+                    return False
+            return True
         # cut away: kept unless it lies wholly outside the limits on one side - or only
         # touches a face from outside (a beam that ends on the cut plane: nothing of it is seen)
         for lo, hi, vals in ((x0, x1, [p.x for p in ps]), (y0, y1, [p.y for p in ps]),
@@ -116,8 +156,8 @@ def hidden_sets(model, limits: Optional[ViewLimits]) -> Tuple[Set[str], Set[str]
             if (vmax <= lo + t and vmin < lo - t) or (vmin >= hi - t and vmax > hi + t):
                 return False
         return True
-    hf = {n for n, f in model.frames.items() if not keep((f.point_i, f.point_j))}
-    ha = {n for n, a in model.areas.items() if not keep(list(a.points))}
+    hf = {n for n, f in model.frames.items() if not keep((f.point_i, f.point_j), pf.get(n, 0.0))}
+    ha = {n for n, a in model.areas.items() if not keep(list(a.points), pa.get(n, 0.0))}
     hp = {n for n, ok in inside.items() if not ok}
     return hf, ha, hp
 

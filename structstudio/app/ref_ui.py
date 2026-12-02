@@ -1581,6 +1581,35 @@ class ReferenceCommandsMixin:
         self.doc.edit_design(mutate, "references")
         self.references_redraw()
 
+    def set_drawings_here(self, shown: Dict[str, bool], vp=None) -> None:
+        """Drawings in This Window: each drawing named shown (True) or hidden in window ``vp``
+        only - the other windows (the plan of another story the same drawing is on) and the
+        model are not changed (was: hidden in every window, the model changed).  A drawing
+        hidden everywhere (Manage References: Shown) ticked here is shown again everywhere."""
+        vp = vp or self.viewport
+        m = self.doc.model
+        off = set(getattr(vp, "refs_off", ()))
+        everywhere = {}
+        for n, v in shown.items():
+            if n not in m.references:
+                continue
+            if v:
+                off.discard(n)
+                if not m.references[n].visible:
+                    everywhere[n] = True
+            else:
+                off.add(n)
+        vp.refs_off = frozenset(off)
+        if any(shown.values()) and getattr(vp, "references_hidden", False):
+            vp.set_references_hidden(False)
+            self.sync_reference_actions()
+        if everywhere:
+            self.set_drawings_shown(everywhere)
+        vp._ref_snap = None
+        vp._ref_sig = None
+        vp.invalidate("references")
+        vp._sync_ref_button()
+
     def fill_drawings_here(self, menu: QtWidgets.QMenu, vp=None, manage: bool = True) -> None:
         """A row a drawing of the active window (``vp``: of that window): ticked = shown (the
         menu stays open to tick several), "Only" = it alone; then all shown / all hidden."""
@@ -1603,8 +1632,9 @@ class ReferenceCommandsMixin:
             h = QtWidgets.QHBoxLayout(row)
             h.setContentsMargins(8, 2, 6, 2)
             c = QtWidgets.QCheckBox(f"{n}   {r.source_label()}")
-            c.setChecked(bool(r.visible))
-            c.setToolTip("Ticked: shown (wherever it is on)")
+            c.setChecked(bool(r.visible) and n not in getattr(vp, "refs_off", ()))
+            c.setToolTip("Ticked: shown in this window (the other windows keep their own; References > "
+                         "Manage References: Shown hides it in every window)")
             only = QtWidgets.QToolButton()
             only.setText("Only")
             only.setToolTip(f"Show {n} alone - the other drawings here hidden")
@@ -1614,12 +1644,12 @@ class ReferenceCommandsMixin:
             wa.setDefaultWidget(row)
             menu.addAction(wa)
             boxes[n] = c
-            c.toggled.connect(lambda on, n=n: self.set_drawings_shown({n: on}))
-            only.clicked.connect(lambda _=False, n=n: (self.set_drawings_shown({k: k == n for k in names}),
+            c.toggled.connect(lambda on, n=n: self.set_drawings_here({n: on}, vp))
+            only.clicked.connect(lambda _=False, n=n: (self.set_drawings_here({k: k == n for k in names}, vp),
                                                       [b.setChecked(k == n) for k, b in boxes.items()]))
         menu.addSeparator()
-        menu.addAction("Show All Here", lambda: self.set_drawings_shown({k: True for k in names}))
-        menu.addAction("Hide All Here", lambda: self.set_drawings_shown({k: False for k in names}))
+        menu.addAction("Show All Here", lambda: self.set_drawings_here({k: True for k in names}, vp))
+        menu.addAction("Hide All Here", lambda: self.set_drawings_here({k: False for k in names}, vp))
         if manage:  # (not in the References menu's own list: Manage References is just below it there)
             menu.addAction("Manage References...", lambda: self.reference_manage())
 
@@ -1961,9 +1991,26 @@ class ReferenceCommandsMixin:
                 vp.set_view("plan", story=ref.stories[0]) if ref.stories else vp.set_view("plan", z=ref.level)
             else:
                 vp.set_view(ref.view, ordinate=ref.level)
+        said = ""
+        if getattr(vp, "references_hidden", False) or name in getattr(vp, "refs_off", ()):
+            # hidden in this window: zoomed there it would show an empty place - shown here
+            # again (only it, when all were hidden here) and said so
+            if getattr(vp, "references_hidden", False):
+                vp.refs_off = frozenset(set(self.drawings_here(vp)) - {name})
+                vp.set_references_hidden(False)
+                self.sync_reference_actions()
+            else:
+                vp.refs_off = frozenset(set(vp.refs_off) - {name})
+            vp._ref_snap = None
+            vp._ref_sig = None
+            vp.invalidate("references")
+            vp._sync_ref_button()
+            said = f"Reference {name} was hidden in this window - shown again here"
         box = cadref.outline(ref, dwg, m.units.length)
         if box is None:
             return
+        if said:
+            self._info(said)
         pl = vp.plane()
         X = cadref.plane_to_world(pl.kind, pl.value, box)
         if only_if_out:

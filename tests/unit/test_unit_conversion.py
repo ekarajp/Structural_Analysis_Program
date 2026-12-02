@@ -306,9 +306,14 @@ def test_changing_units_in_the_program_keeps_the_results():
     assert f1[:, 5] * u.factor("moment") == pytest.approx(f0[:, 5] * UnitSystem("kN", "m").factor("moment"),
                                                           rel=1e-12)
     assert doc.units_ratio == pytest.approx(1 / 0.0254)
-    assert doc.locked  # locked after the analysis: undo asks to unlock (and deletes the results)
-    doc.ask_unlock = lambda: True
-    assert doc.undo() and doc.model.units == UnitSystem("kN", "m", "C") and not doc.locked
+    assert doc.locked
+    # (2026-12-02, audit X02: undo of a change of units only - the same structure: no unlock,
+    # the results kept, back in the first units)
+    asked = []
+    doc.ask_unlock = lambda: asked.append(1) or True
+    assert doc.undo() and doc.model.units == UnitSystem("kN", "m", "C") and doc.locked and not asked
+    assert doc.results is not None and doc.results.model is doc.model
+    assert doc.results.joint_displacement(top, "Q")[:3] == pytest.approx(d0[:3], rel=1e-12)
 
 
 DATA = __import__("os").path.join(__import__("os").path.dirname(__file__), "..", "verification", "data")

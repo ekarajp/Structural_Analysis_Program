@@ -83,6 +83,9 @@ class Document:
         # Redo brings back the earliest undone
         self._seq: Dict[int, int] = {}
         self._tick = 0
+        # snapshots whose step is a change of units only (undone / redone without unlocking:
+        # the structure and the analysis results are the same, in other units)
+        self._units_only: Dict[int, bytes] = {}  # id -> the snapshot itself (an id is reused once freed)
         self._place_diff: Dict[int, dict] = {}  # id of a model snapshot -> placements that step changed
         self._place_before: Optional[dict] = None
         self._saved_places: dict = {}
@@ -178,6 +181,24 @@ class Document:
         self.revision += 1
         self._emit("references")
         return True
+
+    def _mark_units_only(self, snap) -> None:
+        live = {id(x) for x in self._undo + self._redo}
+        self._units_only = {k: v for k, v in self._units_only.items() if k in live and v is not None}
+        self._units_only[id(snap)] = snap
+
+    def _scale_place_history(self, r: float) -> None:
+        """The drawing moves in the history expressed in new model units (``r``: new
+        coordinates = old x r) - the origins; base, angle, scale and unit are the drawing's."""
+        if r == 1.0:
+            return
+        i = self.PLACE_FIELDS.index("origin")
+        for _title, places in self._place_undo + self._place_redo:
+            for n, v in list(places.items()):
+                if v is not None and v[i] is not None:
+                    v = list(v)
+                    v[i] = tuple(float(c) * r for c in v[i])
+                    places[n] = tuple(v)
 
     def placement_mark(self) -> int:
         """A mark for :meth:`merge_placements_since` (the steps done after it)."""
@@ -566,10 +587,12 @@ class Document:
             raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
         self._check_reference_lock()
         self.begin_edit(check=False)  # units: the same structure (the results are kept, converted)
+        self._mark_units_only(self._undo[-1])
         self.model = new
-        # (where the drawings lie, in the new units: the step's own; their history was in the old)
+        # (where the drawings lie, in the new units: the step's own; their earlier moves - in
+        # the history - put in the new units too, not thrown away)
         self._note_place_diff()
-        self._place_undo, self._place_redo = [], []
+        self._scale_place_history(old.factor("length") / units.factor("length"))
         self.model.sync_panels()
         self.dirty = True
         self.results = res.in_units(new) if res is not None else None
@@ -603,11 +626,15 @@ class Document:
         # the drawings stay where they are now (the moves after this step are undone already -
         # one history), but for what this step itself changed of them
         own = self._place_diff.get(id(source[-1]), {})
+        units_only = self._units_only.get(id(source[-1])) is source[-1]
         if other.units == self.model.units:
             self._set_placements(other, self._placements(), own)
-        else:  # (a change of units undone / redone: the drawings as that model has them, in its units)
-            self._place_undo, self._place_redo = [], []
-        keep = self._design_only(other)
+        else:  # (a change of units undone / redone: the drawings as that model has them, in its
+            # units - the moves in the history put in them too)
+            self._scale_place_history(self.model.units.factor("length") / other.units.factor("length"))
+        # a change of units only: the same structure - no unlock, the results kept (converted);
+        # (asked to unlock and the history of the drawings lost when the answer was No)
+        keep = units_only or self._design_only(other)
         if not keep:
             self.check_editable()
         res = self.results
@@ -616,6 +643,8 @@ class Document:
         name = self._names.get(id(source[-1]), "Edit")
         target.append(snap)
         self._seq[id(snap)] = self._seq.get(id(source[-1]), 0)
+        if units_only:
+            self._mark_units_only(snap)
         self._names[id(snap)] = name
         if own:
             self._place_diff[id(snap)] = own
@@ -623,6 +652,11 @@ class Document:
         back = self._states.get(id(source[-1]))
         source.pop()
         self.model = other
+        if units_only and res is not None:
+            try:
+                res = res.in_units(other)
+            except Exception:
+                res = None
         self.results = res if keep else None
         if keep and res is not None:
             try:

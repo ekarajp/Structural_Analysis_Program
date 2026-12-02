@@ -577,6 +577,10 @@ class ViewportArea(QtWidgets.QWidget):
             if getattr(vp, "_cut_box", None) is not None and vp._cut_box.active:
                 vp.set_cut_box(False)
             vp.hidden = (set(), set(), set())
+            vp.hidden_strips = set()
+            vp.refs_off = frozenset()  # (a new model: its drawings shown in every window)
+            if getattr(vp, "references_hidden", False):
+                vp.set_references_hidden(False)
             vp._hidden_history.clear()
             if hasattr(vp, "_sync_hidden_button"):
                 vp._sync_hidden_button()

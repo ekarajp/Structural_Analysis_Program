@@ -2276,20 +2276,50 @@ def objects_with_pier(model: Model, label: str, spandrel: bool = False) -> Selec
 
 
 # ------------------------------------------------------------- measure
-def measure(points: Sequence[XYZ], kind: str) -> str:
-    """Status text of *View > Measure* (Line / Area / Angle)."""
-    P = [np.array(p, float) for p in points]
+def measure(points: Sequence[XYZ], kind: str, units: Optional[Tuple[float, str]] = None) -> str:
+    """Status text of *View > Measure* (Line / Area / Angle).  ``units``: (factor, label)
+    of the lengths shown (Display Units of coordinates) - the text says its unit (a length
+    of 3 in a model in m shown in mm read as 3 mm)."""
+    k, u = units if units else (1.0, "")
+    u2 = f" {u}²" if u else ""
+    u1 = f" {u}" if u else ""
+    # (from the first point: coordinates far from the origin - a survey grid - cancel out
+    # in the area otherwise; 10 x 10 mm at 800 km read 128 mm²)
+    P0 = np.array(points[0], float) if len(points) else np.zeros(3)
+    P = [np.array(p, float) - P0 for p in points]
     if kind == "line" and len(P) >= 2:
-        d = P[1] - P[0]
-        return (f"Length = {np.linalg.norm(d):.4g}   (dX {d[0]:.4g}, dY {d[1]:.4g}, dZ {d[2]:.4g})")
+        d = (P[1] - P[0]) * k
+        return (f"Length = {np.linalg.norm(d):.4g}{u1}   (dX {d[0]:.4g}, dY {d[1]:.4g}, dZ {d[2]:.4g})")
     if kind == "angle" and len(P) >= 3:
-        u, v = P[0] - P[1], P[2] - P[1]
-        c = float(np.dot(u, v) / (np.linalg.norm(u) * np.linalg.norm(v) or 1.0))
+        u_, v = P[0] - P[1], P[2] - P[1]
+        nu, nv = np.linalg.norm(u_), np.linalg.norm(v)
+        tiny = 1e-12 * max(1.0, *(float(np.linalg.norm(p)) for p in P))
+        if nu <= tiny or nv <= tiny:
+            return "Angle: not defined - a point is on the vertex (click the three points apart)"
+        c = float(np.dot(u_, v) / (nu * nv))
         return f"Angle = {math.degrees(math.acos(max(-1.0, min(1.0, c)))):.4g} deg"
     if kind == "area" and len(P) >= 3:
         n = np.zeros(3)
-        for k in range(len(P)):
-            n += np.cross(P[k], P[(k + 1) % len(P)])
-        per = sum(np.linalg.norm(P[(k + 1) % len(P)] - P[k]) for k in range(len(P)))
-        return f"Area = {np.linalg.norm(n) / 2:.4g}   Perimeter = {per:.4g}"
+        for i in range(len(P)):
+            n += np.cross(P[i], P[(i + 1) % len(P)])
+        per = sum(np.linalg.norm(P[(i + 1) % len(P)] - P[i]) for i in range(len(P)))
+        text = f"Area = {np.linalg.norm(n) / 2 * k * k:.4g}{u2}   Perimeter = {per * k:.4g}{u1}"
+        try:
+            from ..mesh import polygon2d as pg
+            A = np.array(P)
+            nrm = n if np.linalg.norm(n) > 1e-12 * max(1.0, per) ** 2 else next(
+                (c for c in (np.cross(A[i] - A[0], A[j] - A[0]) for i in range(1, len(A))
+                             for j in range(i + 1, len(A))) if np.linalg.norm(c) > 1e-12 * max(1.0, per) ** 2), None)
+            if nrm is None:
+                raise ValueError("on one line")
+            e3 = nrm / np.linalg.norm(nrm)
+            e1 = next(A[i] - A[0] for i in range(1, len(A)) if np.linalg.norm(A[i] - A[0]) > 0)
+            e1 = e1 - (e1 @ e3) * e3
+            e1 /= np.linalg.norm(e1)
+            Q = np.column_stack([A @ e1, A @ np.cross(e3, e1)])
+            if pg.self_intersects(Q, 1e-9 * max(1.0, per)):
+                text += "   (the outline crosses itself: the parts turning opposite ways cancel in the area)"
+        except Exception:
+            pass
+        return text
     return ""

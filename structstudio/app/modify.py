@@ -150,6 +150,20 @@ def transform_in_place(doc: Document, frames: Sequence[str], areas: Sequence[str
             for a in model.areas.values():
                 if a.name not in aset:
                     shared |= set(a.points)
+            # line springs and links are objects too (a support line ending at the moved beam
+            # stayed with it and was stretched - 2 m became 6.3 m, nothing said)
+            kept_links = []
+            for kind, table in (("line spring", getattr(model, "line_springs", {})),
+                                ("link", getattr(model, "links", {}))):
+                for o in table.values():
+                    ends = {e for e in (getattr(o, "point_i", None), getattr(o, "point_j", None)) if e}
+                    if ends & set(names) - set(points):
+                        kept_links.append(f"{kind} {o.name}")
+                    shared |= ends
+            if kept_links:
+                notes.append("Stretch off: " + ", ".join(kept_links[:6]) + (" ..." if len(kept_links) > 6 else "")
+                             + " keep their place - the moved objects no longer end at them "
+                             "(Stretch on: they stretch with the move)")
             shared -= set(points)
             remap: Dict[str, str] = {}
             for n in names:
@@ -166,10 +180,26 @@ def transform_in_place(doc: Document, frames: Sequence[str], areas: Sequence[str
                 a = model.areas[n]
                 a.points = [remap.get(p, p) for p in a.points]
             names = [remap.get(n, n) for n in names]
+        if stretch:  # (line springs / links at the joints moved: stretched with them - said)
+            moved = set(names)
+            spans = []
+            for kind, table in (("line spring", getattr(model, "line_springs", {})),
+                                ("link", getattr(model, "links", {}))):
+                for o in table.values():
+                    ends = [getattr(o, "point_i", None), getattr(o, "point_j", None)]
+                    if any(e in moved for e in ends) and not all(e in moved for e in ends if e):
+                        spans.append((kind, o, ends))
         for n in names:
             p = model.points[n]
             x, y, z = (float(v) for v in T(np.array(p.xyz, float)))
             p.x, p.y, p.z = x, y, z
+        if stretch and spans:
+            said = []
+            for kind, o, ends in spans[:6]:
+                e = [model.points[q].xyz for q in ends if q in model.points]
+                said.append(f"{kind} {o.name}" + (f" now {math.dist(*e):.4g} long" if len(e) == 2 else ""))
+            notes.append("Stretch on: " + ", ".join(said) + (" ..." if len(spans) > 6 else "")
+                         + " - stretched with the move (a line spring's stiffness is per length: check it)")
         A = plan_map(T)  # rotate / mirror in plan: supports, springs and loads turn with the objects
         if A is not None and not np.allclose(A, np.eye(2)):
             for n in names:
@@ -275,15 +305,20 @@ def _in_plane_frames(model: Model, plane: Plane, tol: float):
             yield f, np.array(plane.to2(a), float), np.array(plane.to2(b), float)
 
 
-def _boundaries(model: Model, plane: Plane, exclude: str, tol: float):
+def _boundaries(model: Model, plane: Plane, exclude: str, tol: float, shown=None):
     """Cutting / boundary edges in the view plane: frames, shell edges, grid lines
     (and story levels in elevations).  Each is (p, d, finite): p + t d, t in [0, 1]
-    for a finite edge, any t for a grid line."""
+    for a finite edge, any t for a grid line.  ``shown``: (frames, areas) the window shows
+    (None: no limit) - a member made invisible there, or of a type switched off, is no
+    edge (the trim cut where the person saw nothing)."""
+    sf, sa = shown if shown is not None else (None, None)
     out = []
     for f, a, b in _in_plane_frames(model, plane, tol):
-        if f.name != exclude:
+        if f.name != exclude and (sf is None or f.name in sf):
             out.append((a, b - a, True))
     for ar in model.areas.values():
+        if sa is not None and ar.name not in sa:
+            continue
         pts = [model.points[n].xyz for n in ar.points]
         if all(plane.contains(p, tol) for p in pts):
             q = [np.array(plane.to2(p), float) for p in pts]
@@ -324,7 +359,7 @@ def _frame_param(plane: Plane, a2, b2, xyz) -> float:
     return float(np.dot(c - a2, d) / (np.dot(d, d) or 1.0))
 
 
-def trim_plan(model: Model, frame: str, plane: Plane, click: XYZ) -> Optional[Tuple[float, float]]:
+def trim_plan(model: Model, frame: str, plane: Plane, click: XYZ, shown=None) -> Optional[Tuple[float, float]]:
     """(t0, t1) of the part of ``frame`` a quick trim at ``click`` removes, or None."""
     tol = max(model.options.merge_tolerance, 1e-6)
     f = model.frames.get(frame)
@@ -336,7 +371,7 @@ def trim_plan(model: Model, frame: str, plane: Plane, click: XYZ) -> Optional[Tu
     a, b = np.array(plane.to2(a3), float), np.array(plane.to2(b3), float)
     L = float(np.linalg.norm(b - a)) or 1.0
     e = tol / L * 10
-    ts = [t for t in _cut_params(a, b, _boundaries(model, plane, frame, tol)) if e < t < 1 - e]
+    ts = [t for t in _cut_params(a, b, _boundaries(model, plane, frame, tol, shown)) if e < t < 1 - e]
     tc = _frame_param(plane, a, b, click)
     lo = max((t for t in ts if t < tc), default=None)
     hi = min((t for t in ts if t > tc), default=None)
@@ -388,11 +423,11 @@ def _extended_loads(f, L0: float, L1: float, end: str) -> None:
     f.hinges = [dataclasses.replace(h, relative_distance=(h.relative_distance * L0 + d) / L1) for h in f.hinges]
 
 
-def trim_frame(doc: Document, frame: str, plane: Plane, click: XYZ) -> str:
+def trim_frame(doc: Document, frame: str, plane: Plane, click: XYZ, shown=None) -> str:
     """Quick trim (AutoCAD TRIM / Revit split-trim): cut away the part of the
     frame between the two cutting edges around the click (frames, shell edges,
     grid lines).  A middle part splits the frame in two."""
-    span = trim_plan(doc.model, frame, plane, click)
+    span = trim_plan(doc.model, frame, plane, click, shown)
     if span is None:
         raise ModelError("NO_CUT", "Nothing crosses this frame here: no cutting edge to trim to")
     t0, t1 = span
@@ -426,7 +461,7 @@ def trim_frame(doc: Document, frame: str, plane: Plane, click: XYZ) -> str:
     return "Trimmed" if (t0 <= 0.0 or t1 >= 1.0) else "Trimmed (frame split in two)"
 
 
-def extend_plan(model: Model, frame: str, plane: Plane, click: XYZ) -> Optional[Tuple[str, XYZ]]:
+def extend_plan(model: Model, frame: str, plane: Plane, click: XYZ, shown=None) -> Optional[Tuple[str, XYZ]]:
     """(end "i" | "j", new end point) for extending ``frame`` from the end nearer the click."""
     tol = max(model.options.merge_tolerance, 1e-6)
     f = model.frames.get(frame)
@@ -439,7 +474,7 @@ def extend_plan(model: Model, frame: str, plane: Plane, click: XYZ) -> Optional[
     L = float(np.linalg.norm(b - a)) or 1.0
     e = tol / L * 10
     tc = _frame_param(plane, a, b, click)
-    ts = _cut_params(a, b, _boundaries(model, plane, frame, tol))
+    ts = _cut_params(a, b, _boundaries(model, plane, frame, tol, shown))
     if tc >= 0.5:
         t = min((t for t in ts if t > 1 + e), default=None)
         end = "j"
@@ -452,10 +487,10 @@ def extend_plan(model: Model, frame: str, plane: Plane, click: XYZ) -> Optional[
     return end, p
 
 
-def extend_frame(doc: Document, frame: str, plane: Plane, click: XYZ) -> str:
+def extend_frame(doc: Document, frame: str, plane: Plane, click: XYZ, shown=None) -> str:
     """Extend (AutoCAD EXTEND): lengthen the frame from the end nearer the click
     to the next boundary (frame, shell edge, grid line)."""
-    res = extend_plan(doc.model, frame, plane, click)
+    res = extend_plan(doc.model, frame, plane, click, shown)
     if res is None:
         raise ModelError("NO_BOUNDARY", "No boundary ahead of this end to extend to")
     end, p = res
@@ -988,6 +1023,18 @@ class _FramePickTool(Tool):
     def frame_preview(self, frame: Optional[str], cursor) -> Preview:
         return Preview(marker=None if cursor is None else self._p3(cursor))
 
+    def _shown(self):
+        """(frames, areas) the window worked in shows (None: no window known)."""
+        view = getattr(self, "view", None)
+        if view is None:
+            return None
+        try:
+            from .viewport import view_snap_objects
+            fr, ar, _pt = view_snap_objects(view)
+        except Exception:
+            return None
+        return (fr, ar) if (fr is not None or ar is not None) else None
+
 
 class TrimTool(_FramePickTool):
     name = "trim"
@@ -1000,7 +1047,7 @@ class TrimTool(_FramePickTool):
     def frame_click(self, frame, pt) -> bool:
         if frame is None:
             return False
-        msg = trim_frame(self.doc, frame, self.plane, self._p3(pt))
+        msg = trim_frame(self.doc, frame, self.plane, self._p3(pt), self._shown())
         self.state.status.emit(f"{msg}: {frame}")
         return True
 
@@ -1008,7 +1055,7 @@ class TrimTool(_FramePickTool):
         pv = Preview(marker=None if cursor is None else self._p3(cursor))
         if frame is None or cursor is None:
             return pv
-        span = trim_plan(self.model, frame, self.plane, self._p3(cursor))
+        span = trim_plan(self.model, frame, self.plane, self._p3(cursor), self._shown())
         if span is None:
             pv.text = "no cutting edge on this frame"
             return pv
@@ -1030,7 +1077,7 @@ class ExtendTool(_FramePickTool):
     def frame_click(self, frame, pt) -> bool:
         if frame is None:
             return False
-        msg = extend_frame(self.doc, frame, self.plane, self._p3(pt))
+        msg = extend_frame(self.doc, frame, self.plane, self._p3(pt), self._shown())
         self.state.status.emit(f"{msg}: {frame}")
         return True
 
@@ -1038,7 +1085,7 @@ class ExtendTool(_FramePickTool):
         pv = Preview(marker=None if cursor is None else self._p3(cursor))
         if frame is None or cursor is None:
             return pv
-        res = extend_plan(self.model, frame, self.plane, self._p3(cursor))
+        res = extend_plan(self.model, frame, self.plane, self._p3(cursor), self._shown())
         if res is None:
             pv.text = "no boundary ahead of this end"
             return pv

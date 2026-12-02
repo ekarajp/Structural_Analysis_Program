@@ -352,7 +352,8 @@ class ModelViewport(QtWidgets.QWidget):
         self.axes_frames: set = set()  # members whose local axes are shown (right-click)
         # View > Show Selected Objects Only / Make Selected Objects Invisible (per window)
         self.hidden: Tuple[Set[str], Set[str], Set[str]] = (set(), set(), set())
-        self._hidden_history: List[Tuple[Set[str], Set[str], Set[str]]] = []
+        self._hidden_history: list = []  # ((frames, areas, points), strips) before each change
+        self.hidden_strips: Set[str] = set()  # design strips made invisible in this window
         self._preview_actors: List[vtk.vtkProp] = []
         self._press: Optional[Tuple[int, int]] = None
         self._snap_hits = []
@@ -1126,13 +1127,48 @@ class ModelViewport(QtWidgets.QWidget):
         return None
 
     def visible(self):
+        """What this window shows (and so what a click, a window or Select All can take):
+        its plan / elevation, minus objects made invisible or cut away and the types of
+        object switched off in its Display Options (a beam not drawn was clicked and
+        deleted)."""
         base = scene.make_visibility(self.doc.model, self.config.story if self.config.kind == "plan" else None,
                                      self._scene_plane(), tower=self.tower_filter(),
                                      same_level=self._plan_same_level())
         hf, ha, _ = self.hidden_now()
-        if not (hf or ha):
+        o = self.display_options
+        ft = hasattr(o, "shows_frame_type") and not all(o.shows_frame_type(t) for t in
+                                                         ("Beam", "Column", "Brace", "Null", "Rigid"))
+        at = hasattr(o, "shows_area_type") and not all(o.shows_area_type(t) for t in
+                                                        ("Floor", "Wall", "Ramp", "Opening", "Null"))
+        if not (hf or ha or ft or at):
             return base
-        return lambda obj: base(obj) and obj.name not in (hf if hasattr(obj, "point_i") else ha)
+
+        def vis(obj):
+            if not base(obj):
+                return False
+            if hasattr(obj, "point_i"):
+                return obj.name not in hf and (not ft or o.shows_frame_type(obj.type))
+            return obj.name not in ha and (not at or o.shows_area_type(obj.type))
+        return vis
+
+    def pickable_panels(self) -> list:
+        """The drawn load panels a click can take here: shown (Display Options > Load panels,
+        a panel command, or selected) and in this window's plan / elevation (a panel of the
+        story above was taken through the plan of the story below)."""
+        m = self.doc.model
+        panels = [pl for pl in getattr(m, "panel_loads", {}).values() if not pl.area and len(pl.points) >= 3]
+        if not panels:
+            return []
+        tool = self.state.tool
+        panel_cmd = tool.name == "panel_load" or "panel" in tuple(getattr(tool, "picks", ()) or ())
+        selected = set(getattr(self.state, "panels", None) or ())
+        if not (bool(self.display_options.load_panels) or panel_cmd):
+            panels = [pl for pl in panels if pl.name in selected]
+        if self.config.kind in ("plan", "xz", "yz"):
+            pl_ = self.plane()
+            tol = max(m.options.merge_tolerance, 1e-6)
+            panels = [p for p in panels if all(pl_.contains(q, tol) for q in p.points)]
+        return panels
 
     # ------------------------------------------------- building view limits (3-D)
     @property
@@ -1151,12 +1187,13 @@ class ModelViewport(QtWidgets.QWidget):
             return self.hidden
         # asked at every pick and snap under the cursor: worked out again only when the model,
         # the limits or what was made invisible changed
-        key = (getattr(self, "_doc_serial", 0), self.doc.model, repr(self.config.limits), self.hidden)
+        solid = bool(getattr(self.state, "extruded", False))  # (the solids: kept where they reach in)
+        key = (getattr(self, "_doc_serial", 0), self.doc.model, repr(self.config.limits) + str(solid), self.hidden)
         c = getattr(self, "_hidden_now_cache", None)
         if c is not None and c[0][0] == key[0] and c[0][1] is key[1] and c[0][2] == key[2] and c[0][3] is key[3]:
             return c[1]
         from .view_limits import hidden_sets
-        lf, la, lp = hidden_sets(self.doc.model, lim)
+        lf, la, lp = hidden_sets(self.doc.model, lim, solid)
         hf, ha, hp = self.hidden
         out = (hf | lf, ha | la, hp | lp)
         self._hidden_now_cache = (key, out)
@@ -1477,24 +1514,33 @@ class ModelViewport(QtWidgets.QWidget):
             caps[k] = ((key, src.GetMTime()), face, edge, src)
 
     # ------------------------------------------------- object visibility (View menu)
-    def _set_hidden(self, frames, areas, points):
-        self._hidden_history.append(tuple(set(x) for x in self.hidden))
+    def _set_hidden(self, frames, areas, points, strips=None):
+        self._hidden_history.append((tuple(set(x) for x in self.hidden), set(self.hidden_strips)))
         self.hidden = (set(frames), set(areas), set(points))
+        if strips is not None:
+            self.hidden_strips = set(strips)
         self._sync_hidden_button()
         self.invalidate("scene", "overlays")
+        if hasattr(self, "_build_strips"):
+            self._build_strips()
+
+    def _any_hidden(self) -> bool:
+        return any(self.hidden) or bool(self.hidden_strips)
 
     def hidden_count(self) -> int:
-        """Members (frames, shells - joints when only joints) made invisible in this window."""
+        """Members (frames, shells - joints when only joints) and design strips made
+        invisible in this window."""
         m = self.doc.model
         hf, ha, hp = self.hidden
-        n = len(hf & set(m.frames)) + len(ha & set(m.areas))
+        n = len(hf & set(m.frames)) + len(ha & set(m.areas)) + \
+            len(self.hidden_strips & set(getattr(m, "design_strips", {})))
         return n or len(hp & set(m.points))
 
     def _sync_hidden_button(self) -> None:
         b = getattr(self, "hidden_button", None)
         if b is None:
             return
-        n = self.hidden_count() if any(self.hidden) else 0
+        n = self.hidden_count() if self._any_hidden() else 0
         b.setVisible(n > 0)
         if n:
             b.setText(f"Hidden {n}")
@@ -1502,23 +1548,23 @@ class ModelViewport(QtWidgets.QWidget):
                          "(View > Show All Objects, Ctrl+Shift+A)")
 
     def _say_hidden(self, what: str) -> None:
-        n = self.hidden_count() if any(self.hidden) else 0
+        n = self.hidden_count() if self._any_hidden() else 0
         self.state.status.emit(what + (f" - {n} object(s) invisible in this window (the window's Hidden button or "
                                        "View > Show All Objects brings them back)" if n else ""))
 
     def make_selected_invisible(self):
         st = self.state
-        if not (st.frames or st.areas or st.points):
+        if not (st.frames or st.areas or st.points or st.strips):
             st.status.emit("Make Selected Objects Invisible: nothing selected - select the objects first")
             return
         hf, ha, hp = self.hidden
-        self._set_hidden(hf | st.frames, ha | st.areas, hp | st.points)
+        self._set_hidden(hf | st.frames, ha | st.areas, hp | st.points, self.hidden_strips | set(st.strips))
         st.clear_selection()
         self._say_hidden("Selected objects made invisible")
 
     def show_selected_only(self):
         st, m = self.state, self.doc.model
-        if not (st.frames or st.areas or st.points):
+        if not (st.frames or st.areas or st.points or st.strips):
             st.status.emit("Show Selected Objects Only: nothing selected - select the objects first")
             return
         keep_pts = set(st.points)
@@ -1527,7 +1573,8 @@ class ModelViewport(QtWidgets.QWidget):
             keep_pts |= {f.point_i, f.point_j}
         for n in st.areas:
             keep_pts |= set(m.areas[n].points)
-        self._set_hidden(set(m.frames) - st.frames, set(m.areas) - st.areas, set(m.points) - keep_pts)
+        self._set_hidden(set(m.frames) - st.frames, set(m.areas) - st.areas, set(m.points) - keep_pts,
+                         set(getattr(m, "design_strips", {})) - set(st.strips))
         self._say_hidden("Only the selected objects are shown")
 
     def _keep_sets(self, frames, areas, points):
@@ -1588,7 +1635,7 @@ class ModelViewport(QtWidgets.QWidget):
         only = menu.addAction("Show only this object")
         sel_only = menu.addAction("Show only the selected objects") if (st.frames or st.areas or st.points) else None
         hide = menu.addAction("Hide this object")
-        show_all = menu.addAction("Show all objects") if any(self.hidden) else None
+        show_all = menu.addAction("Show all objects") if self._any_hidden() else None
         other = self._select_other_menu(menu, others)
         reshape = None
         if kind in ("frame", "area", "point"):
@@ -1676,27 +1723,33 @@ class ModelViewport(QtWidgets.QWidget):
     def invert_visibility(self):
         m = self.doc.model
         hf, ha, hp = self.hidden
-        if not any(self.hidden):  # (nothing invisible: inverted, the whole model would vanish)
+        if not self._any_hidden():  # (nothing invisible: inverted, the whole model would vanish)
             self.state.status.emit("Invert Visibility: nothing is invisible in this window - make objects "
                                    "invisible first (View > Make Selected Objects Invisible)")
             return
         # the joints of the members that are shown now stay with them
         keep = self._keep_sets(hf & set(m.frames), ha & set(m.areas), hp & set(m.points))
-        self._set_hidden(set(m.frames) - hf, set(m.areas) - ha, set(m.points) - keep)
+        self._set_hidden(set(m.frames) - hf, set(m.areas) - ha, set(m.points) - keep,
+                         set(getattr(m, "design_strips", {})) - self.hidden_strips)
         self._say_hidden("Visibility inverted")
 
     def restore_previous_visibility(self):
         if self._hidden_history:
-            self.hidden = self._hidden_history.pop()
+            last = self._hidden_history.pop()
+            if len(last) == 2:  # ((frames, areas, points), strips)
+                self.hidden, self.hidden_strips = tuple(last[0]), set(last[1])
+            else:
+                self.hidden = tuple(last)
             self._sync_hidden_button()
             self.invalidate("scene", "overlays")
+            self._build_strips()
             self._say_hidden("The visibility before the last change")
         else:
             self.state.status.emit("Restore Visibility: no earlier visibility to go back to in this window")
 
     def show_all_objects(self):
-        if any(self.hidden):
-            self._set_hidden((), (), ())
+        if self._any_hidden():
+            self._set_hidden((), (), (), ())
             self.state.status.emit("All objects are shown in this window")
         else:
             self.state.status.emit("Show All Objects: nothing was made invisible in this window"
@@ -1724,8 +1777,13 @@ class ModelViewport(QtWidgets.QWidget):
             # what was made invisible (by name) and the 3D Cut (a box of the other model's
             # coordinates) are not for this model: it is shown whole
             self.hidden = (set(), set(), set())
+            self.hidden_strips = set()
             self._hidden_history.clear()
             self._sync_hidden_button()
+            # (the drawings hidden here were the other model's: this one's all shown)
+            self.refs_off = frozenset()
+            if self.references_hidden:
+                self.set_references_hidden(False)
             if getattr(self.config, "limits", None) is not None:
                 cb = getattr(self, "_cut_box", None)
                 if cb is not None and cb.active:
@@ -1757,7 +1815,7 @@ class ModelViewport(QtWidgets.QWidget):
             return
         if what == "model":
             self._fill_header()
-            if any(self.hidden):  # (invisible objects deleted / brought back: the count in the header)
+            if self._any_hidden():  # (invisible objects deleted / brought back: the count in the header)
                 self._sync_hidden_button()
             self.invalidate("scene", "overlays")
             if not self._camera_set:
@@ -1900,6 +1958,7 @@ class ModelViewport(QtWidgets.QWidget):
 
     # ------------------------------------------------------- CAD references
     references_hidden = False  # this window shows no references (References > Show in This Window)
+    refs_off: Set[str] = frozenset()  # drawings hidden in this window only (Drawings in This Window)
 
     def shown_references(self):
         """[(reference, drawing or None, why not)] of the references this window shows: a
@@ -1915,6 +1974,8 @@ class ModelViewport(QtWidgets.QWidget):
         pl = self.plane()
         out = []
         for ref in cadref.shown_in(m, kind, pl.value, pl.story):
+            if ref.name in self.refs_off:
+                continue
             dwg, why = cadref.drawing_of(ref, m, getattr(self.doc, "path", None))
             out.append((ref, dwg, why))
         return out
@@ -2690,7 +2751,8 @@ class ModelViewport(QtWidgets.QWidget):
             return []
         o = self.display_options
         layers = {"A": getattr(o, "strips_layer_a", True), "B": getattr(o, "strips_layer_b", True), "Other": True}
-        strips = [ds for ds in strips if layers.get(ds.layer, True) and ds.points]
+        strips = [ds for ds in strips if layers.get(ds.layer, True) and ds.points
+                  and ds.name not in getattr(self, "hidden_strips", ())]
         if self.config.kind == "plan":
             z = self.plane().value
             tol = max(m.options.merge_tolerance, 1e-6)
@@ -3459,6 +3521,9 @@ class ModelViewport(QtWidgets.QWidget):
                          tower=self.window_tower() if hasattr(self, "window_tower") else None,
                          same_level=bool(getattr(self.config, "same_level", True)))
         eng.override = getattr(st, "snap_override", None)
+        cut_of = getattr(self, "_cut_clip", None)  # (a stand-in window of the tests has none)
+        clip = cut_of() if (cut_of is not None and pl.kind == "3d") else None
+        eng.keep = clip.inside if clip is not None else None  # (nothing snapped in the part cut away)
         refs_of = getattr(self, "reference_snapper", None)  # CAD references of this window
         eng.cad = refs_of() if refs_of is not None and pl.kind != "3d" else None
         # large models: the view's snap targets are listed once (until the model or what the
@@ -3537,7 +3602,7 @@ class ModelViewport(QtWidgets.QWidget):
         # points) when the cursor passes over another window; the plane changes when a
         # point is clicked there (D06)
         if not getattr(tool, "points", None):
-            tool.set_plane(pl)
+            tool.set_plane(pl, view=self)
             tool.tolerance = self._world_tolerance() * 2.0
         eng = self._snap_engine(x, y)
         hits = eng.find(x, y)
@@ -3629,7 +3694,7 @@ class ModelViewport(QtWidgets.QWidget):
             from .reshape import HOVER
             if grip[0] == HOVER:  # the grip of the object under the cursor: select it and drag
                 grip = st.tool.adopt(grip, add=bool(self.interactor.GetControlKey()))
-            st.tool.set_plane(self.plane())
+            st.tool.set_plane(self.plane(), view=self)
             st.tool.tolerance = self._world_tolerance() * 2.0
             if st.tool.pick_grip(grip):
                 self._press = (x, y)
@@ -3663,7 +3728,7 @@ class ModelViewport(QtWidgets.QWidget):
             if self.config.kind not in st.tool.views:
                 st.status.emit(f"{st.tool.title} works in plan windows")
                 return
-            st.tool.set_plane(self.plane())
+            st.tool.set_plane(self.plane(), view=self)
             cursor = self._snapped(x, y)[0] if getattr(st.tool, "wants_snap", False) else None
             cursor = cursor if cursor is not None else self._plane_point(x, y)
             try:
@@ -3677,7 +3742,7 @@ class ModelViewport(QtWidgets.QWidget):
             if self.config.kind not in st.tool.views:
                 st.status.emit(f"{st.tool.title} works in plan and elevation windows")
                 return
-            st.tool.set_plane(self.plane())
+            st.tool.set_plane(self.plane(), view=self)
             cursor = self._plane_point(x, y)
             try:
                 st.tool.frame_click(self._frame_under(x, y), cursor)
@@ -3692,7 +3757,7 @@ class ModelViewport(QtWidgets.QWidget):
             return
         # the window clicked in becomes the command's window: its plane is used from now
         # on (a straight chain goes on across windows; polygons / arcs start again)
-        st.tool.set_plane(self.plane())
+        st.tool.set_plane(self.plane(), view=self)
         st.tool.tolerance = self._world_tolerance() * 2.0
         pt, snap = self._snapped(x, y)
         if pt is None:
@@ -4451,6 +4516,7 @@ class ModelViewport(QtWidgets.QWidget):
             pl = self.plane()
             tolw = max(m.options.merge_tolerance, 1e-6)
             shown_pts |= {p.name for p in m.points.values() if pl.contains(p.xyz, tolw)}
+            shown_pts -= self.hidden[2]  # (joints made invisible in this window)
         disp = {n: self._display(m.points[n].xyz) for n in shown_pts | {n for f in frames for n in (f.point_i, f.point_j)}
                 | {n for a in areas for n in a.points}}
         best, best_d = None, tol
@@ -4489,8 +4555,8 @@ class ModelViewport(QtWidgets.QWidget):
             poly = self._seen_polygon(a, clip, disp)
             if poly is not None and point_in_polygon((x, y), poly):
                 return ("area", a.name)
-        for pl in getattr(m, "panel_loads", {}).values():
-            if len(pl.points) >= 3 and point_in_polygon((x, y), [self._display(p) for p in pl.points]):
+        for pl in self.pickable_panels():
+            if point_in_polygon((x, y), [self._display(p) for p in pl.points]):
                 return ("panel", pl.name)
         return None
 
@@ -4530,8 +4596,8 @@ class ModelViewport(QtWidgets.QWidget):
             poly = self._seen_polygon(a, clip)
             if poly is not None and point_in_polygon((x, y), poly):
                 out.append(("area", a.name))
-        for pl in getattr(m, "panel_loads", {}).values():
-            if len(pl.points) >= 3 and point_in_polygon((x, y), [self._display(p) for p in pl.points]):
+        for pl in self.pickable_panels():
+            if point_in_polygon((x, y), [self._display(p) for p in pl.points]):
                 out.append(("panel", pl.name))
         strip = self._pick_strip(x, y, tol)
         if strip:
@@ -4647,7 +4713,8 @@ class ModelViewport(QtWidgets.QWidget):
             return (lambda p: p.name not in hp) if hp else (lambda p: True)
         pl = self.plane()
         tol = max(self.doc.model.options.merge_tolerance, 1e-6)
-        return lambda p: pl.contains(p.xyz, tol)
+        hp = self.hidden[2]  # (joints made invisible: not taken by a window either)
+        return lambda p: pl.contains(p.xyz, tol) and p.name not in hp
 
     def _show_line(self, a, b):
         self._hide_line()
@@ -4748,7 +4815,7 @@ class ModelViewport(QtWidgets.QWidget):
             self.render()
             return
         if getattr(st.tool, "picks_grids", False):  # Offset Grid Line: the grid line under the cursor
-            st.tool.set_plane(self.plane())
+            st.tool.set_plane(self.plane(), view=self)
             snap = None
             cursor = None
             if getattr(st.tool, "wants_snap", False):  # a through point: snapped like any point
@@ -4765,7 +4832,7 @@ class ModelViewport(QtWidgets.QWidget):
             self._draw_preview(pv, snap, x, y)
             return
         if getattr(st.tool, "picks_frames", False):  # Trim / Extend / Offset: the frame under the cursor
-            st.tool.set_plane(self.plane())
+            st.tool.set_plane(self.plane(), view=self)
             cursor = self._plane_point(x, y)
             frame = self._frame_under(x, y)
             try:

@@ -111,7 +111,8 @@ class RefTool(Tool):
         pl = self.plane
         if pl.kind == "3d" or getattr(self.state, "references_hidden_here", False):
             return []
-        return [r.name for r in cadref.shown_in(self.model, pl.kind, pl.value, pl.story)]
+        off = getattr(getattr(self, "view", None), "refs_off", ())  # (hidden in this window only)
+        return [r.name for r in cadref.shown_in(self.model, pl.kind, pl.value, pl.story) if r.name not in off]
 
     def _choose(self, p: XYZ) -> bool:
         """Make sure ``self.ref`` is a reference of this window; False: not yet (told why)."""

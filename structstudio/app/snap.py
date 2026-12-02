@@ -259,6 +259,9 @@ class SnapEngine:
         self._seg_scr = None
         self.override: Optional[str] = None  # one-shot snap override (Shift / Ctrl + right-click menu)
         self.cad = None  # cadref.RefSnapper of the window: the CAD references it shows
+        # where a snapped point may be (None: anywhere) - a 3-D window with the 3D Cut: inside
+        # its box (an extension of a beam across the cut snapped to the part cut away)
+        self.keep: Optional[Callable[[XYZ], bool]] = None
 
     # ------------------------------------------------------------ helpers
     @property
@@ -277,6 +280,8 @@ class SnapEngine:
         return d
 
     def _in_front(self, xyz) -> bool:
+        if self.keep is not None and not self.keep(xyz):
+            return False
         if self.depth is None or self.near is None:
             return True
         return self.depth(xyz) > self.near
