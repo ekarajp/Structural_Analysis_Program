@@ -405,10 +405,27 @@ def test_the_cut_box_dragged_with_the_mouse(win, app, monkeypatch):
     vp.interactor.SetKeySym("Escape")
     vp._on_key(None, None)
     assert cb.active and not cb.shown() and cb.actors == [] and act.isChecked() and vp.view_limits.x == (None, 6.0)
+    act.trigger()  # the toolbar's button: the handles back (not off) - still on
+    assert cb.shown() and cb.actors and act.isChecked() and vp.cut_on()
+    vp._on_key(None, None)  # Esc again; this time from the window's 3D Cut button
+    assert not cb.shown()
     vp._fill_cut_menu(vp._limits_menu, None)
     show = next(a for a in vp._limits_menu.actions() if a.text() == "Show Handles")
     show.trigger()
     assert cb.shown() and cb.actors
+    # its colours: Options > Graphics Colors (Interaction)
+    from structstudio.app import scene, theme
+    keys = [k for k, _l, g in theme.COLOR_ITEMS if g == "Interaction"]
+    assert "cut_box" in keys and "cut_box_hot" in keys
+    was = dict(scene.COLORS)
+    try:
+        scene.COLORS["cut_box"] = (0.0, 0.8, 0.0)
+        vp.render()  # (the box drawn again in the new colour)
+        assert cb.actors[0].GetProperty().GetColor() == pytest.approx((0.0, 0.8, 0.0))
+    finally:
+        scene.COLORS.clear()
+        scene.COLORS.update(was)
+        vp.render()
     # Reset Box: the box round all the building, nothing cut, still on
     cb.reset_box()
     assert vp.view_limits.on and not vp.view_limits.any() and vp.hidden_now() == (set(), set(), set())

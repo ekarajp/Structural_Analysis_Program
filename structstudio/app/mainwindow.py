@@ -231,6 +231,15 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         """View > 3D Cut Box: the 3-D cut of the active 3-D window on / off (off: nothing
         cut, all seen - the box kept for the next time)."""
         vp = self._limits_window() if checked else self.views.active
+        cb = getattr(vp, "_cut_box", None)
+        if not checked and vp.cut_on() and cb is not None and cb.active and not cb.handles:
+            # (on, its handles hidden by Esc: the button brings them back - a second press turns it off)
+            cb.set_handles(True)
+            self.act_cutbox.blockSignals(True)
+            self.act_cutbox.setChecked(True)
+            self.act_cutbox.blockSignals(False)
+            self.statusBar().showMessage("3D Cut: handles shown again - drag one to move the cut", 6000)
+            return
         vp.set_cut(checked)
 
     def view_limits(self, vp=None):
@@ -513,7 +522,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                                      tip="3D Cut on / off in this 3-D window - off: nothing cut, all seen (the box "
                                          "kept).  On: drag the handle of a face of the box to cut the model there "
                                          "(it holds to grid lines and levels; Shift: free); right click on a handle: "
-                                         "Reset Box and more; Esc: hide the handles.  The model is not changed.")
+                                         "Reset Box and more; Esc: hide the handles - this button shows them "
+                                         "again.  The model is not changed.")
         self.act_display = self._make("Set Display Options...", lambda: self.views.edit_display(), "Ctrl+W",
                                       icon_name="display",
                                       tip="Display Settings")

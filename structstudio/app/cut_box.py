@@ -24,11 +24,16 @@ import numpy as np
 from . import vtk_lite as vtk
 from .view_limits import ViewLimits, model_extent
 
-# magenta: not the colours of the members (columns orange, beams blue, slabs grey-blue,
-# supports green, references grey) - the box and its handles read apart from the model
+# the defaults (magenta: apart from the members' colours); Options > Graphics Colors >
+# Interaction: "3D Cut Box" and "3D Cut Box - the handle under the cursor"
 BOX_COLOR = (0.82, 0.12, 0.78)
-HANDLE_COLOR = (0.82, 0.12, 0.78)
 HOT_COLOR = (1.0, 0.25, 0.95)
+
+
+def colors():
+    """(box and handles, the handle under the cursor) - the colours set in Options."""
+    from . import scene
+    return (tuple(scene.COLORS.get("cut_box", BOX_COLOR)), tuple(scene.COLORS.get("cut_box_hot", HOT_COLOR)))
 HANDLE_PIXELS = 12  # how near (pixels) the cursor takes a handle
 SNAP_PIXELS = 10  # how near a face holds to a grid line / level
 FACES = [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]  # (axis, 0 = low side / 1 = high side)
@@ -102,7 +107,7 @@ class CutBoxEditor:
         tp.SetBackgroundColor(1.0, 1.0, 0.86)
         tp.SetBackgroundOpacity(0.92)
         tp.SetFrame(True)
-        tp.SetFrameColor(*BOX_COLOR)
+        tp.SetFrameColor(*colors()[0])
         self.label.SetVisibility(False)
         self.ren.AddViewProp(self.label)
         self.redraw()
@@ -131,6 +136,7 @@ class CutBoxEditor:
             return
         b = self.bounds()
         size = max(b[1] - b[0], b[3] - b[2], b[5] - b[4], 1e-6)
+        box_color, hot_color = self._colors = colors()
         # the 12 edges
         cube = vtk.vtkOutlineSource()
         cube.SetBounds(*b)
@@ -139,7 +145,7 @@ class CutBoxEditor:
         m = vtk.vtkPolyDataMapper()
         m.SetInputData(cube.GetOutput())
         edges.SetMapper(m)
-        edges.GetProperty().SetColor(*BOX_COLOR)
+        edges.GetProperty().SetColor(*box_color)
         edges.GetProperty().SetOpacity(0.45)  # (faint: the box is seen, the work is not hidden)
         edges.GetProperty().SetLineWidth(1.0)
         edges.GetProperty().LightingOff()
@@ -158,7 +164,7 @@ class CutBoxEditor:
             pm = vtk.vtkPolyDataMapper()
             pm.SetInputConnection(plane.GetOutputPort())
             pa.SetMapper(pm)
-            pa.GetProperty().SetColor(*BOX_COLOR)
+            pa.GetProperty().SetColor(*box_color)
             pa.GetProperty().SetOpacity(0.12)
             pa.GetProperty().LightingOff()
             pa.PickableOff()
@@ -177,7 +183,7 @@ class CutBoxEditor:
             hm = vtk.vtkPolyDataMapper()
             hm.SetInputConnection(s.GetOutputPort())
             ha.SetMapper(hm)
-            ha.GetProperty().SetColor(*(HOT_COLOR if k == face else HANDLE_COLOR))
+            ha.GetProperty().SetColor(*(hot_color if k == face else box_color))
             ha.GetProperty().SetAmbient(0.4)
             ha.PickableOff()
             self.ren.AddActor(ha)
@@ -188,7 +194,7 @@ class CutBoxEditor:
             e = np.zeros(3)
             e[ax] = 1.0
             c = np.array(self.face_center(b, k))
-            color = HOT_COLOR
+            color = hot_color
             stem = vtk.vtkLineSource()
             stem.SetPoint1(*(c - e * 5.0 * r))
             stem.SetPoint2(*(c + e * 5.0 * r))
@@ -223,6 +229,8 @@ class CutBoxEditor:
         """(the box lies outside the building: its depth range too)"""
         if self.ren is None:
             return
+        if self.actors and getattr(self, "_colors", None) != colors():  # (Options > colours changed)
+            self.redraw()
         cam = self.vp.renderer.GetActiveCamera()
         near, far = cam.GetClippingRange()
         b = self.bounds()

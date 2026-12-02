@@ -4144,8 +4144,8 @@ class ModelViewport(QtWidgets.QWidget):
         cb = getattr(self, "_cut_box", None)
         if cb is not None and cb.shown() and key == "Escape" and cb.drag is None:  # 3D Cut: the handles hidden (the cut stays)
             cb.set_handles(False)
-            self.state.status.emit("3D Cut: handles hidden - the window's 3D Cut button (or right click there) "
-                                   "shows them again")
+            self.state.status.emit("3D Cut: handles hidden (the cut stays) - the toolbar's 3D Cut Box button "
+                                   "shows them again (or the window's 3D Cut button > Show Handles)")
             return
         ctrl = bool(self.interactor.GetControlKey())
         if not ctrl and self._accepts_typing():

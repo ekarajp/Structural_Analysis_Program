@@ -59,6 +59,8 @@ COLOR_ITEMS: List[Tuple[str, str, str]] = [
     ("free_point", "Drawing cursor - point with no snap", "Interaction"),
     ("snap", "Snap marker", "Interaction"),
     ("tracking", "Tracking / extension guide lines (dashed)", "Interaction"),
+    ("cut_box", "3D Cut Box - the box and its handles", "Interaction"),
+    ("cut_box_hot", "3D Cut Box - the handle under the cursor and its arrows", "Interaction"),
     ("reference", "Reference lines (through joints)", "Window"),
     ("deformed", "Deformed shape", "Output"),
     ("mesh", "Analysis mesh", "Output"),
@@ -164,6 +166,8 @@ DEFAULTS: Dict[str, Dict[str, RGB]] = {
         "free_point": (1.00, 0.45, 0.78),
         "snap": (1.00, 1.00, 0.30),
         "tracking": (1.00, 0.45, 0.78),
+        "cut_box": (0.92, 0.30, 0.90),  # magenta: apart from the members' colours
+        "cut_box_hot": (1.00, 0.55, 1.00),
         "reference": (0.35, 0.80, 0.85),
         "deformed": (0.98, 0.85, 0.30),
         "mesh": (0.62, 0.68, 0.78),
@@ -206,6 +210,8 @@ DEFAULTS: Dict[str, Dict[str, RGB]] = {
         "free_point": (0.93, 0.20, 0.62),
         "snap": (0.90, 0.08, 0.55),
         "tracking": (0.93, 0.20, 0.62),
+        "cut_box": (0.82, 0.12, 0.78),  # magenta: apart from the members' colours
+        "cut_box_hot": (1.00, 0.25, 0.95),
         "reference": (0.00, 0.60, 0.65),
         "deformed": (0.18, 0.18, 0.22),
         "mesh": (0.30, 0.34, 0.42),
