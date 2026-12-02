@@ -227,7 +227,10 @@ class Clipboard:
         return out
 
 
-DEFINITION_TABLES = ("materials", "frame_sections", "shell_sections", "load_patterns", "diaphragms")
+DEFINITION_TABLES = ("materials", "frame_sections", "shell_sections", "load_patterns", "diaphragms",
+                     # nonlinear definitions a copied member names (a plastic hinge pasted without
+                     # its property: a model that no longer validates)
+                     "hinge_properties", "frame_nonlinear", "fiber_sections", "nonlinear_materials")
 
 
 def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], points: Sequence[Point]) -> Dict[str, dict]:
@@ -245,6 +248,9 @@ def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], p
             take("materials", sec.material)
         for ld in f.loads:
             take("load_patterns", ld.pattern)
+        for h in getattr(f, "hinges", None) or []:
+            take("hinge_properties", h.property)
+        take("frame_nonlinear", getattr(f, "nonlinear", None))
     for a in areas:
         take("shell_sections", a.section)
         sec = model.shell_sections.get(a.section) if a.section else None
@@ -257,6 +263,16 @@ def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], p
         take("diaphragms", p.diaphragm)
         for ld in list(p.loads) + list(p.ground_displacements):
             take("load_patterns", ld.pattern)
+    # what the nonlinear definitions name in turn: fiber sections, their materials and
+    # elastic sections
+    for h in list(out["hinge_properties"].values()):
+        take("fiber_sections", getattr(h, "fiber_section", None))
+    for nl in list(out["frame_nonlinear"].values()):
+        take("fiber_sections", getattr(nl, "section", None))
+    for fs in list(out["fiber_sections"].values()):
+        for mat in (fs.core_material, fs.cover_material, fs.steel_material):
+            take("nonlinear_materials", mat)
+        take("frame_sections", fs.frame_section)
     for t in ("frame_sections", "shell_sections"):
         for d in list(out[t].values()):
             take("materials", getattr(d, "material", None))
@@ -308,6 +324,21 @@ def _missing_definitions(model: Model, clip: Clipboard) -> Tuple[Dict[str, List[
             need("frame_sections", f.section, "frame section")
     for a in clip.areas:
         need("shell_sections", a.section, "shell section")
+    defs = clip.definitions
+    for f in clip.frames:
+        for h in getattr(f, "hinges", None) or []:
+            need("hinge_properties", h.property, "hinge property")
+        need("frame_nonlinear", getattr(f, "nonlinear", None), "frame nonlinear property")
+    for n in add["hinge_properties"]:
+        need("fiber_sections", getattr(defs["hinge_properties"][n], "fiber_section", None), "fiber section")
+    for n in add["frame_nonlinear"]:
+        need("fiber_sections", getattr(defs["frame_nonlinear"][n], "section", None), "fiber section")
+    for n in add["fiber_sections"]:
+        fs = defs["fiber_sections"][n]
+        for mat in (fs.core_material, fs.cover_material, fs.steel_material):
+            need("nonlinear_materials", mat, "nonlinear material")
+        if fs.frame_section:
+            need("frame_sections", fs.frame_section, "frame section")
     for t in ("frame_sections", "shell_sections"):
         for n in add[t]:
             need("materials", getattr(clip.definitions[t][n], "material", None), "material")
@@ -392,10 +423,25 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
             for g in getattr(d, "geometry", None) or []:
                 if isinstance(g, dict) and g.get("material"):
                     g["material"] = ren("materials", g["material"])
+    for h in out.definitions.get("hinge_properties", {}).values():
+        if getattr(h, "fiber_section", None):
+            h.fiber_section = ren("fiber_sections", h.fiber_section)
+    for nl in out.definitions.get("frame_nonlinear", {}).values():
+        nl.section = ren("fiber_sections", nl.section)
+    for fs in out.definitions.get("fiber_sections", {}).values():
+        for attr in ("core_material", "cover_material", "steel_material"):
+            if getattr(fs, attr):
+                setattr(fs, attr, ren("nonlinear_materials", getattr(fs, attr)))
+        if fs.frame_section:
+            fs.frame_section = ren("frame_sections", fs.frame_section)
     for f in out.frames:
         f.section = ren("frame_sections", f.section)
         for ld in f.loads:
             ld.pattern = ren("load_patterns", ld.pattern)
+        for h in getattr(f, "hinges", None) or []:
+            h.property = ren("hinge_properties", h.property)
+        if getattr(f, "nonlinear", None):
+            f.nonlinear = ren("frame_nonlinear", f.nonlinear)
     for a in out.areas:
         if a.section:
             a.section = ren("shell_sections", a.section)
@@ -413,7 +459,9 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
 
 
 CONFLICT_WORDS = {"materials": "material", "frame_sections": "frame section", "shell_sections": "shell section",
-                  "load_patterns": "load pattern", "diaphragms": "diaphragm"}
+                  "load_patterns": "load pattern", "diaphragms": "diaphragm", "hinge_properties": "hinge property",
+                  "frame_nonlinear": "frame nonlinear property", "fiber_sections": "fiber section",
+                  "nonlinear_materials": "nonlinear material"}
 
 
 def paste_objects(doc: Document, clip: Clipboard, dx: float, dy: float, dz: float,
@@ -474,7 +522,7 @@ def paste_objects(doc: Document, clip: Clipboard, dx: float, dy: float, dz: floa
         for table in DEFINITION_TABLES:
             for n in add[table]:
                 getattr(model, table)[n] = copy.deepcopy(clip.definitions[table][n])
-        added = [f"{t.replace('_', ' ')[:-1]} {n}" for t in DEFINITION_TABLES for n in add[t]]
+        added = [f"{CONFLICT_WORDS.get(t, t)} {n}" for t in DEFINITION_TABLES for n in add[t]]
         if added:
             notes.append("Paste added the definitions the objects use: " + ", ".join(added))
         if conflicts and on_conflict == "existing":
@@ -554,23 +602,26 @@ def replicate_transform(doc: Document, frames: Sequence[str], areas: Sequence[st
                         transforms: Sequence[Callable[[np.ndarray], np.ndarray]],
                         reverse_areas: bool = False, delete_original: bool = False,
                         extra: Optional[Callable[[Model], None]] = None,
-                        strips: Sequence[str] = ()) -> List[str]:
+                        strips: Sequence[str] = (), panels: Sequence[str] = ()) -> List[str]:
     """Copy the selection once per transform (xyz -> xyz).  Used by the Linear,
     Radial and Mirror tabs of *Edit > Replicate* and by Copy / Rotate / Mirror
     with the copy option.  New joints get every assignment of their original
     (supports, springs, masses, diaphragm, local axes, loads, ground
     displacements); a copy that lands on an existing joint leaves that joint as it
     is (reported).  ``extra`` runs inside the same undo step.  Design strips: copied
-    too (strips only: a design edit - the analysis results stay)."""
+    too (strips only: a design edit - the analysis results stay).  ``panels``: drawn load
+    panels (no area of their own) copied with them - each copy carries its load to the
+    copies of its frames (a panel selected with its beams was left behind: half the load)."""
     created: List[str] = []
     frames, areas, points = list(frames), list(areas), list(points)
     strips = [n for n in strips if n in doc.model.design_strips]
+    panels = [n for n in dict.fromkeys(panels) if n in doc.model.panel_loads and not doc.model.panel_loads[n].area]
     replicate_transform.last_fmaps = []  # per transform: original frame -> copy (``extra`` may use it)
-    if not transforms or not (frames or areas or points or strips):
+    if not transforms or not (frames or areas or points or strips or panels):
         return created
     notes: List[str] = []
     from .strip_commands import transform_strips
-    if strips and not (frames or areas or points or extra):
+    if strips and not (frames or areas or points or panels or extra):
         def strips_only(model: Model):
             for T in transforms:
                 created.extend(transform_strips(model, strips, T, copy=True, notes=notes))
@@ -588,7 +639,8 @@ def replicate_transform(doc: Document, frames: Sequence[str], areas: Sequence[st
         turned = False  # a copy kept directional values as assigned (not a plan rotation / mirror)
         tilted: List[str] = []
         sel_areas = set(areas)
-        src_frames = receiver_ends(model, [p for p in model.panel_loads.values() if p.area in sel_areas])
+        src_frames = receiver_ends(model, [p for p in model.panel_loads.values()
+                                           if p.area in sel_areas or p.name in panels])
         # (the joints of the copies are looked up in a spatial index: a scan of every joint
         # per copied joint took seconds in a large model)
         with model.point_index():
@@ -639,6 +691,8 @@ def replicate_transform(doc: Document, frames: Sequence[str], areas: Sequence[st
                         b.loads = turn_loads(b.loads, A, "area")
                     copy_area_panels(model, n, b.name, T, fmap, src_frames, notes)
                     created.append(b.name)
+                for n in panels:
+                    created.append(copy_free_panel(model, n, T, fmap, src_frames, notes).name)
                 replicate_transform.last_fmaps.append(dict(fmap))
                 if strips:
                     created.extend(transform_strips(model, strips, T, copy=True, notes=notes))
@@ -657,12 +711,32 @@ def replicate_transform(doc: Document, frames: Sequence[str], areas: Sequence[st
             _delete_originals(model, frames, areas, points, created)
             for n in strips:
                 model.design_strips.pop(n, None)
+            for n in panels:
+                model.panel_loads.pop(n, None)
         _restory(model)
 
     doc.edit(mutate)
     for t in dict.fromkeys(notes):
         doc.note(t, "info")
     return created
+
+
+def copy_free_panel(model: Model, name: str, T, fmap=None, src_frames=None, notes=None, story=None):
+    """A copy of drawn load panel ``name`` moved by the transform ``T``: its loads, span and
+    receivers go with it (the receivers: the copies of its frames, or the frames already
+    where the copy lands - :func:`carry_panel`); on the story at its new level."""
+    from ..model.area_panels import carry_panel
+    p = model.panel_loads[name]
+    q = copy.deepcopy(p)
+    q.name = model._next_name("PL", model.panel_loads)
+    q.points = [tuple(float(v) for v in T(np.array(c, float))) for c in p.points]
+    carry_panel(model, q, T, fmap if fmap is not None else {}, src_frames, notes)
+    if story is None and q.points:
+        s = model.story_at(min(c[2] for c in q.points), model.options.merge_tolerance)
+        story = s.name if s is not None else None
+    q.story = story
+    model.panel_loads[q.name] = q
+    return q
 
 
 def _delete_originals(model: Model, frames, areas, points, created) -> None:

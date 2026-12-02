@@ -295,6 +295,9 @@ class Document:
         self.notes = []
         self.duplicates = []
         self._geometry_before = self._geometry() if self.check_duplicates else None
+        # the frames load panels and groups name: followed when an edit divides / joins them
+        tracked = self.model.tracked_frames()
+        self._tracked_before = (tracked, set(self.model.frames)) if tracked else None
         self._place_before = self._placements()
         snap = self._snapshot(self.model)
         self._undo.append(snap)
@@ -375,6 +378,12 @@ class Document:
     def end_edit(self, what: str = "model"):
         self._note_place_diff()
         self._find_duplicates()
+        tracked, self._tracked_before = getattr(self, "_tracked_before", None), None
+        if tracked:  # (before prune_groups: a divided member's pieces join its group)
+            try:
+                self.model.follow_split_frames(*tracked)
+            except Exception:  # (never break an edit - Validate reports a panel's missing frames)
+                pass
         self.model.sync_panels()  # area-load panels follow the edited areas
         self.model.prune_groups()  # groups keep no object that is gone
         self.dirty = True

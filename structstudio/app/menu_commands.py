@@ -568,7 +568,8 @@ class MenuCommandsMixin:
                 base = blocks.get(how["how"])
             made = self._try("Replicate", lambda: replicate_to_stories(self.doc, *sel, v["stories"],
                                                                        delete_original=v.get("delete", False),
-                                                                       strips=strips, base_story=base))
+                                                                       strips=strips, base_story=base,
+                                                                       panels=self._free_panels()))
         else:
             if kind == "linear":
                 T, rev = C.linear_transforms(v["dx"], v["dy"], v["dz"], v["n"]), False
@@ -576,7 +577,7 @@ class MenuCommandsMixin:
                 T, rev = C.radial_transforms(v["cx"], v["cy"], v["angle"], v["n"]), False
             made = self._try("Replicate", lambda: C.replicate_transform(self.doc, *sel, T, reverse_areas=rev,
                                                                         delete_original=v.get("delete", False),
-                                                                        strips=strips))
+                                                                        strips=strips, panels=self._free_panels()))
         if made is None:
             return
         if not made:
@@ -724,13 +725,24 @@ class MenuCommandsMixin:
         self._shell_edit_done("Divide Walls for Openings", done, notes, f"{len(done)} piece(s)")
 
     def edit_reverse_wall(self):
-        if self._need("area"):
-            C.reverse_area_axis(self.doc, list(self.state.areas))
-            views = getattr(self, "views", None)
-            if views is not None and hasattr(views, "set_option_all"):
-                views.set_option_all("area_local_axes", True)
-            self._info("Reversed the local axis 3 - shell local axes shown "
-                       "(View > Set Display Options > Shell local axes)")
+        if not self._need("area"):
+            return
+        m = self.doc.model
+        chosen = [n for n in self.state.areas if n in m.areas]
+        # walls only (the command's name): a floor or ramp selected with them keeps its axes -
+        # its local 3 turned down would turn its normal loads and its top / bottom
+        walls = [n for n in chosen if m.areas[n].type == "Wall"]
+        others = len(chosen) - len(walls)
+        if not walls:
+            return self._info("Reverse Wall Local 3 Axis: no wall selected - the command turns walls only"
+                              + (f" ({others} other shell(s) left as they are)" if others else ""))
+        C.reverse_area_axis(self.doc, walls)
+        views = getattr(self, "views", None)
+        if views is not None and hasattr(views, "set_option_all"):
+            views.set_option_all("area_local_axes", True)
+        self._info(f"Reversed the local axis 3 of {len(walls)} wall(s)"
+                   + (f" - {others} floor / ramp / other shell(s) selected with them left as they are" if others else "")
+                   + " - shell local axes shown (View > Set Display Options > Shell local axes)")
 
     # ------------------------------------------------------- design strips
     def _show_strips(self):

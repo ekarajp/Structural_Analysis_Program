@@ -2310,7 +2310,8 @@ def selection_stories(model: Model, frames: Sequence[str], areas: Sequence[str],
 
 def replicate_to_stories(doc: Document, frames: Sequence[str], areas: Sequence[str], points: Sequence[str],
                          stories: Sequence[str], delete_original: bool = False,
-                         strips: Sequence[str] = (), base_story: Optional[str] = None) -> List[str]:
+                         strips: Sequence[str] = (), base_story: Optional[str] = None,
+                         panels: Sequence[str] = ()) -> List[str]:
     """Copy the selection to other stories (ETABS "Replicate > Story"): joints
     with all their assignments, members and shells with all theirs (springs, mesh
     settings, pier labels ...), area loads with their receivers, design strips;
@@ -2325,7 +2326,12 @@ def replicate_to_stories(doc: Document, frames: Sequence[str], areas: Sequence[s
     frames, areas, points = list(frames), list(areas), list(points)
     m = doc.model
     strips = [n for n in strips if n in m.design_strips]
+    panels = [n for n in dict.fromkeys(panels) if n in m.panel_loads and not m.panel_loads[n].area]
     own = selection_stories(m, frames, areas, points, strips)
+    for n in panels:
+        st_ = m.panel_loads[n].story
+        if st_ in m.stories and st_ not in own:
+            own = list(own) + [st_]
     if base_story is not None and base_story not in m.stories:
         raise ModelError("UNKNOWN_STORY", f"There is no story {base_story!r}")
     if not own and base_story is None:
@@ -2358,7 +2364,8 @@ def replicate_to_stories(doc: Document, frames: Sequence[str], areas: Sequence[s
     def mutate(model: Model):
         kept = []
         sel_areas = set(areas)
-        src_frames = receiver_ends(model, [p for p in model.panel_loads.values() if p.area in sel_areas])
+        src_frames = receiver_ends(model, [p for p in model.panel_loads.values()
+                                           if p.area in sel_areas or p.name in panels])
         sources = {base_story} if base_story is not None else set(own)
         targets = [st for st in stories if st in model.stories and not (len(sources) == 1 and st in sources)]
         copied = set()  # the selected objects that got at least one copy
@@ -2457,6 +2464,19 @@ def replicate_to_stories(doc: Document, frames: Sequence[str], areas: Sequence[s
                     b.story = story_of(b, "area")
                     created.append(b.name)
                     copied.add(("area", n))
+                for n in panels:  # drawn load panels (selected with their beams: they go too)
+                    from .commands import copy_free_panel
+                    p = model.panel_loads[n]
+                    z0 = level_of(p.story) if p.story else None
+                    if z0 is None or (multi and model.tower_of_story(p.story) != (base_tw if base_story is not None else tw)):
+                        continue
+                    dz = zt - z0
+                    if not dz:
+                        continue
+                    q = copy_free_panel(model, n, lambda c, dz=dz: np.asarray(c, float) + np.array([0.0, 0.0, dz]),
+                                        fmap, src_frames, notes, story=st if base_story is None else None)
+                    created.append(q.name)
+                    copied.add(("panel", n))
         finally:
             index.__exit__(None, None, None)
             model.active_tower = saved_tower
@@ -2474,8 +2494,11 @@ def replicate_to_stories(doc: Document, frames: Sequence[str], areas: Sequence[s
             for n in strips:
                 if ("strip", n) in copied:
                     model.design_strips.pop(n, None)
+            for n in panels:
+                if ("panel", n) in copied:
+                    model.panel_loads.pop(n, None)
 
-    (doc.edit_design if strips and not (frames or areas or points) else doc.edit)(mutate)
+    (doc.edit_design if strips and not (frames or areas or points or panels) else doc.edit)(mutate)
     for t in dict.fromkeys(notes):
         doc.note(t, "info" if created else "warning")  # nothing copied: say why in a message
     return created

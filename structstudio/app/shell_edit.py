@@ -65,16 +65,35 @@ _FIELD_WORDS = {"spring": "area spring", "loads": "loads", "diaphragm": "diaphra
                 "auto_mesh": "auto mesh", "mesh_type": "mesh type"}
 
 
-def _panel_key(p) -> tuple:
-    """What a load panel does (not its name, polygon or area)."""
+_NORMAL_WORDS = ("normal", "local 3", "local3", "3")
+
+
+def _load_key(ld, flip: bool) -> tuple:
+    """A load as it acts in the world: a load normal to the shell (its local 3 axis) of a
+    shell that faces the other way acts the other way - its value with the sign changed
+    (the merged shell has one local 3 axis, the first shell's)."""
+    d = str(getattr(ld, "direction", "Gravity")).strip()
+    normal = d.lower() in _NORMAL_WORDS
+    k = -1.0 if (flip and normal) else 1.0
+    vals = tuple(round(k * float(getattr(ld, f, 0.0) or 0.0), 12) for f in ("value", "value_lower", "value_upper"))
+    return (ld.pattern, "normal" if normal else d, bool(getattr(ld, "varying", False))) + vals
+
+
+def _panel_key(p, flip: bool = False) -> tuple:
+    """What a load panel does (not its name, polygon or area) - in world directions."""
     return (p.distribution, None if p.span_dir is None else tuple(round(float(c), 9) for c in p.span_dir),
-            repr(p.loads), None if p.receivers is None else tuple(sorted(p.receivers)))
+            tuple(sorted(_load_key(ld, flip) for ld in p.loads)),
+            ("auto",) if p.receivers is None else ("named",) + tuple(sorted(p.receivers)))
 
 
-def _merge_differences(m, a: str, b: str) -> List[str]:
+def _merge_differences(m, a: str, b: str, flip: bool = False) -> List[str]:
     """What shells ``a`` and ``b`` have differently that one merged shell cannot keep:
     properties, area springs, loads (load panels, by pattern, value, direction and
-    distribution), groups, edge releases.  Empty: they merge into an equal shell."""
+    distribution), groups, edge releases.  Empty: they merge into an equal shell.
+
+    ``flip``: ``b`` faces the other way (its local 3 axis opposite to ``a``'s) - its loads
+    normal to the shell are compared as they act in the world (a pressure outward on both
+    walls stays outward; pressures that would add up instead of cancel are a difference)."""
     import dataclasses
     A, B = m.areas[a], m.areas[b]
     out = []
@@ -82,6 +101,9 @@ def _merge_differences(m, a: str, b: str) -> List[str]:
         if fl.name in _SHAPE_FIELDS:
             continue
         va, vb = getattr(A, fl.name), getattr(B, fl.name)
+        if fl.name == "loads":
+            va = sorted(_load_key(ld, False) for ld in (va or []))
+            vb = sorted(_load_key(ld, flip) for ld in (vb or []))
         if fl.name == "diaphragm" and (va is None or vb is None):
             continue  # one floor: the merged shell is in the diaphragm (as its level's floors are)
         if va != vb:
@@ -89,9 +111,10 @@ def _merge_differences(m, a: str, b: str) -> List[str]:
             if fl.name in ("spring", "mass_per_area", "max_mesh_size") and va is not None and vb is not None:
                 word += f" ({va:g} / {vb:g})"
             out.append(word)
-    if sorted(map(_panel_key, (p for p in m.panel_loads.values() if p.area == a))) != \
-            sorted(map(_panel_key, (p for p in m.panel_loads.values() if p.area == b))):
-        out.append("area loads")
+    if sorted(_panel_key(p) for p in m.panel_loads.values() if p.area == a) != \
+            sorted(_panel_key(p, flip) for p in m.panel_loads.values() if p.area == b):
+        out.append("area loads" + (" (it faces the other way: its loads normal to it act the other way)"
+                                   if flip and _has_normal_loads(m, b) else ""))
     ga = sorted(g for g, grp in m.groups.items() if a in grp.areas)
     gb = sorted(g for g, grp in m.groups.items() if b in grp.areas)
     if ga != gb:
@@ -99,6 +122,11 @@ def _merge_differences(m, a: str, b: str) -> List[str]:
     if any(A.edge_releases or ()) or any(B.edge_releases or ()):
         out.append("edge releases")
     return out
+
+
+def _has_normal_loads(m, area: str) -> bool:
+    lds = list(m.areas[area].loads or []) + [ld for p in m.panel_loads.values() if p.area == area for ld in p.loads]
+    return any(str(ld.direction).strip().lower() in _NORMAL_WORDS for ld in lds)
 
 
 def merge_shells(doc: Document, areas: Sequence[str]) -> Result:
@@ -234,7 +262,7 @@ def merge_shells(doc: Document, areas: Sequence[str]) -> Result:
             keep = comp[0]
             # one shell carries one set of properties and loads: shells that differ would
             # change the loads / supports of part of the floor - left as they are
-            diff = [(n, _merge_differences(m, keep, n)) for n in comp[1:]]
+            diff = [(n, _merge_differences(m, keep, n, flipped[n] != flipped[keep])) for n in comp[1:]]
             diff = [(n, d) for n, d in diff if d]
             if diff:
                 notes.append(f"{label}: not merged - " + "; ".join(

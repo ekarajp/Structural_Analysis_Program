@@ -1348,6 +1348,101 @@ class Model:
         st = self.story_at(ds.points[0][2], tol, tower=hint, xy=(sum(xs) / len(xs), sum(ys) / len(ys)))
         return st.name if st else None
 
+    def tracked_frames(self) -> Dict[str, tuple]:
+        """The frames named by a load panel (its receivers) or by a group, with their ends
+        before an edit - see :meth:`follow_split_frames`."""
+        names = set()
+        for pl in self.panel_loads.values():
+            if pl.receivers:
+                names.update(pl.receivers)
+        for g in self.groups.values():
+            names.update(g.frames)
+        out = {}
+        for n in names:
+            f = self.frames.get(n)
+            if f is not None and f.point_i in self.points and f.point_j in self.points:
+                out[n] = (self.points[f.point_i].xyz, self.points[f.point_j].xyz)
+        return out
+
+    def follow_split_frames(self, before: Dict[str, tuple], names_before) -> Dict[str, List[str]]:
+        """After an edit: a frame named by a load panel or a group that was divided,
+        trimmed, split or joined (gone, or its ends moved along its line) is followed by
+        the frames that now lie on its old line - the panel carries its load to them and
+        the group holds them (they kept the old name in neither case before: a panel's
+        load went nowhere, half a beam left its group).  Returns {old frame: its pieces}."""
+        import numpy as np
+        if not before:
+            return {}
+        P = self.points
+
+        def ends(f):
+            a, b = P.get(f.point_i), P.get(f.point_j)
+            return None if a is None or b is None else (a.xyz, b.xyz)
+
+        changed = {}
+        for n, seg in before.items():
+            f = self.frames.get(n)
+            now = ends(f) if f is not None else None
+            if now is None or (now != seg and now != (seg[1], seg[0])):
+                changed[n] = seg
+        if not changed:
+            return {}
+        # the pieces: frames this edit made, or that it changed (a joined member grown over
+        # its neighbour) - never one it left alone (a copy along the line, a neighbour)
+        cands = {}
+        for n, f in self.frames.items():
+            if n not in names_before or n in changed:
+                e = ends(f)
+                if e is not None:
+                    cands[n] = e
+        if not cands:
+            return {}
+        names = list(cands)
+        A = np.array([cands[n][0] for n in names], float)
+        B = np.array([cands[n][1] for n in names], float)
+        follow = {}
+        for old, (a, b) in changed.items():
+            a, b = np.asarray(a, float), np.asarray(b, float)
+            d = b - a
+            L = float(np.linalg.norm(d))
+            if L <= 0:
+                continue
+            u = d / L
+            tol = 1e-6 * max(1.0, L)
+            # both ends of a candidate on the old line, and an overlap of positive length
+            ok = np.ones(len(names), bool)
+            ts = []
+            for E in (A, B):
+                r = E - a
+                t = r @ u
+                off = np.linalg.norm(r - np.outer(t, u), axis=1)
+                ok &= off <= tol
+                ts.append(t)
+            lo, hi = np.minimum(ts[0], ts[1]), np.maximum(ts[0], ts[1])
+            ok &= (np.minimum(hi, L) - np.maximum(lo, 0.0)) > tol
+            pieces = [names[i] for i in np.nonzero(ok)[0]]
+            if pieces and pieces != [old]:
+                follow[old] = pieces
+        if not follow:
+            return {}
+        for pl in self.panel_loads.values():
+            if pl.receivers and any(n in follow for n in pl.receivers):
+                out = []
+                for n in pl.receivers:
+                    for q in follow.get(n, [n]):
+                        if q not in out:
+                            out.append(q)
+                pl.receivers = out
+        for g in self.groups.values():
+            if any(n in follow for n in g.frames):
+                out = list(g.frames)
+                for n in g.frames:
+                    for q in follow.get(n, ()):
+                        if q not in out:
+                            out.append(q)
+                g.frames = out
+        return follow
+
     def prune_groups(self):
         """After editing objects: groups keep only the objects that still exist (a member
         deleted, joined, merged or divided away must not come back into its group when a
@@ -1625,6 +1720,12 @@ class Model:
                     err("UNKNOWN_CASE", f"Combination {name!r} uses unknown combination {it.name!r}")
                 if not it.is_combo and it.name not in self.load_cases:
                     err("UNKNOWN_CASE", f"Combination {name!r} uses unknown case {it.name!r}")
+        for pname, pl in self.panel_loads.items():  # (a load panel's beams: a load that goes nowhere)
+            gone = [n for n in (pl.receivers or []) if n not in self.frames]
+            if gone:
+                err("UNKNOWN_FRAME", f"Load panel {pname!r} carries its load to frame(s) that do not exist: "
+                    f"{', '.join(gone[:8])}{' ...' if len(gone) > 8 else ''} - its load would be lost or carried by "
+                    f"the others only (Load panel: choose its frames again)", f"panel_loads.{pname}")
         self._validate_values(err)
         self._validate_dependencies(err)
         unk = list((getattr(self, "unknown_data", None) or {}).keys())
