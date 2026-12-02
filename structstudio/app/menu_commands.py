@@ -72,7 +72,6 @@ class MenuCommandsMixin:
             "view.hide_selected": lambda: self.viewport.make_selected_invisible(),
             "view.restore_visibility": lambda: self.viewport.restore_previous_visibility(),
             "view.show_all": lambda: self.viewport.show_all_objects(),
-            "view.refresh_window": lambda: self.viewport.rebuild(),
             "view.refresh_view": self.view_refresh_all,
             # Define
             "define.materials": lambda: self._define("materials", "Materials", dialogs.material_factory),
@@ -854,6 +853,8 @@ class MenuCommandsMixin:
             self.viewport.set_view("yz" if d == "X" else "xz", grid=name)
 
     def view_refresh_all(self):
+        """View > Refresh All Windows (the one refresh since 2026-12-02): every window's
+        picture made again - those on screen now, the others when they are shown."""
         for vp in self.views.viewports:
             vp.refresh()  # the windows not on screen when they are shown again
 

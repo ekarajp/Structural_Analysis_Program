@@ -198,8 +198,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Restore Visibility of Previous Selection", "view.restore_visibility"),
         ("Show All Objects", "view.show_all", "Ctrl+Shift+A"),
         "-",
-        ("Refresh Window", "view.refresh_window", "Ctrl+Shift+W"),
-        ("Refresh View", "view.refresh_view", "Ctrl+Shift+V"),
+        ("Refresh All Windows", "view.refresh_view", "Ctrl+Shift+V"),
     ]),
     ("&Define", [
         ("Material Properties...", "define.materials"),
