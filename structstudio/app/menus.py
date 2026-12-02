@@ -243,8 +243,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Move", "ref.move"),
         ("Rotate", "ref.rotate"),
         ("Edit Reference...", "ref.edit"),
-        ("Undo Drawing Position", "ref.undo", "Ctrl+Alt+Z"),
-        ("Redo Drawing Position", "ref.redo", "Ctrl+Alt+Y"),
+        # (moving / turning a drawing is undone by Edit > Undo, Ctrl+Z, in the order of the work)
         "-",
         ("Show in This Window", "ref.show_window", "Ctrl+Alt+R"),
         ("Drawings in This Window", "ref.here"),

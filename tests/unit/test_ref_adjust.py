@@ -6,8 +6,9 @@
 * placed by points: picked on the drawing first, then clicked in the model;
 * Adjust Reference, apart from the model: a panel that stays open (arrows / steps / typed
   values / the mouse tools) while the model is locked and faded, the drawing adjusted
-  stands out, and where the drawings lie has an undo history of its own - Undo of the
-  model never moves a drawing.
+  stands out; where the drawings lie is kept apart from the model's snapshots, but Undo
+  takes back the model's edits and the drawings' moves in the order they were done
+  (one history since 2026-12-02: a model edit undone never moves a drawing moved after it).
 
 The window part runs in a child interpreter, as the other window tests."""
 import os
@@ -49,29 +50,51 @@ def test_the_unit_a_measured_length_means():
     assert u == "mm" and extra == pytest.approx(1.016)
 
 
-# ------------------------------------------------------------------- where the drawings lie: a history of its own
+# ------------------------------------------------------------------- one Undo, in the order of the work
 @core
-def test_undo_of_the_model_never_moves_a_drawing(tmp_path):
+def test_undo_takes_back_the_model_and_the_drawings_in_the_order_they_were_done(tmp_path):
     d = _doc()
     name = cadref.add_reference(d, _file(tmp_path), stories=["Story1"])
     d._mark_saved()
     steps = len(d._undo)
-    _add_point(d)
-    cadref.move_reference(d, name, (0.0, 0.0), (3.0, 4.0))
-    cadref.rotate_reference(d, name, (3.0, 4.0), 90.0)
     ref = lambda: d.model.references[name]  # noqa: E731
-    assert len(d._undo) == steps + 1 and d.placement_undo_name() == "Rotate Reference"
-    # the model's Undo takes back the point, the drawing stays where it was put
-    assert d.undo() and "PX" not in d.model.points
-    assert ref().to_plane((0, 0), "m") == pytest.approx((3.0, 4.0)) and ref().rotation == pytest.approx(90.0)
-    assert d.redo() and "PX" in d.model.points and ref().rotation == pytest.approx(90.0)
-    # the drawing's own history
-    assert d.undo_placement() and ref().rotation == pytest.approx(0.0)
-    assert d.undo_placement() and ref().to_plane((0, 0), "m") == pytest.approx((0.0, 0.0))
-    assert not d.undo_placement() and d.redo_placement() and ref().to_plane((0, 0), "m") == pytest.approx((3.0, 4.0))
-    # back as saved (model and drawings): no star
-    assert d.undo_placement() and d.undo() and not d.dirty
-    assert d.redo_placement() and d.dirty
+    cadref.move_reference(d, name, (0.0, 0.0), (3.0, 4.0))  # 1 the drawing
+    _add_point(d)                                            # 2 the model
+    cadref.rotate_reference(d, name, (3.0, 4.0), 90.0)      # 3 the drawing
+    # (the moves keep the model, its lock and its results: not model snapshots)
+    assert len(d._undo) == steps + 1 and len(d._place_undo) == 2
+    assert d.can_undo and d.undo_name() == "Rotate Reference"
+    assert d.undo() and ref().rotation == pytest.approx(0.0) and "PX" in d.model.points  # 3
+    assert d.undo_name() != "Rotate Reference" and d.undo() and "PX" not in d.model.points  # 2
+    assert ref().to_plane((0, 0), "m") == pytest.approx((3.0, 4.0))  # (the move before it stays)
+    assert d.undo_name() == "Move Reference" and d.undo()  # 1
+    assert ref().to_plane((0, 0), "m") == pytest.approx((0.0, 0.0))
+    assert not d.dirty  # back as saved (model and drawings): no star
+    # Redo in the same order: move, point, rotation
+    assert d.redo_name() == "Move Reference" and d.redo() and "PX" not in d.model.points
+    assert ref().to_plane((0, 0), "m") == pytest.approx((3.0, 4.0)) and d.dirty
+    assert d.redo() and "PX" in d.model.points and ref().rotation == pytest.approx(0.0)
+    assert d.redo_name() == "Rotate Reference" and d.redo() and ref().rotation == pytest.approx(90.0)
+    assert not d.can_redo
+    # a new step after an Undo ends what could be redone - of both kinds
+    assert d.undo() and d.undo() and d.can_redo  # (the rotation and the point undone)
+    cadref.move_reference(d, name, (3.0, 4.0), (5.0, 5.0))
+    assert not d.can_redo and not d.redo()
+    assert d.undo() and d.undo() and d.can_redo  # (that move and the first one)
+    _add_point(d)
+    assert not d.can_redo and not d.redo()
+
+
+@core
+def test_import_then_move_then_undo_takes_back_the_move_first(tmp_path):
+    """The try-out case: a drawing imported and moved - Ctrl+Z took back the import (the
+    drawing was gone) and left the move to a command of its own."""
+    d = _doc()
+    name = cadref.add_reference(d, _file(tmp_path), stories=["Story1"])
+    cadref.move_reference(d, name, (0.0, 0.0), (2.0, 1.0))
+    assert d.undo() and name in d.model.references and tuple(d.model.references[name].origin) == (0.0, 0.0)
+    assert d.undo() and name not in d.model.references  # then the import
+    assert d.redo() and d.redo() and tuple(d.model.references[name].origin) == (2.0, 1.0)
 
 
 @core
@@ -82,13 +105,17 @@ def test_a_model_step_that_also_moved_a_drawing_takes_back_only_its_own_change(t
     assert ref().unit == "mm"
     cadref.change_reference(d, name, "Reference", color="layers", unit="cm")  # (a model step: not only where it lies)
     cadref.move_reference(d, name, (0.0, 0.0), (2.0, 0.0))
-    assert d.undo()  # its colour and unit back - the move after it stays
-    assert ref().color != "layers" and ref().unit == "mm" and tuple(ref().origin) != (0.0, 0.0)
+    moved = tuple(ref().origin)
+    assert d.undo() and tuple(ref().origin) != moved and ref().color == "layers"  # the move first
+    assert d.undo()  # its colour and unit back - and where it lay before (the step's own change)
+    assert ref().color != "layers" and ref().unit == "mm"
     assert d.redo() and ref().unit == "cm" and ref().color == "layers"
+    assert d.redo() and tuple(ref().origin) == moved
     # a scale alone is where it lies too
     places = len(d._place_undo)
     cadref.change_reference(d, name, "Reference Scale", scale=2.0)
-    assert len(d._place_undo) == places + 1 and d.undo_placement() and ref().scale == 1.0
+    assert len(d._place_undo) == places + 1 and d.undo_name() == "Reference Scale" and d.undo()
+    assert ref().scale == 1.0
 
 
 @core
@@ -106,8 +133,9 @@ def test_while_a_drawing_is_adjusted_the_model_is_locked(tmp_path):
     assert d.can_undo and d.undo_name() == "Move Reference"
     assert d.undo() and tuple(d.model.references[name].origin) == (0.0, 0.0) and "PX" in d.model.points
     assert d.redo() and tuple(d.model.references[name].origin) == (1.0, 1.0)
-    d.reference_lock = None
-    assert d.undo_name() != "Move Reference" and d.undo() and d.model.references[name].color != "layers"
+    d.reference_lock = None  # (one history again: the move is the latest step, then the colour)
+    assert d.undo_name() == "Move Reference" and d.undo() and tuple(d.model.references[name].origin) == (0.0, 0.0)
+    assert d.undo() and d.model.references[name].color != "layers"
 
 
 # ------------------------------------------------------------------- the window

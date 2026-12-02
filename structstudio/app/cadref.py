@@ -1076,8 +1076,8 @@ _PLACE_ONLY = frozenset(("base", "origin", "rotation", "scale", "unit"))
 
 
 def _place(doc, func, name: str):
-    """Where a drawing lies (move / turn / resize / align): a step of the document's
-    placement history, apart from the model's (Undo of the model never moves a drawing)."""
+    """Where a drawing lies (move / turn / resize / align): a step undone by Edit > Undo in
+    the order of the work (the model and its analysis results are not touched)."""
     if hasattr(doc, "edit_placement"):
         doc.edit_placement(func, name)
     else:

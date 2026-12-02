@@ -243,9 +243,7 @@ class RefTool(Tool):
     def _done(self, text: str) -> bool:
         self.points = []
         self._raw_last = None
-        # (where a drawing lies has a history of its own, apart from the model's)
-        self.state.status.emit(text + ("  (Ctrl+Z in Adjust Reference undoes it)" if getattr(self.doc, "reference_lock", None)
-                                       else "  (References > Undo Drawing Position, Ctrl+Alt+Z, undoes it)"))
+        self.state.status.emit(text + "  (Ctrl+Z undoes it)")
         return True
 
     def _carry(self) -> str:

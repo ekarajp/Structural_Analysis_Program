@@ -73,11 +73,16 @@ class Document:
         self.stories_carry = True  # X-Y-Story: objects move with their stories
         self.active_tower = None  # several towers: the tower of the active window (new objects go there)
         self._geometry_before = None
-        # where the drawings of the references lie (move / turn / resize / align / pin): a history
-        # of its own, apart from the model's - Undo of a model edit never moves a drawing, and
-        # putting a drawing in place is not undone by Undo of the model (see edit_placement)
+        # where the drawings of the references lie (move / turn / resize / align): kept apart
+        # from the model's snapshots (a move keeps the model, its lock and its results) - but
+        # undone / redone with them in the order of the work (see edit_placement, undo)
         self._place_undo: List[tuple] = []  # (title, {reference: its placement before})
         self._place_redo: List[tuple] = []
+        # one Undo for all (2026-12-02): every step - of the model or of where a drawing lies -
+        # gets the number of when it was done; Undo takes back the latest of the two histories,
+        # Redo brings back the earliest undone
+        self._seq: Dict[int, int] = {}
+        self._tick = 0
         self._place_diff: Dict[int, dict] = {}  # id of a model snapshot -> placements that step changed
         self._place_before: Optional[dict] = None
         self._saved_places: dict = {}
@@ -122,8 +127,8 @@ class Document:
                                                     "drawings change; close it to edit the model")
 
     def edit_placement(self, func: Callable[[Model], None], title: str = "Move Reference") -> bool:
-        """Where the drawings of the references lie, changed by ``func``: a step of the
-        placement history (Undo Drawing Position), not of the model's - the model, its lock
+        """Where the drawings of the references lie, changed by ``func``: a step undone by Undo
+        in the order it was done (one history with the model's edits) - the model, its lock
         and its analysis results stay as they are.  False: nothing changed."""
         if self.busy:
             raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
@@ -145,10 +150,13 @@ class Document:
         changed = {n: before[n] for n in before if after.get(n) != before[n]}
         if not changed:
             return False
-        self._place_undo.append((title, changed))
+        entry = (title, changed)
+        self._place_undo.append(entry)
+        self._stamp(entry)
         if len(self._place_undo) > 4 * self.MAX_UNDO:
             self._place_undo.pop(0)
         self._place_redo.clear()
+        self._redo.clear()  # (one history: a new step ends what could be redone, of both)
         self.dirty = True
         self.revision += 1
         self._emit("references")
@@ -159,14 +167,35 @@ class Document:
             return False
         if self.busy:
             raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
-        title, places = source.pop()
+        was = source.pop()
+        title, places = was
         now = self._placements()
-        target.append((title, {n: now[n] for n in places if n in now}))
+        entry = (title, {n: now[n] for n in places if n in now})
+        target.append(entry)
+        self._seq[id(entry)] = self._seq.pop(id(was), 0)
         self._set_placements(self.model, places)
         self.dirty = self._dirty_now()
         self.revision += 1
         self._emit("references")
         return True
+
+    def _stamp(self, entry) -> None:
+        self._tick += 1
+        self._seq[id(entry)] = self._tick
+        if len(self._seq) > 8 * self.MAX_UNDO + 100:
+            live = {id(x) for x in self._undo + self._redo + self._place_undo + self._place_redo}
+            self._seq = {k: v for k, v in self._seq.items() if k in live}
+
+    def _latest_is_placement(self, redo: bool = False) -> bool:
+        """Undo (redo False): is the step to take back now a drawing's (not the model's)?
+        Redo: is the step to bring back a drawing's?"""
+        model, place = (self._redo, self._place_redo) if redo else (self._undo, self._place_undo)
+        if not place:
+            return False
+        if not model:
+            return True
+        a, b = self._seq.get(id(model[-1]), 0), self._seq.get(id(place[-1]), 0)
+        return b < a if redo else b > a
 
     def undo_placement(self) -> bool:
         """Take back the last move / turn / resize / pin of a drawing."""
@@ -269,6 +298,7 @@ class Document:
         self._place_before = self._placements()
         snap = self._snapshot(self.model)
         self._undo.append(snap)
+        self._stamp(snap)
         if len(self._undo) > self.MAX_UNDO:
             self._undo.pop(0)
         self._redo.clear()
@@ -289,12 +319,12 @@ class Document:
 
     def undo_name(self) -> Optional[str]:
         """What Undo takes back (None: nothing)."""
-        if self.reference_lock:
+        if self.reference_lock or self._latest_is_placement():
             return self.placement_undo_name()
         return self._names.get(id(self._undo[-1])) if self._undo else None
 
     def redo_name(self) -> Optional[str]:
-        if self.reference_lock:
+        if self.reference_lock or self._latest_is_placement(redo=True):
             return self.placement_redo_name()
         return self._names.get(id(self._redo[-1])) if self._redo else None
 
@@ -329,6 +359,7 @@ class Document:
         before, self._place_before = self._place_before, None
         if before is None or not self._undo:
             return
+        self._place_redo.clear()  # (a step kept: one history - the drawings' undone moves end too)
         after = self._placements()
         diff = {}
         for n in set(before) & set(after):
@@ -510,14 +541,16 @@ class Document:
         self._emit("model")
 
     def undo(self) -> bool:
-        if self.reference_lock:  # (Adjust Reference open: what was done to the drawings)
+        """Take back the last step - a model edit or a move / turn / resize of a drawing,
+        whichever was done last (one history, 2026-12-02)."""
+        if self.reference_lock or self._latest_is_placement():  # (Adjust Reference open: the drawings only)
             return self.undo_placement()
         if not self._undo:
             return False
         return self._step(self._undo, self._redo)
 
     def redo(self) -> bool:
-        if self.reference_lock:
+        if self.reference_lock or self._latest_is_placement(redo=True):
             return self.redo_placement()
         if not self._redo:
             return False
@@ -529,8 +562,8 @@ class Document:
         if self.busy:
             raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
         other = self._restore(source[-1])
-        # the drawings stay where they are now (their own history), but for what this step
-        # itself changed of them
+        # the drawings stay where they are now (the moves after this step are undone already -
+        # one history), but for what this step itself changed of them
         own = self._place_diff.get(id(source[-1]), {})
         if other.units == self.model.units:
             self._set_placements(other, self._placements(), own)
@@ -543,6 +576,7 @@ class Document:
         snap = self._snapshot(self.model)
         name = self._names.get(id(source[-1]), "Edit")
         target.append(snap)
+        self._seq[id(snap)] = self._seq.get(id(source[-1]), 0)
         self._names[id(snap)] = name
         if own:
             self._place_diff[id(snap)] = own
@@ -566,11 +600,11 @@ class Document:
 
     @property
     def can_undo(self) -> bool:
-        return bool(self._place_undo) if self.reference_lock else bool(self._undo)
+        return bool(self._place_undo) if self.reference_lock else bool(self._undo or self._place_undo)
 
     @property
     def can_redo(self) -> bool:
-        return bool(self._place_redo) if self.reference_lock else bool(self._redo)
+        return bool(self._place_redo) if self.reference_lock else bool(self._redo or self._place_redo)
 
     # ---------------------------------------------------------------- files
     def new(self, units: str = "kN m"):

@@ -1955,8 +1955,8 @@ class ReferenceCommandsMixin:
         self.state.set_tool(tool)
 
     def reference_undo(self) -> bool:
-        """References > Undo Drawing Position: where the drawings lie has a history of its own
-        (the model's Undo never moves a drawing)."""
+        """The last move / turn / resize of a drawing taken back, whatever was done after it
+        (no menu item since 2026-12-02: Edit > Undo takes back every step in order)."""
         name = self.doc.placement_undo_name()
         ok = self.doc.undo_placement()
         self._info(f"Undone: {name}" if ok else "Nothing to undo of the drawings' positions")

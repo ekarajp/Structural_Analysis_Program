@@ -1285,8 +1285,8 @@ def test_the_references_menu_in_the_order_of_the_work(win, app):
     assert titles[titles.index("Define") + 1:titles.index("Draw") + 1] == ["References", "Draw"]
     items = [(a.text(), a.shortcut().toString()) for a in win.menus["References"].actions() if not a.isSeparator()]
     assert items == [("Import Drawing (DXF / PDF)...", ""),
-                     ("Move", ""), ("Rotate", ""), ("Edit Reference...", ""), ("Undo Drawing Position", "Ctrl+Alt+Z"),
-                     ("Redo Drawing Position", "Ctrl+Alt+Y"), ("Show in This Window", "Ctrl+Alt+R"), ("Drawings in This Window", ""),
+                     ("Move", ""), ("Rotate", ""), ("Edit Reference...", ""),
+                     ("Show in This Window", "Ctrl+Alt+R"), ("Drawings in This Window", ""),
                      ("Snap to References", "Ctrl+Alt+S"), ("Zoom to Reference", ""),
                      ("Reload Linked Drawings", ""), ("Manage References...", "")]
     assert all(a.isEnabled() for a in win.menus["References"].actions())  # none is only planned
