@@ -172,8 +172,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Change Labels...", "edit.change_labels"),
     ]),
     ("&View", [
-        ("Set Default 3D View", "view.default_3d"),
-        ("Set 3D View...", "view.3d", "Ctrl+Shift+F3"),
+        ("Set 3D View", "view.3d", "Ctrl+Shift+F3"),  # (the standard 3-D view: no form to fill in)
         ("Set Plan View...", "view.plan", "Ctrl+Shift+F1"),
         ("Set Elevation View...", "view.elevation", "Ctrl+Shift+F2"),
         ("3D Cut Box", "view.cut_box"),
@@ -643,7 +642,13 @@ class MenuBuilder:
                 a.setProperty("menu_text", label)
                 a.setText(label)
             if shortcut:
+                old = a.shortcut().toString()
                 a.setShortcut(QtGui.QKeySequence(shortcut))
+                if old and old != shortcut:  # (its tooltip named the key it had: the key it has now)
+                    tip = a.toolTip()
+                    for was, now in ((f"({old})", f"({shortcut})"), (f"({old},", f"({shortcut},")):
+                        tip = tip.replace(was, now)
+                    a.setToolTip(tip)
             self.implemented.append(cid)
             return a
         fn = self.commands.get(cid)

@@ -364,8 +364,11 @@ def test_the_cut_box_dragged_with_the_mouse(win, app, monkeypatch):
     app.processEvents()
     vp.render()
     m = win.doc.model
-    assert vp.hidden_now()[0] and all(min(m.points[m.frames[n].point_i].x, m.points[m.frames[n].point_j].x) > 6.0
-                                     for n in vp.hidden_now()[0])
+    # (2026-12-02: the beams from X 6 on only touch the cut plane - left out too, not a face
+    # of no thickness; the columns ON the plane stay)
+    xs = {n: sorted((m.points[m.frames[n].point_i].x, m.points[m.frames[n].point_j].x)) for n in m.frames}
+    assert vp.hidden_now()[0] and all(xs[n][0] >= 6.0 and xs[n][1] > 6.0 for n in vp.hidden_now()[0])
+    assert not {n for n, x in xs.items() if x == [6.0, 6.0]} & vp.hidden_now()[0]
     # Z top face to a story level
     b = cb.bounds()
     zc = cb.face_center(b, 5)

@@ -578,6 +578,8 @@ class ViewportArea(QtWidgets.QWidget):
                 vp.set_cut_box(False)
             vp.hidden = (set(), set(), set())
             vp._hidden_history.clear()
+            if hasattr(vp, "_sync_hidden_button"):
+                vp._sync_hidden_button()
             vp.set_config(fresh_config(vp.config))
 
     def save(self):

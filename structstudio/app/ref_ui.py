@@ -1877,11 +1877,11 @@ class ReferenceCommandsMixin:
             self._info(f"Reference {name} cannot be shown: {why}")
             return
         if not ref.visible:  # (zoomed there, the window would show an empty place)
-            self._info(f"Reference {name} is hidden - tick Visible (References > Manage References) to see it, "
+            self._info(f"Reference {name} is hidden - tick Shown (References > Manage References) to see it, "
                        "then zoom to it")
             return
         if ref.view == "plan" and ref.stories and not any(st in m.stories for st in ref.stories):
-            self._info(f"Reference {name}: its story was deleted - choose one (References > Manage > Stories) to "
+            self._info(f"Reference {name}: its story was deleted - choose one (References > Edit Reference) to "
                        "see it")
             return
         vp = window

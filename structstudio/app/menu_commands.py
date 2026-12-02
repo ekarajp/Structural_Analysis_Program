@@ -471,7 +471,8 @@ class MenuCommandsMixin:
         if not self._need("point"):
             return
         n = C.add_grid_lines_at_points(self.doc, list(self.state.points))
-        self._info(f"Added {n} grid line(s)")
+        self._info(f"Added {n} grid line(s)" if n else
+                   "No grid line added - the selected joints are on grid lines already")
 
     def _selection_stories(self) -> List[str]:
         """The stories the selected frames / shells / joints / design strips are on."""
@@ -833,7 +834,7 @@ class MenuCommandsMixin:
     def view_set_plan(self):
         stories = [s.name for s in self.doc.model.stories_bottom_up()][::-1]
         if not stories:
-            return
+            return self._info("No stories yet - Edit > Edit Stories and Grid Systems adds them")
         cur = self.viewport.config.story if self.viewport.config.story in stories else stories[0]
         v = ask(self, "Set Plan View", [("story", "Plan view at", cur, {"choices": stories})])
         if v:
@@ -845,9 +846,12 @@ class MenuCommandsMixin:
         lines = [(g.name, g.direction) for g in m.grid_lines if g.direction in ("X", "Y")
                  and global_ordinate(m, g) is not None]
         if not lines:
-            return
+            return self._info("No grid lines yet - Edit > Edit Stories and Grid Systems adds them "
+                              "(an elevation is shown along a grid line)")
         labels = [f"{n}  ({'Y-Z' if d == 'X' else 'X-Z'} plane)" for n, d in lines]
-        v = ask(self, "Set Elevation View", [("grid", "Elevation at grid line", labels[0], {"choices": labels})])
+        cfg = self.viewport.config  # (an elevation window: the grid line it shows first)
+        cur = next((lb for lb, (n, d) in zip(labels, lines) if cfg.kind in ("xz", "yz") and n == cfg.grid), labels[0])
+        v = ask(self, "Set Elevation View", [("grid", "Elevation at grid line", cur, {"choices": labels})])
         if v:
             name, d = lines[labels.index(v["grid"])]
             self.viewport.set_view("yz" if d == "X" else "xz", grid=name)
@@ -857,6 +861,7 @@ class MenuCommandsMixin:
         picture made again - those on screen now, the others when they are shown."""
         for vp in self.views.viewports:
             vp.refresh()  # the windows not on screen when they are shown again
+        self._info("All windows drawn again")
 
     # ------------------------------------------------------------- Define
     def define_shell_sections(self):

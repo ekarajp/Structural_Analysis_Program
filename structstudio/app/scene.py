@@ -478,7 +478,7 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
                        plane: Optional[Tuple[str, float]] = None, options=None,
                        hidden: Optional[Tuple[set, set, set]] = None,
                        layers: Sequence[str] = MODEL_LAYERS, tower: Optional[str] = None,
-                       same_level: bool = True) -> SceneActors:
+                       same_level: bool = True, clip=None) -> SceneActors:
     """Actors for the model.  ``story`` limits the display to one story (plan
     view), ``plane`` to one elevation; ``selection``/``selected_areas``/
     ``selected_points`` are highlighted.  ``options`` (:class:`~.display.DisplayOptions`)
@@ -487,7 +487,10 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
     ``layers`` picks the parts to build: "base" (objects, supports, grids ... -
     independent of the selection), "selection" (the highlights and the joint
     marks, which leave out the selected joints) and "labels" (text).  A window
-    rebuilds only the layer a change touches."""
+    rebuilds only the layer a change touches.
+
+    ``clip`` (a 3-D window with a 3D Cut: :class:`~.view_limits.CutClip`): the labels of the
+    members across the cut stand at the middle of the part that is seen."""
     from .display import DisplayOptions
 
     base_on, sel_on, labels_on = "base" in layers, "selection" in layers, "labels" in layers
@@ -933,15 +936,20 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
     # ---- labels ---------------------------------------------------------------
     if labels_on and (opts.frame_labels or opts.section_names):
         out.actors["labels"] = build_label_actor(model, {f.name for f in vis_frames}, opts.frame_labels,
-                                                 opts.section_names)
+                                                 opts.section_names, clip=clip)
     if labels_on and opts.joint_labels and shown_pts:
         out.actors["joint_labels"] = _text_labels(_points_of([p.xyz for p in shown_pts]),
                                                   _strings([p.label or p.name for p in shown_pts]),
                                                   COLORS["text"], _text_pt(-1))
     if labels_on and opts.area_labels:
         ar = [a for a in model.areas.values() if (vis_a is None or a.name in vis_a) and opts.shows_area_type(a.type)]
-        if ar:
+        if ar and clip is not None:  # (across the cut: the part that is seen)
+            seen = [(a, clip.poly([pts[q].xyz for q in a.points])) for a in ar]
+            ar = [a for a, poly in seen if poly is not None]
+            cen = [np.mean(np.asarray(poly, float), axis=0) for _a, poly in seen if poly is not None]
+        elif ar:
             cen = [np.mean([pts[q].xyz for q in a.points], axis=0) for a in ar]
+        if ar:
             out.actors["area_labels"] = _text_labels(_points_of(cen), _strings([a.label or a.name for a in ar]),
                                                      COLORS["text"], _text_pt(-1))
     out.point_ids = list(pts)
@@ -1885,16 +1893,22 @@ def build_story_labels_3d(model: Model, levels: Sequence[float]) -> Optional[vtk
 
 
 def build_label_actor(model: Model, frames: Optional[set] = None, labels_on: bool = True,
-                      sections: bool = False) -> vtk.vtkProp:
-    """Frame labels and / or section names at member mid-points (2D text)."""
+                      sections: bool = False, clip=None) -> vtk.vtkProp:
+    """Frame labels and / or section names at member mid-points (2D text) - with ``clip``
+    (a 3D Cut) at the middle of the part of the member that is seen."""
     pts = vtk.vtkPoints()
     labels = vtk.vtkStringArray()
     labels.SetName("labels")
     for f in model.frames.values():
         if frames is not None and f.name not in frames:
             continue
-        a, b = model.points[f.point_i], model.points[f.point_j]
-        pts.InsertNextPoint((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+        a, b = model.points[f.point_i].xyz, model.points[f.point_j].xyz
+        if clip is not None:
+            seen = clip.seg(a, b)
+            if seen is None:
+                continue
+            a, b = seen
+        pts.InsertNextPoint((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2)
         parts = ([f.label or f.name] if labels_on else []) + ([f.section] if sections else [])
         labels.InsertNextValue(" / ".join(parts))
     poly = vtk.vtkPolyData()

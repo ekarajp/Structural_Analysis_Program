@@ -499,6 +499,9 @@ class ViewState(QtCore.QObject):
     def delete_selected(self) -> int:
         if self.grid_mode:  # Grid Mode: Delete removes the selected grid lines
             return self.delete_grid_selection()
+        if not self.count:
+            self.status.emit("Nothing selected - select the objects to delete")
+            return 0
         # one undo step; design strips alone: the analysis results stay
         from .tools import deleted_joint_users
         users = deleted_joint_users(self.doc.model, self.frames, self.areas, self.points)

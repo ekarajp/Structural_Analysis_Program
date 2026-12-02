@@ -764,7 +764,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             nav.addAction(a)
         nav.addSeparator()
         for a in (self.nav_actions["zoom_window"], self.act_full_view, self.act_zoom_in, self.act_zoom_out,
-                  self.nav_actions["pan"], self.nav_actions["rotate"], self.act_default_3d):
+                  self.nav_actions["pan"], self.nav_actions["rotate"]):  # (3D view: the first button)
             nav.addAction(a)
         self.nav_toolbar = nav
         # ---- display: how the model is drawn, and its load assignments

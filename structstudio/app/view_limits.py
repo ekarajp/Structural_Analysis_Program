@@ -106,10 +106,14 @@ def hidden_sets(model, limits: Optional[ViewLimits]) -> Tuple[Set[str], Set[str]
             return True
         if not limits.cut:
             return all(inside.get(n, False) for n in names if n in pts)
-        # cut away: kept unless its box lies wholly outside the limits on one side
+        # cut away: kept unless it lies wholly outside the limits on one side - or only
+        # touches a face from outside (a beam that ends on the cut plane: nothing of it is seen)
         for lo, hi, vals in ((x0, x1, [p.x for p in ps]), (y0, y1, [p.y for p in ps]),
                              (z0, z1, [p.z for p in ps])):
-            if max(vals) < lo - t or min(vals) > hi + t:
+            vmin, vmax = min(vals), max(vals)
+            if vmax < lo - t or vmin > hi + t:
+                return False
+            if (vmax <= lo + t and vmin < lo - t) or (vmin >= hi - t and vmax > hi + t):
                 return False
         return True
     hf = {n for n, f in model.frames.items() if not keep((f.point_i, f.point_j))}
@@ -405,3 +409,64 @@ def cut_faces(solid, planes, eps: float):
         lines_out = vtk.vtkPolyData()
         lines_out.ShallowCopy(app_l.GetOutput())
     return polys, lines_out
+
+
+class CutClip:
+    """What is seen of a member across the cut-away box: its part inside the limits.
+    (Picking and window selection take the visible part only - a click where a member
+    was cut away does not take it.)"""
+
+    def __init__(self, limits: ViewLimits, tol: float = 1e-9):
+        self.b = limits.bounds()
+        self.tol = float(tol)
+
+    def inside(self, p) -> bool:
+        t = self.tol
+        return all(lo - t <= float(v) <= hi + t for v, (lo, hi) in zip(p, self.b))
+
+    def seg(self, a, b):
+        """The part of segment a-b inside the box: (a', b'), or None when all of it is cut away."""
+        t0, t1 = 0.0, 1.0
+        for k, (lo, hi) in enumerate(self.b):
+            a_k, d = float(a[k]), float(b[k]) - float(a[k])
+            for bound, sign in ((lo, 1.0), (hi, -1.0)):
+                if bound in (float("-inf"), float("inf")):
+                    continue
+                # kept where sign * (x - bound) >= 0
+                f0 = sign * (a_k - bound)
+                df = sign * d
+                if abs(df) < 1e-15:
+                    if f0 < -self.tol:
+                        return None
+                    continue
+                t = -f0 / df
+                if df > 0:
+                    t0 = max(t0, t)
+                else:
+                    t1 = min(t1, t)
+                if t0 > t1 + 1e-12:
+                    return None
+        if t1 - t0 <= 1e-12:
+            return None
+        pa = tuple(float(a[k]) + (float(b[k]) - float(a[k])) * t0 for k in range(3))
+        pb = tuple(float(a[k]) + (float(b[k]) - float(a[k])) * t1 for k in range(3))
+        return pa, pb
+
+    def poly(self, pts):
+        """The part of polygon ``pts`` inside the box (Sutherland-Hodgman), or None."""
+        out = [tuple(float(v) for v in p) for p in pts]
+        for k, (lo, hi) in enumerate(self.b):
+            for bound, sign in ((lo, 1.0), (hi, -1.0)):
+                if bound in (float("-inf"), float("inf")) or not out:
+                    continue
+                src, out = out, []
+                n = len(src)
+                for i in range(n):
+                    p, q = src[i], src[(i + 1) % n]
+                    fp, fq = sign * (p[k] - bound), sign * (q[k] - bound)
+                    if fp >= -self.tol:
+                        out.append(p)
+                    if (fp >= -self.tol) != (fq >= -self.tol) and abs(fp - fq) > 1e-15:
+                        t = fp / (fp - fq)
+                        out.append(tuple(p[j] + (q[j] - p[j]) * t for j in range(3)))
+        return out if len(out) >= 3 else None

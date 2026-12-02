@@ -136,8 +136,9 @@ def auto_strips(doc, stories: Sequence[str], options: Optional[S.StripOptions] =
         rep.cancelled = True
         return rep
     if not any(lay.strips for lay in layouts.values()):
-        if not rep.warnings:
-            rep.warnings.append("No strip was made")
+        if not rep.warnings:  # (said once: the form's headline is "No strip was made")
+            rep.warnings.append("No story of this model was chosen" if not todo else
+                                "No line of supports for a strip was found on the chosen stories")
         return rep
 
     def mutate(model):

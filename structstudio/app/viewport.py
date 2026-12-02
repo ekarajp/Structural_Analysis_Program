@@ -167,7 +167,8 @@ def view_snap_objects(view):
                                  same_level=bool(getattr(view.config, "same_level", True)))
     except Exception:
         vis = None
-    hf, ha, hp = getattr(view, "hidden", (set(), set(), set()))
+    now = getattr(view, "hidden_now", None)  # (made invisible, or left out by the 3D Cut)
+    hf, ha, hp = now() if now is not None else getattr(view, "hidden", (set(), set(), set()))
     fr, ar, pt = (set(vis[0]), set(vis[1]), set(vis[2])) if vis else (None, None, None)
     o = getattr(view, "display_options", None)
     ft = o is not None and hasattr(o, "shows_frame_type")
@@ -448,6 +449,13 @@ class ModelViewport(QtWidgets.QWidget):
         hl.addWidget(self.results_box)
         hl.addWidget(self.ref_button)
         hl.addWidget(self.limits_button)
+        # objects made invisible in this window (View > Show Selected Objects Only / Make Invisible):
+        # shown while there are any, click = Show All Objects
+        self.hidden_button = QtWidgets.QToolButton()
+        self.hidden_button.setText("Hidden")
+        self.hidden_button.clicked.connect(lambda: self.show_all_objects())
+        self.hidden_button.setVisible(False)
+        hl.addWidget(self.hidden_button)
         hl.addWidget(fit)  # (display settings: the toolbar's button / View menu, one place for all windows)
         layout.addWidget(self.header)
 
@@ -663,6 +671,7 @@ class ModelViewport(QtWidgets.QWidget):
         self.where_box.blockSignals(False)
         self._sync_limits_button()
         self._sync_cut_editor()
+        self._sync_hidden_button()
         for b in (self.step_up, self.step_down):
             b.setVisible(c.kind != "3d")
         if c.kind == "plan":
@@ -1140,10 +1149,18 @@ class ModelViewport(QtWidgets.QWidget):
         lim = self.view_limits
         if lim is None or not lim.active():
             return self.hidden
+        # asked at every pick and snap under the cursor: worked out again only when the model,
+        # the limits or what was made invisible changed
+        key = (getattr(self, "_doc_serial", 0), self.doc.model, repr(self.config.limits), self.hidden)
+        c = getattr(self, "_hidden_now_cache", None)
+        if c is not None and c[0][0] == key[0] and c[0][1] is key[1] and c[0][2] == key[2] and c[0][3] is key[3]:
+            return c[1]
         from .view_limits import hidden_sets
         lf, la, lp = hidden_sets(self.doc.model, lim)
         hf, ha, hp = self.hidden
-        return hf | lf, ha | la, hp | lp
+        out = (hf | lf, ha | la, hp | lp)
+        self._hidden_now_cache = (key, out)
+        return out
 
     def set_view_limits(self, limits) -> None:
         """New limits (a ViewLimits, or None: the whole building) - this window only."""
@@ -1322,6 +1339,73 @@ class ModelViewport(QtWidgets.QWidget):
                 mp.SetClippingPlanes(planes)
         self._clipping = planes is not None
         self._sync_cut_faces(lim if planes is not None else None, key, planes)
+        self._sync_cut_labels(key if planes is not None else None)
+
+    def _sync_cut_labels(self, key) -> None:
+        """Cut away: the text labels (2-D text at points of the model: names, values, levels)
+        of points outside the box are not shown - the planes cut the drawing only.  The
+        labels a drawing had are kept, and shown again when the cut changes or goes."""
+        held = getattr(self, "_cut_labels", None)
+        if held is None:
+            held = self._cut_labels = {}
+        if key is None and not held:
+            return
+        if getattr(self, "_cut_dragging", False):  # (a face being dragged: when it is let go)
+            return
+        clip = self._cut_clip() if key is not None else None
+        live = {}
+        props = self.renderer.GetViewProps()
+        props.InitTraversal()
+        for _ in range(props.GetNumberOfItems()):
+            a = props.GetNextProp()
+            if isinstance(a, vtk.vtkActor2D) and isinstance(a.GetMapper(), vtk.vtkLabelPlacementMapper):
+                live[id(a)] = a
+        for k in [k for k in held if k not in live]:
+            del held[k]
+        for k, a in live.items():
+            hier = a.GetMapper().GetInputAlgorithm(0, 0)
+            cur = hier.GetInputDataObject(0, 0) if hier is not None else None
+            if cur is None or not hasattr(cur, "GetPoints"):
+                continue
+            h = held.get(k)
+            if h is not None and (h[0] is not a or cur is not h[2]):
+                h = None  # (another drawing at this address / its labels given anew: from what it has now)
+            src = h[1] if h is not None else cur
+            if clip is None:
+                if h is not None:
+                    hier.SetInputData(src)
+                    del held[k]
+                continue
+            stamp = (key, src.GetMTime())
+            if h is not None and h[3] == stamp:
+                continue
+            out = self._labels_inside(src, clip)
+            hier.SetInputData(out)
+            held[k] = (a, src, out, stamp)
+
+    @staticmethod
+    def _labels_inside(src, clip):
+        """A copy of label points ``src`` (vtkPolyData with its text / priority arrays) with
+        the points inside the cut box only."""
+        n = src.GetNumberOfPoints()
+        keep = [i for i in range(n) if clip.inside(src.GetPoint(i))]
+        out = vtk.vtkPolyData()
+        pts = vtk.vtkPoints()
+        for i in keep:
+            pts.InsertNextPoint(src.GetPoint(i))
+        out.SetPoints(pts)
+        pd = src.GetPointData()
+        for j in range(pd.GetNumberOfArrays()):
+            arr = pd.GetAbstractArray(j)
+            if arr is None or arr.GetNumberOfTuples() != n:
+                continue
+            new = arr.NewInstance()
+            new.SetName(arr.GetName())
+            new.SetNumberOfComponents(arr.GetNumberOfComponents())
+            for i in keep:
+                new.InsertNextTuple(i, arr)
+            out.GetPointData().AddArray(new)
+        return out
 
     def _sync_cut_faces(self, lim, key, planes) -> None:
         """Cut away: the faces where the limits cut the solids (extruded members, slabs,
@@ -1396,17 +1480,46 @@ class ModelViewport(QtWidgets.QWidget):
     def _set_hidden(self, frames, areas, points):
         self._hidden_history.append(tuple(set(x) for x in self.hidden))
         self.hidden = (set(frames), set(areas), set(points))
+        self._sync_hidden_button()
         self.invalidate("scene", "overlays")
+
+    def hidden_count(self) -> int:
+        """Members (frames, shells - joints when only joints) made invisible in this window."""
+        m = self.doc.model
+        hf, ha, hp = self.hidden
+        n = len(hf & set(m.frames)) + len(ha & set(m.areas))
+        return n or len(hp & set(m.points))
+
+    def _sync_hidden_button(self) -> None:
+        b = getattr(self, "hidden_button", None)
+        if b is None:
+            return
+        n = self.hidden_count() if any(self.hidden) else 0
+        b.setVisible(n > 0)
+        if n:
+            b.setText(f"Hidden {n}")
+            b.setToolTip(f"{n} object(s) are made invisible in this window - click: Show All Objects "
+                         "(View > Show All Objects, Ctrl+Shift+A)")
+
+    def _say_hidden(self, what: str) -> None:
+        n = self.hidden_count() if any(self.hidden) else 0
+        self.state.status.emit(what + (f" - {n} object(s) invisible in this window (the window's Hidden button or "
+                                       "View > Show All Objects brings them back)" if n else ""))
 
     def make_selected_invisible(self):
         st = self.state
+        if not (st.frames or st.areas or st.points):
+            st.status.emit("Make Selected Objects Invisible: nothing selected - select the objects first")
+            return
         hf, ha, hp = self.hidden
         self._set_hidden(hf | st.frames, ha | st.areas, hp | st.points)
         st.clear_selection()
+        self._say_hidden("Selected objects made invisible")
 
     def show_selected_only(self):
         st, m = self.state, self.doc.model
         if not (st.frames or st.areas or st.points):
+            st.status.emit("Show Selected Objects Only: nothing selected - select the objects first")
             return
         keep_pts = set(st.points)
         for n in st.frames:
@@ -1415,6 +1528,7 @@ class ModelViewport(QtWidgets.QWidget):
         for n in st.areas:
             keep_pts |= set(m.areas[n].points)
         self._set_hidden(set(m.frames) - st.frames, set(m.areas) - st.areas, set(m.points) - keep_pts)
+        self._say_hidden("Only the selected objects are shown")
 
     def _keep_sets(self, frames, areas, points):
         m = self.doc.model
@@ -1562,16 +1676,32 @@ class ModelViewport(QtWidgets.QWidget):
     def invert_visibility(self):
         m = self.doc.model
         hf, ha, hp = self.hidden
-        self._set_hidden(set(m.frames) - hf, set(m.areas) - ha, set(m.points) - hp)
+        if not any(self.hidden):  # (nothing invisible: inverted, the whole model would vanish)
+            self.state.status.emit("Invert Visibility: nothing is invisible in this window - make objects "
+                                   "invisible first (View > Make Selected Objects Invisible)")
+            return
+        # the joints of the members that are shown now stay with them
+        keep = self._keep_sets(hf & set(m.frames), ha & set(m.areas), hp & set(m.points))
+        self._set_hidden(set(m.frames) - hf, set(m.areas) - ha, set(m.points) - keep)
+        self._say_hidden("Visibility inverted")
 
     def restore_previous_visibility(self):
         if self._hidden_history:
             self.hidden = self._hidden_history.pop()
+            self._sync_hidden_button()
             self.invalidate("scene", "overlays")
+            self._say_hidden("The visibility before the last change")
+        else:
+            self.state.status.emit("Restore Visibility: no earlier visibility to go back to in this window")
 
     def show_all_objects(self):
         if any(self.hidden):
             self._set_hidden((), (), ())
+            self.state.status.emit("All objects are shown in this window")
+        else:
+            self.state.status.emit("Show All Objects: nothing was made invisible in this window"
+                                   + (" (the 3D Cut is on: the window's 3D Cut button turns it off)"
+                                      if self.config.kind == "3d" and self.cut_on() else ""))
 
     # ------------------------------------------------------------ building
     def _forget_typed_input(self):
@@ -1591,6 +1721,18 @@ class ModelViewport(QtWidgets.QWidget):
         self._doc_serial = getattr(self, "_doc_serial", 0) + 1  # (snap targets listed again)
         if what == "replaced":  # another document: nothing typed / referenced survives
             self._forget_typed_input()
+            # what was made invisible (by name) and the 3D Cut (a box of the other model's
+            # coordinates) are not for this model: it is shown whole
+            self.hidden = (set(), set(), set())
+            self._hidden_history.clear()
+            self._sync_hidden_button()
+            if getattr(self.config, "limits", None) is not None:
+                cb = getattr(self, "_cut_box", None)
+                if cb is not None and cb.active:
+                    cb.stop()
+                self.config.limits = None
+                self._sync_limits_button()
+                self.sync_cut_action()
             return
         if what == "units":  # same view of the structure: the coordinates were scaled
             self._forget_typed_input()
@@ -1607,6 +1749,8 @@ class ModelViewport(QtWidgets.QWidget):
             return
         if what == "model":
             self._fill_header()
+            if any(self.hidden):  # (invisible objects deleted / brought back: the count in the header)
+                self._sync_hidden_button()
             self.invalidate("scene", "overlays")
             if not self._camera_set:
                 self.apply_camera()
@@ -1727,7 +1871,7 @@ class ModelViewport(QtWidgets.QWidget):
                                         selected_areas=st.areas, selected_points=st.points,
                                         plane=self._scene_plane(), options=opts,
                                         hidden=self.hidden_now(), layers=layers, tower=self.tower_filter(),
-                                        same_level=self._plan_same_level())
+                                        same_level=self._plan_same_level(), clip=self._cut_clip())
 
     def _build_scene(self):
         for a in self._scene_actors:
@@ -4046,10 +4190,7 @@ class ModelViewport(QtWidgets.QWidget):
         self.request_render()
 
     def default_3d(self):
-        self.config.kind = "3d"
-        self._fill_header()
-        self.invalidate("scene", "overlays")
-        self.apply_camera()
+        self.set_view("3d")  # (the standard 3-D direction; the window and the menus told of it)
 
     _TYPED_KEYS = {"period": ".", "KP_Decimal": ".", "comma": ",", "minus": "-", "KP_Subtract": "-",
                    "less": "<", "at": "@", "plus": "+", "KP_Add": "+", "e": "e", "E": "e", "numbersign": "#"}
@@ -4256,6 +4397,37 @@ class ModelViewport(QtWidgets.QWidget):
             self._check_pending_panel()
 
     # ----------------------------------------------------------- selection
+    # ---- what is seen of a member across the 3D Cut (picked / window-selected by that part only)
+    def _cut_clip(self):
+        """The cut-away box of this window (3-D, 3D Cut on, members cut at the faces), or None."""
+        lim = self.view_limits
+        if lim is None or not lim.active() or not lim.cut:
+            return None
+        from .view_limits import CutClip
+        return CutClip(lim, max(float(self.doc.model.options.merge_tolerance), 1e-9))
+
+    def _seen_segment(self, f, clip, disp=None):
+        """The screen ends of the part of frame ``f`` that is seen (None: all of it cut away)."""
+        m = self.doc.model
+        a, b = m.points[f.point_i].xyz, m.points[f.point_j].xyz
+        if clip is not None and not (clip.inside(a) and clip.inside(b)):
+            s = clip.seg(a, b)
+            return None if s is None else (self._display(s[0]), self._display(s[1]))
+        if disp is not None and f.point_i in disp and f.point_j in disp:
+            return disp[f.point_i], disp[f.point_j]
+        return self._display(a), self._display(b)
+
+    def _seen_polygon(self, a, clip, disp=None):
+        """The screen outline of the part of area ``a`` that is seen (None: all of it cut away)."""
+        m = self.doc.model
+        pts = [m.points[n].xyz for n in a.points]
+        if clip is not None and not all(clip.inside(p) for p in pts):
+            poly = clip.poly(pts)
+            return None if poly is None else [self._display(p) for p in poly]
+        if disp is not None and all(n in disp for n in a.points):
+            return [disp[n] for n in a.points]
+        return [self._display(p) for p in pts]
+
     def pick(self, x: int, y: int):
         """Screen-space pick: ('point'|'frame'|'area', name) or None."""
         m = self.doc.model
@@ -4264,8 +4436,9 @@ class ModelViewport(QtWidgets.QWidget):
         frames = [f for f in m.frames.values() if vis(f)]
         areas = [a for a in m.areas.values() if vis(a)]
         shown_pts = {n for f in frames for n in (f.point_i, f.point_j)} | {n for a in areas for n in a.points}
+        clip = self._cut_clip()
         if self.config.kind == "3d":
-            shown_pts = set(m.points)
+            shown_pts = set(m.points) - self.hidden_now()[2]  # (not those made invisible / cut away)
         else:
             pl = self.plane()
             tolw = max(m.options.merge_tolerance, 1e-6)
@@ -4287,7 +4460,10 @@ class ModelViewport(QtWidgets.QWidget):
             if strip:
                 return ("strip", strip)
         for f in frames:
-            (ax, ay), (bx, by) = disp[f.point_i], disp[f.point_j]
+            seg = self._seen_segment(f, clip, disp)
+            if seg is None:
+                continue
+            (ax, ay), (bx, by) = seg
             L2 = (bx - ax) ** 2 + (by - ay) ** 2
             if L2 <= 0:
                 continue
@@ -4302,7 +4478,8 @@ class ModelViewport(QtWidgets.QWidget):
             if strip:
                 return ("strip", strip)
         for a in areas:
-            if point_in_polygon((x, y), [disp[p] for p in a.points]):
+            poly = self._seen_polygon(a, clip, disp)
+            if poly is not None and point_in_polygon((x, y), poly):
                 return ("area", a.name)
         for pl in getattr(m, "panel_loads", {}).values():
             if len(pl.points) >= 3 and point_in_polygon((x, y), [self._display(p) for p in pl.points]):
@@ -4319,6 +4496,7 @@ class ModelViewport(QtWidgets.QWidget):
         frames = [f for f in m.frames.values() if vis(f)]
         areas = [a for a in m.areas.values() if vis(a)]
         pv = self._point_visible()
+        clip = self._cut_clip()
         for p in m.points.values():
             if not pv(p):
                 continue
@@ -4330,7 +4508,10 @@ class ModelViewport(QtWidgets.QWidget):
             for n in (f.point_i, f.point_j):
                 if n not in disp:
                     disp[n] = self._display(m.points[n].xyz)
-            (ax, ay), (bx, by) = disp[f.point_i], disp[f.point_j]
+            seg = self._seen_segment(f, clip, disp)
+            if seg is None:
+                continue
+            (ax, ay), (bx, by) = seg
             L2 = (bx - ax) ** 2 + (by - ay) ** 2
             if L2 <= 0:
                 continue
@@ -4338,7 +4519,8 @@ class ModelViewport(QtWidgets.QWidget):
             if math.hypot(ax + t * (bx - ax) - x, ay + t * (by - ay) - y) < tol:
                 out.append(("frame", f.name))
         for a in areas:
-            if point_in_polygon((x, y), [self._display(m.points[p].xyz) for p in a.points]):
+            poly = self._seen_polygon(a, clip)
+            if poly is not None and point_in_polygon((x, y), poly):
                 out.append(("area", a.name))
         for pl in getattr(m, "panel_loads", {}).values():
             if len(pl.points) >= 3 and point_in_polygon((x, y), [self._display(p) for p in pl.points]):
@@ -4363,7 +4545,10 @@ class ModelViewport(QtWidgets.QWidget):
         y0, y1 = sorted((p0[1], p1[1]))
         m = self.doc.model
         vis = self.visible()
-        if crossing:
+        clip = self._cut_clip()
+        if clip is not None:  # (3D Cut: by the part of each member that is seen)
+            frames, areas, points = self._cut_window_objects((x0, y0, x1, y1), crossing, vis, clip)
+        elif crossing:
             frames, areas, points = objects_crossing(m, self._display, (x0, y0, x1, y1), vis,
                                                      self._point_visible())
         else:
@@ -4387,13 +4572,71 @@ class ModelViewport(QtWidgets.QWidget):
         if strips:
             self.state.add_strips(strips)
 
+    def _cut_window_objects(self, rect, crossing: bool, vis, clip):
+        """Window / crossing selection in a window with a 3D Cut: a member counts by the
+        part of it that is seen (inside the box) - in the window when all of that part is,
+        crossing when any of it touches the rectangle."""
+        from .tools import segments_intersect
+        x0, y0, x1, y1 = rect
+        m = self.doc.model
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+        def inside(s):
+            return x0 <= s[0] <= x1 and y0 <= s[1] <= y1
+
+        def seg_hits(a, b):
+            return inside(a) or inside(b) or any(segments_intersect(a, b, corners[k], corners[(k + 1) % 4])
+                                                 for k in range(4))
+        frames, areas = [], []
+        for f in m.frames.values():
+            if not vis(f):
+                continue
+            seg = self._seen_segment(f, clip)
+            if seg is None:
+                continue
+            if (seg_hits(*seg) if crossing else (inside(seg[0]) and inside(seg[1]))):
+                frames.append(f.name)
+        for a in m.areas.values():
+            if not vis(a):
+                continue
+            poly = self._seen_polygon(a, clip)
+            if poly is None:
+                continue
+            n = len(poly)
+            if crossing:
+                ok = any(seg_hits(poly[k], poly[(k + 1) % n]) for k in range(n)) \
+                    or point_in_polygon(((x0 + x1) / 2, (y0 + y1) / 2), poly)
+            else:
+                ok = all(inside(s) for s in poly)
+            if ok:
+                areas.append(a.name)
+        pv = self._point_visible()
+        points = [p.name for p in m.points.values() if pv(p) and inside(self._display(p.xyz))]
+        return frames, areas, points
+
     def _line_select(self, p0, p1, add: bool):
-        frames, areas, points = objects_on_line(self.doc.model, self._display, p0, p1, self.visible())
+        clip = self._cut_clip()
+        if clip is None:
+            frames, areas, points = objects_on_line(self.doc.model, self._display, p0, p1, self.visible())
+        else:  # (3D Cut: the line has to cross the part that is seen)
+            from .tools import segments_intersect
+            m, vis = self.doc.model, self.visible()
+            frames, areas, points = [], [], []
+            for f in m.frames.values():
+                seg = self._seen_segment(f, clip) if vis(f) else None
+                if seg is not None and segments_intersect(p0, p1, seg[0], seg[1]):
+                    frames.append(f.name)
+            for a in m.areas.values():
+                poly = self._seen_polygon(a, clip) if vis(a) else None
+                if poly is not None and any(segments_intersect(p0, p1, poly[k], poly[(k + 1) % len(poly)])
+                                            for k in range(len(poly))):
+                    areas.append(a.name)
         self.state.set_selection(frames, areas, points, add=add)
 
     def _point_visible(self):
         if self.config.kind == "3d":
-            return lambda p: True
+            hp = self.hidden_now()[2]  # (joints made invisible / outside the 3D Cut: not taken)
+            return (lambda p: p.name not in hp) if hp else (lambda p: True)
         pl = self.plane()
         tol = max(self.doc.model.options.merge_tolerance, 1e-6)
         return lambda p: pl.contains(p.xyz, tol)
@@ -5093,6 +5336,14 @@ class ModelViewport(QtWidgets.QWidget):
         self.state.set_selection(frames, areas, points)
 
     def select_all(self):
+        if self.config.kind == "3d" and any(self.hidden_now()):
+            # (objects made invisible / cut away are not taken: Delete would remove what is not seen)
+            m, vis, clip = self.doc.model, self.visible(), self._cut_clip()
+            hp = self.hidden_now()[2]
+            frames = [f.name for f in m.frames.values() if vis(f) and self._seen_segment(f, clip) is not None]
+            areas = [a.name for a in m.areas.values() if vis(a) and self._seen_polygon(a, clip) is not None]
+            self.state.set_selection(frames, areas, [n for n in m.points if n not in hp])
+            return
         self.state.select_all(None if self.config.kind == "3d" else self.visible())
 
     def clear_selection(self):
