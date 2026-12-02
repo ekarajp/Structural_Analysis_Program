@@ -12,7 +12,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from . import cadref
 from . import ref_tools  # noqa: F401  (registers the tools)
 from .ref_preview import DrawingPreview
-from .numbers import parse_number
+from .numbers import get_number, parse_number, set_number
 from ..io.dxf_read import UNIT_NAMES, UNIT_TO_M, Drawing, DxfError
 from ..model import ModelError
 
@@ -83,13 +83,17 @@ def ask_reading(parent, title: str, name: str, reading: dict, unit: str) -> Opti
 
 def settle_reload(parent, title: str, readings: Dict[str, dict], unit: str) -> Tuple[Dict[str, str], List[str]]:
     """Ask about each reference whose new version needs it: (choices, notes).  A question
-    closed without an answer keeps the reference as it was."""
+    cancelled ("cancel"): that reference is not reloaded - its unit, size and the copy in
+    the model stay as they were (Cancel was taken as "Keep as it was", which reads the
+    new file in the old unit: a drawing in m kept in mm became 1000 times smaller)."""
     choices: Dict[str, str] = {}
     notes: List[str] = []
     for nm, r in readings.items():
         c = ask_reading(parent, title, nm, r, unit)
         if c is None:
-            c = "keep" if r.get("keep") is not None else r["default"]
+            choices[nm] = "cancel"
+            notes.append(f"{nm}: not reloaded (cancelled) - shown as before; reload it again to choose")
+            continue
         choices[nm] = c
         n = reading_note(nm, r, c, unit)
         if n:
@@ -285,6 +289,30 @@ class LayerList(QtWidgets.QWidget):
         self.list.blockSignals(False)
 
 
+def row_unit_scale(lead: bool, d, lead_d, unit: str, scale: float, pdf: bool, same: bool) -> Tuple[str, float]:
+    """(unit, scale) of a file of several imported at once.  The one shown: as set in the
+    form (or as the drawing it takes the place of).  A sheet: mm at the plot scale it
+    states.  A DXF: the unit it states - unless it states the same as the one shown, whose
+    unit the user may have corrected (then that correction); a file that states none: the
+    unit of the one shown."""
+    if lead or same:
+        return unit, scale
+    if pdf:
+        return "mm", float(getattr(d, "plot_scale", None) or scale)
+    own, lead_own = getattr(d, "unit", None), getattr(lead_d, "unit", None)
+    if not own or own == lead_own:
+        return unit, scale
+    return own, scale
+
+
+def row_unit_text(d) -> str:
+    if isinstance(d, str):
+        return ""
+    if getattr(d, "source", None) == "pdf":
+        return f"1:{d.plot_scale:g}" if getattr(d, "plot_scale", None) else "1:? (as the one shown)"
+    return d.unit if getattr(d, "unit", None) else "? (as the one shown)"
+
+
 class PlaceReferenceDialog(QtWidgets.QDialog):
     """References > Place Drawing: the drawing unit of a DXF file / the page and plot scale
     of a PDF sheet (with the size it gives), where it goes (plans of stories / an
@@ -458,8 +486,9 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
             it.setCheckState(QtCore.Qt.Checked if s == story else QtCore.Qt.Unchecked)
             self.stories.addItem(it)
         self.stories.setMaximumHeight(120)
-        self.y_at = QtWidgets.QLineEdit(f"{ordinate * k:g}" if view == "xz" else "0")
-        self.x_at = QtWidgets.QLineEdit(f"{ordinate * k:g}" if view == "yz" else "0")
+        self.y_at, self.x_at = QtWidgets.QLineEdit("0"), QtWidgets.QLineEdit("0")
+        if view in ("xz", "yz"):
+            set_number(self.y_at if view == "xz" else self.x_at, ordinate * k, "g")
         for w in (self.y_at, self.x_at):
             w.setMaximumWidth(90)
         g.addWidget(self.on_plan, 0, 0, 1, 3)
@@ -495,8 +524,8 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                 w.hide()
             for lab in where.findChildren(QtWidgets.QLabel):
                 lab.hide()
-            self.rows_table = QtWidgets.QTableWidget(0, 4)
-            self.rows_table.setHorizontalHeaderLabels(["Use", "File", "Page", "Story"])
+            self.rows_table = QtWidgets.QTableWidget(0, 5)
+            self.rows_table.setHorizontalHeaderLabels(["Use", "File", "Page", "Story", "Unit / scale"])
             self.rows_table.verticalHeader().hide()
             self.rows_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
             self.rows_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
@@ -514,6 +543,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                 self.on_plan.setChecked(True)
             self._fill_rows()
             self.rows_table.currentCellChanged.connect(lambda r, _c, _r0, _c0: self._show_row(r))
+            self.rows_table.itemChanged.connect(self._row_ticked)
             for r in (self.on_plan, self.on_xz, self.on_yz):
                 r.toggled.connect(lambda on: on and self._fill_rows())
         # what belongs to a choice not made is greyed: only the one ticked can be filled in
@@ -551,9 +581,10 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         v.addLayout(keep_row)
         if edit is not None:
             at = edit.to_plane((0.0, 0.0), model.units.length)
-            self.keep_x.setText(f"{at[0] * k:.6g}")
-            self.keep_y.setText(f"{at[1] * k:.6g}")
-            self.keep_angle.setText(f"{edit.rotation:.6g}")
+            # (shown rounded, kept to the last digit while left as they are: OK changes nothing)
+            set_number(self.keep_x, at[0] * k, ".10g")
+            set_number(self.keep_y, at[1] * k, ".10g")
+            set_number(self.keep_angle, edit.rotation, ".10g")
         else:
             self.pos_keep.hide()
             for i in range(keep_row.count()):
@@ -648,9 +679,9 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                 it = self.stories.item(i)
                 it.setCheckState(QtCore.Qt.Checked if it.text() in ref.stories else QtCore.Qt.Unchecked)
         else:
-            (self.y_at if ref.view == "xz" else self.x_at).setText(f"{ref.level * self._k:.6g}")
+            set_number(self.y_at if ref.view == "xz" else self.x_at, ref.level * self._k, ".10g")
         if self.is_pdf:
-            self.plot.setText(f"{ref.scale:g}")
+            set_number(self.plot, ref.scale, "g")
             self.plot_note.setText("(as set)")
         else:
             i = self.unit.findData(ref.unit)
@@ -700,7 +731,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
             return
         ratio = real / (length * self.metres_per_unit())
         if self.is_pdf:
-            self.plot.setText(f"{float(f'{self.plot_scale() * ratio:.6g}'):g}")
+            set_number(self.plot, float(f"{self.plot_scale() * ratio:.6g}"), "g")
             self.plot_note.setText("(set by the measured length)")
         else:
             # the drawing unit it means: one of the units when it is one (within 0.5 %), else the
@@ -746,15 +777,13 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
     def _offer_scale(self, remembered: Optional[float] = None):
         """The plot scale offered: what the page states, else the last one used, else 100."""
         told = self.dwg.plot_scale
-        self.plot.setText(f"{(told or remembered or 100.0):g}")
+        set_number(self.plot, told or remembered or 100.0, "g")
         self.plot_note.setText(scales_note(self.dwg) or ("(from the file)" if told else
                                "(the file does not say: read a dimension on the picture and measure it)"))
 
     def plot_scale(self) -> float:
         text = self.plot.text().strip()
-        if ":" in text:  # ("1:100" typed whole)
-            text = text.split(":")[-1]
-        v = parse_number(text)
+        v = parse_number(text.split(":")[-1]) if ":" in text else get_number(self.plot)  # ("1:100" typed whole)
         if not (v > 0 and v < 1.0e9):
             raise ValueError
         return v
@@ -844,7 +873,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         t = self.rows_table
         targets = self._targets()
         plan = self.on_plan.isChecked()
-        t.setHorizontalHeaderLabels(["Use", "File", "Page", "Story" if plan else "Grid line"])
+        t.setHorizontalHeaderLabels(["Use", "File", "Page", "Story" if plan else "Grid line", "Unit / scale"])
         got = cadref.guess_rows([(k, n) for k, n, _v in targets], self.files, "plan" if plan else "grid")
         by_file = {os.path.normpath(f): key for key, (f, _pg) in got.items()}
         keep = t.currentRow()
@@ -876,6 +905,10 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
             box.currentIndexChanged.connect(lambda _i, row=r: self._row_target(row))
             t.setCellWidget(r, 3, box)
             use.setCheckState(QtCore.Qt.Checked if (i > 0 and not isinstance(d, str)) else QtCore.Qt.Unchecked)
+            ut = QtWidgets.QTableWidgetItem(row_unit_text(d))
+            ut.setToolTip("Each file is imported in the unit it states (a sheet: at its own plot scale); "
+                          "a file that states none takes the unit of the file shown on the right")
+            t.setItem(r, 4, ut)
             if isinstance(d, str):
                 use.setFlags(QtCore.Qt.ItemIsEnabled)
                 it.setText(f"{os.path.basename(f)}  (cannot be read: {d})")
@@ -888,6 +921,20 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                                "the row shown on the right is placed by points, the others go where it goes"
                                if targets else ("The model has no stories." if plan else
                                                 "The model has no grid lines in that direction."))
+
+    def _row_ticked(self, it) -> None:
+        """The file shown on the right unticked: another ticked file is shown (its points
+        picked again) - the points picked on a file that is not imported would place the
+        others (a drawing 1000 m away)."""
+        if it is None or it.column() != 0 or it.checkState() == QtCore.Qt.Checked:
+            return
+        path, page = self._row_source(it.row())
+        if (os.path.normpath(path), int(page)) != self._shown:
+            return
+        for r in range(self.rows_table.rowCount()):
+            if self.rows_table.item(r, 0).checkState() == QtCore.Qt.Checked:
+                self.rows_table.setCurrentCell(r, 1)  # (shows it: _show_row)
+                return
 
     def _row_target(self, r: int):
         box = self.rows_table.cellWidget(r, 3)
@@ -912,7 +959,16 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
             return
         self._shown = (os.path.normpath(path), int(page))
         self.path = path
-        self._show_drawing(d, keep_scale=True)
+        prev = self.dwg
+        # the file shown in its own unit / plot scale (as it is imported: row_unit_scale) - a
+        # correction made to the one before kept when this one states the same
+        own_scale = self.is_pdf and d.plot_scale and d.plot_scale != getattr(prev, "plot_scale", None)
+        self._show_drawing(d, keep_scale=not own_scale)
+        if not self.is_pdf and d.unit and d.unit != getattr(prev, "unit", None) and d.unit in UNIT_NAMES:
+            self.unit.setCurrentIndex(UNIT_NAMES.index(d.unit))
+        # (points picked on the file shown before are in its coordinates: picked again here)
+        if self.preview.picked_places():
+            self.preview.clear_places()
         self._places_changed()
 
     def rows(self) -> List[dict]:
@@ -937,6 +993,10 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         if not out:
             raise ValueError("Tick a file and choose its story (grid line).")
         if not any(o["lead"] for o in out):
+            # (the file shown - whose points were picked - is not imported: its points place nothing)
+            if self.pos_pick.isChecked():
+                raise ValueError("The file shown on the right is not ticked: click a ticked file in the list "
+                                 "and pick its points.")
             out[0]["lead"] = True
         return out
 
@@ -971,7 +1031,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
                 raise ValueError("Tick the story (or stories) whose plan shows the drawing.")
         else:
             try:
-                level = parse_number((self.y_at if view == "xz" else self.x_at).text()) / self._k
+                level = get_number(self.y_at if view == "xz" else self.x_at) / self._k
             except ValueError:
                 raise ValueError("The position of the elevation is not a number.") from None
         if not (self.link.isChecked() or self.embed.isChecked()):
@@ -999,8 +1059,8 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         if self.edit_ref is None or not self.pos_keep.isChecked():
             return None
         try:
-            return (parse_number(self.keep_x.text()) / self._k, parse_number(self.keep_y.text()) / self._k,
-                    parse_number(self.keep_angle.text()))
+            return (get_number(self.keep_x) / self._k, get_number(self.keep_y) / self._k,
+                    get_number(self.keep_angle))
         except ValueError:
             raise ValueError("Type where the drawing's 0, 0 is and how far it is turned as numbers.") from None
 
@@ -1079,7 +1139,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
             (self.grid_yz, self.x_at, self.on_yz)
         v = box_.currentData()
         if v is not None:
-            field.setText(f"{v * self._k:g}")
+            set_number(field, v * self._k, ".12g")
             radio.setChecked(True)
 
 
@@ -1422,8 +1482,11 @@ class ManageReferencesDialog(QtWidgets.QDialog):
             path = getattr(self.doc, "path", None)
             readings = cadref.reload_check(self.doc, [ref.name], path)
             choices, notes = settle_reload(self, self.windowTitle(), readings, self.doc.model.units.length)
+            cancelled = [n for n, c in choices.items() if c == "cancel"]
+            cadref.keep_old_readings(self.doc, readings, cancelled, path)
             # (linked + embedded: the copy follows the file; with what the new version says - one undo step)
-            cadref.refresh_embedded(self.doc, [ref.name], path, cadref.changes_for(readings, choices))
+            if ref.name not in cancelled:
+                cadref.refresh_embedded(self.doc, [ref.name], path, cadref.changes_for(readings, choices))
             self._note = " ".join(notes)
             self.window_.references_redraw()
             self.refresh()
@@ -1787,18 +1850,22 @@ class ReferenceCommandsMixin:
         try:
             if v.get("rows"):  # several files: all in one undo step, where the one shown goes
                 specs = []
+                lead_d = next(o["drawing"] for o in v["rows"] if o["lead"])
                 for o in v["rows"]:
                     d = o["drawing"]
+                    # each file in its own unit / plot scale (a file in m beside one in mm: 5 m
+                    # stays 5 m, not 5 mm) - the one shown as set in the form
+                    r_unit, r_scale = row_unit_scale(o["lead"], d, lead_d, unit, scale, pdf, src is not None)
+                    # the same real point of the project as the base point of the one shown
+                    k = cadref.physical_factor(unit, scale) / cadref.physical_factor(r_unit, r_scale)
                     sp = {"path": o["path"], "page": o["page"], "view": v["view"], "embed": v["embed"],
-                          "link": v["link"], "origin": origin, "base": base, "rotation": rotation,
-                          "unit": unit,
+                          "link": v["link"], "origin": origin, "base": (base[0] * k, base[1] * k),
+                          "rotation": rotation, "unit": r_unit, "scale": r_scale,
                           "layers_off": v["layers_off"] if o["lead"] else dlg.layers_for(d)}
                     if v["view"] == "plan":
                         sp["stories"] = [o["key"]]
                     else:
                         sp["level"] = o["value"]
-                    # (a sheet that states its own plot scale keeps it - the one shown: as set)
-                    sp["scale"] = scale if (o["lead"] or src is not None or not pdf) else float(d.plot_scale or scale)
                     specs.append(sp)
                 made = cadref.add_references(self.doc, specs, PLACE_TITLE)
                 k = next(i for i, o in enumerate(v["rows"]) if o["lead"])
@@ -2096,8 +2163,12 @@ class ReferenceCommandsMixin:
         path = getattr(self.doc, "path", None)
         readings = cadref.reload_check(self.doc, None, path)  # (every linked file read again)
         choices, notes = settle_reload(self, "Reload References", readings, m.units.length)
-        # (linked + embedded: the copies follow the files; with what the new versions say - one undo step)
-        fresh = cadref.refresh_embedded(self.doc, None, path, cadref.changes_for(readings, choices))
+        cancelled = [n for n, c in choices.items() if c == "cancel"]
+        cadref.keep_old_readings(self.doc, readings, cancelled, path)
+        # (linked + embedded: the copies follow the files; with what the new versions say - one undo step;
+        # a reload cancelled: that one left as it was)
+        names = None if not cancelled else [n for n in cadref.references_of(m) if n not in cancelled]
+        fresh = cadref.refresh_embedded(self.doc, names, path, cadref.changes_for(readings, choices))
         self._ref_changed_told = set()
         m = self.doc.model
         self.references_redraw()

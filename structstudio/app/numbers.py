@@ -61,3 +61,35 @@ def parse_number(text: str, decimal: str = None) -> float:
     if not _PLAIN.match(s):
         raise ValueError(f"{text!r} is not a number")
     return float(s)
+
+
+def format_number(value: float, spec: str = "g") -> str:
+    """``value`` written as :func:`parse_number` reads it back in the forms' language - the
+    decimal sign of the locale (1,234 in German, 1.234 in English), never a thousands
+    separator."""
+    s = format(float(value), spec)
+    return s.replace(".", ",") if decimal_sign() == "," else s
+
+
+def set_number(field, value: float, spec: str = ".6g") -> None:
+    """Put ``value`` in a line edit as text (rounded for the eye) and keep the value itself:
+    :func:`get_number` gives it back exactly while the text is left as it was (OK on a form
+    only looked at changes nothing - a survey coordinate kept to the last digit)."""
+    text = format_number(value, spec)
+    field.setText(text)
+    field.setProperty("exact_number", (text, float(value)))
+
+
+def get_number(field) -> float:
+    """The number of a line edit filled by :func:`set_number`: the value it was given when
+    its text is unchanged, else the number typed (ValueError: none)."""
+    kept = field.property("exact_number")
+    text = field.text()
+    if kept is not None:
+        try:
+            t0, v0 = kept
+            if text.strip() == str(t0).strip():
+                return float(v0)
+        except (TypeError, ValueError):
+            pass
+    return parse_number(text)

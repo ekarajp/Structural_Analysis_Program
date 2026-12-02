@@ -106,11 +106,16 @@ def test_references_take_the_place_of_another_one_and_keep_their_story(tmp_path)
     # one step of where the drawings lie (their own history: the model's is untouched)
     assert done == [n2, n3] and len(d._place_undo) == places + 1 and len(d._undo) == steps
     src = d.model.references[n1]
-    for n in (n2, n3):
-        r = d.model.references[n]
-        assert cadref.placement_of(r) == cadref.placement_of(src) and r.stories == ["Story2"]
+    r = d.model.references[n2]
+    assert cadref.placement_of(r) == cadref.placement_of(src) and r.stories == ["Story2"]
     # the same file coordinates lie at the same place of the plan
     assert d.model.references[n2].to_plane((6000, 0), "m") == pytest.approx(src.to_plane((6000, 0), "m"))
+    # a drawing in another unit keeps it (2026-12-02, audit R02: a sheet 1:200 / a file in cm
+    # took the unit and scale of the other - its size changed): the same REAL point of the
+    # project at the same place - 6000 mm of the one is 600 cm of the other
+    r3 = d.model.references[n3]
+    assert r3.unit == "cm" and r3.stories == ["Story2"] and r3.rotation == src.rotation
+    assert r3.to_plane((600, 0), "m") == pytest.approx(src.to_plane((6000, 0), "m"))
     # a PDF sheet does not take the place of a DXF drawing
     pytest.importorskip("pypdf")
     p = tmp_path / "sheet.pdf"

@@ -152,6 +152,9 @@ def model_extent(model) -> Tuple[Tuple[float, float], ...]:
             (min(p.z for p in ps), max(p.z for p in ps)))
 
 
+from .numbers import get_number, set_number  # noqa: E402  (the forms' numbers: exact, in the locale)
+
+
 class ViewLimitsDialog(QtWidgets.QDialog):
     """X / Y / Z from - to (each limit on its own), the Z range also by stories, and the way
     the box is shown.  ``values()``: a ViewLimits or None (Show All)."""
@@ -181,8 +184,14 @@ class ViewLimitsDialog(QtWidgets.QDialog):
             cb.setToolTip(f"Limit {ax.upper()} (unticked: the whole building along {ax.upper()})")
             lo, hi = QtWidgets.QLineEdit(), QtWidgets.QLineEdit()
             set_ = r is not None and (r[0] is not None or r[1] is not None)
-            lo.setText(self._show(r[0] if set_ and r[0] is not None else e0))
-            hi.setText(self._show(r[1] if set_ and r[1] is not None else e1))
+            # a side with no limit stays empty (open: the model's extent only shown greyed) -
+            # OK on the form as it is keeps it open; a limit set: kept to the last digit
+            lo.setPlaceholderText(f"open ({self._show(e0)})")
+            hi.setPlaceholderText(f"open ({self._show(e1)})")
+            if set_ and r[0] is not None:
+                set_number(lo, r[0] * self._k)
+            if set_ and r[1] is not None:
+                set_number(hi, r[1] * self._k)
             for e in (lo, hi):
                 e.setMaximumWidth(110)
             cb.setChecked(bool(set_))
@@ -235,7 +244,8 @@ class ViewLimitsDialog(QtWidgets.QDialog):
         lay.addWidget(bb)
 
     def _show(self, v: float) -> str:
-        return f"{v * self._k:.6g}"
+        from .numbers import format_number
+        return format_number(v * self._k, ".6g")
 
     def _enabled(self, ax: str):
         on = self.checks[ax].isChecked()
@@ -248,8 +258,8 @@ class ViewLimitsDialog(QtWidgets.QDialog):
             return
         z_lo = self.levels[i - 1][1] if i > 0 else self.levels[i][1]  # (a story: from the level below it)
         z_hi = self.levels[j][1]
-        self.lo["z"].setText(self._show(z_lo))
-        self.hi["z"].setText(self._show(z_hi))
+        set_number(self.lo["z"], z_lo * self._k)
+        set_number(self.hi["z"], z_hi * self._k)
         self.checks["z"].setChecked(True)
 
     def _show_all(self):
@@ -260,7 +270,6 @@ class ViewLimitsDialog(QtWidgets.QDialog):
         """The limits in model units (ValueError for a number not read); None: Show All."""
         if self.cleared:
             return None
-        from .numbers import parse_number
         out = {}
         for ax in AXES:
             if not self.checks[ax].isChecked():
@@ -273,7 +282,7 @@ class ViewLimitsDialog(QtWidgets.QDialog):
                     vals.append(None)
                     continue
                 try:
-                    vals.append(parse_number(t) / self._k)
+                    vals.append(get_number(e) / self._k)
                 except (TypeError, ValueError):
                     raise ValueError(f"{ax.upper()}: '{t}' is not a number") from None
             lo, hi = vals

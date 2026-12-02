@@ -179,6 +179,35 @@ class Document:
         self._emit("references")
         return True
 
+    def placement_mark(self) -> int:
+        """A mark for :meth:`merge_placements_since` (the steps done after it)."""
+        return self._tick
+
+    def merge_placements_since(self, mark: int, title: Optional[str] = None) -> bool:
+        """The drawing moves done since ``mark`` (one placement of several drawings: the first
+        put in place, the others following it) become one Undo step - when nothing else was
+        done in between.  True: merged."""
+        model_after = self._undo and self._seq.get(id(self._undo[-1]), 0) > mark
+        k = 0
+        while k < len(self._place_undo) and self._seq.get(id(self._place_undo[-1 - k]), 0) > mark:
+            k += 1
+        if k < 2 or model_after:
+            return False
+        steps = self._place_undo[-k:]
+        merged: Dict[str, tuple] = {}
+        for _t, before in steps:  # (oldest first: the first "before" of a drawing is the one to go back to)
+            for n, v in before.items():
+                merged.setdefault(n, v)
+        entry = (title or steps[0][0], merged)
+        seq = self._seq.get(id(steps[0]), 0)
+        for s in steps:
+            self._seq.pop(id(s), None)
+        del self._place_undo[-k:]
+        self._place_undo.append(entry)
+        self._seq[id(entry)] = seq
+        self._emit("references")
+        return True
+
     def _stamp(self, entry) -> None:
         self._tick += 1
         self._seq[id(entry)] = self._tick
@@ -582,6 +611,7 @@ class Document:
         if not keep:
             self.check_editable()
         res = self.results
+        units_before = self.model.units
         snap = self._snapshot(self.model)
         name = self._names.get(id(source[-1]), "Edit")
         target.append(snap)
@@ -604,6 +634,11 @@ class Document:
             back = self._state_count
         self._state = back
         self.dirty = self._dirty_now()  # back at what is in the file: no star
+        if units_before != other.units:  # (a change of units undone / redone: the windows rescale too -
+            # the 3D Cut, a plane at a typed level: the same place of the structure)
+            self.units_ratio = units_before.factor("length") / other.units.factor("length")
+            self.units_change = (units_before, other.units)
+            self._emit("units")
         self._emit("model")
         return True
 

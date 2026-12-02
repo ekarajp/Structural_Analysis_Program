@@ -1227,12 +1227,27 @@ def copy_placement(doc, names: Sequence[str], source: str) -> List[str]:
 
     def mutate(model: Model):
         for nm in todo:
-            r = model.references[nm]
-            for k, v in place.items():
-                setattr(r, k, v)
+            same_place(model.references[nm], place)
 
     _place(doc, mutate, f"Same Place as {source}")
     return todo
+
+
+def physical_factor(unit: Optional[str], scale: float) -> float:
+    """Metres of the real thing per drawing unit (a sheet: mm of paper x its plot scale)."""
+    from ..model.references import UNIT_TO_M as _U
+    return _U.get(unit or "m", 1.0) * float(scale or 1.0)
+
+
+def same_place(ref: CadReference, place: dict) -> None:
+    """``ref`` lies where the drawing of ``place`` (:func:`placement_of`) lies - point for
+    point in real size: the same origin and angle, its own unit and scale (a file in m
+    beside one in mm, a sheet 1:200 beside one 1:100 - each keeps the size it states), the
+    base point the same real point of the project (scaled into its own units)."""
+    k = physical_factor(place["unit"], place["scale"]) / physical_factor(ref.unit, ref.scale)
+    ref.base = (float(place["base"][0]) * k, float(place["base"][1]) * k)
+    ref.origin = tuple(place["origin"])
+    ref.rotation = float(place["rotation"])
 
 
 # ------------------------------------------------------- which file is of which story / grid line
@@ -1604,8 +1619,24 @@ def reload_check(doc, names: Optional[Sequence[str]] = None, model_path: Optiona
             continue
         r = new_reading(ref, old, new, m.units.length)
         if r["ask"] or r["kind_changed"] or any(getattr(ref, k) != v for k, v in _changes_of(r, None).items()):
+            r["old_drawing"] = old  # (a question cancelled: the drawing as it was read before)
             out[nm] = r
     return out
+
+
+def keep_old_readings(doc, readings: Dict[str, dict], names: Sequence[str],
+                      model_path: Optional[str] = None) -> None:
+    """A reload cancelled for references ``names``: each shown as read before (its unit,
+    size and the copy in the model unchanged) until it is reloaded again and answered."""
+    m = doc.model
+    for nm in names:
+        r, ref = readings.get(nm) or {}, m.references.get(nm)
+        old = r.get("old_drawing")
+        if ref is None or old is None:
+            continue
+        kind, where = source_of(ref, m, model_path)
+        if kind == "file":
+            _CACHE[_file_key(where, int(getattr(ref, "page", 1) or 1))] = (old, "")
 
 
 def settle_readings(doc, readings: Dict[str, dict], choices: Optional[Dict[str, str]] = None,
@@ -1629,7 +1660,7 @@ def settle_readings(doc, readings: Dict[str, dict], choices: Optional[Dict[str, 
 def changes_for(readings: Dict[str, dict], choices: Optional[Dict[str, str]] = None) -> Dict[str, dict]:
     """The fields to set per reference for readings and the choices made."""
     choices = choices or {}
-    return {nm: _changes_of(r, choices.get(nm)) for nm, r in readings.items()}
+    return {nm: _changes_of(r, choices.get(nm)) for nm, r in readings.items() if choices.get(nm) != "cancel"}
 
 
 def set_page(doc, name: str, page: int, model_path: Optional[str] = None, choice: Optional[str] = None) -> dict:

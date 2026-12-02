@@ -1741,10 +1741,18 @@ class ModelViewport(QtWidgets.QWidget):
             cam.SetPosition(*(np.array(cam.GetPosition()) * r))
             cam.SetFocalPoint(*(np.array(cam.GetFocalPoint()) * r))
             cam.SetParallelScale(cam.GetParallelScale() * r)
-            lim = self.view_limits
-            if lim is not None:  # (the limits in the new unit too)
+            # the same place of the structure in the new unit: the 3D Cut (kept also while the
+            # window shows a plan), a plan / elevation at a typed level
+            from .view_limits import ViewLimits
+            lim = ViewLimits.from_dict(getattr(self.config, "limits", None))
+            if lim is not None:
                 self.config.limits = lim.scaled(r).to_dict()
-                self.invalidate("scene", "overlays")
+            if self.config.z is not None:
+                self.config.z = float(self.config.z) * r
+            if getattr(self.config, "ordinate", None) is not None:
+                self.config.ordinate = float(self.config.ordinate) * r
+            self._fill_header()
+            self.invalidate("scene", "overlays")
             self.renderer.ResetCameraClippingRange()
             return
         if what == "model":

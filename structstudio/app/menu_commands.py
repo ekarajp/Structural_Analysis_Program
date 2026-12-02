@@ -855,12 +855,27 @@ class MenuCommandsMixin:
     def view_set_elevation(self):
         from ..model.grids import global_ordinate
         m = self.doc.model
-        lines = [(g.name, g.direction) for g in m.grid_lines if g.direction in ("X", "Y")
-                 and global_ordinate(m, g) is not None]
-        if not lines:
+        found = [(g, global_ordinate(m, g)) for g in m.grid_lines if g.direction in ("X", "Y")]
+        found = [(g, v) for g, v in found if v is not None]
+        if not found:
             return self._info("No grid lines yet - Edit > Edit Stories and Grid Systems adds them "
                               "(an elevation is shown along a grid line)")
-        labels = [f"{n}  ({'Y-Z' if d == 'X' else 'X-Z'} plane)" for n, d in lines]
+        # a name two systems use (two towers' "A"): each line told apart by its system and
+        # where it is - as the window names it ("A [Shifted]"), never the first of the name
+        count: dict = {}
+        for g, _v in found:
+            count[(g.name, g.direction)] = count.get((g.name, g.direction), 0) + 1
+        lines, labels = [], []
+        try:
+            from ..display_units import DisplayUnits
+            k = DisplayUnits.of(m).factor("coordinates")
+        except Exception:  # (shown in the model's units)
+            k = 1.0
+        for g, v in found:
+            key = g.name if count[(g.name, g.direction)] == 1 else f"{g.name} [{g.system}]"
+            lines.append((key, g.direction))
+            labels.append(f"{key}  ({'Y-Z' if g.direction == 'X' else 'X-Z'} plane, "
+                          f"{g.direction} = {v * k:g})")
         cfg = self.viewport.config  # (an elevation window: the grid line it shows first)
         cur = next((lb for lb, (n, d) in zip(labels, lines) if cfg.kind in ("xz", "yz") and n == cfg.grid), labels[0])
         v = ask(self, "Set Elevation View", [("grid", "Elevation at grid line", cur, {"choices": labels})])

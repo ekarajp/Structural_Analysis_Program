@@ -226,8 +226,10 @@ def test_limits_through_the_form_the_toolbar_and_the_window_header(win, app, mon
 
     def answer(dlg):
         seen.update(title=dlg.windowTitle(), x=(dlg.lo["x"].text(), dlg.hi["x"].text()),
+                    hint=(dlg.lo["x"].placeholderText(), dlg.hi["x"].placeholderText()),
                     ticked=[dlg.checks[a].isChecked() for a in "xyz"], cut=dlg.cut.isChecked())
         dlg.checks["x"].setChecked(True)
+        dlg.lo["x"].setText("0")
         dlg.hi["x"].setText("3")
         dlg.story_lo.setCurrentIndex(1)  # Story1 .. Story1: Z 0 .. 3.5
         dlg.story_hi.setCurrentIndex(1)
@@ -241,7 +243,9 @@ def test_limits_through_the_form_the_toolbar_and_the_window_header(win, app, mon
     app.processEvents()
     vp = win.views.active
     assert vp.config.kind == "3d"  # (a plan window: turned to 3-D, the limits are for 3-D)
-    assert seen["x"] == ("0", "12") and seen["ticked"] == [False, False, False] and seen["cut"]
+    # (2026-12-02: a side with no limit stays empty - open -, the model's extent shown greyed)
+    assert seen["x"] == ("", "") and seen["hint"] == ("open (0)", "open (12)")
+    assert seen["ticked"] == [False, False, False] and seen["cut"]
     assert seen["z"] == ("0", "3.5")
     lim = vp.view_limits
     assert lim.x == (0.0, 3.0) and lim.z == (0.0, 3.5) and lim.cut and lim.on

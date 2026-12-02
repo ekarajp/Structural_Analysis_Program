@@ -47,6 +47,7 @@ class RefTool(Tool):
         self.others: List[str] = []  # (moved / turned together with self.ref)
         self._seen = None
         self._generation = getattr(self.doc, "generation", None)
+        self._undo_mark = self.doc.placement_mark() if hasattr(self.doc, "placement_mark") else None
         want = getattr(state, "reference_target", None)
         self._fixed = want in cadref.references_of(self.model)  # (started for one drawing: it stays chosen)
         if self._fixed:
@@ -257,6 +258,8 @@ class RefTool(Tool):
             done = cadref.copy_placement(self.doc, names, self.ref)
         except ModelError:
             return ""
+        if done and self._undo_mark is not None:  # (one placement of them all: one Undo)
+            self.doc.merge_placements_since(self._undo_mark, getattr(self, "title", None))
         return f"; {', '.join(done)} in the same place" if done else ""
 
 
