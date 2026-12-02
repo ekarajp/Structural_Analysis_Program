@@ -180,6 +180,22 @@ def test_ed06_panels_with_automatic_and_named_beams_merge_without_an_error():
     assert recs == [(False, (fr.name,)), (True, ())]
 
 
+@core
+@pytest.mark.parametrize("what", ["rotational_springs", "rotational_mass", "springs"])
+def test_merge_keeps_a_joint_of_the_merged_edge_that_carries_a_support(what):
+    """(Found with the audit's own probe: the joint in the middle of the merged edge was
+    taken out of the shell with its rotational spring left on it - a support of nothing.)"""
+    m = model()
+    a = panel(m, name="A")
+    panel(m, x=2, name="B")
+    mid = a.points[1]  # (2, 0, 3): in the middle of the merged edge 0 .. 4
+    setattr(m.points[mid], what, (20.0, 0.0, 0.0))
+    plain = a.points[2]  # (2, 2, 3): nothing on it - goes
+    kept, _ = S.merge_shells(Document(m), ["A", "B"])
+    assert kept == ["A"] and mid in m.areas["A"].points  # (was: out of the outline)
+    assert plain not in m.areas["A"].points and plain not in m.points
+
+
 # ------------------------------------------------------------------- ED03 (commands)
 @core
 def test_ed03_replicate_takes_the_drawn_panel_with_its_beams():

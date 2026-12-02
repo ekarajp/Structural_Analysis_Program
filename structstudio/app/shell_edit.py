@@ -43,7 +43,11 @@ def _used_outside(m: Model, exclude_areas: Set[str]) -> Set[str]:
     for s in getattr(m, "line_springs", {}).values():
         used |= {s.point_i, s.point_j}
     for n, p in m.points.items():
-        if any(p.restraints) or p.loads or any(p.springs) or any(p.mass):
+        # (rotational springs / masses and ground displacements too: a joint in the middle of
+        # a merged edge was taken out of the shell with its rotational spring left on it -
+        # a support of nothing)
+        if any(p.restraints) or p.loads or any(p.springs) or any(p.mass) or any(p.rotational_springs) \
+                or any(p.rotational_mass) or p.ground_displacements:
             used.add(n)
     return used
 
