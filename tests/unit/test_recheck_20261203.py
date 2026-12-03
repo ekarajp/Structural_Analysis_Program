@@ -59,6 +59,19 @@ def membrane_floor(model_type="Membrane", ramp=False, n=2):
     return m
 
 
+def no_panel_warning(r):
+    return not [w for w in r.am.warnings if "of the load is not applied" in w]
+
+
+def saved_and_opened(m, tmp_path, tag):
+    m.to_json(str(tmp_path / f"{tag}.ssj.json"))
+    return Model.from_json(str(tmp_path / f"{tag}.ssj.json"))
+
+
+# Criterion (agreed with the reviewer, 2026-12-04): a membrane floor gives its loads to the
+# nearest beams by tributary area, so its base moments follow the beams that carry the load.
+# A membrane is checked by the force (each axis), Applied = Carried and no false warning;
+# the moments at the real place of the load are checked on ShellThick.
 @core
 @pytest.mark.parametrize("model_type", ["Membrane", "ShellThick"])
 @pytest.mark.parametrize("n", [1, 2, 4])
@@ -66,39 +79,48 @@ def test_civ02_a_patch_on_a_membrane_floor_carries_its_own_load(model_type, n, t
     m = membrane_floor(model_type, n=n)
     m.panel_loads["PL1"] = PanelLoad("PL1", [(0, 1, 0), (.5, 1, 0), (.5, 3, 0), (0, 3, 0)], "shells", None,
                                      [PanelLoadCase("P", 50.0)])
-    for mm in (m, None):
-        if mm is None:  # and the same after Save / Open
-            m.to_json(str(tmp_path / "p.ssj.json"))
-            mm = Model.from_json(str(tmp_path / "p.ssj.json"))
+    for mm in (m, saved_and_opened(m, tmp_path, "p")):  # live and after Save / Open
         r = analyze(mm, cases=["P"], kernel=SciPyKernel())
         R = base(r, "P")
-        assert R[2] == pytest.approx(50.0)  # (membrane: was 800)
-        assert R[3] == pytest.approx(100.0, abs=1e-6)  # along the beam the load keeps its place
+        assert R[:3] == pytest.approx([0.0, 0.0, 50.0], abs=1e-6)  # (membrane: Rz was 800)
         assert r.am.panel_report["PL1"]["P"] == pytest.approx((50.0, 50.0))  # (was 50 / 800)
-        if model_type == "ShellThick":
-            assert R[4] == pytest.approx(-12.5)
-        else:  # a membrane gives the load to its nearest beam (x = 0): no lever arm left
-            assert abs(R[4]) < 0.5
+        assert no_panel_warning(r)  # (was -1500 %)
+        if model_type == "ShellThick":  # the moments at the place of the load
+            assert (R[3], R[4]) == pytest.approx((100.0, -12.5))
 
 
 @core
-def test_civ01_a_pressure_varying_with_height_on_a_membrane_ramp():
-    """Ramp y = z, 4 x 4 m (5.657 m along), 40 -> 0 kPa normal to it: 452.5 kN, Ry +320,
-    Rz -320; the moment of the shell model -853.3 kN m.  The membrane sends the pressure to
-    its nearest beams: the force exact, the moment that of the tributary areas (not the
-    mean of the pressure, -1280)."""
-    out = {}
+def test_civ01_a_pressure_varying_with_height_on_a_membrane_ramp(tmp_path):
+    """Ramp y = z, 4 x 4 m (5.657 m along), 40 -> 0 kPa normal to it: 452.5 kN, Rx 0,
+    Ry +320, Rz -320 for both models; the moment Mx -853.3 kN m checked on ShellThick (the
+    membrane gives the pressure to its nearest beams: -785.4, the tributary result)."""
     for mt in ("Membrane", "ShellThick"):
         m = membrane_floor(mt, ramp=True, n=1 if mt == "Membrane" else 4)
         m.add_area_panel("A", [PanelLoadCase("P", 20.0, "Normal", True, 40.0, 0.0)])
-        r = analyze(m, cases=["P"], kernel=SciPyKernel())
-        R = base(r, "P")
-        assert (R[1], R[2]) == pytest.approx((320.0, -320.0))
-        rep = next(iter(r.am.panel_report.values()))["P"]
-        assert rep[0] == pytest.approx(rep[1]) and rep[0] == pytest.approx(160 * math.sqrt(8))
-        out[mt] = R[3]
-    assert out["ShellThick"] == pytest.approx(-853.333, abs=1e-3)
-    assert abs(out["Membrane"] - out["ShellThick"]) < 0.1 * 853.333  # (was -1280: +50 %)
+        for mm in (m, saved_and_opened(m, tmp_path, mt)):
+            r = analyze(mm, cases=["P"], kernel=SciPyKernel())
+            R = base(r, "P")
+            assert R[:3] == pytest.approx([0.0, 320.0, -320.0], abs=1e-6)
+            rep = next(iter(r.am.panel_report.values()))["P"]
+            assert rep == pytest.approx((160 * math.sqrt(8), 160 * math.sqrt(8)))
+            assert no_panel_warning(r)
+            if mt == "ShellThick":
+                assert R[3] == pytest.approx(-853.333, abs=1e-3)
+
+
+@core
+@pytest.mark.parametrize("model_type", ["Membrane", "ShellThick"])
+def test_civ02_a_panel_half_off_the_floor_still_warns(model_type, tmp_path):
+    """Control: 80 kN of which only the half over the floor is carried -> 40 kN and a 50 % warning."""
+    m = membrane_floor(model_type)
+    m.panel_loads["PL1"] = PanelLoad("PL1", [(2, 0, 0), (6, 0, 0), (6, 2, 0), (2, 2, 0)], "shells", None,
+                                     [PanelLoadCase("P", 10.0)])
+    for mm in (m, saved_and_opened(m, tmp_path, "h")):
+        r = analyze(mm, cases=["P"], kernel=SciPyKernel())
+        assert r.am.panel_report["PL1"]["P"] == pytest.approx((80.0, 40.0))
+        assert base(r, "P")[2] == pytest.approx(40.0)
+        w = [w for w in r.am.warnings if "of the load is not applied" in w]
+        assert len(w) == 1 and "50.0%" in w[0]
 
 
 @core

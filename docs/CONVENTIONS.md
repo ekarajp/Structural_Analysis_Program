@@ -83,8 +83,15 @@ compared item by item by `python -m structstudio.verification` and by the test s
 * Non-prismatic sections, tension/compression limits, hinges, links, cables, tendons.
 * Story drift uses point-to-point differences (max over points), like ETABS "Story Drifts" table,
   but without the "max over average" statistic.
-* Membrane floors: ETABS distributes membrane loads to beams tributary-wise without meshing
-  out-of-plane DOFs; here membranes are meshed with a tiny out-of-plane stabilisation.
+* Membrane floors: the loads normal to a membrane floor (its self weight, uniform and
+  height-varying pressures, load panels on it) go to the nearest beams by tributary area
+  (two-way); the membrane itself is meshed with a tiny out-of-plane stabilisation.  The
+  total force is exact in each axis and Applied = Carried, but the load acts where the beams
+  are, so the base moments are those of the tributary distribution, not of the real place of
+  the load (a patch beside a beam: My 0 for -12.5 kN m; a 40 -> 0 kPa ramp: Mx -785.4 for
+  -853.3).  Use a ShellThick / ShellThin floor when the moments at the real place of the load
+  matter.  Checks: membrane = force per axis, Applied = Carried, no false warning; shell =
+  force and moments.
 
 ## Importing SAP2000 / SAFE / ETABS tables
 
