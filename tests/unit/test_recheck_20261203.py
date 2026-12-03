@@ -93,7 +93,7 @@ def test_civ02_a_patch_on_a_membrane_floor_carries_its_own_load(model_type, n, t
 def test_civ01_a_pressure_varying_with_height_on_a_membrane_ramp(tmp_path):
     """Ramp y = z, 4 x 4 m (5.657 m along), 40 -> 0 kPa normal to it: 452.5 kN, Rx 0,
     Ry +320, Rz -320 for both models; the moment Mx -853.3 kN m checked on ShellThick.  The
-    membrane gives the pressure to its nearest beams: Mx -785.36 is kept fixed as a
+    membrane gives the pressure to its nearest beams: Mx -784.443 is kept fixed as a
     regression value of that distribution (not as the exact moment)."""
     for mt in ("Membrane", "ShellThick"):
         m = membrane_floor(mt, ramp=True, n=1 if mt == "Membrane" else 4)
@@ -108,8 +108,9 @@ def test_civ01_a_pressure_varying_with_height_on_a_membrane_ramp(tmp_path):
             if mt == "ShellThick":  # the moment at the real place of the load (criterion)
                 assert R[3] == pytest.approx(-853.333, abs=1e-3)
             else:  # not a correctness criterion: locks the tributary distribution itself, so a
-                # change of it (or the old mean-pressure bug, -1280) shows up here
-                assert R[3] == pytest.approx(-785.360, abs=1e-3)
+                # change of it (or the old mean-pressure bug, -1280) shows up here.  -785.360 with 11
+                # line-load stations per beam and a 64 x 64 grid; -784.443 with 41 / 128 (2026-12-04)
+                assert R[3] == pytest.approx(-784.443, abs=1e-3)
 
 
 @core

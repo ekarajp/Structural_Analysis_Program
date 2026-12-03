@@ -292,7 +292,7 @@ def _height_value(p3: np.ndarray, load) -> float:
 def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], load: dict,
                direction: XYZ, frame_ends: Dict[str, Tuple[np.ndarray, np.ndarray]],
                receivers_allowed: Optional[set] = None, strips: int = 60, plane_tol: float = 1e-3,
-               areas: Optional[Dict[str, np.ndarray]] = None, n_stations: int = 11,
+               areas: Optional[Dict[str, np.ndarray]] = None, n_stations: int = 41,
                within: Optional[Sequence[XYZ]] = None, overhang: bool = False,
                supports: Sequence[Tuple[np.ndarray, np.ndarray]] = ()) -> PanelResult:
     """Distribute one load (``load``: {"value"} or {"varying": True, "value_lower",
@@ -369,6 +369,10 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
         o0, o1 = float(offs.min()), float(offs.max())
         n_strip = max(strips, 4)
         w = (o1 - o0) / n_strip
+        # a strip of width w lands on a bar over w / sin(angle): its load is spread over that
+        # band (half width in u of the bar), not put at one point - with many line-load
+        # stations a point per strip would make a uniform floor load a saw tooth
+        band = {r.name: 0.5 * w / abs(float((r.b - r.a)[0] * s2[1] - (r.b - r.a)[1] * s2[0])) for r in carriers}
         along = poly2 @ s2
         a0, a1 = float(along.min()) - 1.0, float(along.max()) + 1.0
         for k in range(n_strip):
@@ -434,12 +438,12 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                         sl, sr = left[-1], right[0]
                         span = sr[0] - sl[0]
                         fr = (tm - sl[0]) / span if span > 0 else 0.5
-                        _add(acc, sl, q * (1 - fr), stations)
-                        _add(acc, sr, q * fr, stations)
+                        _add_band(acc, sl, q * (1 - fr), stations, band[sl[1].name])
+                        _add_band(acc, sr, q * fr, stations, band[sr[1].name])
                     else:  # cantilever beyond the last support: the force to it, and (a
                         # membrane floor overhang) its moment about the bar as the two-way rule
                         sp = left[-1] if left else right[0]
-                        _add(acc, sp, q, stations)
+                        _add_band(acc, sp, q, stations, band[sp[1].name])
                         if overhang:
                             _one_way_overhang(sp, pm, q, stations, e1, e2, (ov_S, ov_o, ov_F))
     elif distribution == "two_way":
@@ -467,7 +471,7 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
     if host2 is not None:
         applied = carried  # the part inside the host
     ovs = []
-    for name, S in ov_S.items():
+    for name, S in [(r.name, ov_S[r.name]) for r in recs if r.name in ov_S]:  # (in the bars' order)
         if not np.any(S):
             continue
         O = ov_o[name]
@@ -526,12 +530,12 @@ def _ray_hits_many(P: np.ndarray, V: np.ndarray, a: np.ndarray, b: np.ndarray) -
 
 
 def _two_way(poly2, host2, recs, sup2, load, origin, e1, e2, stations, acc, ov):
-    """Two-way (nearest bar) distribution of the load on the polygon: a 64 x 64 grid of
+    """Two-way (nearest bar) distribution of the load on the polygon: a 128 x 128 grid of
     cells (a cell partly inside counts by 4 x 4 sub-samples), each cell's load to the
     nearest point of the nearest bar.  ``ov`` = (S, outward, F) dicts: the cantilever
     part (nothing beyond the load inside the floor) is collected there too."""
     n_stations = len(stations)
-    g = 64
+    g = 128
     lo, hi = poly2.min(axis=0), poly2.max(axis=0)
     span = hi - lo
     cell = float(np.prod(span)) / (g * g)
@@ -574,20 +578,26 @@ def _two_way(poly2, host2, recs, sup2, load, origin, e1, e2, stations, acc, ov):
     else:
         val = np.full(len(Q), float(load["value"]))
     force = val * cell * frac
-    # nearest bar (the first one on a tie, as the sample-by-sample rule)
-    best_d = np.full(len(Q), np.inf)
-    best_r = np.zeros(len(Q), int)
-    best_u = np.zeros(len(Q))
+    # nearest bar; a sample as near to two bars or more (the diagonal of a square bay)
+    # is shared equally between them (not all to the first: the result must not depend
+    # on the order of the bars)
+    nR = len(recs)
+    D = np.empty((nR, len(Q)))
+    U = np.empty((nR, len(Q)))
     for k, r in enumerate(recs):
         e = r.b - r.a
         L2 = float(e @ e)
-        u = ((Q - r.a) @ e) / L2
-        uc = np.clip(u, 0.0, 1.0)
-        d = np.linalg.norm(r.a + uc[:, None] * e - Q, axis=1)
-        better = d < best_d
-        best_d = np.where(better, d, best_d)
-        best_r = np.where(better, k, best_r)
-        best_u = np.where(better, uc, best_u)
+        uc = np.clip(((Q - r.a) @ e) / L2, 0.0, 1.0)
+        U[k] = uc
+        D[k] = np.linalg.norm(r.a + uc[:, None] * e - Q, axis=1)
+    dmin = D.min(axis=0)
+    scale = float(np.max(span)) if len(span) else 1.0
+    tie = D <= dmin * (1.0 + 1e-9) + 1e-12 * scale
+    share = 1.0 / tie.sum(axis=0)
+    kk, ss = np.nonzero(tie)  # one row per (bar, sample) pair
+    best_r, best_u, best_d = kk, U[kk, ss], D[kk, ss]
+    force = force[ss] * share[ss]
+    Q = Q[ss]
     x = best_u * (n_stations - 1)
     i0 = np.minimum(np.floor(x).astype(int), n_stations - 1)
     f = np.where(i0 >= n_stations - 1, 0.0, x - i0)
@@ -655,9 +665,8 @@ def _two_way_reference(poly2, host2, recs, sup2, load, origin, e1, e2, stations,
     def to3(q):
         return origin + q[0] * e1 + q[1] * e2
     overhang = ov is not None
-    if overhang:
-        ov_S, ov_o, ov_F = ov
-    g = 64
+    ov_S, ov_o, ov_F = ov if overhang else ({}, {}, {})
+    g = 128
     lo, hi = poly2.min(axis=0), poly2.max(axis=0)
     cell = np.prod(hi - lo) / (g * g)
     sub = 4  # sub-samples per cell: the fraction of a boundary cell inside the panel
@@ -682,29 +691,38 @@ def _two_way_reference(poly2, host2, recs, sup2, load, origin, e1, e2, stations,
             if host2 is not None and not point_in_poly2(q2, host2):
                 continue
             force = _height_value(to3(q2), load) * cell * frac
-            best = None
+            cand = []
             for r in recs:
                 e = r.b - r.a
                 L2 = float(e @ e)
                 u = float((q2 - r.a) @ e) / L2
                 uc = min(max(u, 0.0), 1.0)
-                dist = float(np.linalg.norm(r.a + uc * e - q2))
-                if best is None or dist < best[0]:
-                    best = (dist, r, uc)
-            _add(acc, (0.0, best[1], best[2]), force, stations)
-            if overhang and best[0] > 1e-9 and force != 0.0:
-                foot = best[1].a + best[2] * (best[1].b - best[1].a)
-                v = (q2 - foot) / best[0]
-                if _overhangs(foot, v, best[0], best[1].name, recs, sup2, host2 if host2 is not None else poly2):
-                    o3 = v[0] * e1 + v[1] * e2
-                    if best[1].name not in ov_S:
-                        ov_S[best[1].name] = np.zeros(n_stations)
-                        ov_o[best[1].name] = np.zeros((n_stations, 3))
-                        ov_F[best[1].name] = np.zeros(n_stations)
-                    _add(ov_S, (0.0, best[1], best[2]), force * best[0], stations)
-                    _add(ov_F, (0.0, best[1], best[2]), force, stations)
-                    k = int(round(best[2] * (n_stations - 1)))
-                    ov_o[best[1].name][k] += o3 * abs(force * best[0])
+                cand.append((float(np.linalg.norm(r.a + uc * e - q2)), r, uc))
+            dmin = min(c[0] for c in cand)
+            scale = float(np.max(hi - lo))
+            near = [c for c in cand if c[0] <= dmin * (1.0 + 1e-9) + 1e-12 * scale]  # a tie: shared
+            for best in near:
+                _ref_one(best, force / len(near), acc, stations, overhang, recs, sup2, host2, poly2, e1, e2,
+                         ov_S, ov_o, ov_F, n_stations, q2)
+
+
+def _ref_one(best, force, acc, stations, overhang, recs, sup2, host2, poly2, e1, e2, ov_S, ov_o, ov_F,
+             n_stations, q2):
+    """One (bar, share) of a sample of :func:`_two_way_reference`."""
+    _add(acc, (0.0, best[1], best[2]), force, stations)
+    if overhang and best[0] > 1e-9 and force != 0.0:
+        foot = best[1].a + best[2] * (best[1].b - best[1].a)
+        v = (q2 - foot) / best[0]
+        if _overhangs(foot, v, best[0], best[1].name, recs, sup2, host2 if host2 is not None else poly2):
+            o3 = v[0] * e1 + v[1] * e2
+            if best[1].name not in ov_S:
+                ov_S[best[1].name] = np.zeros(n_stations)
+                ov_o[best[1].name] = np.zeros((n_stations, 3))
+                ov_F[best[1].name] = np.zeros(n_stations)
+            _add(ov_S, (0.0, best[1], best[2]), force * best[0], stations)
+            _add(ov_F, (0.0, best[1], best[2]), force, stations)
+            k = int(round(best[2] * (n_stations - 1)))
+            ov_o[best[1].name][k] += o3 * abs(force * best[0])
 
 
 def _ray_hits(p, v, a, b) -> Optional[float]:
@@ -778,6 +796,37 @@ def _one_way_overhang(sup, pm, force: float, stations: np.ndarray, e1, e2, ov) -
     ov_F[r.name][i] += force * (1 - f)
     ov_F[r.name][j] += force * f
     ov_o[r.name][int(round(x))] += o3 * abs(S)
+
+
+def _hat_shares(u0: float, u1: float, n: int) -> np.ndarray:
+    """The shares of a load spread uniformly over u0..u1 (0 <= u0 < u1 <= 1) taken by the
+    n equally spaced stations (hat functions: linear sharing between neighbours)."""
+    h = 1.0 / (n - 1)
+    x = np.linspace(0.0, 1.0, n)
+    out = np.zeros(n)
+
+    def F(t):  # integral of the rising hat (t - (x_i - h)) / h from x_i - h to t, per station
+        return 0.5 * (t - (x - h)) ** 2 / h
+
+    def G(t):  # integral of the falling hat (x_i + h - t) / h from x_i to t
+        return (t - x) - 0.5 * (t - x) ** 2 / h
+    a, b = np.maximum(u0, x - h), np.minimum(u1, x)
+    out += np.where(b > a, F(b) - F(a), 0.0)
+    a, b = np.maximum(u0, x), np.minimum(u1, x + h)
+    out += np.where(b > a, G(b) - G(a), 0.0)
+    tot = out.sum()
+    return out / tot if tot > 0 else out
+
+
+def _add_band(acc: Dict[str, np.ndarray], sup, force: float, stations: np.ndarray, half: float):
+    """:func:`_add` with the force spread uniformly over u +- ``half`` (kept on the bar:
+    a band past an end is cut there and the force kept whole)."""
+    _, r, u = sup
+    u0, u1 = max(u - half, 0.0), min(u + half, 1.0)
+    if not (u1 - u0 > 1e-12) or len(stations) < 2:
+        _add(acc, sup, force, stations)
+        return
+    acc[r.name] += force * _hat_shares(u0, u1, len(stations))
 
 
 def _add(acc: Dict[str, np.ndarray], sup, force: float, stations: np.ndarray):

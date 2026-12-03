@@ -87,7 +87,27 @@ def test_two_way_is_unchanged_without_the_option():
     tot, _ = beam_totals(m)
     assert sorted(tot) == ["B1", "B2", "B3", "B4"]
     assert sum(tot.values()) == pytest.approx(160.0)
-    assert all(tot[b] == pytest.approx(40.0, abs=1.5) for b in tot)  # the 45-degree triangles
+    # the 45-degree triangles: a sample on a diagonal is shared by the two bars (it all went to
+    # the first bar: 41.25 / 40 / 40 / 38.75)
+    assert [tot[b] for b in ("B1", "B2", "B3", "B4")] == pytest.approx([40.0] * 4, abs=1e-9)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_two_way_does_not_depend_on_the_order_of_the_beams(reverse):
+    m = floor(one_way=False)
+    if reverse:  # the same beams, made in the other order
+        frames = list(m.frames.values())[::-1]
+        m.frames.clear()
+        for f in frames:
+            m.frames[f.name] = f
+    m.add_area_panel("A", [PanelLoadCase("P", 10.0)])
+    tot, _ = beam_totals(m)
+    assert [tot[b] for b in ("B1", "B2", "B3", "B4")] == pytest.approx([40.0] * 4, abs=1e-9)
+    fl, _, _ = panel_loads_to_members(m)
+    peak = max(max(ld.value_a, ld.value_b) for ld in fl["B1"])
+    assert peak == pytest.approx(20.0, rel=0.03)  # q L / 2 at mid span (41 stations: 19.6)
+    r = solve(m)
+    assert base(r) == pytest.approx([0, 0, 160, 320, -320, 0], abs=1e-6)
 
 
 def test_an_oblique_span_shares_by_the_strips_and_keeps_the_totals():
@@ -148,8 +168,8 @@ def test_a_ramp_spans_along_its_horizontal_local_1():
     r = solve(m)
     assert base(r)[:3] == pytest.approx([0, 320, -320], abs=1e-6)
     # along the beams the pressure keeps its place: the moment of the real load, within the
-    # line-load stations of the beams (11 per beam: -861.4; 41: -853.9; 161: -853.45)
-    assert base(r)[3] == pytest.approx(-853.333, rel=0.01)
+    # line-load stations of the beams (41 per beam: -853.92, 0.07 %; 11 gave -861.4)
+    assert base(r)[3] == pytest.approx(-853.333, rel=1e-3)
     assert not lost_warning(r)
 
 

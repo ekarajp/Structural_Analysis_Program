@@ -101,9 +101,13 @@ compared item by item by `python -m structstudio.verification` and by the test s
   exact base moments).  No beam across the span: Check Model error MEMBRANE_NO_BEAMS.  Import:
   `ONEWAYLOADDIST "Yes"` (text model) / `OneWayLoad=Yes` (database tables).  Shown as a double
   arrow along the span (View > Set Display Options > One-way floor span).
-* Line loads from panels / membrane floors are stored at 11 stations per beam (piecewise
-  linear): the force is exact, a load varying along the beam has a small moment error
-  (a 40 -> 0 kPa ramp, one-way: Mx -861.4 for -853.3, 0.95 %; 41 stations: 0.07 %).
+* Line loads from panels / membrane floors are stored at 41 stations per beam (piecewise
+  linear; 11 before 2026-12-04): the force is exact, a load varying along the beam has a small
+  moment error (a 40 -> 0 kPa ramp, one-way: Mx -853.92 for -853.33, 0.07 %; 11 stations gave
+  0.95 %).  Two-way: a 128 x 128 grid (64 before); a sample as near to two bars or more is
+  shared equally (it went all to the first bar: a square bay gave 41.25 / 40 / 40 / 38.75 kN
+  for 40 each, and the result depended on the order of the bars).  One-way: each strip's load
+  is spread over its width where it crosses a bar (not one point per strip).
 
 ## Importing SAP2000 / SAFE / ETABS tables
 
