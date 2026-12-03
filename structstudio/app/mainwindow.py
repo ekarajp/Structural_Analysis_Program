@@ -1126,6 +1126,13 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
     def _on_doc_change(self, what: str):
         if what == "model" and getattr(self, "_issues_serial", None) is not None:
             self._current_issues()  # another project opened: the last one's problems list goes
+        dlg = getattr(self, "_issues_dlg", None)
+        if what == "model" and dlg is not None and not dlg.stale:
+            try:  # the same project changed: the open list is out of date (said, not used as is)
+                if self.doc.model.to_json() != getattr(self, "_issues_model", None):
+                    dlg.mark_stale()
+            except Exception:
+                dlg.mark_stale()
         if what in ("lock", "results", "model", "units", "replaced"):
             self._sync_lock()
             self._sync_fine_mesh()
@@ -2790,6 +2797,10 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                                             f"{len(issues) - errors - warnings} note(s)")
         else:
             self._set_issues([])  # (an earlier list no longer stands)
+            dlg = getattr(self, "_issues_dlg", None)
+            if dlg is not None:  # its window goes too (nothing left to locate or export)
+                dlg.close()
+                self._issues_dlg = None
             self.logger.log("Check Model: no problems found")
             self.statusBar().showMessage("Check Model: no problems found", 5000)
         return issues
@@ -3053,4 +3064,6 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self._issues_dlg.close()
         self._issues_dlg = IssuesDialog(issues, self._locate_issue, self, title,
                                         model_path=self.doc.path, model_name=self.doc.model.info.name)
+        self._issues_dlg.on_refresh = self.validate_model
+        self._issues_model = self.doc.model.to_json()  # (what the list was made from)
         self._issues_dlg.show()

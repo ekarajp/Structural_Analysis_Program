@@ -407,8 +407,15 @@ class ScaleTable(QtWidgets.QWidget):
         row.addWidget(rm)
         row.addStretch(1)
         lay.addLayout(row)
-        for name, sc in pairs:
-            self.add_row(name, format_number(float(sc), ".10g"))
+        for item in pairs:
+            name, sc = item[0], item[1]
+            r = self.add_row(name, format_number(float(sc), ".10g"))
+            # the row as shown: given back exactly when it is not edited (its full-precision
+            # factor, and whether the name is a load case or a combination - recheck UI-01 /
+            # UI-02 / DF02)
+            self.table.item(r, 1).setData(QtCore.Qt.UserRole,
+                                          (name, self.table.item(r, 1).text(), sc,
+                                           item[2] if len(item) > 2 else None))
 
     def add_row(self, name: str = "", scale: str = "1"):
         r = self.table.rowCount()
@@ -434,24 +441,34 @@ class ScaleTable(QtWidgets.QWidget):
         raise ValueError(msg)
 
     def pairs(self):
+        return [(n, v) for n, v, _ in self.rows()]
+
+    def rows(self):
+        """[(name, factor, combination?)]: combination? as it was for a row not edited
+        (None: decided by the name)."""
         from .numbers import parse_number
         out, seen = [], set()
         for r in range(self.table.rowCount()):
             name = self.table.cellWidget(r, 0).currentText().strip()
             it = self.table.item(r, 1)
             t = (it.text() if it else "").strip()
+            orig = it.data(QtCore.Qt.UserRole) if it is not None else None
             if not name:
                 self._fail(r, 0, f"Row {r + 1}: no name - choose one, or delete the row")
             if self.choices is not None and name not in self.choices:
                 self._fail(r, 0, f"Row {r + 1}: {name!r} is not defined")
             if name in seen:
                 self._fail(r, 0, f"Row {r + 1}: {name!r} is listed twice - give it one row")
+            if orig and orig[0] == name and orig[1].strip() == t:
+                seen.add(name)
+                out.append((name, orig[2], orig[3]))  # untouched: exactly as it was
+                continue
             try:
                 v = parse_number(t)
-            except ValueError:
-                self._fail(r, 1, f"Row {r + 1} ({name}): scale factor {t!r} is not a number")
+            except ValueError as exc:
+                self._fail(r, 1, f"Row {r + 1} ({name}): scale factor {t!r} is not a number ({exc})")
             seen.add(name)
-            out.append((name, v))
+            out.append((name, v, orig[3] if orig and orig[0] == name else None))
         return out
 
     def text(self) -> str:  # (a value for "untouched" checks: never equal to a line edit's)
@@ -490,7 +507,7 @@ def make_scale_editor(model, obj, field_name: str, value, extra_tables=None) -> 
     if isinstance(value, dict):
         pairs = list(value.items())
     else:
-        pairs = [(i.name, i.scale) for i in value if isinstance(i, ComboItem)]
+        pairs = [(i.name, i.scale, bool(i.is_combo)) for i in value if isinstance(i, ComboItem)]
     return ScaleTable(pairs, choices, combos)
 
 
@@ -654,11 +671,11 @@ def _parse(editor, old):
     if isinstance(editor, QtWidgets.QCheckBox):
         return editor.isChecked()
     if isinstance(editor, ScaleTable):
-        pairs = editor.pairs()
+        rows = editor.rows()
         if isinstance(old, dict):
-            return dict(pairs)
+            return {n: v for n, v, _ in rows}
         from ..model.loads import ComboItem
-        return [ComboItem(n, v, n in editor.combos) for n, v in pairs]
+        return [ComboItem(n, v, (n in editor.combos) if c is None else c) for n, v, c in rows]
     text = editor.text().strip()
     if isinstance(old, bool):
         return text.lower() in ("1", "true", "yes")

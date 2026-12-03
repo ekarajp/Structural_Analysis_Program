@@ -431,6 +431,16 @@ class Results:
 
     def _rs_station_forces(self, r: CaseResult, fe, xs: np.ndarray) -> np.ndarray:
         d = self.engine.asm._element_dofs(fe.el.nodes)
+        # modes on the stiffness of a P-Delta case: a member at its tension / compression
+        # limit there has no axial stiffness - no axial force in the modes
+        case = self.model.load_cases.get(r.case)
+        sf = getattr(self.model.load_cases.get(getattr(case, "modal_case", None)), "stiffness_from", None)
+        if sf and fe.el.id in (getattr(self.engine, "_pdelta_slack", {}) or {}).get(sf, ()):
+            def val(u):
+                f = fe.internal_forces(u[d], [], xs).copy()
+                f[:, 0] = 0.0
+                return f
+            return self._rs_combine(r, val)
         return self._rs_combine(r, lambda u: fe.internal_forces(u[d], [], xs))
 
     def frame_end_forces(self, frame: str, case: str) -> np.ndarray:

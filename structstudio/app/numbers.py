@@ -66,9 +66,19 @@ def _grouped(whole: str, sep: str) -> bool:
 
 def parse_number(text: str, decimal: str = None) -> float:
     """The number typed; ValueError when it is none or could be read two ways."""
-    s = str(text).strip().replace(" ", "").replace(" ", "").replace(" ", "").replace("'", "")
+    s = str(text).strip()
     if not s:
         raise ValueError("no number")
+    # a space or an apostrophe may only group the digits by three (1 000 or 1'000 000.5):
+    # "1 5" and "1'5" were read as 15 (recheck UI-01) - refused, the field shown
+    s = s.replace("\u00a0", " ").replace("\u202f", " ")
+    for sp in (" ", "'"):
+        if sp in s:
+            body = s[1:] if s[:1] in "+-" else s
+            whole = re.split(r"[.,eE]", body, maxsplit=1)[0]
+            if sp in body[len(whole):] or not _grouped(whole, sp):
+                raise ValueError(f"{text!r}: digits grouped wrongly (a space or ' must group them by three)")
+    s = s.replace(" ", "").replace("'", "")
     dec = decimal or decimal_sign()
     has_c, has_p = "," in s, "." in s
     if has_c and has_p:

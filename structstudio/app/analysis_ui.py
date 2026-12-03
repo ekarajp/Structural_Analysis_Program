@@ -191,6 +191,14 @@ class IssuesDialog(QtWidgets.QDialog):
         self.resize(980, 460)
         self._locate = locate
         lay = QtWidgets.QVBoxLayout(self)
+        self.stale = False
+        self.on_refresh: Optional[Callable[[], None]] = None  # runs the check again
+        self.stale_label = QtWidgets.QLabel(
+            "<b style='color:#c62828'>Out of date:</b> the model was changed after this list was made - "
+            "run Check Model again (the objects may have moved, been fixed or deleted).")
+        self.stale_label.setWordWrap(True)
+        self.stale_label.hide()
+        lay.addWidget(self.stale_label)
         n_err = sum(i.severity == "error" for i in issues)
         n_w = sum(i.severity == "warning" for i in issues)
         head = QtWidgets.QLabel(
@@ -272,14 +280,38 @@ class IssuesDialog(QtWidgets.QDialog):
             html += f"<br><b>What to do:</b> {i.hint}"
         self.details.setHtml(html)
 
+    def mark_stale(self):
+        """The model changed after the check (recheck UI-04: an old list still located and
+        exported problems already fixed)."""
+        if self.stale:
+            return
+        self.stale = True
+        self.stale_label.show()
+        self.setWindowTitle(f"{self._title} (out of date)")
+
+    def _stale_ok(self, what: str) -> bool:
+        """True to go on; out of date: offer the check again instead."""
+        if not self.stale:
+            return True
+        B = QtWidgets.QMessageBox
+        b = B.question(self, self._title, f"This list is out of date: the model was changed after it was made.\n\n"
+                       f"Run Check Model again now (instead of {what})?", B.Yes | B.Cancel, B.Yes)
+        if b == B.Yes and self.on_refresh is not None:
+            self.on_refresh()
+        return False
+
     def _go(self, item):
         if item is None:
+            return
+        if not self._stale_ok("locating an old problem"):
             return
         attr, name = item.data(0, QtCore.Qt.UserRole) or (None, None)
         if attr in ("points", "frames", "areas") and name:
             self._locate(attr, name, True)
 
     def _copy(self):
+        if not self._stale_ok("copying an old list"):
+            return
         QtWidgets.QApplication.clipboard().setText(self.report_text())
 
     def report_text(self) -> str:
@@ -322,6 +354,8 @@ class IssuesDialog(QtWidgets.QDialog):
         return path
 
     def _save(self):
+        if not self._stale_ok("saving an old list"):
+            return
         path, _f = QtWidgets.QFileDialog.getSaveFileName(self, "Save the problems report", self.default_file_name(),
                                                          "Text file (*.txt);;All files (*)")
         if not path:

@@ -194,10 +194,25 @@ class DefineDialog(QtWidgets.QDialog):
         self._current = None
         self.list.takeItem(self.list.currentRow())
 
+    def _same_as_model(self) -> bool:
+        cur = getattr(self.doc.model, self.attr)
+        if list(cur) != list(self.table):
+            return False
+        try:
+            return all(_plain(cur[k]) == _plain(self.table[k]) for k in cur)
+        except Exception:
+            return False
+
     def accept(self):
         if not self._commit_form():
             return
         table, attr = self.table, self.attr
+        if self._same_as_model():
+            # looked at, nothing changed: the model, its lock and its results stay as they are
+            # (OK used to round the factors shown - 1.23456789012345 became 1.23456789 - and
+            # asked to unlock; recheck UI-01 / UI-02)
+            super().accept()
+            return
 
         def mutate(model: Model):
             target = getattr(model, attr)
@@ -213,6 +228,16 @@ class DefineDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, "Cannot apply", f"{exc.message}\n\nNothing was changed.")
             return
         super().accept()
+
+
+def _plain(obj):
+    """A definition as plain data (for "was anything changed?")."""
+    import dataclasses
+    import json
+
+    import numpy as np
+    d = dataclasses.asdict(obj) if dataclasses.is_dataclass(obj) else obj
+    return json.dumps(d, sort_keys=True, default=lambda o: o.tolist() if isinstance(o, np.ndarray) else repr(o))
 
 
 # ----------------------------------------------------- factories for defines

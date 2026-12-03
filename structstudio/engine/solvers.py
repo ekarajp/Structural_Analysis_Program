@@ -34,13 +34,18 @@ class Engine:
         self._factor = None
         self._pdelta_K: Dict[str, sparse.csr_matrix] = {}
         self._pdelta_K_full: Dict[str, sparse.csr_matrix] = {}
+        # members at their tension / compression limit at the end of a P-Delta case: no axial
+        # stiffness in the stiffness passed on (_pdelta_K*), their elastic one kept apart
+        self._pdelta_slack: Dict[str, set] = {}
+        self._pdelta_K_elastic_full: Dict[str, sparse.csr_matrix] = {}
         self.results: Dict[str, CaseResult] = {}
         # stiffness sets (gravity / lateral shell modifiers): the matrices of the other set
         self.stiffness_set = "gravity"
         self._sets: Dict[str, dict] = {}
 
     # ------------------------------------------------------------ stiffness sets
-    _SET_STATE = ("asm", "_K_red", "_factor", "_pdelta_K", "_pdelta_K_full", "_mass_cache")
+    _SET_STATE = ("asm", "_K_red", "_factor", "_pdelta_K", "_pdelta_K_full", "_mass_cache", "_pdelta_slack",
+                  "_pdelta_K_elastic_full")
 
     def has_lateral_set(self) -> bool:
         """Some shells have other modifiers in the lateral load cases."""
@@ -59,7 +64,7 @@ class Engine:
             am.shells = [dataclasses.replace(sh, modifiers=sh.modifiers_lateral) if sh.modifiers_lateral is not None
                          else sh for sh in self.am.shells]
             state = {"asm": Assembler(am, self._links), "_K_red": None, "_factor": None, "_pdelta_K": {},
-                     "_pdelta_K_full": {}, "_mass_cache": None}
+                     "_pdelta_K_full": {}, "_mass_cache": None, "_pdelta_slack": {}, "_pdelta_K_elastic_full": {}}
         for k, v in state.items():
             if v is None and k == "_mass_cache":
                 self.__dict__.pop(k, None)
@@ -97,6 +102,10 @@ class Engine:
         dofs = self.asm.dofs
         self._pdelta_K[pd_case] = (dofs.T.T @ K_full @ dofs.T).tocsr()
         self._pdelta_K_full[pd_case] = K_full
+        self._pdelta_slack[pd_case] = set((grav.get("_pdelta_slack") or {}).get(pd_case, ()))
+        Ke_g = (grav.get("_pdelta_K_elastic_full") or {}).get(pd_case)
+        if Ke_g is not None:
+            self._pdelta_K_elastic_full[pd_case] = (self.asm.stiffness_full() + (Ke_g - grav["asm"].stiffness_full())).tocsr()
 
     @property
     def nonlinear(self):
@@ -364,8 +373,10 @@ class Engine:
         return dofs.T @ u_red  # full
 
     def _recover(self, u_full: np.ndarray, pattern_loads: Dict[str, float], F_full: np.ndarray,
-                 K_full: Optional[sparse.csr_matrix] = None):
-        """End forces, reactions and element loads for a displacement state."""
+                 K_full: Optional[sparse.csr_matrix] = None, slack=None):
+        """End forces, reactions and element loads for a displacement state.  ``slack``:
+        members at their tension / compression limit in the P-Delta case whose stiffness is
+        used - they take no axial force increment (their tangent axial stiffness is 0)."""
         am = self.am
         K_full = self.asm.stiffness_full() if K_full is None else K_full
         residual = K_full @ u_full - F_full
@@ -407,6 +418,13 @@ class Engine:
                 for ld in fe.element_loads(pat, am.self_weight.get(pat, 0.0), am.gravity):
                     loads.append(_scale_load(ld, sf))
             d = self.asm._element_dofs(fe.el.nodes)
+            if slack and fe.el.id in slack:
+                # no axial stiffness: its elongation carries no force - kept as an imposed axial
+                # strain equal to it (the member forces anywhere along it are worked out again
+                # from the displacements and these loads)
+                eps = float(fe.elongation_row() @ u_full[d]) / fe.kin.L
+                e = np.array([eps, 0.0, 0.0])
+                loads = loads + [ElementLoad("__slack", "temperature", "Strain", 0.0, fe.kin.L, e, e.copy())]
             end_forces[fe.el.id] = fe.end_forces_local(u_full[d], loads)
             elem_loads[fe.el.id] = loads
             fr = fe.foundation_reaction_global(u_full[d])
@@ -486,14 +504,23 @@ class Engine:
             if c is None:
                 continue
             d = self.asm._element_dofs(fe.el.nodes)
-            # N = EA (delta / L - eps0) = c  ->  eps0
-            eps0 = float(fe.elongation_row() @ u[d]) / fe.kin.L - c / (fe.el.E * fe.el.A)
-            strains[fe.el.id] = eps0
+            # the elastic force with the member's own loads (temperature ...): N_el - EA eps0 = c
+            n_el = float(fe.internal_forces(u[d], self._member_loads(fe, case.loads), np.array([0.5 * fe.kin.L]))[0, 0])
+            strains[fe.el.id] = (n_el - c) / (fe.el.E * fe.el.A)
         return u, strains, it + 1, capped
+
+    def _member_loads(self, fe, pattern_loads):
+        loads = []
+        for pat, sf in pattern_loads.items():
+            for ld in fe.element_loads(pat, self.am.self_weight.get(pat, 0.0), self.am.gravity):
+                loads.append(_scale_load(ld, sf))
+        return loads
 
     def _solve_capped(self, F, case, K0, capped):
         """Solve with the axial stiffness of the capped members removed and their capped
-        forces applied as constant forces."""
+        forces applied as constant forces - in place of everything the member's own axial
+        stiffness would push on its ends (its share of a temperature / strain load too:
+        a heated brace capped at 6 kN gave 678 = 6 + EA alpha dT, recheck RC-ST-02)."""
         dofs = self.asm.dofs
         Kmod = K0.tolil(copy=True) if capped else K0
         Fmod = F.copy()
@@ -505,6 +532,10 @@ class Engine:
             d = self.asm._element_dofs(fe.el.nodes)
             ka = fe.el.E * fe.el.A / fe.kin.L
             Kmod[np.ix_(d, d)] = Kmod[np.ix_(d, d)].toarray() - ka * np.outer(b, b)
+            loads = self._member_loads(fe, case.loads)
+            if loads:  # the member's own axial pair (temperature, strain) is replaced by the cap
+                f = fe.load_vector_global(loads)[0]
+                Fmod[d] -= (float(b @ f) / float(b @ b)) * b
             Fmod[d] -= c * b
         Kmod = sparse.csr_matrix(Kmod)
         K_red = (dofs.T.T @ Kmod @ dofs.T).tocsr()
@@ -527,7 +558,9 @@ class Engine:
         F = self._combined_load_vector(case.loads, case.acceleration_loads)
         if getattr(case, "nonlinear", False) and self._limited_frames():
             # on the elastic stiffness or on the P-Delta stiffness of another case
-            K0 = self._pdelta_K_full[case.stiffness_from] if case.stiffness_from else None
+            # (with the members' own axial stiffness: the limits are worked out again here)
+            K0 = self._pdelta_K_elastic_full.get(case.stiffness_from, self._pdelta_K_full.get(case.stiffness_from)) \
+                if case.stiffness_from else None
             u, strains, iters, _ = self._tc_limits(case, F, K0)
             key = self._strain_loads(case.name, strains, F)
             loads = dict(case.loads)
@@ -550,7 +583,8 @@ class Engine:
         K_full = None
         if K is not None:
             K_full = self._pdelta_K_full[case.stiffness_from]
-        reactions, end_forces, elem_loads, shell_res = self._recover(u, case.loads, F, K_full)
+        reactions, end_forces, elem_loads, shell_res = self._recover(
+            u, case.loads, F, K_full, slack=self._pdelta_slack.get(case.stiffness_from) if case.stiffness_from else None)
         res = CaseResult(case.name, "LinearStatic", u.reshape(-1, 6), reactions, end_forces, elem_loads, shell_res)
         res.distributed_reaction = self._last_distributed
         res.diagnostics["pivot_ratio"] = getattr(self._factor, "pivot_ratio", None)
@@ -628,10 +662,25 @@ class Engine:
                 break
         if not converged:
             raise ModelError("NONCONVERGENCE", f"P-Delta case {case.name!r} did not converge")
-        self._pdelta_K[case.name] = K_red
         if not hasattr(self, "_pdelta_K_full"):
             self._pdelta_K_full = {}
-        self._pdelta_K_full[case.name] = K_full
+        # the stiffness passed on (stiffness_from): the tangent at the end of the case - a
+        # member at its limit has no axial stiffness there (recheck RC-ST-01: a slack brace came
+        # back in the cases after it, the drift 59 % and the period 36 % too low)
+        self._pdelta_slack[case.name] = set(capped) if limited else set()
+        self._pdelta_K_elastic_full[case.name] = K_full
+        K_pass = K_full
+        if limited and capped:
+            K_pass = K_full.tolil(copy=True)
+            for fe in self.asm.frames:
+                if fe.el.id in capped:
+                    bb = fe.elongation_row()
+                    d = self.asm._element_dofs(fe.el.nodes)
+                    ka = fe.el.E * fe.el.A / fe.kin.L
+                    K_pass[np.ix_(d, d)] = K_pass[np.ix_(d, d)].toarray() - ka * np.outer(bb, bb)
+            K_pass = sparse.csr_matrix(K_pass)
+        self._pdelta_K[case.name] = (dofs.T.T @ K_pass @ dofs.T).tocsr()
+        self._pdelta_K_full[case.name] = K_pass
         loads = case.loads
         if limited:
             loads = dict(case.loads)
@@ -801,7 +850,7 @@ class Engine:
         stiff = getattr(self.model.load_cases.get(case.modal_case), "stiffness_from", None)
         u = self._solve_static(F, stiff)
         K_full = self._pdelta_K_full[stiff] if stiff else None
-        reactions, ef, _, _ = self._recover(u, {}, F, K_full)
+        reactions, ef, _, _ = self._recover(u, {}, F, K_full, slack=self._pdelta_slack.get(stiff) if stiff else None)
         base = np.zeros(6)
         for nid, rv in reactions.items():
             base[:3] += rv[:3]
@@ -931,7 +980,8 @@ class Engine:
             react_m: Dict[int, np.ndarray] = {}
             base_m = np.zeros((n_modes, 6))  # total base reaction of each mode, about the global origin
             for n in range(n_modes):
-                reactions, ef, _, _ = self._recover(u_modes[n], {}, np.zeros(dofs.n_full), K_full)
+                reactions, ef, _, _ = self._recover(u_modes[n], {}, np.zeros(dofs.n_full), K_full,
+                                                    slack=self._pdelta_slack.get(sf) if sf else None)
                 ef_m[n] = ef
                 for nid, rv in reactions.items():
                     react_m.setdefault(nid, np.zeros((n_modes, 6)))[n] = rv

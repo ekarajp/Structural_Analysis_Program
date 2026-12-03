@@ -842,7 +842,8 @@ class NonlinearRunner:
         rm: Dict[int, np.ndarray] = {}
         dist_m = np.zeros((m, 6))  # distributed supports (frame foundations) of each mode
         for k in range(m):
-            react, ef, _, _ = eng._recover(phi[:, k], {}, np.zeros(asm.dofs.n_full), K_full)
+            react, ef, _, _ = eng._recover(phi[:, k], {}, np.zeros(asm.dofs.n_full), K_full,
+                                           slack=eng._pdelta_slack.get(stiff) if stiff else None)
             ef_m[k] = ef
             for nid, r in react.items():
                 rm.setdefault(nid, np.zeros((m, 6)))[k] = r
@@ -880,7 +881,8 @@ class NonlinearRunner:
                     sol[zz] = lu_zz.solve(F_free[zz])
                     u_red[dofs.free] = sol
                     u_c = T @ u_red
-                react_p, ef_p, el_p, _ = eng._recover(u_c, {tl.pattern: 1.0}, F_full, K_full)
+                react_p, ef_p, el_p, _ = eng._recover(u_c, {tl.pattern: 1.0}, F_full, K_full,
+                                                      slack=eng._pdelta_slack.get(stiff) if stiff else None)
                 fac = np.array([tl(tt) for tt in t])
                 if eng._last_distributed is not None:
                     DIST = DIST + np.outer(fac, eng._last_distributed)

@@ -471,7 +471,6 @@ def test_ui04_problems_belong_to_their_project(win, app, tmp_path):
 
 @gui
 def test_ui05_mode_shape_offers_modal_cases_and_their_modes(win, app):
-    from PySide6 import QtWidgets
     from structstudio.app import menu_commands
     m = win.doc.model
     m.add_modal_case("Modal", max_modes=2)
@@ -482,17 +481,17 @@ def test_ui05_mode_shape_offers_modal_cases_and_their_modes(win, app):
     win.doc.results = analyze(m, kernel=SciPyKernel())
     win.doc._emit("results")
     app.processEvents()
-    seen, answers = [], iter([{"case": "Modal", "mode": 999}, {"case": "Modal", "mode": 2}])
+    seen = []
 
-    def fake_ask(parent, title, fields, note=None):
-        seen.append(([f for f in fields if f[0] == "case"][0][3]["choices"], note))
-        return next(answers)
-    warned = []
-    with patch.object(menu_commands, "ask", fake_ask), \
-            patch.object(QtWidgets.QMessageBox, "warning", lambda *a: warned.append(a[2])):
+    def fake_exec(d):  # (Mode Shape: a case box and a mode box that follows it - recheck UI-05)
+        seen.append(([d.case_box.itemText(i) for i in range(d.case_box.count())], d.mode_spin.maximum()))
+        d.case_box.setCurrentText("Modal")
+        d.mode_spin.setValue(999)  # (clamped to the case's modes: no silent mode 2 for 999)
+        return 1
+    with patch.object(menu_commands.QtWidgets.QDialog, "exec", fake_exec):
         win.display_mode_shape()
     assert seen[0][0] == ["Modal"]  # (static cases and combinations were offered)
-    assert warned and "2 mode(s)" in warned[0]  # (999 drew mode 2 silently)
+    assert seen[0][1] == 2
     assert win.case_box.currentText() == "Modal" and win.mode_box.value() == 2
 
 

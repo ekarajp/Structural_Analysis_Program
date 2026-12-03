@@ -468,7 +468,7 @@ class Document:
                 p = self.model.points[bad[0]]
                 raise ModelError("NONFINITE_COORDINATE",
                                  f"The command would put point {bad[0]} at ({p.x!r}, {p.y!r}, {p.z!r}) - a coordinate "
-                                 f"is not a finite number (or is beyond 1e9); nothing was changed")
+                                 f"is not a finite number (or is more than 1e9 m from the origin); nothing was changed")
             if self._unchanged(self._undo[-1], thorough=locked):
                 # nothing changed: no undo step, the redo history, the results and the
                 # "saved" state stay as they were
@@ -799,6 +799,14 @@ class Document:
             raise ModelError("FILE_CHANGED", f"{os.path.basename(path)} was saved by another window or program after "
                                              "it was opened here; saving now would overwrite that work",
                              path)
+        bad = nonfinite_points(self.model)
+        if bad:  # a file Open would refuse is not written (the file on disk stays as it was)
+            from ..model.model import coordinate_limit
+            p = self.model.points[bad[0]]
+            raise ModelError("NONFINITE_COORDINATE",
+                             f"Not saved: point {bad[0]} is at ({p.x:.6g}, {p.y:.6g}, {p.z:.6g}) {self.model.units.length}, "
+                             f"beyond the {coordinate_limit(self.model.units):.3g} {self.model.units.length} the program "
+                             f"can open again ({len(bad)} point(s)); {os.path.basename(path)} was not changed", path)
         refs = getattr(self.model, "references", None)
         kept = {n: (r.path, r.rel_path) for n, r in refs.items()} if refs else {}
         try:

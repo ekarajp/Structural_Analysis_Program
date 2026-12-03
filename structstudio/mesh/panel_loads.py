@@ -136,6 +136,21 @@ def integral_over(poly3, region3, pfun, holes=()) -> float:
     return tot
 
 
+def _clip3(subject3, region3) -> list:
+    """The parts of planar polygon ``subject3`` inside ``region3`` (same plane), as 3-D polygons."""
+    from .polygon2d import clip_convex, triangulate
+    P = np.asarray(subject3, float)
+    o, e1, e2, _ = polygon_frame(P)
+    to2 = lambda Q: np.array([[(q - o) @ e1, (q - o) @ e2] for q in np.asarray(Q, float)])  # noqa: E731
+    S, R = to2(P), to2(region3)
+    out = []
+    for t in triangulate(R):
+        pc = clip_convex(S, R[list(t)])
+        if len(pc) >= 3:
+            out.append(np.array([o + q[0] * e1 + q[1] * e2 for q in pc]))
+    return out
+
+
 def overlap_area_2d(subject: np.ndarray, region: np.ndarray) -> float:
     """Area of ``subject`` (any simple polygon) inside ``region`` (any simple polygon), 2D."""
     from .polygon2d import clip_convex, signed_area, triangulate
@@ -299,17 +314,9 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
     dvec = dvec / (np.linalg.norm(dvec) or 1.0)
     # total applied load (numerical integration for the varying case)
     applied = 0.0
-    if load.get("varying"):
-        g = 40
-        lo, hi = poly2.min(axis=0), poly2.max(axis=0)
-        cnt = 0
-        for i in range(g):
-            for j in range(g):
-                q = lo + (hi - lo) * ((i + 0.5) / g, (j + 0.5) / g)
-                if point_in_poly2(q, poly2):
-                    applied += _height_value(to3(q), load)
-                    cnt += 1
-        applied *= np.prod(hi - lo) / (g * g)
+    if load.get("varying"):  # exact (linear in z): as the carried part is integrated (recheck CIV-01:
+        # a 40 x 40 sample of a triangle gave 217.3 for 213.3 and a false 1.8 % "not carried")
+        applied = integral_over(P, None, lambda x: _height_value(x, load))
     else:
         applied = float(load["value"]) * area
     if distribution == "shells":
@@ -1049,30 +1056,49 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                 frame_loads.setdefault(name, []).append(
                     FrameLoad(pattern, "distributed", _direction_text(eh), "Moment", ra, rb, False, va, vb))
 
-    def membrane_load(aname, pattern, value, direction, rep):
+    def membrane_load(aname, pattern, value, direction, rep, region=None, height=None):
         """A load on a membrane floor: its part normal to the floor goes two-way to
-        the frames (the membrane cannot carry it); a load in its plane stays on it."""
+        the frames (the membrane cannot carry it); a load in its plane stays on it.
+        ``region``: the part of the floor loaded (a panel over part of it; None: all of it);
+        ``height``: (z0, z1, value at z0, value at z1) for a value varying with height - the
+        load is distributed as it is, not as its mean over the whole floor (recheck CIV-01 /
+        CIV-02: a 1 m2 patch on a 16 m2 membrane floor gave 16 times its load)."""
         A = area_polys[aname]
         dvec, _ = panel_direction(A, "Normal" if str(direction).strip() == "3" else direction)
         _, _, _, n = polygon_frame(A)
+        load = {"value": value} if height is None else \
+            {"varying": True, "z0": height[0], "z1": height[1], "value_lower": height[2], "value_upper": height[3]}
         if abs(float(n @ dvec)) <= 1e-9:
-            area_loads.setdefault(aname, []).append(AreaLoad(pattern, value, direction))
+            if region is None and height is None:
+                area_loads.setdefault(aname, []).append(AreaLoad(pattern, value, direction))
+            else:  # (in its plane: stays on the floor, where it is drawn)
+                area_loads.setdefault(aname, []).append(RegionAreaLoad(
+                    pattern, value, direction, None if region is None else np.asarray(region, float), 1.0, height))
             return
         ends = ends_for(A)
         ov = may_cantilever(aname)
-        res = distribute(A, "two_way", None, {"value": value}, tuple(dvec), ends, None, strips, tol, area_polys,
-                         overhang=ov, supports=wall_edges)
+        neg = dict(load, value=-load["value"]) if height is None else \
+            dict(load, value_lower=-load["value_lower"], value_upper=-load["value_upper"])
+        if region is None:
+            res = distribute(A, "two_way", None, load, tuple(dvec), ends, None, strips, tol, area_polys,
+                             overhang=ov, supports=wall_edges)
+            if height is not None:  # (the applied total: exact, as the shells' path)
+                res.applied_total = integral_over(A, None, lambda x: _height_value(x, load))
+        else:  # the loaded part only (the receivers are the floor's)
+            res = distribute(region, "two_way", None, load, tuple(dvec), ends, None, strips, tol, area_polys,
+                             within=A, overhang=ov, supports=wall_edges)
         to_frames(res, pattern, dvec)
         overhang_loads(aname, res.overhangs, pattern)
         applied, carried = res.applied_total, res.carried_total
         if res.carried_total:
             for H in holes_of(aname):  # openings carry nothing: their share is taken back
-                cut = distribute(H, "two_way", None, {"value": -value}, tuple(dvec), ends, None, strips, tol,
-                                 area_polys, within=A, overhang=ov, supports=wall_edges)
-                to_frames(cut, pattern, dvec)
-                overhang_loads(aname, cut.overhangs, pattern)
-                applied += cut.applied_total
-                carried += cut.carried_total
+                for Hp in ([H] if region is None else _clip3(H, region)):
+                    cut = distribute(Hp, "two_way", None, neg, tuple(dvec), ends, None, strips, tol,
+                                     area_polys, within=A, overhang=ov, supports=wall_edges)
+                    to_frames(cut, pattern, dvec)
+                    overhang_loads(aname, cut.overhangs, pattern)
+                    applied += cut.applied_total
+                    carried += cut.carried_total
         old = rep.get(pattern, (0.0, 0.0))
         rep[pattern] = (old[0] + applied, old[1] + carried)
 
@@ -1091,8 +1117,10 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
         rep: Dict[str, Tuple[float, float]] = {}
         bound = model.areas.get(panel.area) if getattr(panel, "area", None) else None
         if bound is not None and panel.distribution == "shells" and bound.name in membranes:
-            for ld in area_items(panel):
-                membrane_load(bound.name, ld.pattern, ld.value, ld.direction, rep)
+            zs_b = [p[2] for p in panel.points] or [0.0]
+            for case, ld in zip(panel.loads, area_items(panel)):
+                h = (min(zs_b), max(zs_b), case.value_lower, case.value_upper) if case.varying else None
+                membrane_load(bound.name, ld.pattern, ld.value, ld.direction, rep, height=h)
             report[panel.name] = rep
             continue
         if bound is not None and panel.distribution == "shells":
@@ -1150,9 +1178,11 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                 for aname, pressure in res.shell_pressures.items():
                     if model.areas[aname].is_opening:
                         continue
-                    if aname in membranes:
+                    if aname in membranes:  # (the part under the panel, its value as it varies)
                         sub: Dict[str, Tuple[float, float]] = {}
-                        membrane_load(aname, case.pattern, pressure, _direction_text(dvec), sub)
+                        h = (load["z0"], load["z1"], load["value_lower"], load["value_upper"]) if case.varying else None
+                        membrane_load(aname, case.pattern, pressure, _direction_text(dvec), sub,
+                                      region=res.shell_regions.get(aname), height=h)
                         carried += sum(c_ for _, c_ in sub.values())
                         continue
                     region = res.shell_regions.get(aname)

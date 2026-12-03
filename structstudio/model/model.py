@@ -197,13 +197,24 @@ def nonfinite_values(data, path: str = ""):
             yield from nonfinite_values(v, f"{path}.{i}" if path else str(i))
 
 
-COORDINATE_LIMIT = 1e9  # (in any length unit: 1e9 mm = 1000 km)
+COORDINATE_LIMIT = 1e9  # (a plain number, any unit: used where the units are not known)
+COORDINATE_LIMIT_M = 1.0e9  # the coordinate limit as a length (m): the 1e9 a model in m always had
+
+
+def coordinate_limit(units) -> float:
+    """The coordinate limit in ``units``: the same length in m, mm or ft (1e9 was compared with
+    the number in any unit: a survey point of 1 432 110 m saved in mm - 1.43e9 mm - could not
+    be opened again; recheck)."""
+    try:
+        return COORDINATE_LIMIT_M / float(units.factor("length"))
+    except Exception:
+        return COORDINATE_LIMIT
 
 
 def nonfinite_points(model) -> List[str]:
-    """Names of points with an infinite or NaN coordinate, or one so large that the
-    geometry loses its precision (an array of a thousand copies 1e12 apart)."""
-    lim = COORDINATE_LIMIT
+    """Names of points with an infinite or NaN coordinate, or one so far away (beyond 1e9 m,
+    whatever the units) that the geometry loses its precision."""
+    lim = coordinate_limit(model.units)
     return [n for n, p in model.points.items() if not (abs(p.x) <= lim and abs(p.y) <= lim and abs(p.z) <= lim)]
 
 class Model:
@@ -1300,7 +1311,7 @@ class Model:
         pts = [tuple(float(v) for v in p) for p in points]
         if len(pts) < 2:
             raise ModelError("STRIP_POINTS", "A design strip needs at least two points")
-        if any(not math.isfinite(v) or abs(v) > COORDINATE_LIMIT for p in pts for v in p):
+        if any(not math.isfinite(v) or abs(v) > coordinate_limit(self.units) for p in pts for v in p):
             raise ModelError("NONFINITE_COORDINATE", "A design strip point is not a finite number")
         tol = max(self.options.merge_tolerance, 1e-9)
         if any(abs(p[2] - pts[0][2]) > tol for p in pts):

@@ -1664,19 +1664,9 @@ class MenuCommandsMixin:
             return
         cases = list(n_modes)
         cur = self.case_box.currentText() if self.case_box.currentText() in n_modes else cases[0]
-        mode = max(1, self.mode_box.value())
-        while True:
-            note = "Modes: " + ", ".join(f"{c} 1-{n}" for c, n in n_modes.items())
-            v = ask(self, "Mode Shape", [("case", "Modal case", cur, {"choices": cases}),
-                                         ("mode", "Mode number", min(mode, max(n_modes.values())),
-                                          {"min": 1, "max": max(n_modes.values())})], note=note)
-            if not v:
-                return
-            n = n_modes[v["case"]]
-            if 1 <= v["mode"] <= n:
-                break
-            QtWidgets.QMessageBox.warning(self, "Mode Shape", f"{v['case']} has {n} mode(s): choose a mode from 1 to {n}.")
-            cur, mode = v["case"], n
+        v = pick_mode(self, n_modes, cur, max(1, self.mode_box.value()))
+        if not v:
+            return
         self.case_box.setCurrentText(v["case"])
         self.mode_box.setValue(v["mode"])
 
@@ -1823,3 +1813,36 @@ class MenuCommandsMixin:
         QtWidgets.QMessageBox.about(self, "About Structural Studio",
                                     f"Structural Studio {__version__}\nObject-based building analysis program.\n"
                                     f"Entries marked planned are not available yet.")
+
+
+def pick_mode(parent, n_modes: dict, case: str, mode: int):
+    """Display > Mode Shape: a modal case and one of its modes - the mode box goes from 1 to
+    the number of modes of the case chosen (recheck UI-05: it took the largest of all)."""
+    d = QtWidgets.QDialog(parent)
+    d.setWindowTitle("Mode Shape")
+    lay = QtWidgets.QFormLayout(d)
+    cb = QtWidgets.QComboBox()
+    cb.addItems(list(n_modes))
+    cb.setCurrentText(case)
+    sp = QtWidgets.QSpinBox()
+    note = QtWidgets.QLabel()
+
+    def sync(*_):
+        n = n_modes.get(cb.currentText(), 1)
+        sp.setRange(1, n)
+        note.setText(f"{cb.currentText()}: modes 1 to {n}")
+    cb.currentTextChanged.connect(sync)
+    sync()
+    sp.setValue(min(max(1, mode), sp.maximum()))
+    lay.addRow("Modal case", cb)
+    lay.addRow("Mode number", sp)
+    lay.addRow(note)
+    bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+    bb.accepted.connect(d.accept)
+    bb.rejected.connect(d.reject)
+    lay.addRow(bb)
+    d.case_box, d.mode_spin = cb, sp
+    parent._mode_pick_dialog = d  # (tests reach it)
+    if not d.exec():
+        return None
+    return {"case": cb.currentText(), "mode": sp.value()}
