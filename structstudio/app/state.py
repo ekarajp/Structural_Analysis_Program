@@ -502,6 +502,34 @@ class ViewState(QtCore.QObject):
         if not self.count:
             self.status.emit("Nothing selected - select the objects to delete")
             return 0
+        # objects the active window hides (made invisible, cut away ...): deleted only when asked
+        hidden_of = getattr(self, "hidden_of_active", None)
+        if hidden_of is not None:
+            try:
+                hf, ha, hp = hidden_of()
+            except Exception:
+                hf = ha = hp = set()
+            hid = (self.frames & hf, self.areas & ha, self.points & hp)
+            n_hid = sum(len(x) for x in hid)
+            if n_hid:
+                from PySide6 import QtWidgets
+                B = QtWidgets.QMessageBox
+                kinds = ", ".join(f"{len(x)} {w}" for x, w in zip(hid, ("frame(s)", "area(s)", "joint(s)")) if x)
+                b = B.question(self.parent() if isinstance(self.parent(), QtWidgets.QWidget) else None, "Delete",
+                               f"{n_hid} of the {self.count} selected object(s) are hidden in this window "
+                               f"({kinds}: made invisible, outside the view limits or of a type not shown).\n\n"
+                               "Yes: delete them too.\nNo: delete only the objects shown.",
+                               B.Yes | B.No | B.Cancel, B.No)
+                if b == B.Cancel:
+                    return 0
+                if b == B.No:
+                    self.frames -= hid[0]
+                    self.areas -= hid[1]
+                    self.points -= hid[2]
+                    if not self.count:
+                        self.status.emit("Nothing deleted: every selected object is hidden")
+                        self.selection_changed.emit()
+                        return 0
         # one undo step; design strips alone: the analysis results stay
         from .tools import deleted_joint_users
         users = deleted_joint_users(self.doc.model, self.frames, self.areas, self.points)

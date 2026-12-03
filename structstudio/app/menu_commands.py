@@ -91,7 +91,7 @@ class MenuCommandsMixin:
             "draw.snap_options": self.draw_snap_options,
             "draw.snap_only": self.toggle_snap_only,
             # Select
-            "select.invert": self.state.invert_selection,
+            "select.invert": lambda: self.viewport.invert_selection(),
             "select.previous": self.state.previous_selection,
             "select.clear": self.state.clear_selection,
             # Assign - panels
@@ -305,8 +305,19 @@ class MenuCommandsMixin:
         return o
 
     def _select(self, mode: str, frames=(), areas=(), points=()):
+        """Select / Deselect by type, property, label, group, story: the whole model (as
+        named); the status bar says how many of the objects taken this window hides."""
         if mode == "add":
             self.state.set_selection(frames, areas, points, add=True)
+            try:
+                hf, ha, hp = self.viewport.hidden_objects()
+            except Exception:
+                return
+            n = len(set(frames) & hf) + len(set(areas) & ha) + len(set(points) & hp)
+            if n:
+                self.statusBar().showMessage(
+                    f"Selected {len(set(frames)) + len(set(areas)) + len(set(points))} object(s), {n} of them hidden "
+                    "in this window (made invisible, outside the view limits or of a type not shown)", 8000)
         else:
             self.state.deselect(frames, areas, points)
 

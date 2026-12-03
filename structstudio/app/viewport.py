@@ -5410,6 +5410,42 @@ class ModelViewport(QtWidgets.QWidget):
     def set_selection(self, frames=(), areas=(), points=()):
         self.state.set_selection(frames, areas, points)
 
+    def hidden_objects(self):
+        """(frames, areas, points) of the model this window does not show although they are in
+        its view: made invisible, outside its view limits / cut away, or of a type switched off
+        in its Display Options.  (Objects of other stories in a plan are not "hidden".)"""
+        m = self.doc.model
+        hf, ha, hp = (set(x) for x in self.hidden_now())
+        o = self.display_options
+        if hasattr(o, "shows_frame_type"):
+            hf |= {f.name for f in m.frames.values() if not o.shows_frame_type(f.type)}
+        if hasattr(o, "shows_area_type"):
+            ha |= {a.name for a in m.areas.values() if not o.shows_area_type(a.type)}
+        clip = self._cut_clip() if self.config.kind == "3d" else None
+        if clip is not None:  # cut away entirely by the 3D Cut
+            hf |= {f.name for f in m.frames.values() if f.name not in hf and self._seen_segment(f, clip) is None}
+            ha |= {a.name for a in m.areas.values() if a.name not in ha and self._seen_polygon(a, clip) is None}
+        return hf & set(m.frames), ha & set(m.areas), hp & set(m.points)
+
+    def shown_objects(self):
+        """(frames, areas, points) this window shows: what Select All takes (and Invert turns)."""
+        m = self.doc.model
+        if self.config.kind == "3d":
+            hf, ha, hp = self.hidden_objects()
+            return set(m.frames) - hf, set(m.areas) - ha, set(m.points) - hp
+        vis = self.visible()
+        frames = {f.name for f in m.frames.values() if vis(f)}
+        return (frames, {a.name for a in m.areas.values() if vis(a)},
+                {p for f in m.frames.values() if f.name in frames for p in (f.point_i, f.point_j)})
+
+    def invert_selection(self):
+        """Select > Invert: within what this window shows (a hidden object is neither taken
+        nor dropped - Delete would otherwise remove what is not seen)."""
+        st = self.state
+        f, a, p = self.shown_objects()
+        st.set_selection((st.frames - f) | (f - st.frames), (st.areas - a) | (a - st.areas),
+                         (st.points - p) | (p - st.points))
+
     def select_all(self):
         if self.config.kind == "3d" and any(self.hidden_now()):
             # (objects made invisible / cut away are not taken: Delete would remove what is not seen)

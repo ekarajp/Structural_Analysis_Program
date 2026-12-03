@@ -188,6 +188,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.setWindowTitle(f"Structural Studio {__version__}{_build_tag()}")
         self.resize(1600, 950)
         self.state = ViewState(self.doc, self)
+        # Delete asks before removing what the active window hides
+        self.state.hidden_of_active = lambda: self.viewport.hidden_objects()
         self.doc.name_hint = self._tool_title  # (Undo Draw Beam: what a tool's click made)
         # display theme + graphics colours (before any window is drawn)
         raw = settings.value("graphics/colors", "") if settings is not None else ""
