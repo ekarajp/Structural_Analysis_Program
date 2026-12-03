@@ -124,9 +124,25 @@ class RegionPicker(QtWidgets.QDialog):
 
 
 def save_picture(parent, pm: QtGui.QPixmap, title: str, name: str) -> Optional[str]:
-    path, _ = QtWidgets.QFileDialog.getSaveFileName(parent, title, name, "PNG (*.png);;JPEG (*.jpg)")
-    if path:
-        pm.save(path)
+    """Ask where, write the picture and say so only when it was written; a place it cannot be
+    written to (folder gone, drive away, no permission) is said, and another one asked for."""
+    import os
+    start = name
+    while True:
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(parent, title, start, "PNG (*.png);;JPEG (*.jpg)")
+        if not path:
+            return None
+        ok = bool(pm.save(path)) and os.path.isfile(path)
+        if ok:
+            if hasattr(parent, "statusBar"):
+                parent.statusBar().showMessage(f"Picture saved: {path}", 6000)
+            return path
+        B = QtWidgets.QMessageBox
+        folder = os.path.dirname(path) or "."
+        why = "the folder does not exist" if not os.path.isdir(folder) else "the file could not be written there"
         if hasattr(parent, "statusBar"):
-            parent.statusBar().showMessage(f"Picture saved: {path}", 6000)
-    return path or None
+            parent.statusBar().showMessage(f"Picture NOT saved: {path}", 8000)
+        if B.warning(parent, title, f"The picture was not saved:\n{path}\n\n({why})\n\nChoose another place?",
+                     B.Retry | B.Cancel, B.Retry) != B.Retry:
+            return None
+        start = path

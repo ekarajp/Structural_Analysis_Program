@@ -191,8 +191,25 @@ class CsiImporter:
         self._drop_auto_points()
         self._levels()
         self._report_unused()
+        self._report_losses()
         self.model.convert_area_loads()  # CSI area loads -> area-load panels
         return self.model
+
+    def _report_losses(self):
+        """A file whose tables list points / frames / areas that did not come in is said so
+        plainly (not left to a short model): CIV-07 - unread field names lost the geometry."""
+        def rows(*names):
+            return sum(len(t.rows) for t in self._tables(*names))
+        m = self.model
+        for what, n_src, n_got in (
+                ("points", rows("joint coordinates", "point object connectivity", "obj geom - point coordinates",
+                                "object geometry - point coordinates"), len(m.points)),
+                ("areas", rows("connectivity - area", "connectivity area", "floor object connectivity",
+                               "wall object connectivity", "null area object connectivity", "area object connectivity",
+                               "ramp object connectivity", "obj geom - areas", "object geometry - areas"), len(m.areas))):
+            if n_src and n_got < 0.5 * n_src:
+                self._warn(f"Import incomplete: the file lists {n_src} {what} but only {n_got} could be read - "
+                           f"the model is not complete; check the file (field names / format) before using it")
 
     # -------------------------------------------------------------- program
     def _detect(self):

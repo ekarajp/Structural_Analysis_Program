@@ -185,6 +185,7 @@ class MenuCommandsMixin:
             # Options
             "options.units": self.options_units,
             "options.tolerances": self.options_tolerances,
+            "options.number_format": self.options_number_format,
             "options.arrange": self.arrange_windows,
             "options.colors_display": lambda: self.edit_colors_tab(0),
             "options.colors_output": lambda: self.edit_colors_tab(1),
@@ -1638,10 +1639,35 @@ class MenuCommandsMixin:
     def display_mode_shape(self):
         if not self._need_results():
             return
-        v = self._pick_case("Mode Shape", [("mode", "Mode number", max(1, self.mode_box.value()), {"min": 1, "max": 999})])
-        if v:
-            self.case_box.setCurrentText(v["case"])
-            self.mode_box.setValue(v["mode"])
+        # only the cases that have mode shapes (modal), each with its own number of modes
+        res = self.doc.results
+        n_modes = {}
+        for name, r in getattr(res, "cases", {}).items():
+            md = getattr(r, "modal", None)
+            n = int(getattr(md, "n_modes", 0) or 0) if md is not None else 0
+            if n > 0 and getattr(r, "type", "") == "Modal":
+                n_modes[name] = n
+        if not n_modes:
+            QtWidgets.QMessageBox.information(self, "Mode Shape", "The analysis has no modal results: define and run "
+                                              "a modal case (Define > Load Cases) to show mode shapes.")
+            return
+        cases = list(n_modes)
+        cur = self.case_box.currentText() if self.case_box.currentText() in n_modes else cases[0]
+        mode = max(1, self.mode_box.value())
+        while True:
+            note = "Modes: " + ", ".join(f"{c} 1-{n}" for c, n in n_modes.items())
+            v = ask(self, "Mode Shape", [("case", "Modal case", cur, {"choices": cases}),
+                                         ("mode", "Mode number", min(mode, max(n_modes.values())),
+                                          {"min": 1, "max": max(n_modes.values())})], note=note)
+            if not v:
+                return
+            n = n_modes[v["case"]]
+            if 1 <= v["mode"] <= n:
+                break
+            QtWidgets.QMessageBox.warning(self, "Mode Shape", f"{v['case']} has {n} mode(s): choose a mode from 1 to {n}.")
+            cur, mode = v["case"], n
+        self.case_box.setCurrentText(v["case"])
+        self.mode_box.setValue(v["mode"])
 
     def display_reactions(self):
         if not self._need_results():
@@ -1711,6 +1737,27 @@ class MenuCommandsMixin:
             # (a tolerance larger than a member would make that member "zero length": refused)
             self._try("Tolerances", lambda: C.checked_edit(
                 self.doc, lambda m: setattr(m.options, "merge_tolerance", v["tol"])))
+
+    def options_number_format(self):
+        """Options > Number Format: the decimal sign of the forms and typed-in tables
+        (automatic = the system region, point, comma).  Files written keep a point."""
+        from . import numbers as N
+        labels = dict(N.MODES)
+        v = ask(self, "Number Format", [("mode", "Decimal sign in forms", labels[N.mode()],
+                                         {"choices": [lab for _, lab in N.MODES]})],
+                note="How numbers are shown and read in the forms and in the tables you type into. "
+                     "Automatic follows the system region. A number that can be read two ways (1,000) is "
+                     "read with this sign; one that cannot be read is refused and its field shown. "
+                     "Exported files (CSV, JSON, CAD) always use a decimal point.")
+        if not v:
+            return
+        key = next(k for k, lab in N.MODES if lab == v["mode"])
+        N.set_mode(key)
+        try:
+            self.settings_store().setValue(N.SETTINGS_KEY, key)
+        except Exception:
+            pass
+        self.statusBar().showMessage(f"Number format: {labels[key]} (decimal sign '{N.decimal_sign()}')", 5000)
 
     def edit_colors_tab(self, index: int):
         d = self.colors_dialog()

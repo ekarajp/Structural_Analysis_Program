@@ -695,6 +695,7 @@ class Document:
         self._undo.clear()
         self._redo.clear()
         self._replaced()
+        self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
         self._emit("model")
 
     def open(self, path: str):
@@ -725,6 +726,7 @@ class Document:
             self._undo.clear()
             self._redo.clear()
             self._replaced()
+            self.project_serial = getattr(self, "project_serial", 0) + 1
             self._emit("model")
             return report
         from ..io.importers import import_model
@@ -756,6 +758,7 @@ class Document:
             self.dirty = False
             self._mark_saved()
         self._replaced()
+        self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
         self._emit("model")
 
     def set_imported(self, model: Model, report: str = "") -> str:
@@ -772,6 +775,7 @@ class Document:
         self._undo.clear()
         self._redo.clear()
         self._replaced()
+        self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
         self._emit("model")
         return report
 

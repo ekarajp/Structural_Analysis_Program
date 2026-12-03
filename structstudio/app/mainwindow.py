@@ -34,6 +34,8 @@ def use_english_numbers() -> None:
     loc = QtCore.QLocale(QtCore.QLocale.English, QtCore.QLocale.UnitedStates)
     loc.setNumberOptions(QtCore.QLocale.OmitGroupSeparator | QtCore.QLocale.RejectGroupSeparator)
     QtCore.QLocale.setDefault(loc)
+    from . import numbers
+    numbers._STATE["display_locale"] = loc.name()  # (not the user's choice of decimal sign)
 
 
 # (key, label, shortcut, icon) grouped like the ETABS / SAP2000 draw toolbars
@@ -178,6 +180,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         dialog_release.install()  # forms run with exec() are freed when they are done with
         self.doc = document or Document()
         self.qsettings = settings
+        from . import numbers as _numbers
+        if settings is not None:
+            _numbers.load_mode(settings)  # Options > Number Format
+        else:
+            _numbers.set_mode("auto")
         self.setWindowTitle(f"Structural Studio {__version__}{_build_tag()}")
         self.resize(1600, 950)
         self.state = ViewState(self.doc, self)
@@ -1115,6 +1122,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
 
     # ----------------------------------------------------------- handlers
     def _on_doc_change(self, what: str):
+        if what == "model" and getattr(self, "_issues_serial", None) is not None:
+            self._current_issues()  # another project opened: the last one's problems list goes
         if what in ("lock", "results", "model", "units", "replaced"):
             self._sync_lock()
             self._sync_fine_mesh()
@@ -2710,11 +2719,29 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         if self.doc.results is None:
             QtWidgets.QMessageBox.information(self, "No results", "Run the analysis first.")
             return
+        from .forms import ask
+        n_sh = len(self.doc.results.am.shells)
+        v = ask(self, "Export Results (JSON)",
+                [("combos", "Include load combinations", True),
+                 ("shells", f"Include shell forces ({n_sh} shell elements)" if n_sh else "Include shell forces (none)",
+                  bool(n_sh) and n_sh <= 20000)],
+                note="Every analysis case: joint displacements and reactions, base reaction (FX ... MZ, max / min), "
+                     "frame forces, modal tables. Values in the model units; envelopes have a ...Min column. "
+                     "Shell forces are the rows of the Shell forces table (large for big models).")
+        if not v:
+            return
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export results", "results.json", "JSON (*.json)")
         if path:
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(self.doc.results.to_dict(), fh, indent=1)
+            try:
+                data = self.doc.results.to_dict(combinations=v["combos"], shells=v["shells"])
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh, indent=1)
+            except (OSError, ValueError) as exc:
+                QtWidgets.QMessageBox.warning(self, "Export Results", f"The results could not be written to\n{path}"
+                                              f"\n\n{exc}")
+                return
             self.logger.log(f"Exported {path}")
+            self.statusBar().showMessage(f"Results exported: {path}", 5000)
 
     def screenshot(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save screenshot", "view.png", "PNG (*.png)")
@@ -2756,10 +2783,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         errors = sum(i.severity == "error" for i in issues)
         warnings = sum(i.severity == "warning" for i in issues)
         if issues:
-            self._last_issues = issues
+            self._set_issues(issues)
             self.show_analysis_issues(title=f"Check model: {errors} error(s), {warnings} warning(s), "
                                             f"{len(issues) - errors - warnings} note(s)")
         else:
+            self._set_issues([])  # (an earlier list no longer stands)
             self.logger.log("Check Model: no problems found")
             self.statusBar().showMessage("Check Model: no problems found", 5000)
         return issues
@@ -2779,7 +2807,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             ans = B.question(self, "Check Model", f"Check Model found {len(warnings)} warning(s):\n\n{text}\n\n"
                              "Run the analysis anyway?  (No shows the list.)", B.Yes | B.No, B.No)
             if ans != B.Yes:
-                self._last_issues = issues
+                self._set_issues(issues)
                 self.show_analysis_issues(title=f"Check model: {len(warnings)} warning(s)")
                 return
         self.statusBar().showMessage("Running analysis...")
@@ -2789,7 +2817,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self._progress_dlg.close()
         dlg = self._progress_dlg = AnalysisProgressDialog(self)
         dlg.show_issues.connect(self.show_analysis_issues)
-        self._last_issues = []
+        self._set_issues([])
         self.doc.busy = True  # no edits while the analysis runs (the dialog is modal too)
         self._worker = AnalysisWorker(self.doc.model)
         self._worker.progress.connect(self._analysis_progress)
@@ -2959,7 +2987,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.logger.log(f"Analysis complete: {s['nodes']} nodes, {s['frame_elements']} frame elements, "
                         f"{s['shell_elements']} shell elements, {len(results.cases)} cases")
         issues = list(getattr(results, "issues", []))
-        self._last_issues = issues
+        self._set_issues(issues)
         for i in issues:
             self.logger.log(i.text())
         problems = [i for i in issues if i.severity in ("error", "warning")]
@@ -2982,7 +3010,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._sync_fine_mesh()  # (an open Floor Auto Mesh dialog: its Find button back)
         self.logger.log(f"Analysis failed: {message}")
         issues = list(issues or [])
-        self._last_issues = issues
+        self._set_issues(issues)
         for i in issues:
             self.logger.log(i.text())
         self.statusBar().showMessage("Analysis failed - see the problems list", 8000)
@@ -2996,10 +3024,26 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         else:
             QtWidgets.QMessageBox.critical(self, "Analysis failed", message)
 
+    def _set_issues(self, issues):
+        """The problems of a check / analysis, kept with the project they belong to."""
+        self._last_issues = list(issues)
+        self._issues_serial = getattr(self.doc, "project_serial", 0)
+
+    def _current_issues(self):
+        """The last problems if they are this project's (another file opened since: none)."""
+        serial = getattr(self.doc, "project_serial", 0)
+        if getattr(self, "_issues_serial", serial) != serial:
+            self._last_issues = []
+            dlg = getattr(self, "_issues_dlg", None)
+            if dlg is not None:
+                dlg.close()
+                self._issues_dlg = None
+        return getattr(self, "_last_issues", [])
+
     def show_analysis_issues(self, title: str = "Analysis problems"):
         """The problems of the last analysis; double-click locates the object."""
         from .analysis_ui import IssuesDialog
-        issues = getattr(self, "_last_issues", [])
+        issues = self._current_issues()
         if not issues:
             self.statusBar().showMessage("No problems from the last analysis", 5000)
             return

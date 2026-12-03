@@ -14,6 +14,17 @@ DISTRIBUTIONS = [("one_way", "One-way (strips parallel to the span direction, si
                  ("two_way", "Two-way (tributary areas: nearest bar, 45° split on four beams)"),
                  ("shells", "To shells (pressure on the area objects inside the panel)")]
 DIRECTIONS = ["Gravity", "Normal", "X", "Y", "Z", "-X", "-Y", "GravityProjected"]
+# spellings of the same directions (imports, older files, the engine): shown as the form's
+# name, so OK on an untouched form keeps the direction (CIV-05: "3" read as Gravity)
+_ALIASES = {"normal": "Normal", "local 3": "Normal", "local3": "Normal", "3": "Normal",
+            "gravity": "Gravity", "grav": "Gravity", "-z": "Gravity", "x": "X", "y": "Y", "z": "Z",
+            "-x": "-X", "-y": "-Y", "gravityprojected": "GravityProjected", "gravity projected": "GravityProjected"}
+
+
+def canonical_direction(text: str) -> str:
+    """The form's name of a panel load direction (an unknown spelling is kept as it is)."""
+    t = str(text).strip()
+    return _ALIASES.get(t.lower(), t)
 
 
 def edge_direction(points: Sequence, k: int, perpendicular: bool = False) -> tuple:
@@ -112,6 +123,7 @@ class PanelLoadDialog(QtWidgets.QDialog):
         row.addStretch(1)
         v.addLayout(row)
         lay.addWidget(grp2, 1)
+        self._orig = []
         for ld in panel.loads:
             self._add_row(ld)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -135,8 +147,13 @@ class PanelLoadDialog(QtWidgets.QDialog):
         if ld is not None:
             if ld.pattern in self.model.load_patterns:
                 pat.setCurrentText(ld.pattern)
-            if ld.direction in DIRECTIONS:
-                d.setCurrentText(ld.direction)
+            else:  # a pattern not defined (any more): kept and shown, not replaced by the first one
+                pat.addItem(ld.pattern)
+                pat.setCurrentText(ld.pattern)
+            dname = canonical_direction(ld.direction)
+            if dname not in DIRECTIONS:  # another direction the engine reads (XProjected ...): kept
+                d.addItem(dname)
+            d.setCurrentText(dname)
         else:
             # wind-like patterns act normal to the panel (CYPE default)
             d.setCurrentText("Gravity")
@@ -147,40 +164,84 @@ class PanelLoadDialog(QtWidgets.QDialog):
             k = getattr(self, "_k", 1.0)
             vals = (("" if ld.varying else f"{ld.value * k:.10g}"), (f"{ld.value_lower * k:.10g}" if ld.varying else ""),
                     (f"{ld.value_upper * k:.10g}" if ld.varying else ""))
+        from ..app.numbers import format_number
+        vals = tuple(format_number(float(t), ".10g") if t else "" for t in vals)
         for c, t in enumerate(vals):
             it = QtWidgets.QTableWidgetItem(t)
             if c > 0 and self.horizontal:
                 it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
                 it.setToolTip("Only for inclined or vertical panels")
             self.table.setItem(r, 2 + c, it)
+        # a row that held a load (not a new empty one): removed only with Delete; the load as it
+        # was, given back unchanged when its row is not edited (no round trip through the text)
+        self.table.item(r, 2).setData(QtCore.Qt.UserRole, ld is not None)
+        if ld is not None:
+            self._orig.append((ld, vals, pat.currentText(), d.currentText()))
+            self.table.item(r, 2).setData(QtCore.Qt.UserRole + 1, len(self._orig) - 1)
 
     def _copy_row(self):
         r = self.table.currentRow()
         if r < 0:
             return
-        ld = self._row(r)
+        try:
+            ld = self._row(r)
+        except ValueError as exc:
+            QtWidgets.QMessageBox.warning(self, "Loads on Panel", str(exc))
+            return
         if ld is not None:
             self._add_row(ld)
 
     def _row(self, r) -> Optional[PanelLoadCase]:
+        """The load of row r; None for a new row left empty; ValueError (the cell to correct
+        selected) for anything that cannot be read - never a load dropped silently."""
+        from ..app.numbers import parse_number
         pat = self.table.cellWidget(r, 0).currentText()
         d = self.table.cellWidget(r, 1).currentText()
-        if not pat:
-            return None
+        texts = [((self.table.item(r, c).text() if self.table.item(r, c) else "").strip()) for c in (2, 3, 4)]
+        was_load = bool(self.table.item(r, 2) and self.table.item(r, 2).data(QtCore.Qt.UserRole))
+        k = self.table.item(r, 2).data(QtCore.Qt.UserRole + 1) if self.table.item(r, 2) else None
+        orig = self._orig[k] if isinstance(k, int) and 0 <= k < len(self._orig) else None
+        if orig is not None and tuple(texts) == tuple(orig[1]) and pat == orig[2] and d == orig[3]:
+            import dataclasses
+            return dataclasses.replace(orig[0])  # untouched: the load exactly as it was (its direction too)
 
-        def num(c):
-            it = self.table.item(r, c)
-            t = (it.text() if it else "").strip()
-            return float(t) / getattr(self, "_k", 1.0) if t else None
-        try:
-            u, lo, hi = num(2), num(3), num(4)
-        except ValueError:
-            return None
+        def fail(c, msg):
+            self.table.setCurrentCell(r, c)
+            raise ValueError(f"Row {r + 1}: {msg}")
+        if not any(texts):
+            if not was_load:
+                return None  # a new row never filled in
+            fail(2, "no value - type the load, or select the row and press Delete to remove it")
+        if not pat:
+            fail(0, "no load pattern")
+        vals = []
+        for c, t in zip((2, 3, 4), texts):
+            if not t:
+                vals.append(None)
+                continue
+            try:
+                vals.append(parse_number(t) / getattr(self, "_k", 1.0))
+            except ValueError:
+                fail(c, f"{t!r} is not a number")
+        u, lo, hi = vals
+        if not self.horizontal and (lo is None) != (hi is None):
+            fail(3 if lo is None else 4, "a load varying with height needs both the lower and the upper value")
         if lo is not None and hi is not None and not self.horizontal:
             return PanelLoadCase(pat, 0.5 * (lo + hi), d, True, lo, hi)
         if u is None:
-            return None
+            fail(2, "no uniform value")
         return PanelLoadCase(pat, u, d)
+
+    def accept(self):
+        try:
+            for r in range(self.table.rowCount()):
+                self._row(r)
+        except ValueError as exc:
+            QtWidgets.QMessageBox.warning(self, "Loads on Panel", f"{exc}\n\nNothing was changed yet: correct the "
+                                          "value (or press Cancel).")
+            self.table.setFocus()
+            return
+        super().accept()
 
     def value(self) -> PanelLoad:
         p = self.panel

@@ -480,7 +480,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Draw Toolbar (left palette)", "options.palette_menu"),
         ("Reset Default Layout", "options.reset_toolbars"),
         "-",
-        ("Window Layout (1 - 4 model windows)", "options.windows_menu"),
+        ("Window Layout (1 - 9 model windows)", "options.windows_menu"),
         ("Move Active Window", "options.move_window_menu"),
         "-",
         ("Dark / Light Mode", "window.theme"),
@@ -502,6 +502,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
     ("&Options", [
         ("Display Units...", "options.units", "Ctrl+U"),
         ("Tolerances...", "options.tolerances"),
+        ("Number Format...", "options.number_format"),
         "-",
         ("Auto Save Model...", "options.autosave"),
         ("Show Start Page at Startup", "options.start_page"),

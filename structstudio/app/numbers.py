@@ -13,14 +13,51 @@ _GROUPED = re.compile(r"^[+-]?[1-9]\d{0,2}(?:%s\d{3})+$")
 _PLAIN = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
 
 
+# Options > Number Format: "auto" (the system's region), "point" or "comma".  The forms
+# and the tables typed into use it; files written (CSV, JSON, CAD ...) always use a point.
+MODES = (("auto", "Automatic (system region)"), ("point", "Decimal point: 1234.5"),
+         ("comma", "Decimal comma: 1234,5"))
+_STATE = {"mode": "auto"}
+SETTINGS_KEY = "numbers/decimal_sign"
+
+
+def set_mode(mode: str) -> None:
+    _STATE["mode"] = mode if mode in dict(MODES) else "auto"
+
+
+def mode() -> str:
+    return _STATE["mode"]
+
+
+def load_mode(settings) -> str:
+    """The saved choice (QSettings), applied."""
+    try:
+        set_mode(str(settings.value(SETTINGS_KEY, "auto") or "auto"))
+    except Exception:
+        set_mode("auto")
+    return mode()
+
+
 def decimal_sign() -> str:
-    """The decimal sign of the forms' language (Qt's default locale): "." or ","."""
+    """The decimal sign of the forms: "." or "," (Options > Number Format; automatic: the
+    system region's, which the program's own number display does not change)."""
+    m = _STATE["mode"]
+    if m == "point":
+        return "."
+    if m == "comma":
+        return ","
     try:
         from PySide6 import QtCore
-        d = QtCore.QLocale().decimalPoint()
+        loc = QtCore.QLocale()  # the forms' language ...
+        if loc.name() == _STATE.get("display_locale"):
+            # ... unless it is the program's own number display (digits 0-9 and '.', set at
+            # start whatever the region): then the system region decides
+            loc = QtCore.QLocale.system()
+        d = loc.decimalPoint()
         return d if d in (".", ",") else "."
     except Exception:  # (no Qt: a point)
         return "."
+
 
 
 def _grouped(whole: str, sep: str) -> bool:

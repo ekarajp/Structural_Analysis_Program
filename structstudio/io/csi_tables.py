@@ -37,7 +37,9 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 _NORM = re.compile(r"[^a-z0-9]")
-_FIELD = re.compile(r'([^\s=]+)=("([^"]*)"?|\S*)')
+# name=value; a name or a value with spaces is quoted ("Subgrade Modulus"="Compression Only":
+# SAFE / ETABS display names) - the whole quoted name is the field (CIV-07: not its last word)
+_FIELD = re.compile(r'(?:"([^"]*)"|([^\s="]+))=("([^"]*)"?|\S*)')
 
 
 def norm(text) -> str:
@@ -112,12 +114,25 @@ class Table:
         return iter(self.rows)
 
 
+# field keys -> the display names that the SAFE / ETABS text files (.$sf, .f2k ...) may use
+# instead (without a Table and Field Keys.xml to map them), normalised
+_DISPLAY = {
+    "submodulus": ("subgrademodulus",), "nonlinopt": ("nonlinearoption",),
+    "nonlinopt3": ("nonlinearoption", "nonlinearoptionu3"), "springprop": ("springproperty",),
+    "soilprop": ("soilproperty",), "vertstiff": ("verticalstffness", "verticalstiffness"),
+    "rotstiff": ("rotationalstffness", "rotationalstiffness"),
+    **{f"stiff{d}": (f"stiffness{d}",) for d in ("ux", "uy", "uz", "rx", "ry", "rz", "u1", "u2", "u3", "r1", "r2", "r3")},
+}
+
+
 def get(row: Dict[str, object], *aliases: str, default=None):
-    """First present (non-empty) value of ``row`` among ``aliases``."""
+    """First present (non-empty) value of ``row`` among ``aliases`` (or their display names)."""
     for a in aliases:
-        v = row.get(norm(a))
-        if v is not None and v != "":
-            return v
+        k = norm(a)
+        for kk in (k,) + _DISPLAY.get(k, ()):
+            v = row.get(kk)
+            if v is not None and v != "":
+                return v
     return default
 
 
@@ -271,8 +286,8 @@ def looks_like_text_tables(text: str) -> bool:
 def _parse_record(line: str) -> List[Tuple[str, str]]:
     out = []
     for m in _FIELD.finditer(line):
-        name = m.group(1)
-        val = m.group(3) if m.group(2).startswith('"') else m.group(2)
+        name = m.group(1) if m.group(1) is not None else m.group(2)
+        val = m.group(4) if m.group(3).startswith('"') else m.group(3)
         out.append((name, val if val is not None else ""))
     return out
 

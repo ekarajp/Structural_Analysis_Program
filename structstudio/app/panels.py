@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import dataclasses
+
+import numpy as np
 from typing import Any, Callable, Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -378,6 +380,120 @@ class ModelExplorer(QtWidgets.QWidget):
         return getattr(self.tree, name)
 
 
+class ScaleTable(QtWidgets.QWidget):
+    """Name / scale factor rows (the patterns of a load case, the cases and combinations of
+    a combination): one row per item, Add / Delete, every row checked on OK - a name that is
+    not defined, twice, or a factor that cannot be read is refused with its cell shown."""
+
+    def __init__(self, pairs, choices=None, combos=(), parent=None):
+        super().__init__(parent)
+        from .numbers import format_number
+        self.choices = None if choices is None else list(choices)
+        self.combos = set(combos)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.table = QtWidgets.QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["Name", "Scale factor"])
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setMinimumHeight(120)
+        lay.addWidget(self.table)
+        row = QtWidgets.QHBoxLayout()
+        add = QtWidgets.QPushButton("Add")
+        add.clicked.connect(lambda: self.add_row())
+        rm = QtWidgets.QPushButton("Delete")
+        rm.clicked.connect(self.delete_row)
+        row.addWidget(add)
+        row.addWidget(rm)
+        row.addStretch(1)
+        lay.addLayout(row)
+        for name, sc in pairs:
+            self.add_row(name, format_number(float(sc), ".10g"))
+
+    def add_row(self, name: str = "", scale: str = "1"):
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        cb = QtWidgets.QComboBox()
+        cb.setEditable(True)
+        if self.choices:
+            cb.addItems(self.choices)
+        cb.setCurrentText(name or (self.choices[0] if self.choices else ""))
+        self.table.setCellWidget(r, 0, cb)
+        self.table.setItem(r, 1, QtWidgets.QTableWidgetItem(scale))
+        return r
+
+    def delete_row(self):
+        r = self.table.currentRow()
+        if r >= 0:
+            self.table.removeRow(r)
+
+    def _fail(self, r: int, c: int, msg: str):
+        self.table.setCurrentCell(r, c)
+        w = self.table.cellWidget(r, c)
+        (w or self.table).setFocus()
+        raise ValueError(msg)
+
+    def pairs(self):
+        from .numbers import parse_number
+        out, seen = [], set()
+        for r in range(self.table.rowCount()):
+            name = self.table.cellWidget(r, 0).currentText().strip()
+            it = self.table.item(r, 1)
+            t = (it.text() if it else "").strip()
+            if not name:
+                self._fail(r, 0, f"Row {r + 1}: no name - choose one, or delete the row")
+            if self.choices is not None and name not in self.choices:
+                self._fail(r, 0, f"Row {r + 1}: {name!r} is not defined")
+            if name in seen:
+                self._fail(r, 0, f"Row {r + 1}: {name!r} is listed twice - give it one row")
+            try:
+                v = parse_number(t)
+            except ValueError:
+                self._fail(r, 1, f"Row {r + 1} ({name}): scale factor {t!r} is not a number")
+            seen.add(name)
+            out.append((name, v))
+        return out
+
+    def text(self) -> str:  # (a value for "untouched" checks: never equal to a line edit's)
+        return ""
+
+
+def scale_choices(model, obj, field_name: str, extra_tables=None):
+    """(names offered, combination names) for a name / scale field, or None (free names)."""
+    from ..model.loads import LoadCombination
+    tables = extra_tables or {}
+    if isinstance(obj, LoadCombination) and field_name == "items":
+        cases = list(model.load_cases) if "load_cases" not in tables else list(tables["load_cases"])
+        combos = list(model.load_combinations) if "load_combinations" not in tables else list(tables["load_combinations"])
+        combos = [c for c in combos if c != obj.name]
+        return cases + combos, combos
+    if field_name in ("loads",):
+        pats = list(model.load_patterns) if "load_patterns" not in tables else list(tables["load_patterns"])
+        return pats, ()
+    return None
+
+
+def is_scale_field(obj, field_name: str, value) -> bool:
+    from ..model.loads import ComboItem, LoadCombination
+    if isinstance(obj, LoadCombination) and field_name == "items":
+        return True
+    return (isinstance(value, dict) and value and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                                       for v in value.values())) or \
+        (isinstance(value, dict) and not value and field_name == "loads") or \
+        (isinstance(value, list) and value and all(isinstance(v, ComboItem) for v in value))
+
+
+def make_scale_editor(model, obj, field_name: str, value, extra_tables=None) -> ScaleTable:
+    from ..model.loads import ComboItem
+    ch = scale_choices(model, obj, field_name, extra_tables) if model is not None else None
+    choices, combos = (ch if ch is not None else (None, ()))
+    if isinstance(value, dict):
+        pairs = list(value.items())
+    else:
+        pairs = [(i.name, i.scale) for i in value if isinstance(i, ComboItem)]
+    return ScaleTable(pairs, choices, combos)
+
+
 class PropertyPanel(QtWidgets.QWidget):
     """Generic editor for one dataclass object of the model."""
 
@@ -436,7 +552,10 @@ class PropertyPanel(QtWidgets.QWidget):
         for f in dataclasses.fields(obj):
             value = getattr(obj, f.name)
             k, unit = field_unit(obj, f)
-            editor = self._make_editor(scaled(value, k))
+            if is_scale_field(obj, f.name, value):
+                editor = make_scale_editor(self.doc.model, obj, f.name, value)
+            else:
+                editor = self._make_editor(scaled(value, k))
             if editor is None:
                 continue
             self._editors[f.name] = editor
@@ -449,15 +568,19 @@ class PropertyPanel(QtWidgets.QWidget):
             cb = QtWidgets.QCheckBox()
             cb.setChecked(value)
             return cb
+        from .numbers import decimal_sign, format_number
         if isinstance(value, (int, float)) or value is None:
-            e = QtWidgets.QLineEdit("" if value is None else (f"{value:.12g}" if isinstance(value, float) else repr(value)))
+            e = QtWidgets.QLineEdit("" if value is None else (format_number(value, ".12g") if isinstance(value, float)
+                                                              else repr(value)))
             return e
         if isinstance(value, str):
             return QtWidgets.QLineEdit(value)
+        sep = "; " if decimal_sign() == "," else ", "  # (a decimal comma: items apart with ';')
         if isinstance(value, (tuple, list)) and all(isinstance(v, (int, float, bool)) or v is None for v in value):
-            return QtWidgets.QLineEdit(", ".join("" if v is None else str(v) for v in value))
+            return QtWidgets.QLineEdit(sep.join("" if v is None else (str(v) if isinstance(v, bool) or isinstance(v, int)
+                                                                      else format_number(v, ".12g")) for v in value))
         if isinstance(value, dict) and all(isinstance(v, (int, float)) for v in value.values()):
-            return QtWidgets.QLineEdit(", ".join(f"{k}={v}" for k, v in value.items()))
+            return QtWidgets.QLineEdit(sep.join(f"{k}={format_number(v, '.12g')}" for k, v in value.items()))
         if dataclasses.is_dataclass(value):
             lbl = QtWidgets.QLabel(", ".join(f"{f.name}={getattr(value, f.name)}" for f in dataclasses.fields(value)))
             lbl.setWordWrap(True)
@@ -527,31 +650,44 @@ def scaled(value, k: float):
 
 
 def _parse(editor, old):
+    from .numbers import parse_number
     if isinstance(editor, QtWidgets.QCheckBox):
         return editor.isChecked()
+    if isinstance(editor, ScaleTable):
+        pairs = editor.pairs()
+        if isinstance(old, dict):
+            return dict(pairs)
+        from ..model.loads import ComboItem
+        return [ComboItem(n, v, n in editor.combos) for n, v in pairs]
     text = editor.text().strip()
     if isinstance(old, bool):
         return text.lower() in ("1", "true", "yes")
     if old is None or isinstance(old, (int, float)):
         if text == "":
             return None
-        v = float(text)
+        v = parse_number(text)
         return int(v) if isinstance(old, int) and v == int(v) else v
     if isinstance(old, str):
         return text
     if isinstance(old, (tuple, list)):
-        parts = [p.strip() for p in text.split(",")] if text else []
+        parts = [p.strip() for p in text.split(";" if ";" in text else ",")] if text else []
         if old and isinstance(old[0], bool):
             vals = [p.lower() in ("1", "true", "yes") for p in parts]
         else:
-            vals = [None if p == "" else float(p) for p in parts]
+            vals = [None if p == "" else parse_number(p) for p in parts]
         return type(old)(vals)
-    if isinstance(old, dict):
+    if isinstance(old, dict):  # name=value pairs: every part must be one (nothing dropped)
         out = {}
-        for part in text.split(","):
-            if "=" in part:
-                k, v = part.split("=", 1)
-                out[k.strip()] = float(v)
+        for part in [p for p in text.split(";" if ";" in text else ",")]:
+            if not part.strip():
+                continue
+            if "=" not in part:
+                raise ValueError(f"{part.strip()!r}: write name=value")
+            k, v = part.split("=", 1)
+            k = k.strip()
+            if k in out:
+                raise ValueError(f"{k!r} is given twice")
+            out[k] = parse_number(v)
         return out
     raise ValueError("unsupported field")
 
@@ -652,8 +788,16 @@ class ResultsPanel(QtWidgets.QWidget):
             elif kind == "Story shears":
                 rows = res.story_shears(case)
             else:
-                br = res.base_reactions(case)
-                rows = [{"FX": br[0], "FY": br[1], "FZ": br[2]}]
+                # all six components about the global origin, both extremes of an envelope /
+                # spectrum / time history (min = max for a single static result), with the case
+                env = res.base_reaction_envelope(case)
+                comps = ("FX", "FY", "FZ", "MX", "MY", "MZ")
+                mx, mn = np.asarray(env.max, float), np.asarray(env.min, float)
+                if np.allclose(mx, mn, rtol=0.0, atol=0.0):
+                    rows = [{"Case": case, "Step": "Value", **{c: float(v) for c, v in zip(comps, mx)}}]
+                else:
+                    rows = [{"Case": case, "Step": "Max", **{c: float(v) for c, v in zip(comps, mx)}},
+                            {"Case": case, "Step": "Min", **{c: float(v) for c, v in zip(comps, mn)}}]
         except Exception as exc:
             rows = [{"error": str(exc)}]
         rows = table_in_display_units(self.doc.model, kind, rows)
@@ -808,7 +952,7 @@ _COLUMN_ITEMS = {
     "Shell forces": {"F11": "force/len", "F22": "force/len", "F12": "force/len", "V13": "force/len",
                      "V23": "force/len", "M11": "moment/len", "M22": "moment/len", "M12": "moment/len"},
     "Story shears": {"VX": "force", "VY": "force", "P": "force"},
-    "Base reactions": {"FX": "force", "FY": "force", "FZ": "force"},
+    "Base reactions": {"FX": "force", "FY": "force", "FZ": "force", "MX": "moment", "MY": "moment", "MZ": "moment"},
 }
 
 

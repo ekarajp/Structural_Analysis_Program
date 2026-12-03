@@ -6,6 +6,8 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .numbers import format_number, parse_number
+
 from ..model import FIXED, FrameSection, Model, ModelError, PINNED, ShellSection
 from ..model.loads import LinearStaticCase, LoadCombination, LoadPattern, ModalCase
 from ..model.objects import GridLine, Story
@@ -20,12 +22,15 @@ FREE6 = (False, False, False, False, False, False)
 class DataclassForm(QtWidgets.QWidget):
     """Editable form for a dataclass instance (simple fields only)."""
 
-    def __init__(self, obj=None, skip: Sequence[str] = (), parent=None):
+    def __init__(self, obj=None, skip: Sequence[str] = (), parent=None, model: Optional[Model] = None,
+                 tables: Optional[dict] = None):
         super().__init__(parent)
         self.form = QtWidgets.QFormLayout(self)
         self.editors: Dict[str, QtWidgets.QWidget] = {}
         self.obj = None
         self.skip = set(skip)
+        # the model (and the definition tables being edited) for the name / scale tables
+        self.model, self.tables = model, (tables or {})
         if obj is not None:
             self.set_object(obj)
 
@@ -42,7 +47,11 @@ class DataclassForm(QtWidgets.QWidget):
                 continue
             value = getattr(obj, f.name)
             k, unit = field_unit(obj, f)  # shown in the display units (Options > Display Units)
-            editor = PropertyPanel._make_editor(None, scaled(value, k))
+            from .panels import is_scale_field, make_scale_editor
+            if self.model is not None and is_scale_field(obj, f.name, value):
+                editor = make_scale_editor(self.model, obj, f.name, value, self.tables)
+            else:
+                editor = PropertyPanel._make_editor(None, scaled(value, k))
             if editor is None or isinstance(editor, QtWidgets.QLabel):
                 continue
             self.editors[f.name] = editor
@@ -61,7 +70,15 @@ class DataclassForm(QtWidgets.QWidget):
             if shown is not None and isinstance(ed, QtWidgets.QLineEdit) and ed.text() == shown:
                 out[name] = old  # untouched
                 continue
-            out[name] = scaled(_parse(ed, scaled(old, k)), 1.0 / k)
+            try:
+                out[name] = scaled(_parse(ed, scaled(old, k)), 1.0 / k)
+            except ValueError as exc:
+                from .panels import ScaleTable
+                if not isinstance(ed, ScaleTable):  # (a table focuses its own cell)
+                    ed.setFocus()
+                    if isinstance(ed, QtWidgets.QLineEdit):
+                        ed.selectAll()
+                raise ValueError(f"{name}: {exc}") from None
         return out
 
     def apply(self, obj=None):
@@ -98,7 +115,9 @@ class DefineDialog(QtWidgets.QDialog):
         left.addLayout(btns)
         lay.addLayout(left, 1)
         right = QtWidgets.QVBoxLayout()
-        self.form = DataclassForm(skip=skip)
+        # (the names of this dialog's own table, as edited, are offered: a combination of
+        # combinations defined in the same session)
+        self.form = DataclassForm(skip=skip, model=doc.model, tables={attr: self.table})
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.form)
@@ -112,15 +131,27 @@ class DefineDialog(QtWidgets.QDialog):
         if self.table:
             self.list.setCurrentRow(0)
 
-    def _commit_form(self):
+    def _commit_form(self) -> bool:
+        """The form into the definition; False (with the reason shown, the form kept as typed
+        and the field to correct focused) when a value cannot be read."""
         if self._current and self._current in self.table and self.form.obj is not None:
             try:
                 self.form.apply(self.table[self._current])
             except ValueError as exc:
-                QtWidgets.QMessageBox.warning(self, "Invalid value", str(exc))
+                QtWidgets.QMessageBox.warning(self, "Invalid value", f"{self._current}: {exc}\n\n"
+                                              "Correct it (or press Cancel: nothing is changed).")
+                return False
+        return True
 
     def _show(self, name: str):
-        self._commit_form()
+        if self._current and name != self._current and not self._commit_form():
+            # stay on the definition with the error (its text kept)
+            self.list.blockSignals(True)
+            items = self.list.findItems(self._current, QtCore.Qt.MatchExactly)
+            if items:
+                self.list.setCurrentItem(items[0])
+            self.list.blockSignals(False)
+            return
         self._current = name or None
         if name and name in self.table:
             self.form.set_object(self.table[name])
@@ -144,9 +175,8 @@ class DefineDialog(QtWidgets.QDialog):
         self.list.setCurrentRow(self.list.count() - 1)
 
     def copy(self):
-        if not self._current:
+        if not self._current or not self._commit_form():
             return
-        self._commit_form()
         name = self._new_name(self._current + "-")
         obj = dataclasses.replace(self.table[self._current])
         if hasattr(obj, "name"):
@@ -165,7 +195,8 @@ class DefineDialog(QtWidgets.QDialog):
         self.list.takeItem(self.list.currentRow())
 
     def accept(self):
-        self._commit_form()
+        if not self._commit_form():
+            return
         table, attr = self.table, self.attr
 
         def mutate(model: Model):
@@ -493,9 +524,9 @@ class GridStoriesDialog(QtWidgets.QDialog):
         if item is not None and item.column() == 2:
             r = item.row()
             try:
-                new = float(item.text())
-                o0 = float(table.item(r, 1).text())
-                o1 = float(table.item(r + 1, 1).text()) if r + 1 < table.rowCount() else None
+                new = parse_number(item.text())
+                o0 = parse_number(table.item(r, 1).text())
+                o1 = parse_number(table.item(r + 1, 1).text()) if r + 1 < table.rowCount() else None
             except (ValueError, AttributeError):
                 new, o1 = None, None
             if new is not None and o1 is not None:
@@ -505,7 +536,7 @@ class GridStoriesDialog(QtWidgets.QDialog):
                     for k in range(r + 1, table.rowCount()):
                         it = table.item(k, 1)
                         try:
-                            it.setText(f"{float(it.text()) + delta:g}")
+                            it.setText(format_number(parse_number(it.text()) + delta))
                         except (ValueError, AttributeError):
                             pass
                 finally:
@@ -518,9 +549,9 @@ class GridStoriesDialog(QtWidgets.QDialog):
         try:
             for r in range(table.rowCount()):
                 try:
-                    a = float(table.item(r, 1).text())
-                    b = float(table.item(r + 1, 1).text()) if r + 1 < table.rowCount() else None
-                    text = "" if b is None else f"{b - a:g}"
+                    a = parse_number(table.item(r, 1).text())
+                    b = parse_number(table.item(r + 1, 1).text()) if r + 1 < table.rowCount() else None
+                    text = "" if b is None else format_number(b - a)
                 except (ValueError, AttributeError):
                     text = ""
                 it = table.item(r, 2)
@@ -609,8 +640,8 @@ class GridStoriesDialog(QtWidgets.QDialog):
         d["a"], d["b"] = self._rows(self.x_table), self._rows(self.y_table)
         if d["type"] == "Cartesian":
             d["g"] = self._grows(self.g_table)
-        d["origin"] = (float(self.ox.text() or 0), float(self.oy.text() or 0))
-        d["rotation"] = float(self.rot.text() or 0)
+        d["origin"] = (parse_number(self.ox.text() or "0"), parse_number(self.oy.text() or "0"))
+        d["rotation"] = parse_number(self.rot.text() or "0")
 
     def _switch_system(self, name: str):
         if not name or name not in self._systems:
@@ -790,7 +821,7 @@ class GridStoriesDialog(QtWidgets.QDialog):
             name = a.text().strip() if a else ""
             if not name:
                 continue
-            out.append((name, float(b.text()) if b and b.text().strip() else 0.0))
+            out.append((name, parse_number(b.text()) if b and b.text().strip() else 0.0))
         return out
 
     @staticmethod
@@ -805,7 +836,7 @@ class GridStoriesDialog(QtWidgets.QDialog):
             v = []
             for c in range(1, 5):
                 cell = table.item(r, c)
-                v.append(float(cell.text()) if cell and cell.text().strip() else 0.0)
+                v.append(parse_number(cell.text()) if cell and cell.text().strip() else 0.0)
             if abs(v[0] - v[2]) + abs(v[1] - v[3]) <= 0:
                 raise ValueError(f"General line {name}: its two points are the same")
             out.append((name, *v))
@@ -1058,7 +1089,7 @@ class LoadDialog(QtWidgets.QDialog):
         pat = self.pattern.currentText()
         if not pat:
             raise ModelError("NO_PATTERN", "Define a load pattern first")
-        vals = {k: (float(e.text()) if e.text().strip() else None) for k, e in self.fields.items()}
+        vals = {k: (parse_number(e.text()) if e.text().strip() else None) for k, e in self.fields.items()}
         replace = self.replace.isChecked()
         kind = self.kind
         direction = getattr(self, "direction", None)
@@ -1127,7 +1158,7 @@ class VectorDialog(QtWidgets.QDialog):
         self.edits = []
         defaults = defaults or [0.0] * len(labels)
         for lab, val in zip(labels, defaults):
-            e = QtWidgets.QLineEdit(f"{val:g}")
+            e = QtWidgets.QLineEdit(format_number(val))
             self.edits.append(e)
             f.addRow(lab, e)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -1136,7 +1167,7 @@ class VectorDialog(QtWidgets.QDialog):
         f.addRow(bb)
 
     def values(self) -> List[float]:
-        return [float(e.text() or 0.0) for e in self.edits]
+        return [parse_number(e.text() or "0") for e in self.edits]
 
 
 class MultiChoiceDialog(QtWidgets.QDialog):

@@ -1168,17 +1168,69 @@ class Results:
         return FrameStationForces(frame, name, st0.station, env.max, env.min)
 
     # ---------------------------------------------------------- export
-    def to_dict(self, cases: Optional[Iterable[str]] = None) -> dict:
+    def to_dict(self, cases: Optional[Iterable[str]] = None, combinations: bool = True,
+                shells: bool = False) -> dict:
+        """The results as plain data (Export Results): per analysis case - and, with
+        ``combinations``, per load combination - the joint displacements and reactions, the
+        base reaction (6 components about the origin, max and min), frame forces and, with
+        ``shells``, the shell forces table (the rows of the Shell forces table).  Envelope
+        values have a ...Min column beside the maximum.  ``contents`` lists what is in it."""
         names = list(cases) if cases else list(self.cases)
-        out = {"units": f"{self.U.force}-{self.U.length}", "cases": {}}
+        out = {"units": f"{self.U.force}-{self.U.length}",
+               "contents": {"cases": "joint_displacements, joint_reactions, base_reaction, frame_forces"
+                                     + (", shell_forces" if shells else "") + ", modal tables (modal cases)",
+                            "combinations": bool(combinations), "shell_forces": bool(shells),
+                            "base_reaction": "FX FY FZ MX MY MZ about the global origin; max and min"},
+               "cases": {}}
+
+        def entry_of(n, kind):
+            entry = {"type": kind}
+            for key, fn in (("joint_displacements", lambda: self.joint_displacements(n)),
+                            ("joint_reactions", lambda: self.joint_reactions(n)),
+                            ("base_reaction", lambda: {"max": [float(v) for v in self.base_reaction_envelope(n).max],
+                                                       "min": [float(v) for v in self.base_reaction_envelope(n).min]})):
+                try:
+                    entry[key] = fn()
+                except Exception as exc:  # (a result this case does not have)
+                    entry.setdefault("not_available", {})[key] = str(exc)
+            return entry
+
         for n in names:
             r = self.cases[n]
-            entry = {"type": r.type, "joint_displacements": self.joint_displacements(n),
-                     "joint_reactions": self.joint_reactions(n), "warnings": r.warnings}
+            entry = entry_of(n, r.type)
+            entry["warnings"] = r.warnings
             if r.modal is not None and r.type == "Modal":
                 entry["modal_periods"] = self.modal_periods(n)
                 entry["modal_mass_ratios"] = self.modal_participating_mass_ratios(n)
             if r.type != "Modal":
                 entry["frame_forces"] = [row for f in self.model.frames for row in self.frame_forces(f, n).table()]
+                if shells and len(self.am.shells):
+                    entry["shell_forces"] = _table_rows(self.shell_forces_table(n))
             out["cases"][n] = entry
+        if combinations and self.model.load_combinations:
+            out["combinations"] = {}
+            for n, combo in self.model.load_combinations.items():
+                entry = entry_of(n, f"Combination ({combo.type})")
+                try:
+                    entry["frame_forces"] = [row for f in self.model.frames for row in self.frame_forces(f, n).table()]
+                except Exception as exc:
+                    entry.setdefault("not_available", {})["frame_forces"] = str(exc)
+                if shells and len(self.am.shells):
+                    try:
+                        entry["shell_forces"] = _table_rows(self.shell_forces_table(n))
+                    except Exception as exc:
+                        entry.setdefault("not_available", {})["shell_forces"] = str(exc)
+                out["combinations"][n] = entry
         return out
+
+
+def _table_rows(table) -> list:
+    """The rows of an array-backed result table (ShellForcesTable) as dicts of plain values."""
+    out = []
+    for r in range(len(table)):
+        row = {}
+        for c in table.columns(r):
+            v = table.value(r, c)
+            row[c] = float(v) if isinstance(v, (np.floating, float)) else (int(v) if isinstance(v, np.integer) else v)
+        out.append(row)
+    return out

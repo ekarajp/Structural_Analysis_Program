@@ -20,12 +20,18 @@ unit (its label gets ``[kgf/m]``) and returned in the model's units.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional, Sequence
 
 from PySide6 import QtCore, QtWidgets
 
 # the display units of the open model (set by the main window when the model changes)
 DISPLAY = {"units": None}
+
+
+def QtGui_text(rich: str) -> str:
+    """A label's text without markup (for messages)."""
+    return re.sub(r"<[^>]+>", "", rich).strip()
 
 
 def display_units():
@@ -122,7 +128,8 @@ class FormDialog(QtWidgets.QDialog):
             w.setValue(default)
             return w, "int"
         if isinstance(default, float) or opts.get("optional") or opts.get("float"):
-            w = QtWidgets.QLineEdit("" if default is None else f"{float(default):.10g}")
+            from .numbers import format_number
+            w = QtWidgets.QLineEdit("" if default is None else format_number(float(default), ".10g"))
             if opts.get("optional"):
                 w.setPlaceholderText("(none)")
             return w, "float?" if opts.get("optional") else "float"
@@ -152,10 +159,49 @@ class FormDialog(QtWidgets.QDialog):
                 if not t:
                     out[key] = None if kind == "float?" else 0.0
                 else:
-                    out[key] = float(t) / self._factors.get(key, 1.0)
+                    from .numbers import parse_number
+                    try:
+                        out[key] = parse_number(t) / self._factors.get(key, 1.0)
+                    except ValueError:
+                        raise ValueError(f"{self._label_of(key)}: {t!r} is not a number") from None
             else:
                 out[key] = w.text()
         return out
+
+    def _label_of(self, key: str) -> str:
+        w = self._widgets.get(key)
+        lay = self.findChild(QtWidgets.QFormLayout)
+        if w is not None and lay is not None:
+            lab = lay.labelForField(w)
+            if isinstance(lab, QtWidgets.QLabel):
+                return QtGui_text(lab.text())
+        return key
+
+    def bad_field(self) -> Optional[str]:
+        """The key of the first number field that cannot be read (None: all fine)."""
+        from .numbers import parse_number
+        for key, w in self._widgets.items():
+            if self._kinds[key] in ("float", "float?"):
+                t = w.text().strip()
+                if t:
+                    try:
+                        parse_number(t)
+                    except ValueError:
+                        return key
+        return None
+
+    def accept(self):
+        # a number that cannot be read keeps the form open on its field (nothing lost)
+        key = self.bad_field()
+        if key is not None:
+            w = self._widgets[key]
+            QtWidgets.QMessageBox.warning(self, self.windowTitle() or "Invalid number",
+                                          f"{self._label_of(key)}: {w.text().strip()!r} is not a number.\n"
+                                          "Correct it (or press Cancel).")
+            w.setFocus()
+            w.selectAll()
+            return
+        super().accept()
 
     def set_value(self, key: str, value):
         w, kind = self._widgets[key], self._kinds[key]
@@ -173,7 +219,8 @@ class FormDialog(QtWidgets.QDialog):
         else:
             if isinstance(value, float):
                 value = value * self._factors.get(key, 1.0)
-            w.setText("" if value is None else (f"{value:g}" if isinstance(value, float) else str(value)))
+            from .numbers import format_number
+            w.setText("" if value is None else (format_number(value) if isinstance(value, float) else str(value)))
 
 
 def ask(parent, title: str, fields: Sequence[tuple], note: Optional[str] = None) -> Optional[Dict[str, Any]]:
