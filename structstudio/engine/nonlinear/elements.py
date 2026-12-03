@@ -599,7 +599,13 @@ class ElasticHingeFrame(NLFrame):
             c = EI / ((1.0 + phi) * L)
             kel[a, a] = kel[b, b] = c * (4.0 + phi)
             kel[a, b] = kel[b, a] = c * (2.0 - phi)
-        self.kel = kel
+        # end releases (and partial fixity springs) of the member: in series with the elastic
+        # span at the basic DOF they act on, condensed out (q_r = k_f h_r; fully released:
+        # q_r = 0) - as the linear formulation does; they were ignored here (a pinned brace or
+        # beam with hinges, and every frame in a large-displacement analysis, was clamped)
+        self._rel_idx, self._rel_k = self._basic_releases(el)
+        self.kel_clamped = kel
+        self.kel = self._condense_releases(kel)
         # one hinge per basic DOF (an axial hinge at either end acts on the elongation)
         seen = {}
         for h in hinges:
@@ -617,8 +623,53 @@ class ElasticHingeFrame(NLFrame):
         self._hk = np.zeros(m)
         self._hf = np.zeros(m)
 
+    # basic DOFs: 0 N, 1 M3 at I, 2 M3 at J, 3 M2 at I, 4 M2 at J, 5 T; releases_i / _j are
+    # (P, V2, V3, T, M2, M3) in member axes
+    _REL_MAP = {(0, 0): 0, (1, 0): 0, (0, 3): 5, (1, 3): 5, (0, 5): 1, (1, 5): 2, (0, 4): 3, (1, 4): 4}
+
+    def _basic_releases(self, el):
+        idx, kf = [], []
+        for end, rel, fix in ((0, el.releases_i, getattr(el, "fixity_i", np.zeros(6))),
+                              (1, el.releases_j, getattr(el, "fixity_j", np.zeros(6)))):
+            for d in range(6):
+                if not rel[d]:
+                    continue
+                if d in (1, 2):
+                    from ...model.base import ModelError
+                    raise ModelError("UNSUPPORTED_RELEASE",
+                                     f"Frame element {self.id}: a shear release (V{d + 1}) is not supported on a "
+                                     "member with hinges or in a large-displacement analysis - remove the shear "
+                                     "release (or the hinges)")
+                b = self._REL_MAP[(end, d)]
+                k = float(fix[d]) if fix is not None else 0.0
+                if b in idx:  # (axial or torsion released at both ends: once, springs in series)
+                    n = idx.index(b)
+                    kf[n] = 0.0 if (k == 0.0 or kf[n] == 0.0) else 1.0 / (1.0 / k + 1.0 / kf[n])
+                    continue
+                idx.append(b)
+                kf.append(k)
+        return np.array(idx, dtype=int), np.array(kf, dtype=float)
+
+    def _condense_releases(self, K):
+        r = self._rel_idx
+        if not r.size:
+            return K
+        J = np.diag(self._rel_k) + K[np.ix_(r, r)]
+        Kc = K - K[:, r] @ np.linalg.solve(J, K[r, :])
+        free = r[self._rel_k == 0.0]
+        Kc[free, :] = 0.0
+        Kc[:, free] = 0.0
+        return Kc
+
     def _loads_changed(self):
-        self.q0 = self._clamped_basic_forces()
+        q0 = self._clamped_basic_forces()
+        r = self._rel_idx
+        if r.size:  # the span loads with the ends released: q0 - K_r (D + K_rr)^-1 q0_r
+            K = self.kel_clamped
+            J = np.diag(self._rel_k) + K[np.ix_(r, r)]
+            q0 = q0 - K[:, r] @ np.linalg.solve(J, q0[r])
+            q0[r[self._rel_k == 0.0]] = 0.0
+        self.q0 = q0
 
     def basic_initial_stiffness(self):
         if not len(self.hinges):
@@ -710,7 +761,7 @@ class ElasticHingeFrame(NLFrame):
         g0 = gk(x0)
         if g0 == 0.0:
             return x0
-        Kkk = self.kel[self.idx[k], self.idx[k]]
+        Kkk = max(self.kel[self.idx[k], self.idx[k]], 1e-12 * float(np.abs(np.diag(self.kel_clamped)).max()))
         step = abs(g0) / Kkk + 1e-12
         # g is increasing in x: move against the sign of g to bracket the root
         a, ga = x0, g0
