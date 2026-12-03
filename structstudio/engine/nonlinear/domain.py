@@ -74,10 +74,12 @@ class NonlinearDomain:
             vals.append(K.ravel())
         shell_parts = list(asm.shell_stiffness_parts())
         for node in self.am.nodes:
-            if not np.any(node.springs):
+            if not node.has_springs():
                 continue
             Tn = node_transform(node)
             Kn = Tn.T @ np.diag(node.springs) @ Tn
+            if node.spring_global is not None:
+                Kn = Kn + node.spring_global
             r, c = np.nonzero(Kn)
             rows.append(6 * node.id + r)
             cols.append(6 * node.id + c)
@@ -354,7 +356,7 @@ class NonlinearDomain:
         out: Dict[int, np.ndarray] = {}
         support_res = self.asm.support_residual(res)
         for node in am.nodes:
-            if np.any(node.restraints) or np.any(node.springs):
+            if np.any(node.restraints) or node.has_springs():
                 Tn = node_transform(node)
                 sl = slice(6 * node.id, 6 * node.id + 6)
                 r_l = support_res(node, Tn)  # with the constrained nodes hanging on it
@@ -362,9 +364,10 @@ class NonlinearDomain:
                 r = np.zeros(6)
                 sel = node.restraints.astype(bool)
                 r[sel] = r_l[sel]
+                g = Tn @ (-node.spring_global @ u_full[sl]) if node.spring_global is not None else np.zeros(6)
                 for k in range(6):
-                    if node.springs[k] > 0 and not node.restraints[k]:
-                        r[k] = -node.springs[k] * u_l[k]
+                    if not node.restraints[k]:
+                        r[k] = (-node.springs[k] * u_l[k] if node.springs[k] > 0 else 0.0) + g[k]
                 out[node.id] = Tn.T @ r
         for lk in self.links:
             if len(lk.nodes) == 1:

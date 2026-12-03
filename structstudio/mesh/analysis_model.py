@@ -27,6 +27,18 @@ class Node:
     # joint local axes (rows = local 1, 2, 3 in global): restraints and springs act in them
     local_axes: Optional[np.ndarray] = None
     ground_disp: Dict[str, np.ndarray] = field(default_factory=dict)  # pattern -> (6,) SI, node axes
+    # springs defined in GLOBAL axes, full 6x6 (area springs normal to a sloping floor:
+    # k n n^T couples the axes; line springs) - never turned by the joint's local axes
+    spring_global: Optional[np.ndarray] = None
+
+    def add_global_spring(self, K: np.ndarray, at: int = 0) -> None:
+        """Add the 3x3 ``K`` (global) to the translational (at 0) or rotational (at 3) block."""
+        if self.spring_global is None:
+            self.spring_global = np.zeros((6, 6))
+        self.spring_global[at:at + 3, at:at + 3] += np.asarray(K, float)
+
+    def has_springs(self) -> bool:
+        return bool(np.any(self.springs)) or (self.spring_global is not None and bool(np.any(self.spring_global)))
 
 
 @dataclass
@@ -101,8 +113,10 @@ class FrameElement:
 @dataclass
 class ShellLoad:
     pattern: str
-    kind: str  # pressure (local 3) | force (global uniform force/area) | temperature
-    value: np.ndarray  # pressure: (1,) ; force: (3,) global
+    kind: str  # pressure (local 3) | force (global uniform force/area) | nodal | temperature
+    # pressure: (1,) ; force: (3,) global ; nodal: (4, 3) global forces at the 4 nodes (the
+    # consistent loads of a load varying over the element or on part of it: integral N_i p dA)
+    value: np.ndarray
 
 
 @dataclass

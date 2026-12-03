@@ -501,10 +501,12 @@ class Assembler:
         # nodal springs (in the joint local axes when the joint has them)
         sp_rows, sp_cols, sp_vals = [], [], []
         for node in am.nodes:
-            if not np.any(node.springs):
+            if not node.has_springs():
                 continue
             Tn = node_transform(node)
             Kn = Tn.T @ np.diag(node.springs) @ Tn
+            if node.spring_global is not None:
+                Kn = Kn + node.spring_global
             r, c = np.nonzero(Kn)
             sp_rows += (6 * node.id + r).tolist()
             sp_cols += (6 * node.id + c).tolist()

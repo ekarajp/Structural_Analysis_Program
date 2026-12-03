@@ -388,7 +388,9 @@ def _spring_model():
 
 def _mesh_kz(m):
     from structstudio.mesh.mesher import build_analysis_model
-    return round(sum(float(n.springs[2]) for n in build_analysis_model(m).nodes) / 1000.0, 6)  # (mesh in N: kN/m)
+    # (mesh in N: kN/m; line springs are global-axis springs, Node.spring_global)
+    return round(sum(float(n.springs[2]) + (0.0 if n.spring_global is None else float(n.spring_global[2, 2]))
+                     for n in build_analysis_model(m).nodes) / 1000.0, 6)
 
 
 def test_e10_delete_a_line_spring_joint_takes_the_spring_or_keeps_the_joint():

@@ -353,9 +353,10 @@ class Mesher:
                 hi = ts[idx + 1] if idx + 1 < len(ts) else t
                 trib = 0.5 * (hi - lo) * L
                 node = am.nodes[hits[t]]
-                node.springs[:3] += k * trib
+                # (global axes: added apart from the joint's own springs, which act in its local axes)
+                node.add_global_spring(np.diag(k * trib))
                 if kr:
-                    node.springs[3:6] += kr * trib * e ** 2
+                    node.add_global_spring(kr * trib * np.outer(e, e), 3)
 
     # ============================================================ helpers
     def _xyz(self, p: Point) -> np.ndarray:
@@ -1604,11 +1605,30 @@ class Mesher:
                 if projected and not isinstance(direction, int):
                     value *= _projection_factor(normal, direction)  # per projected area -> per area
                 region = getattr(ld, "region", None)
-                if region is not None:  # a load panel over part of the area: this element's part
-                    value *= _part_inside(np.array([P3[i] for i in c]),
-                                          np.asarray(region, float) * U.factor("length"))  # model units -> SI
-                    if value == 0.0:
+                if region is not None or getattr(ld, "height", None) is not None:
+                    # on part of the element and / or varying over it: consistent nodal forces
+                    # (integral of N_i p over the loaded part) - the resultant and its point
+                    # of action exact on any mesh (a patch load was moved to the element
+                    # centre, a pressure varying with height taken at the area's centroid)
+                    if isinstance(direction, int) and direction != 3:
+                        raise ModelError("UNSUPPORTED_LOAD", f"Area {a.name}: only local 3 (pressure) supported for local loads")
+                    Lf = U.factor("length")
+                    scale = value / ld.value if ld.value else (
+                        U.factor("force_per_area") * (_projection_factor(normal, direction)
+                                                      if projected and not isinstance(direction, int) else 1.0))
+                    cell3 = np.array([P3[i] for i in c], float)
+                    w = _consistent_weights(cell3, lambda X, ld=ld: ld.at(X[2] / Lf) * scale
+                                            if hasattr(ld, "at") else ld.value * scale,
+                                            None if region is None else np.asarray(region, float) * Lf)
+                    if not np.any(w):
                         continue
+                    if isinstance(direction, int):
+                        nv = np.cross(cell3[2] - cell3[0], cell3[3] - cell3[1])
+                        dv = nv / (np.linalg.norm(nv) or 1.0)
+                    else:
+                        dv = np.asarray(direction, float)
+                    el.loads.append(ShellLoad(ld.pattern, "nodal", np.outer(w, dv)))
+                    continue
                 if isinstance(direction, int):
                     if direction != 3:
                         raise ModelError("UNSUPPORTED_LOAD", f"Area {a.name}: only local 3 (pressure) supported for local loads")
@@ -1619,15 +1639,18 @@ class Mesher:
             elem_ids.append(el.id)
         # area springs -> nodal springs by tributary area (normal direction)
         if a.spring:
+            # normal to the area: k A n n^T in global axes (the diagonal alone of a sloping
+            # floor's springs resisted sliding along it; joint local axes turned them)
             k_area = a.spring * U.factor("weight_per_volume")
-            nrm = np.abs(normal) / (np.linalg.norm(normal) or 1.0)
+            nrm = np.asarray(normal, float) / (np.linalg.norm(normal) or 1.0)
+            nn = np.outer(nrm, nrm)
             for c in cells:
                 ids = tuple(int(nid_of[i]) for i in c)
                 if len(set(ids)) < 4:
                     continue
                 cell = np.array([P3[i] for i in c])
                 for nid, ta in zip(ids, quad_tributary_areas(cell)):
-                    self.am.nodes[nid].springs[:3] += k_area * float(ta) * nrm ** 2
+                    self.am.nodes[nid].add_global_spring(k_area * float(ta) * nn)
         # register diaphragm membership of all mesh nodes
         if a.diaphragm and cells:
             z = float(np.mean(pts[:, 2]))
@@ -2776,6 +2799,78 @@ def _length_inside_column(h: np.ndarray, d: np.ndarray, axes: np.ndarray, t3: fl
         if abs(dc) > 1e-12:
             s = min(s, ((half if dc > 0 else -half) - c) / dc)
     return float(max(0.0, s)) if np.isfinite(s) else 0.0
+
+
+# Dunavant rule, degree 5 (7 points): barycentric coordinates and weights (sum 1)
+_TRI7 = (
+    ((1 / 3, 1 / 3, 1 / 3), 0.225),
+    ((0.059715871789770, 0.470142064105115, 0.470142064105115), 0.132394152788506),
+    ((0.470142064105115, 0.059715871789770, 0.470142064105115), 0.132394152788506),
+    ((0.470142064105115, 0.470142064105115, 0.059715871789770), 0.132394152788506),
+    ((0.797426985353087, 0.101286507323456, 0.101286507323456), 0.125939180544827),
+    ((0.101286507323456, 0.797426985353087, 0.101286507323456), 0.125939180544827),
+    ((0.101286507323456, 0.101286507323456, 0.797426985353087), 0.125939180544827),
+)
+
+
+def _bilinear_inverse(C: np.ndarray, x: np.ndarray):
+    """(xi, eta) of point ``x`` in the 2-D quadrilateral ``C`` (nodes at (-1,-1), (1,-1),
+    (1,1), (-1,1)) - Newton iterations."""
+    xi = eta = 0.0
+    for _ in range(25):
+        N = 0.25 * np.array([(1 - xi) * (1 - eta), (1 + xi) * (1 - eta), (1 + xi) * (1 + eta), (1 - xi) * (1 + eta)])
+        dxi = 0.25 * np.array([-(1 - eta), (1 - eta), (1 + eta), -(1 + eta)])
+        deta = 0.25 * np.array([-(1 - xi), -(1 + xi), (1 + xi), (1 - xi)])
+        r = N @ C - x
+        J = np.column_stack([dxi @ C, deta @ C])
+        try:
+            d = np.linalg.solve(J, r)
+        except np.linalg.LinAlgError:
+            break
+        xi, eta = xi - d[0], eta - d[1]
+        if abs(d[0]) + abs(d[1]) < 1e-13:
+            break
+    return xi, eta
+
+
+def _consistent_weights(cell3: np.ndarray, pfun, region3=None) -> np.ndarray:
+    """Integral of N_i(x) p(x) over the (planar) 4-node element ``cell3`` - inside the
+    polygon ``region3`` (same plane) when given: the consistent nodal loads of a load
+    ``p`` (force / area, any function of the point) on the element or on part of it.
+    The four weights sum to the integral of p, and their moment about any point is that of
+    the load (the element's geometry is its own isoparametric map)."""
+    cell3 = np.asarray(cell3, float)
+    o = cell3.mean(axis=0)
+    nv = np.cross(cell3[2] - cell3[0], cell3[3] - cell3[1])
+    n = nv / (np.linalg.norm(nv) or 1.0)
+    e1 = cell3[1] - cell3[0]
+    e1 = e1 - (e1 @ n) * n
+    e1 /= (np.linalg.norm(e1) or 1.0)
+    e2 = np.cross(n, e1)
+    to2 = lambda Q: np.array([[(q - o) @ e1, (q - o) @ e2] for q in np.asarray(Q, float)])  # noqa: E731
+    C = to2(cell3)
+    if region3 is None:
+        pieces = [C]
+    else:
+        R = np.asarray(region3, float)
+        R2 = to2(R)
+        pieces = [pg.clip_convex(C, R2[list(t)]) for t in pg.triangulate(R2)]
+    w = np.zeros(4)
+    for pc in pieces:
+        if len(pc) < 3:
+            continue
+        for i, j, k in pg.triangulate(pc):
+            T = pc[[i, j, k]]
+            A = abs(pg.signed_area(T))
+            if A <= 0:
+                continue
+            for (l0, l1, l2), wt in _TRI7:
+                x2 = l0 * T[0] + l1 * T[1] + l2 * T[2]
+                xi, eta = _bilinear_inverse(C, x2)
+                N = 0.25 * np.array([(1 - xi) * (1 - eta), (1 + xi) * (1 - eta),
+                                     (1 + xi) * (1 + eta), (1 - xi) * (1 + eta)])
+                w += A * wt * N * float(pfun(o + x2[0] * e1 + x2[1] * e2))
+    return w
 
 
 def _part_inside(cell3: np.ndarray, region3: np.ndarray) -> float:

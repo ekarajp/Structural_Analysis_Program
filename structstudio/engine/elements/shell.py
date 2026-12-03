@@ -428,6 +428,10 @@ class ShellFormulation:
             elif ld.kind == "force":
                 for i in range(4):
                     f_global[6 * i:6 * i + 3] += np.asarray(ld.value, float) * self.tributary[i]
+            elif ld.kind == "nodal":  # consistent nodal forces (global), computed by the mesher
+                F = np.asarray(ld.value, float).reshape(4, 3)
+                for i in range(4):
+                    f_global[6 * i:6 * i + 3] += F[i]
         if self_weight and self.el.weight_per_area:
             b = np.array([0.0, 0.0, -self.el.weight_per_area * self_weight])
             f_local += self._body_force_local(self.axes @ b)

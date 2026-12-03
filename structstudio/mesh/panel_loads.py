@@ -89,8 +89,51 @@ class RegionAreaLoad:
     pattern: str
     value: float
     direction: str
-    region: np.ndarray
+    region: Optional[np.ndarray]  # None: the whole area
     fraction: float = 1.0  # loaded part of the whole area
+    # a load varying with height: (z0, z1, value at z0, value at z1), model units, linear in
+    # global Z between them (constant beyond); ``value`` is then only its mean for reports -
+    # the mesher integrates the varying value over each element (exact force and moment)
+    height: Optional[tuple] = None
+
+    def at(self, z: float) -> float:
+        """Intensity at height ``z`` (model units)."""
+        if self.height is None:
+            return float(self.value)
+        z0, z1, v0, v1 = self.height
+        if abs(z1 - z0) < 1e-12:
+            return 0.5 * (v0 + v1)
+        t = min(max((z - z0) / (z1 - z0), 0.0), 1.0)
+        return v0 + (v1 - v0) * t
+
+
+def integral_over(poly3, region3, pfun, holes=()) -> float:
+    """Integral of ``pfun(xyz)`` (linear in xyz) over planar polygon ``poly3`` inside
+    ``region3`` (None: all of it), less ``holes`` - exact for a linear function."""
+    from .polygon2d import clip_convex, signed_area, triangulate
+    P = np.asarray(poly3, float)
+    o, e1, e2, _ = polygon_frame(P)
+    to2 = lambda Q: np.array([[(q - o) @ e1, (q - o) @ e2] for q in np.asarray(Q, float)])  # noqa: E731
+    to3 = lambda q: o + q[0] * e1 + q[1] * e2  # noqa: E731
+
+    def over(subject2, region2):
+        pieces = [subject2] if region2 is None else \
+            [clip_convex(subject2, region2[list(t)]) for t in triangulate(region2)]
+        tot = 0.0
+        for pc in pieces:
+            if len(pc) < 3:
+                continue
+            for i, j, k in triangulate(pc):
+                tri = pc[[i, j, k]]
+                tot += abs(signed_area(tri)) * float(pfun(to3(tri.mean(axis=0))))
+        return tot
+    S = to2(P)
+    R = None if region3 is None else to2(region3)
+    tot = over(S, R)
+    for H in holes:
+        H2 = to2(H)
+        tot -= over(H2, R) if R is not None else over(H2, None)
+    return tot
 
 
 def overlap_area_2d(subject: np.ndarray, region: np.ndarray) -> float:
@@ -1061,11 +1104,19 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                 ar = polygon_area(np.array([[(q - o) @ e1, (q - o) @ e2] for q in A]))
             except ValueError:
                 ar = 0.0
-            for ld in area_items(panel):
+            zs = [p[2] for p in panel.points] or [0.0]
+            for case, ld in zip(panel.loads, area_items(panel)):
+                total = ld.value * ar
+                if case.varying:  # (varying with height: integrated over each element - the
+                    # value at the centroid put the resultant at mid-height: 784.8 for 523.2 kN m)
+                    ld = RegionAreaLoad(ld.pattern, ld.value, ld.direction, None, 1.0,
+                                        (min(zs), max(zs), case.value_lower, case.value_upper))
+                    total = integral_over(A, None, lambda x, ld=ld: ld.at(x[2])) if ar > 0 else 0.0
+                    ld.value = total / ar if ar > 0 else ld.value  # (the mean, for reports)
                 area_loads.setdefault(bound.name, []).append(ld)
                 old = rep.get(ld.pattern, (0.0, 0.0))
-                carried = ld.value * ar if not bound.is_opening else 0.0
-                rep[ld.pattern] = (old[0] + ld.value * ar, old[1] + carried)
+                carried = total if not bound.is_opening else 0.0
+                rep[ld.pattern] = (old[0] + total, old[1] + carried)
             report[panel.name] = rep
             continue
         # a panel made from an area follows the area's current polygon
@@ -1105,7 +1156,18 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                         carried += sum(c_ for _, c_ in sub.values())
                         continue
                     region = res.shell_regions.get(aname)
-                    if region is None:
+                    if case.varying:  # (the value varies with height: integrated, not taken at a point)
+                        h = (load["z0"], load["z1"], load["value_lower"], load["value_upper"])
+                        full = _poly3_area(area_polys[aname])
+                        part = full if region is None else res.shell_loaded_area.get(aname, 0.0)
+                        part -= sum(_poly3_area(H) if region is None else _overlap3(H, region) for H in holes_of(aname))
+                        rl = RegionAreaLoad(case.pattern, pressure, _direction_text(dvec),
+                                            None if region is None else np.asarray(region, float),
+                                            part / full if full > 0 else 0.0, h)
+                        area_loads.setdefault(aname, []).append(rl)
+                        carried += integral_over(area_polys[aname], region, lambda x, rl=rl: rl.at(x[2]),
+                                                 holes_of(aname))
+                    elif region is None:
                         area_loads.setdefault(aname, []).append(AreaLoad(case.pattern, pressure, _direction_text(dvec)))
                         carried += pressure * (_poly3_area(area_polys[aname]) - sum(_poly3_area(H) for H in holes_of(aname)))
                     else:  # the part of the area under the panel only

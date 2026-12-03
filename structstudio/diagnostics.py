@@ -119,7 +119,7 @@ def pre_checks(model, am) -> List[Issue]:
     tied = {t.node for t in getattr(am, "ties", [])}
     for body in getattr(am, "bodies", []) or []:
         tied.update(body.nodes)
-    supported = {nd.id for nd in am.nodes if np.any(nd.restraints) or np.any(nd.springs)}
+    supported = {nd.id for nd in am.nodes if np.any(nd.restraints) or nd.has_springs()}
     in_diaphragm = {n for c in am.constraints for n in c.nodes}
     # 1) loads that reach nothing
     lost: Dict[int, Dict[str, float]] = {}

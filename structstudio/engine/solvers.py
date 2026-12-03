@@ -372,7 +372,7 @@ class Engine:
         support_res = self.asm.support_residual(residual)
         reactions: Dict[int, np.ndarray] = {}
         for node in am.nodes:
-            if np.any(node.restraints) or np.any(node.springs):
+            if np.any(node.restraints) or node.has_springs():
                 Tn = node_transform(node)
                 sl = slice(6 * node.id, 6 * node.id + 6)
                 res_l = support_res(node, Tn)  # joint local axes, with the constrained nodes on it
@@ -385,10 +385,12 @@ class Engine:
                 r = np.zeros(6)
                 sel = node.restraints | (node.springs > 0)
                 r[sel] = res_l[sel]
-                # spring reaction = -k (u - u_ground) (force the ground applies)
+                # spring reaction = -k (u - u_ground) (force the ground applies); springs in
+                # global axes (area / line springs): -K u, put in the joint's axes
+                g = Tn @ (-node.spring_global @ u_full[sl]) if node.spring_global is not None else np.zeros(6)
                 for d in range(6):
-                    if node.springs[d] > 0 and not node.restraints[d]:
-                        r[d] = -node.springs[d] * (u_l[d] - dg[d])
+                    if not node.restraints[d] and (node.springs[d] > 0 or g[d] != 0.0):
+                        r[d] = (-node.springs[d] * (u_l[d] - dg[d]) if node.springs[d] > 0 else 0.0) + g[d]
                 reactions[node.id] = Tn.T @ r  # global
         for lk in self.asm.links:  # a grounded link is a support: its force is a reaction
             if len(lk.nodes) == 1:
@@ -566,7 +568,7 @@ class Engine:
         the same layout as a solved case."""
         am = self.am
         n = am.n_nodes
-        reactions = {node.id: np.zeros(6) for node in am.nodes if np.any(node.restraints) or np.any(node.springs)}
+        reactions = {node.id: np.zeros(6) for node in am.nodes if np.any(node.restraints) or node.has_springs()}
         end_forces = np.zeros((len(am.frames), 12))
         elem_loads = {fe.el.id: [] for fe in self.asm.frames}
         shell_res = {}
