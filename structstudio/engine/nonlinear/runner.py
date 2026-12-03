@@ -72,9 +72,18 @@ class NonlinearRunner:
         b = NonlinearBuilder(self.model, self.am, self.asm)
         frames = b.frames()
         links = b.links()
+        from .elements import AxialLimitFrame, ElasticHingeFrame
+        for fe in self.engine._limited_frames():  # tension / compression limits: an element of the domain
+            e = frames.get(fe.el.id)
+            if e is None:
+                frames[fe.el.id] = AxialLimitFrame(fe, geometry)
+            else:
+                w = (f"Frame element {fe.el.id}: tension / compression limits are not applied on a member with "
+                     "hinges or a fiber section")
+                if w not in b.warnings:
+                    b.warnings.append(w)
         if _is_corot(geometry):
             # large displacements: every frame becomes an element of the domain
-            from .elements import ElasticHingeFrame
             for fe in self.asm.frames:
                 if fe.el.id not in frames:
                     frames[fe.el.id] = ElasticHingeFrame(fe, [])
@@ -826,16 +835,22 @@ class NonlinearRunner:
         mon = np.array(mon, dtype=int)
         U6 = U.reshape(n + 1, n_nodes, 6)
         # per-mode frame end forces and reactions, superposed
-        K_full = asm.stiffness_full()
+        # (the stiffness the modes were found with: a P-Delta stiffness when the modal case uses one)
+        stiff = getattr(self.model.load_cases.get(case.modal_case), "stiffness_from", None)
+        K_full = eng._pdelta_K_full[stiff] if stiff else asm.stiffness_full()
         ef_m = np.zeros((m, len(self.am.frames), 12))
         rm: Dict[int, np.ndarray] = {}
+        dist_m = np.zeros((m, 6))  # distributed supports (frame foundations) of each mode
         for k in range(m):
             react, ef, _, _ = eng._recover(phi[:, k], {}, np.zeros(asm.dofs.n_full), K_full)
             ef_m[k] = ef
             for nid, r in react.items():
                 rm.setdefault(nid, np.zeros((m, 6)))[k] = r
+            if eng._last_distributed is not None:
+                dist_m[k] = eng._last_distributed
         EF = np.einsum("tm,mfk->tfk", Q, ef_m)
         RE = {nid: Q @ arr for nid, arr in rm.items()}
+        DIST = Q @ dist_m
         # the loads of the patterns: fixed-end actions of the loaded members and the static
         # response of the DOFs without mass (which the modes follow only through the
         # stiffness: u_z = K_zz^-1 (F_z - K_zm u_m)); both at the instantaneous load factor
@@ -867,6 +882,8 @@ class NonlinearRunner:
                     u_c = T @ u_red
                 react_p, ef_p, el_p, _ = eng._recover(u_c, {tl.pattern: 1.0}, F_full, K_full)
                 fac = np.array([tl(tt) for tt in t])
+                if eng._last_distributed is not None:
+                    DIST = DIST + np.outer(fac, eng._last_distributed)
                 for eid, lds in el_p.items():  # span loads of the final step (station forces)
                     if lds and fac[-1]:
                         final_loads.setdefault(eid, []).extend(_scale_load(ld, float(fac[-1])) for ld in lds)
@@ -876,7 +893,7 @@ class NonlinearRunner:
                 for nid, rv in react_p.items():
                     RE[nid] = RE.get(nid, np.zeros((n + 1, 6))) + np.outer(fac, rv)
             U6 = U.reshape(n + 1, n_nodes, 6)
-        BR = np.zeros((n + 1, 6))
+        BR = DIST.copy()  # supports, springs and distributed supports
         for nid, r in RE.items():
             x = np.asarray(self.am.nodes[nid].xyz, float)
             BR[:, :3] += r[:, :3]
@@ -891,6 +908,7 @@ class NonlinearRunner:
                 "modal_damping": z}
         react_end = {nid: r[-1] for nid, r in RE.items()}
         res = CaseResult(case.name, "LinearModalTimeHistory", U6[-1], react_end, EF[-1], final_loads, {})
+        res.distributed_reaction = DIST[-1] if np.any(DIST) else None
         res.diagnostics["end_forces_exact"] = True
         res.history = hist
         return res

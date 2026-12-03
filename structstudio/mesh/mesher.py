@@ -2203,6 +2203,15 @@ class Mesher:
                 ar = self.model.areas[name]
                 P = np.array([self._xyz(self.model.points[p]) for p in ar.points])
                 fr = (n * float(n @ P[0]), e1, e2, n)
+                na = pg.newell_normal(P)
+                if 1.0 - abs(float(na @ n)) > 1e-14:
+                    # the key normal is rounded: lines of an inclined plane are taken in the
+                    # shell's exact frame (as it is meshed, see _group_frame), v turned to the
+                    # group's sense - else they lie up to ~1e-5 off its edges (FL01)
+                    o_, a1, a2, an = self._group_frame(ar, P)[0]
+                    if a2 @ e2 < 0:
+                        a2, an = -a2, -an
+                    fr = (o_, a1, a2, an)
                 Q = pg.to_2d(P, fr)
                 if not pg.axis_aligned(Q, self.tol):
                     continue

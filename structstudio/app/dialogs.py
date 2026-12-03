@@ -185,16 +185,25 @@ class DefineDialog(QtWidgets.QDialog):
 
 
 # ----------------------------------------------------- factories for defines
+def _in_model_units(obj, model: Model):
+    """A default defined in kN-m, converted to the model's units (every quantity by its
+    own dimension: E as a stress, the unit weight as a weight per volume ...)."""
+    from ..model.base import convert_dataclass
+    from ..units import UnitSystem
+    return convert_dataclass(obj, UnitSystem("kN", "m", model.units.temperature), model.units)
+
+
 def material_factory(name: str, model: Model):
     from ..model.properties import Material
-    return Material(name=name, type="Concrete", E=25e6, nu=0.2, weight_density=24.0)
+    # concrete of about 28 MPa: E 25 GPa, 24 kN/m3 (any unit system)
+    return _in_model_units(Material(name=name, type="Concrete", E=25e6, nu=0.2, weight_density=24.0), model)
 
 
 def shell_section_factory(name: str, model: Model):
     mat = next(iter(model.materials), None)
     if mat is None:
         raise ModelError("NO_MATERIAL", "Define a material first")
-    return ShellSection(name, mat, type="Slab", thickness=0.15)
+    return _in_model_units(ShellSection(name, mat, type="Slab", thickness=0.15), model)  # 150 mm
 
 
 def load_pattern_factory(name: str, model: Model):

@@ -439,7 +439,7 @@ class Engine:
             out.append(fe)
         return out
 
-    def _tc_limits(self, case: LinearStaticCase, F: np.ndarray):
+    def _tc_limits(self, case, F: np.ndarray, K0=None, capped=None):
         """Tension / compression limits (CSI nonlinear static): a member whose elastic
         axial force passes a limit carries the limit force with no axial stiffness.
         Iterates on the set of capped members; the converged state is stored as an
@@ -447,9 +447,10 @@ class Engine:
         stiffness reproduces the capped force exactly."""
         frames = self._limited_frames()
         dofs = self.asm.dofs
-        K0 = self.asm.stiffness_full()
-        capped: Dict[int, float] = {}
-        u = self._solve_static(F, loads=case.loads)
+        self._factor_for(None)  # the elastic stiffness first: its checks, DOFs without stiffness restrained
+        K0 = self.asm.stiffness_full() if K0 is None else K0  # elastic or a P-Delta stiffness
+        capped: Dict[int, float] = dict(capped or {})
+        u = self._solve_capped(F, case, K0, capped)
         for it in range(200):
             changed = False
             for fe in frames:
@@ -476,22 +477,7 @@ class Engine:
                     changed = True
             if not changed:
                 break
-            # stiffness without the axial stiffness of capped members, plus their constant forces
-            Kmod = K0.tolil(copy=True) if capped else K0
-            Fmod = F.copy()
-            for fe in self.asm.frames:
-                c = capped.get(fe.el.id)
-                if c is None:
-                    continue
-                b = fe.elongation_row()
-                d = self.asm._element_dofs(fe.el.nodes)
-                ka = fe.el.E * fe.el.A / fe.kin.L
-                Kmod[np.ix_(d, d)] = Kmod[np.ix_(d, d)].toarray() - ka * np.outer(b, b)
-                Fmod[d] -= c * b
-            Kmod = sparse.csr_matrix(Kmod)
-            K_red = (dofs.T.T @ Kmod @ dofs.T).tocsr()
-            fac = self.kernel.factor(self._free_matrix(K_red))
-            u = self._solve_static(Fmod, loads=case.loads, K_red=K_red, fac=fac)
+            u = self._solve_capped(F, case, K0, capped)
         else:
             raise ModelError("NONCONVERGENCE", f"Case {case.name!r}: tension / compression limits did not converge")
         strains = {}
@@ -503,22 +489,50 @@ class Engine:
             # N = EA (delta / L - eps0) = c  ->  eps0
             eps0 = float(fe.elongation_row() @ u[d]) / fe.kin.L - c / (fe.el.E * fe.el.A)
             strains[fe.el.id] = eps0
-        return u, strains, it + 1
+        return u, strains, it + 1, capped
+
+    def _solve_capped(self, F, case, K0, capped):
+        """Solve with the axial stiffness of the capped members removed and their capped
+        forces applied as constant forces."""
+        dofs = self.asm.dofs
+        Kmod = K0.tolil(copy=True) if capped else K0
+        Fmod = F.copy()
+        for fe in self.asm.frames:
+            c = capped.get(fe.el.id)
+            if c is None:
+                continue
+            b = fe.elongation_row()
+            d = self.asm._element_dofs(fe.el.nodes)
+            ka = fe.el.E * fe.el.A / fe.kin.L
+            Kmod[np.ix_(d, d)] = Kmod[np.ix_(d, d)].toarray() - ka * np.outer(b, b)
+            Fmod[d] -= c * b
+        Kmod = sparse.csr_matrix(Kmod)
+        K_red = (dofs.T.T @ Kmod @ dofs.T).tocsr()
+        fac = self.kernel.factor(self._free_matrix(K_red))
+        return self._solve_static(Fmod, loads=case.loads, K_red=K_red, fac=fac)
+
+    def _strain_loads(self, case_name: str, strains: Dict[int, float], F: np.ndarray) -> Dict[str, float]:
+        """Store the capped state as an imposed axial strain per capped member (element
+        load pattern ``__tc_<case>``) and add its load vector to F; returns the pattern."""
+        key = f"__tc_{case_name}"
+        for fe in self.asm.frames:
+            fe.el.loads = [ld for ld in fe.el.loads if ld.pattern != key]
+            if fe.el.id in strains:
+                e = np.array([strains[fe.el.id], 0.0, 0.0])
+                fe.el.loads.append(ElementLoad(key, "temperature", "Strain", 0.0, fe.kin.L, e, e.copy()))
+                F[self.asm._element_dofs(fe.el.nodes)] += fe.load_vector_global(fe.element_loads(key))[0]
+        return key
 
     def linear_static(self, case: LinearStaticCase) -> CaseResult:
         F = self._combined_load_vector(case.loads, case.acceleration_loads)
-        if getattr(case, "nonlinear", False) and not case.stiffness_from and self._limited_frames():
-            u, strains, iters = self._tc_limits(case, F)
-            key = f"__tc_{case.name}"
-            for fe in self.asm.frames:
-                fe.el.loads = [ld for ld in fe.el.loads if ld.pattern != key]
-                if fe.el.id in strains:
-                    e = np.array([strains[fe.el.id], 0.0, 0.0])
-                    fe.el.loads.append(ElementLoad(key, "temperature", "Strain", 0.0, fe.kin.L, e, e.copy()))
-                    F[self.asm._element_dofs(fe.el.nodes)] += fe.load_vector_global(fe.element_loads(key))[0]
+        if getattr(case, "nonlinear", False) and self._limited_frames():
+            # on the elastic stiffness or on the P-Delta stiffness of another case
+            K0 = self._pdelta_K_full[case.stiffness_from] if case.stiffness_from else None
+            u, strains, iters, _ = self._tc_limits(case, F, K0)
+            key = self._strain_loads(case.name, strains, F)
             loads = dict(case.loads)
             loads[key] = 1.0
-            reactions, end_forces, elem_loads, shell_res = self._recover(u, loads, F)
+            reactions, end_forces, elem_loads, shell_res = self._recover(u, loads, F, K0)
             res = CaseResult(case.name, "NonlinearStatic", u.reshape(-1, 6), reactions, end_forces, elem_loads,
                              shell_res)
             res.distributed_reaction = self._last_distributed
@@ -589,16 +603,24 @@ class Engine:
         F = self._combined_load_vector(case.loads)
         dofs = self.asm.dofs
         K0 = self.asm.stiffness_full()
-        u = self._solve_static(F, loads=case.loads)
+        limited = bool(self._limited_frames())
+        capped: Dict[int, float] = {}
+        if limited:  # tension / compression limits (CSI: P-Delta cases are nonlinear)
+            u, _, _, capped = self._tc_limits(case, F)
+        else:
+            u = self._solve_static(F, loads=case.loads)
         K_full = K0
         converged = False
         for it in range(case.max_iterations):
-            Kg = self._geometric_stiffness_full(u, case.loads)
+            Kg = self._geometric_stiffness_full(u, case.loads, capped)
             K_full = (K0 + Kg).tocsr()
             K_red = (dofs.T.T @ K_full @ dofs.T).tocsr()
             fac = self.kernel.factor(self._free_matrix(K_red))
             self._check_definite(fac, f"P-Delta case {case.name!r}")
-            u_new = self._solve_static(F, loads=case.loads, K_red=K_red, fac=fac)
+            if limited:
+                u_new, strains, _, capped = self._tc_limits(case, F, K_full, capped)
+            else:
+                u_new = self._solve_static(F, loads=case.loads, K_red=K_red, fac=fac)
             change = np.linalg.norm(u_new - u) / max(np.linalg.norm(u_new), 1e-30)
             u = u_new
             if change < case.tolerance:
@@ -610,14 +632,18 @@ class Engine:
         if not hasattr(self, "_pdelta_K_full"):
             self._pdelta_K_full = {}
         self._pdelta_K_full[case.name] = K_full
-        reactions, end_forces, elem_loads, shell_res = self._recover(u, case.loads, F, K_full)
+        loads = case.loads
+        if limited:
+            loads = dict(case.loads)
+            loads[self._strain_loads(case.name, strains, F)] = 1.0
+        reactions, end_forces, elem_loads, shell_res = self._recover(u, loads, F, K_full)
         res = CaseResult(case.name, "PDelta", u.reshape(-1, 6), reactions, end_forces, elem_loads, shell_res)
         res.distributed_reaction = self._last_distributed
         res.diagnostics["iterations"] = it + 1
         return res
 
-    def _geometric_stiffness_full(self, u_full: np.ndarray, pattern_loads: Optional[Dict[str, float]] = None
-                                  ) -> sparse.csr_matrix:
+    def _geometric_stiffness_full(self, u_full: np.ndarray, pattern_loads: Optional[Dict[str, float]] = None,
+                                  capped: Optional[Dict[int, float]] = None) -> sparse.csr_matrix:
         """Initial-stress stiffness from the actual axial forces: the end forces of
         the displacements *and* of the element loads of the case (fixed-end actions,
         temperature eigenstrains) - a free thermal expansion has no axial force, a
@@ -635,6 +661,8 @@ class Engine:
             # axial force (tension positive), the mean of the two ends (a distributed
             # axial load makes it vary along the member)
             P = 0.5 * (-f[0] + f[6])
+            if capped and fe.el.id in capped:  # a member at its tension / compression limit
+                P = capped[fe.el.id]
             Kg = fe.geometric_stiffness_global(P)
             r, c = np.meshgrid(d, d, indexing="ij")
             rows.append(r.ravel())
@@ -840,7 +868,10 @@ class Engine:
         }
         unit_r = {d: self.asm.influence_vector_full(d) for d in ("UX", "UY", "UZ")}
         dofs = self.asm.dofs
-        K_full = self.asm.stiffness_full()
+        # the stiffness the modes were found with: forces / reactions of a mode come from it
+        # (modes on a P-Delta stiffness: K_pd phi = w^2 M phi, the reactions balance the inertia)
+        sf = getattr(self.model.load_cases.get(case.modal_case), "stiffness_from", None)
+        K_full = self._pdelta_K_full[sf] if sf else self.asm.stiffness_full()
         warnings: List[str] = []
 
         # per-direction, per-mode signed responses

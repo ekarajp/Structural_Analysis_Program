@@ -803,6 +803,88 @@ class ElasticHingeFrame(NLFrame):
 
 
 # ============================================================================
+class AxialLimitFrame(NLFrame):
+    """Elastic member with tension / compression limits (CSI frame T/C limits): the
+    linear member of the static analysis (end releases, joint offsets, rigid zones,
+    elastic foundation) whose axial force is capped at the limit, with no axial
+    stiffness while capped.  P-Delta: the consistent geometric stiffness of the
+    (capped) axial force; large displacements are not supported."""
+
+    kind = "AxialLimitFrame"
+
+    def __init__(self, fe: FrameFormulation, geom: str = "Linear"):
+        super().__init__(fe, geom)
+        k = fe.kin
+        self.Ae = k.R12 @ k.T_off  # node DOFs (global) -> element end DOFs (local)
+        Kc, _, _ = fe.condense(fe.local_stiffness_unreleased())
+        self.Kc = Kc
+        self.fc = np.zeros(12)
+        self.N = 0.0
+        self.capped = False
+
+    def set_geometry(self, geom: str):
+        g = geom.lower().replace("-", "").replace("_", "").replace(" ", "")
+        if g in ("corotational", "corot", "largedisplacement", "largedisplacements", "pdeltalargedisplacements"):
+            from ...model.base import ModelError
+            raise ModelError("UNSUPPORTED_TC_LIMITS",
+                             f"Frame element {self.el.id}: tension / compression limits are not supported with "
+                             "large displacements - use P-Delta or no geometric nonlinearity, or remove the limits")
+        self.geom = "pdelta" if g == "pdelta" else "linear"
+
+    def set_loads(self, loads):
+        self.loads = list(loads)
+        f_local = self.fe.fixed_end_load_vector(self.loads) if self.loads else np.zeros(12)
+        _, self.fc, _ = self.fe.condense(self.fe.local_stiffness_unreleased(), f_local)
+        return True
+
+    def basic_initial_stiffness(self):
+        raise NotImplementedError
+
+    def initial_stiffness_global(self) -> np.ndarray:
+        return self.Ae.T @ self.Kc @ self.Ae
+
+    def set_trial(self, ug: np.ndarray, vg: Optional[np.ndarray] = None):
+        ue = self.Ae @ ug
+        f = self.Kc @ ue - self.fc
+        K = self.Kc.copy()
+        N = 0.5 * (f[6] - f[0])  # tension positive
+        tl, cl = self.el.tension_limit, self.el.compression_limit
+        cap = tl if (tl is not None and N > tl) else (-cl if (cl is not None and N < -cl) else None)
+        self.capped = cap is not None
+        if cap is not None:
+            d = cap - N
+            f[6] += d
+            f[0] -= d
+            K[[0, 6], :] = 0.0
+            K[:, [0, 6]] = 0.0
+            N = cap
+        self.N = N
+        self.pl = f
+        p = self.Ae.T @ f
+        k = self.Ae.T @ K @ self.Ae
+        if self.geom == "pdelta":
+            Kg = self.fe.geometric_stiffness_global(N)
+            p = p + Kg @ ug
+            k = k + Kg
+        self.p, self.k = p, k
+
+    def end_forces_local(self) -> np.ndarray:
+        return self.pl.copy()
+
+    def commit(self):
+        pass
+
+    def revert(self):
+        pass
+
+    def reset(self):
+        self.capped = False
+
+    def response(self) -> dict:
+        return {"axial_force": self.N, "capped": self.capped}
+
+
+# ============================================================================
 class Link:
     """Zero-length link (CSI link with zero length / OpenSees zeroLength).
 

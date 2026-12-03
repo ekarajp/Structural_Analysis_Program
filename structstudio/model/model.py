@@ -1475,11 +1475,13 @@ class Model:
         for p in loads:
             self._require_pattern(p)
         case = LinearStaticCase(name=name, loads=dict(loads), **kw)
+        self._new_case_name(name)
         self.load_cases[name] = case
         return case
 
     def add_modal_case(self, name: str = "Modal", max_modes: int = 12, **kw) -> ModalCase:
         case = ModalCase(name=name, max_modes=max_modes, **kw)
+        self._new_case_name(name)
         self.load_cases[name] = case
         return case
 
@@ -1490,11 +1492,13 @@ class Model:
             raise ModelError("UNKNOWN_CASE", f"Modal case {modal_case!r} is not defined")
         case = ResponseSpectrumCase(name=name, modal_case=modal_case,
                                     loads=[SpectrumLoad(d, f, s) for d, f, s in loads], **kw)
+        self._new_case_name(name)
         self.load_cases[name] = case
         return case
 
     def add_pdelta_case(self, name: str, loads: Dict[str, float], **kw) -> PDeltaCase:
         case = PDeltaCase(name=name, loads=dict(loads), **kw)
+        self._new_case_name(name)
         self.load_cases[name] = case
         return case
 
@@ -1540,6 +1544,7 @@ class Model:
         for p in (loads or {}):
             self._require_pattern(p)
         case = NonlinearStaticCase(name, dict(loads or {}), **kw)
+        self._new_case_name(name)
         self.load_cases[name] = case
         return case
 
@@ -1554,6 +1559,7 @@ class Model:
         """``loads``: TimeHistoryLoad objects or (type, name, function, scale) tuples."""
         items = [ld if isinstance(ld, TimeHistoryLoad) else TimeHistoryLoad(*ld) for ld in loads]
         case = TimeHistoryCase(name, items, **kw)
+        self._new_case_name(name)
         self.load_cases[name] = case
         return case
 
@@ -1564,8 +1570,16 @@ class Model:
         self.functions[name] = fn
         return fn
 
+    def _new_case_name(self, name: str) -> None:
+        if name in self.load_combinations:
+            raise ModelError("DUPLICATE_NAME", f"{name!r} is a load combination: a load case needs another name "
+                             "(results are asked for by name)", f"load_cases.{name}")
+
     def add_combination(self, name: str, items: Dict[str, float] | Sequence[Tuple[str, float]],
                         type: str = "LinearAdd") -> LoadCombination:
+        if name in self.load_cases:
+            raise ModelError("DUPLICATE_NAME", f"{name!r} is a load case: a combination needs another name "
+                             "(results are asked for by name)", f"load_combinations.{name}")
         combo = LoadCombination(name=name, type=type)
         pairs = items.items() if isinstance(items, dict) else items
         for cname, sf in pairs:
@@ -1586,6 +1600,10 @@ class Model:
         def err(code, msg, path=None):
             errors.append(ModelError(code, msg, path))
 
+        for name in sorted(set(self.load_cases) & set(self.load_combinations)):
+            # results are asked for by name: one name, two meanings (an old file, an import)
+            err("CASE_COMBO_SAME_NAME", f"{name!r} is both a load case and a load combination - rename one of "
+                "them (Define > Load Combinations or Load Cases)", f"load_combinations.{name}")
         for name in nonfinite_points(self):
             p = self.points[name]
             err("NONFINITE_COORDINATE", f"Point {name!r} has a coordinate that is not a finite number "
