@@ -401,6 +401,14 @@ class E2KImporter:
     def _shell_prop(self, toks):
         name = toks[1][0]
         d = _kv(toks, 2)
+        old = self.model.shell_sections.get(name)
+        if old is not None and not ({"PROPTYPE", "MATERIAL", "CONCMATERIAL", "MODELINGTYPE"} & set(d)):
+            # a continuation line of the same property (ETABS writes its modifiers on a
+            # second SHELLPROP line): update it, do not make a new default one
+            sm = _shell_mods_from(d, base=old.modifiers)
+            if sm is not None:
+                old.modifiers = sm
+            return
         ptype = str(d.get("PROPTYPE", "Slab"))
         material = str(d.get("MATERIAL", d.get("CONCMATERIAL", "")))
         thickness = d.get("SLABTHICKNESS", d.get("WALLTHICKNESS", d.get("DECKSLABDEPTH",
@@ -418,6 +426,11 @@ class E2KImporter:
         sm = _shell_mods_from(d)
         if sm is not None:
             sec.modifiers = sm
+        # one-way load distribution of a membrane (any "...ONEWAY..." key that is yes; a deck
+        # always spans one way)
+        ow = [v for k, v in d.items() if "ONEWAY" in str(k).replace("-", "").replace("_", "")]
+        yes = any(v is True or str(v).strip().lower() in ("yes", "true", "1", "-1") for v in ow)
+        sec.one_way_load = (yes or ptype.lower() == "deck") and model_type == "Membrane"
         self.model.shell_sections[name] = sec
 
     def _point(self, toks):
@@ -903,13 +916,14 @@ def _mods_from(d: dict) -> Optional[FrameModifiers]:
     return m
 
 
-def _shell_mods_from(d: dict) -> Optional[ShellModifiers]:
+def _shell_mods_from(d: dict, base: Optional[ShellModifiers] = None) -> Optional[ShellModifiers]:
     keys = {"F11MOD": "f11", "F22MOD": "f22", "F12MOD": "f12", "M11MOD": "m11", "M22MOD": "m22", "M12MOD": "m12",
             "V13MOD": "v13", "V23MOD": "v23", "MMOD": "mass", "WMOD": "weight"}
     found = {attr: float(d[k]) for k, attr in keys.items() if k in d and not isinstance(d[k], bool)}
     if not found:
         return None
-    m = ShellModifiers()
+    import copy
+    m = copy.copy(base) if base is not None else ShellModifiers()
     for attr, v in found.items():
         setattr(m, attr, v)
     return m

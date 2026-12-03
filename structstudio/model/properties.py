@@ -303,6 +303,11 @@ class ShellSection:
     post_tensioned: bool = False
     fpc1: Optional[float] = q("stress", None)
     fpc2: Optional[float] = q("stress", None)
+    # a membrane floor of this section spans one way, in the local 1 direction of each
+    # area (a one-way slab, precast planks, a deck): the loads normal to it go only to
+    # the beams that cross local 1 (not to those parallel to it).  False = two-way
+    # (tributary areas).  Used by Membrane sections only (the others carry by bending).
+    one_way_load: bool = False
 
     @property
     def bending_thickness_value(self) -> float:

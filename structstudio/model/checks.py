@@ -706,11 +706,19 @@ def _stiffness_sets(model, tol) -> List[GeometryIssue]:
 
 def _membrane_without_beams(model, tol) -> List[GeometryIssue]:
     """A membrane floor with no beam under it: its loads would be lost (an error)."""
-    from ..mesh.panel_loads import membrane_floors_without_beams
+    from ..mesh.panel_loads import membrane_floors_without_beams, membrane_span
     names = membrane_floors_without_beams(model)
     out = []
     for name in names:
         a = model.areas[name]
+        if membrane_span(model, name) is not None:
+            out.append(GeometryIssue(
+                "error", "MEMBRANE_NO_BEAMS",
+                f"Membrane floor {name} (section {a.section}, one-way) has no beam across its span (local 1 "
+                f"axis): a one-way floor gives its loads only to the beams crossing that direction, so its loads "
+                f"and self weight would go nowhere. Turn the area's local axes (Assign > Shell > Local Axes), "
+                f"draw the beams, or make the section two-way", areas=[name]))
+            continue
         out.append(GeometryIssue(
             "error", "MEMBRANE_NO_BEAMS",
             f"Membrane floor {name} (section {a.section}) has no beam under it: a membrane carries nothing out "

@@ -144,6 +144,11 @@ class Mesher:
         self._panel_frame_loads, self._panel_area_loads, am.panel_report = panel_loads_to_members(m)
         # membrane floors: their self weight and the loads normal to them went to the frames
         self._membrane_floors = set(membrane_floors(m))
+        for sec in m.shell_sections.values():  # one-way load distribution: a membrane's only
+            if getattr(sec, "one_way_load", False) and sec.model_type != "Membrane" and any(
+                    a.section == sec.name and a.type in ("Floor", "Ramp") for a in m.areas.values()):
+                am.warnings.append(f"Shell section {sec.name}: one-way load distribution applies to membrane floors "
+                                   f"only - a {sec.model_type} floor carries its loads by bending (ignored)")
         for name, rep in am.panel_report.items():
             for pat, (applied, carried) in rep.items():
                 if abs(applied) > 1e-12 and abs(carried - applied) > 1e-3 * abs(applied):

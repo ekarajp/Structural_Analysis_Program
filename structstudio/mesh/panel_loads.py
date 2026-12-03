@@ -436,10 +436,12 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                         fr = (tm - sl[0]) / span if span > 0 else 0.5
                         _add(acc, sl, q * (1 - fr), stations)
                         _add(acc, sr, q * fr, stations)
-                    elif left:
-                        _add(acc, left[-1], q, stations)  # cantilever beyond the last support
-                    else:
-                        _add(acc, right[0], q, stations)
+                    else:  # cantilever beyond the last support: the force to it, and (a
+                        # membrane floor overhang) its moment about the bar as the two-way rule
+                        sp = left[-1] if left else right[0]
+                        _add(acc, sp, q, stations)
+                        if overhang:
+                            _one_way_overhang(sp, pm, q, stations, e1, e2, (ov_S, ov_o, ov_F))
     elif distribution == "two_way":
         sup2 = [(to2(a), to2(b)) for a, b in supports
                 if abs((np.asarray(a, float) - origin) @ normal) <= plane_tol
@@ -744,6 +746,40 @@ def _overhangs(foot, v, d0, own, recs, sup2, poly2) -> bool:
     return True
 
 
+def _one_way_overhang(sup, pm, force: float, stations: np.ndarray, e1, e2, ov) -> None:
+    """A one-way strip piece of ``force`` at ``pm`` (panel plane) cantilevered from bar
+    ``sup`` = (t, receiver, u): its moment about the bar (lever arm normal to the bar)
+    goes to the overhang collection, as :func:`_two_way` does for an overhang."""
+    ov_S, ov_o, ov_F = ov
+    _, r, u = sup
+    e = r.b - r.a
+    L = float(np.linalg.norm(e))
+    if L <= 0.0 or force == 0.0:
+        return
+    eh = e / L
+    v = pm - (r.a + u * e)
+    vp = v - (v @ eh) * eh  # normal to the bar, in the plane
+    d = float(np.linalg.norm(vp))
+    if d <= 1e-9:
+        return
+    o3 = (vp[0] * e1 + vp[1] * e2) / d
+    n = len(stations)
+    if r.name not in ov_S:
+        ov_S[r.name] = np.zeros(n)
+        ov_o[r.name] = np.zeros((n, 3))
+        ov_F[r.name] = np.zeros(n)
+    x = u * (n - 1)
+    i = min(int(math.floor(x)), n - 1)
+    f = 0.0 if i >= n - 1 else x - i
+    j = min(i + 1, n - 1)
+    S = force * d
+    ov_S[r.name][i] += S * (1 - f)
+    ov_S[r.name][j] += S * f
+    ov_F[r.name][i] += force * (1 - f)
+    ov_F[r.name][j] += force * f
+    ov_o[r.name][int(round(x))] += o3 * abs(S)
+
+
 def _add(acc: Dict[str, np.ndarray], sup, force: float, stations: np.ndarray):
     """Put ``force`` on receiver ``sup[1]`` at relative position ``sup[2]`` (shared
     linearly between the two neighbouring stations)."""
@@ -824,6 +860,21 @@ def membrane_floors(model) -> Dict[str, float]:
     return out
 
 
+def membrane_span(model, aname: str) -> Optional[np.ndarray]:
+    """The span direction (global unit vector, the area's local 1 axis) of a membrane
+    floor whose section has one-way load distribution; None for a two-way one."""
+    a = model.areas.get(aname)
+    sec = model.shell_sections.get(a.section) if a is not None else None
+    if sec is None or sec.model_type != "Membrane" or not getattr(sec, "one_way_load", False):
+        return None
+    from .geometry import shell_axes
+    P = np.array([model.points[q].xyz for q in a.points], float)
+    try:
+        return shell_axes(P, float(a.angle or 0.0))[0]
+    except Exception:
+        return None
+
+
 def load_frame_ends(model) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     """The frames that take panel / membrane floor loads -> their ends (model units)."""
     from .geometry import beam_axis_shift
@@ -864,7 +915,14 @@ def membrane_floors_without_beams(model) -> List[str]:
             d = np.asarray(q, float) - o
             return np.array([d @ e1, d @ e2])
         P2 = np.array([to2(q) for q in P])
-        if not receivers_in_panel(P2, frame_ends, to2, tol, n, o):
+        recs = receivers_in_panel(P2, frame_ends, to2, tol, n, o)
+        span = membrane_span(model, name)
+        if span is not None:  # one way: only the bars crossing the span carry
+            s2 = np.array([span @ e1, span @ e2])
+            s2 = s2 / (np.linalg.norm(s2) or 1.0)
+            recs = [r for r in recs if abs((r.b - r.a)[0] * s2[1] - (r.b - r.a)[1] * s2[0])
+                    > 1e-9 * np.linalg.norm(r.b - r.a)]
+        if not recs:
             out.append(name)
     return out
 
@@ -1077,15 +1135,17 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
             return
         ends = ends_for(A)
         ov = may_cantilever(aname)
+        span = membrane_span(model, aname)  # one-way section: spans along local 1
+        dist, sdir = ("two_way", None) if span is None else ("one_way", tuple(span))
         neg = dict(load, value=-load["value"]) if height is None else \
             dict(load, value_lower=-load["value_lower"], value_upper=-load["value_upper"])
         if region is None:
-            res = distribute(A, "two_way", None, load, tuple(dvec), ends, None, strips, tol, area_polys,
+            res = distribute(A, dist, sdir, load, tuple(dvec), ends, None, strips, tol, area_polys,
                              overhang=ov, supports=wall_edges)
             if height is not None:  # (the applied total: exact, as the shells' path)
                 res.applied_total = integral_over(A, None, lambda x: _height_value(x, load))
         else:  # the loaded part only (the receivers are the floor's)
-            res = distribute(region, "two_way", None, load, tuple(dvec), ends, None, strips, tol, area_polys,
+            res = distribute(region, dist, sdir, load, tuple(dvec), ends, None, strips, tol, area_polys,
                              within=A, overhang=ov, supports=wall_edges)
         to_frames(res, pattern, dvec)
         overhang_loads(aname, res.overhangs, pattern)
@@ -1093,7 +1153,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
         if res.carried_total:
             for H in holes_of(aname):  # openings carry nothing: their share is taken back
                 for Hp in ([H] if region is None else _clip3(H, region)):
-                    cut = distribute(Hp, "two_way", None, neg, tuple(dvec), ends, None, strips, tol,
+                    cut = distribute(Hp, dist, sdir, neg, tuple(dvec), ends, None, strips, tol,
                                      area_polys, within=A, overhang=ov, supports=wall_edges)
                     to_frames(cut, pattern, dvec)
                     overhang_loads(aname, cut.overhangs, pattern)

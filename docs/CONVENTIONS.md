@@ -92,6 +92,18 @@ compared item by item by `python -m structstudio.verification` and by the test s
   -853.3).  Use a ShellThick / ShellThin floor when the moments at the real place of the load
   matter.  Checks: membrane = force per axis, Applied = Carried, no false warning; shell =
   force and moments.
+* One-way membrane floors: a shell section with `one_way_load` (Membrane only; ignored with a
+  warning on a shell) makes its floors span along each area's local 1 axis (the area angle
+  turns it): the floor is cut into strips along local 1, each simply supported on the beams it
+  crosses (a cantilever past the last beam: its force and root moment to that beam); beams
+  parallel to local 1 take nothing.  A load panel drawn with its own one-way / two-way
+  distribution keeps it.  Along the span the load keeps its place (a patch near a beam: the
+  exact base moments).  No beam across the span: Check Model error MEMBRANE_NO_BEAMS.  Import:
+  `ONEWAYLOADDIST "Yes"` (text model) / `OneWayLoad=Yes` (database tables).  Shown as a double
+  arrow along the span (View > Set Display Options > One-way floor span).
+* Line loads from panels / membrane floors are stored at 11 stations per beam (piecewise
+  linear): the force is exact, a load varying along the beam has a small moment error
+  (a 40 -> 0 kPa ramp, one-way: Mx -861.4 for -853.3, 0.95 %; 41 stations: 0.07 %).
 
 ## Importing SAP2000 / SAFE / ETABS tables
 

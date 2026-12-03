@@ -834,6 +834,12 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
     if base_on and (ax_frames or ax_areas):
         for k, a in enumerate(_local_axes_actors(model, ax_frames, ax_areas)):
             out.actors[f"local_axes_{k}"] = a
+    if base_on and getattr(opts, "one_way_span", True):
+        ow = [a for a in model.areas.values() if (vis_a is None or a.name in vis_a)
+              and a.type in ("Floor", "Ramp") and opts.shows_area_type(a.type)]
+        a = _one_way_span_actor(model, ow)
+        if a is not None:
+            out.actors["one_way_span"] = a
     if base_on and getattr(opts, "frame_ends", False) and vis_frames:
         ends_of = vis_frames
         in_plan = (story is not None and plane is None) or (plane is not None and plane[0] == "z")
@@ -1353,6 +1359,50 @@ def _local_axes_actors(model: Model, frames, areas=()) -> List[vtk.vtkActor]:
         out.append(_text_labels(_points_of(spots), _strings([str(k + 1)] * len(spots)), color,
                                 max(6, int(round(gsize("local_axes_text")))), bold=True))
     return out
+
+
+def _one_way_span_actor(model: Model, areas) -> Optional[vtk.vtkActor]:
+    """A double arrow through the centroid of each one-way membrane floor, along its span
+    (local axis 1): the beams it crosses take the floor's loads."""
+    from ..mesh.panel_loads import membrane_span
+    coords, lines = [], vtk.vtkCellArray()
+    n = 0
+    for ar in areas:
+        try:
+            d = membrane_span(model, ar.name)
+            if d is None:
+                continue
+            P = np.array([model.points[p].xyz for p in ar.points], float)
+        except (KeyError, ValueError):
+            continue
+        if len(P) < 3 or not np.all(np.isfinite(d)):
+            continue
+        c = P.mean(axis=0)
+        nrm = np.zeros(3)
+        for i in range(len(P)):
+            nrm += np.cross(P[i] - c, P[(i + 1) % len(P)] - c)
+        nn = float(np.linalg.norm(nrm))
+        if nn <= 0:
+            continue
+        side = np.cross(nrm / nn, d)
+        half = 0.3 * float(np.ptp(P @ d))  # 60 % of the floor's length along the span
+        head = 0.12 * 2 * half
+        a, b = c - d * half, c + d * half
+        segs = [(a, b), (b, b - d * head + side * 0.4 * head), (b, b - d * head - side * 0.4 * head),
+                (a, a + d * head + side * 0.4 * head), (a, a + d * head - side * 0.4 * head)]
+        for q0, q1 in segs:
+            coords += [q0, q1]
+            lines.InsertNextCell(2)
+            lines.InsertCellPoint(2 * n)
+            lines.InsertCellPoint(2 * n + 1)
+            n += 1
+    if not n:
+        return None
+    poly = vtk.vtkPolyData()
+    poly.SetPoints(_points_of(coords))
+    poly.SetLines(lines)
+    color = COLORS.get("axis_1", (0.9, 0.2, 0.2))
+    return _actor_from_polydata(poly, color, max(2.0, gsize("local_axes_width")), lighting=False)
 
 
 def _is_vertical(model: Model, f) -> bool:

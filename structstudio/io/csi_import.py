@@ -560,6 +560,10 @@ class CsiImporter:
                 self._warn(f"Slab property {name!r} ({ptype}) imported as a solid slab of the overall thickness")
             sec = ShellSection(name=name, material=material, type=kind if kind in ("Slab", "Wall") else "Slab",
                                model_type=mt, thickness=thick, bending_thickness=bend if bend and bend != thick else None)
+            # one-way load distribution of a membrane: any field named "...one way..." that is
+            # yes; a deck always spans one way (its local 1 axis)
+            ow = [v for k, v in d.items() if "oneway" in norm(k)]
+            sec.one_way_load = (any(to_bool(v) for v in ow) or kind_of.get(name) == "Deck") and mt == "Membrane"
             keys = tuple((a, (a.upper() + "Mod", a, a + "Modifier")) for a in
                          ("f11", "f22", "f12", "m11", "m22", "m12", "v13", "v23")) + (
                 ("mass", ("MMod", "MassModifier")), ("weight", ("WMod", "WeightModifier")))

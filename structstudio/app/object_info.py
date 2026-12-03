@@ -586,6 +586,14 @@ class AreaInfoDialog(ObjectInfoDialog):
                        ["(none)"] + list(m.shell_sections))
         self._row_edit(f, "Diaphragm", "diaphragm", ar.diaphragm, "choice", ["(none)"] + list(m.diaphragms))
         self._row_edit(f, "Local axis 2 angle (deg)", "angle", ar.angle)
+        sec = m.shell_sections.get(ar.section) if ar.section else None
+        if sec is not None and sec.model_type == "Membrane" and ar.type in ("Floor", "Ramp"):
+            from ..mesh.panel_loads import membrane_span
+            d = membrane_span(m, ar.name)
+            txt = ("two-way (tributary areas, nearest beam)" if d is None else
+                   f"one-way along local 1 = ({_num(d[0], 3)}, {_num(d[1], 3)}, {_num(d[2], 3)}): to the beams "
+                   f"crossing it (section {sec.name})")
+            f.addRow("Loads to the beams", QtWidgets.QLabel(txt))
         self._row_edit(f, f"Additional mass / area ({m.units.shown('mass_per_area')})", "mass_per_area",
                        ar.mass_per_area)
         self._row_edit(f, "Auto mesh", "auto_mesh", ar.auto_mesh, "bool")
