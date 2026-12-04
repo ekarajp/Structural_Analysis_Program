@@ -840,6 +840,8 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
         a = _one_way_span_actor(model, ow)
         if a is not None:
             out.actors["one_way_span"] = a
+        for k, a in enumerate(_one_way_band_actors(model, ow)):
+            out.actors[f"one_way_band_{k}"] = a
     if base_on and getattr(opts, "frame_ends", False) and vis_frames:
         ends_of = vis_frames
         in_plan = (story is not None and plane is None) or (plane is not None and plane[0] == "z")
@@ -1403,6 +1405,103 @@ def _one_way_span_actor(model: Model, areas) -> Optional[vtk.vtkActor]:
     poly.SetLines(lines)
     color = COLORS.get("axis_1", (0.9, 0.2, 0.2))
     return _actor_from_polydata(poly, color, max(2.0, gsize("local_axes_width")), lighting=False)
+
+
+EDGE_BAND_COLOR = (1.0, 0.72, 0.25)  # floor edge cantilevering sideways from a beam (light amber)
+GAP_BAND_COLOR = (0.9, 0.1, 0.1)  # part of a one-way floor nothing carries (red, hatched)
+
+
+def _one_way_band_actors(model: Model, areas) -> List[vtk.vtkProp]:
+    """What carries each one-way membrane floor, from the same layout the loads use
+    (:func:`one_way_layout`): a light band over each floor edge that cantilevers sideways
+    from a beam along the span, with a single arrow from the free edge to that beam;
+    a red hatched band over each part with no beam across the span (not carried)."""
+    from ..mesh.panel_loads import one_way_layout
+    lift = max(model_extent(model), 1.0) * 1e-3
+    fills = {"edge": ([], vtk.vtkCellArray()), "gap": ([], vtk.vtkCellArray())}
+    lines = {"edge": ([], vtk.vtkCellArray()), "gap": ([], vtk.vtkCellArray())}
+
+    def poly(kind, Q):
+        co, cells = fills[kind]
+        cells.InsertNextCell(len(Q))
+        for q in Q:
+            cells.InsertCellPoint(len(co))
+            co.append(q)
+
+    def seg(kind, p, q):
+        co, cells = lines[kind]
+        cells.InsertNextCell(2)
+        cells.InsertCellPoint(len(co))
+        co.append(p)
+        cells.InsertCellPoint(len(co))
+        co.append(q)
+    for ar in areas:
+        try:
+            L = one_way_layout(model, ar.name)
+        except (KeyError, ValueError):
+            continue
+        if L is None:
+            continue
+        for _, Q, _, (p0, p1) in L.edges:
+            n = np.cross(Q[1] - Q[0], Q[2] - Q[0])
+            n = n / (np.linalg.norm(n) or 1.0)
+            n = n if n[2] >= 0 else -n
+            up = n * lift
+            poly("edge", Q + up)
+            d = p1 - p0
+            ln = float(np.linalg.norm(d))
+            if ln <= 0:
+                continue
+            d = d / ln
+            side = np.cross(n, d)
+            head = min(0.35 * ln, 0.25 * max(float(np.ptp(Q @ L.span)), ln))
+            # from the free edge to the beam that carries the strip (the way its load goes)
+            a, b = p1 + 2 * up, p0 + 2 * up
+            seg("edge", a, b)
+            seg("edge", b, b + d * head + side * 0.45 * head)
+            seg("edge", b, b + d * head - side * 0.45 * head)
+        for Q, _ in L.gaps:
+            n = np.cross(Q[1] - Q[0], Q[2] - Q[0])
+            n = n / (np.linalg.norm(n) or 1.0)
+            n = n if n[2] >= 0 else -n
+            up = n * lift
+            poly("gap", Q + up)
+            for k in range(len(Q)):  # outline
+                seg("gap", Q[k] + 2 * up, Q[(k + 1) % len(Q)] + 2 * up)
+            # hatch: lines at 45 deg to the span, clipped to the band
+            o, e1 = Q.mean(axis=0), L.span
+            e2 = np.cross(n, e1)
+            u, v = (Q - o) @ e1, (Q - o) @ e2
+            h1, h2 = (u + v) / np.sqrt(2), (u - v) / np.sqrt(2)  # along and across the hatch
+            step = max(float(np.ptp(u)), float(np.ptp(v))) / 24.0 or 1.0
+            from ..mesh.panel_loads import clip_segment_to_polygon
+            P2 = np.column_stack([u, v])
+            dirv = np.array([1.0, -1.0]) / np.sqrt(2)
+            nrm2 = np.array([1.0, 1.0]) / np.sqrt(2)
+            c = float(h1.min()) + 0.5 * step
+            ext = float(np.ptp(h2)) + float(np.ptp(h1)) + 1.0
+            while c < float(h1.max()):
+                A2, B2 = nrm2 * c - dirv * ext, nrm2 * c + dirv * ext
+                for t0, t1 in clip_segment_to_polygon(A2, B2, P2):
+                    qa, qb = A2 + (B2 - A2) * t0, A2 + (B2 - A2) * t1
+                    seg("gap", o + qa[0] * e1 + qa[1] * e2 + 2 * up, o + qb[0] * e1 + qb[1] * e2 + 2 * up)
+                c += step
+    out: List[vtk.vtkProp] = []
+    for kind, color, op in (("edge", EDGE_BAND_COLOR, 0.45), ("gap", GAP_BAND_COLOR, 0.25)):
+        co, cells = fills[kind]
+        if co:
+            pd = vtk.vtkPolyData()
+            pd.SetPoints(_points_of(co))
+            pd.SetPolys(cells)
+            out.append(_actor_from_polydata(pd, color, 1.0, opacity=op, lighting=False))
+        co, cells = lines[kind]
+        if co:
+            pd = vtk.vtkPolyData()
+            pd.SetPoints(_points_of(co))
+            pd.SetLines(cells)
+            lc = (0.85, 0.45, 0.0) if kind == "edge" else color
+            out.append(_actor_from_polydata(pd, lc, max(2.0, gsize("local_axes_width")), lighting=False))
+    return out
 
 
 def _is_vertical(model: Model, f) -> bool:

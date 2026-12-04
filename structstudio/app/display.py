@@ -129,7 +129,7 @@ GROUPS: List[Tuple[str, List[Tuple[str, str]]]] = [
     ("Assignments", [("supports", "Joint restraints"), ("springs", "Joint springs"),
                      ("releases", "Frame releases"), ("local_axes", "Frame local axes"),
                      ("area_local_axes", "Shell local axes (floors / walls)"),
-                     ("one_way_span", "One-way floor span (double arrow)"),
+                     ("one_way_span", "One-way floors: span, edge strips, not carried parts"),
                      ("frame_ends", "Frame ends i / j (direction)"),
                      ("frame_end_letters", "Frame ends: letters i / j (off: arrows only)")]),
     ("Labels", [("joint_labels", "Joint labels"), ("frame_labels", "Frame labels"), ("area_labels", "Area labels"),

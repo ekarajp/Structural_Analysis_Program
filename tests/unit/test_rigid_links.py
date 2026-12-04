@@ -183,10 +183,11 @@ def test_shell_and_membrane_floors_in_one_model_and_drawn_panels():
             m.add_panel_load(P, dist, span_dir=(1, 0, 0) if dist == "one_way" else None,
                              loads=[PanelLoadCase("Live", 2.0)])
             r = analyze(m)
-            if dist == "one_way":  # (2026-12-04, Q-CIV-06) the 0.5 m edge strips along the span have no
-                # beam across them: not carried, said (they went to the parallel edge beams unsaid)
-                assert abs(r.base_reactions("Live")[2] - 2.0 * 7.0 * 5.0) < 1e-6, (mt, dist)
-                assert any("no beam across the span" in w for w in r.am.warnings), (mt, dist)
+            if dist == "one_way":  # (2026-12-04) the 0.5 m edge strips along the span (outside the
+                # edge beams along it) cantilever sideways to those beams - all carried, said as info
+                assert abs(r.base_reactions("Live")[2] - 2.0 * _area(m, "F1")) < 1e-6, (mt, dist)
+                assert not any("no beam across the span" in w for w in r.am.warnings), (mt, dist)
+                assert any("cantilevering sideways from beam B1" in i for i in r.am.info), (mt, dist)
                 continue
             assert abs(r.base_reactions("Live")[2] - 2.0 * _area(m, "F1")) < 1e-6, (mt, dist)
 

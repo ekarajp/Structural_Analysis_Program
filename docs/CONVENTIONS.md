@@ -100,12 +100,20 @@ compared item by item by `python -m structstudio.verification` and by the test s
   distribution keeps it.  Along the span the load keeps its place (a patch near a beam: the
   exact base moments).  No beam across the span: Check Model error MEMBRANE_NO_BEAMS.  Import:
   `ONEWAYLOADDIST "Yes"` (text model) / `OneWayLoad=Yes` (database tables).  Shown as a double
-  arrow along the span (View > Set Display Options > One-way floor span).
-* One-way strips with no beam across the span (a floor edge past the last beam line along
-  the span, beams across ending short): their load is not carried and the mesher says so
-  ("one-way strips with no beam across the span ...: N not carried, between the lines through
-  ... and ...") besides the "% not applied" warning (2026-12-04; they went to the nearest,
-  parallel beam unsaid).  Each strip is cut at its supports and integrated exactly, and a
+  arrow along the span (View > Set Display Options > One-way floors).
+* One-way strips with no beam across the span: (a) a floor edge outside a beam along the
+  span (that beam - its axis, or its joint line for an axis moved to the column face - lies
+  between the strip and the part with beams across) cantilevers sideways to that beam: its
+  force and, for a membrane floor, its root moment (the two-way overhang rule); info note
+  "F1, Live: one-way floor edge cantilevering sideways from beam B1 ...: N to that beam".
+  (b) any other strip (an inner band, a beam along the span farther than where the beams
+  across stop) is not carried and the mesher says so ("one-way strips with no beam across
+  the span ...: N not carried, between the lines through ... and ...") besides the
+  "% not applied" warning.  The strips are cut where the beams across end, so a band is
+  carried or not as a whole.  The display (One-way floors option) draws, from the same
+  layout function as the loads (`one_way_layout`, cached per model state): a light amber
+  band with a single arrow from the free edge to the beam that carries it for (a), a red hatched band for
+  (b); the area's info form lists them under "Loads to the beams" (2026-12-04).  Each strip is cut at its supports and integrated exactly, and a
   region on a floor (a patch over two floors) is clipped to that floor.  Openings count where
   they cut the floor, overlapping openings once; a GravityProjected load on a sloping
   membrane / bound panel is per unit of plan area (x cos).

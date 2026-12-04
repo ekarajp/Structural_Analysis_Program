@@ -258,6 +258,13 @@ class Receiver:
     b: np.ndarray
     a3: np.ndarray
     b3: np.ndarray
+    joint_off: Optional[Tuple[np.ndarray, np.ndarray]] = None  # 2D ends of its joint line (an axis moved off it)
+
+
+class FrameEnds(dict):
+    """{frame: (end i, end j)} where the frames take loads, and ``joints`` {frame: (i, j)}:
+    the line between their joints, for a frame whose axis is moved off it."""
+    joints: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
 
 
 def receivers_in_panel(poly2: np.ndarray, frame_ends: Dict[str, Tuple[np.ndarray, np.ndarray]],
@@ -272,7 +279,8 @@ def receivers_in_panel(poly2: np.ndarray, frame_ends: Dict[str, Tuple[np.ndarray
         if np.linalg.norm(b2 - a2) < 1e-12:
             continue
         if clip_segment_to_polygon(a2, b2, poly2):
-            out.append(Receiver(name, a2, b2, a3, b3))
+            jt = getattr(frame_ends, "joints", {}).get(name)
+            out.append(Receiver(name, a2, b2, a3, b3, None if jt is None else (to2(jt[0]), to2(jt[1]))))
     return out
 
 
@@ -365,21 +373,22 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                     > 1e-9 * np.linalg.norm(r.b - r.a)]
         if not carriers:
             return PanelResult([], {}, applied, 0.0)
-        offs = poly2 @ t2
-        o0, o1 = float(offs.min()), float(offs.max())
-        n_strip = max(strips, 4)
-        w = (o1 - o0) / n_strip
+        spans_ = _carrier_spans(carriers, t2)
+        grid = _strip_grid(poly2, t2, strips, [x for sp in spans_ for x in sp])
         # a strip of width w lands on a bar over w / sin(angle): its load is spread over that
         # band (half width in u of the bar), not put at one point - with many line-load
         # stations a point per strip would make a uniform floor load a saw tooth
-        band = {r.name: 0.5 * w / abs(float((r.b - r.a)[0] * s2[1] - (r.b - r.a)[1] * s2[0])) for r in carriers}
+        bsin = {r.name: abs(float((r.b - r.a)[0] * s2[1] - (r.b - r.a)[1] * s2[0])) for r in carriers}
         along = poly2 @ s2
         a0, a1 = float(along.min()) - 1.0, float(along.max()) + 1.0
         gx = np.array([0.5 - 0.5 / math.sqrt(3.0), 0.5 + 0.5 / math.sqrt(3.0)])  # 2-point Gauss on [0, 1]
+        parallel = [r for r in recs if r not in carriers]
         lost = 0.0
         lost_off = []
-        for k in range(n_strip):
-            oc = o0 + (k + 0.5) * w
+        edge_f: Dict[str, float] = {}
+        for lo_s, hi_s in grid:
+            oc, w = 0.5 * (lo_s + hi_s), hi_s - lo_s
+            band = {nm: 0.5 * w / v for nm, v in bsin.items()}
             A = s2 * a0 + t2 * oc
             B = s2 * a1 + t2 * oc
             inside = clip_segment_to_polygon(A, B, poly2)
@@ -389,19 +398,7 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                 continue
             d = B - A
             dl = float(np.linalg.norm(d))
-            # supports: crossings of the strip line with the carriers (bars across the span)
-            sup: List[Tuple[float, Receiver, float]] = []  # (t along strip, receiver, u along receiver)
-            for r in carriers:
-                e = r.b - r.a
-                den = d[0] * e[1] - d[1] * e[0]
-                if abs(den) < 1e-14:
-                    continue
-                rr = r.a - A
-                t = (rr[0] * e[1] - rr[1] * e[0]) / den
-                u = (rr[0] * d[1] - rr[1] * d[0]) / den
-                if -1e-9 <= u <= 1 + 1e-9:
-                    sup.append((t, r, min(max(u, 0.0), 1.0)))
-            sup.sort(key=lambda x: x[0])
+            sup = _strip_supports(A, B, carriers)
             # the strip is cut at its supports; each piece is integrated exactly (2-point
             # Gauss: a load linear along the strip times the linear share of the support)
             ts = sorted({s[0] for s in sup})
@@ -416,8 +413,17 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                         q = 0.5 * _height_value(to3(pm), load) * w * (tb - ta) * dl
                         if q == 0.0:
                             continue
-                        if not sup:  # no bar across the span under this strip: not carried
-                            lost += q
+                        if not sup:  # no bar across the span under this strip
+                            cls = strip_class(oc, spans_, parallel, t2)
+                            if isinstance(cls, tuple):  # a floor edge outside a bar along the span:
+                                # it cantilevers sideways from that bar (force and root moment)
+                                rb = cls[1]
+                                half = 0.25 * (tb - ta) * dl / (float(np.linalg.norm(rb.b - rb.a)) or 1.0)
+                                _edge_overhang(rb, pm, q, stations, e1, e2,
+                                               (ov_S, ov_o, ov_F) if overhang else None, acc, half)
+                                edge_f[rb.name] = edge_f.get(rb.name, 0.0) + q
+                                continue
+                            lost += q  # inside the floor, nothing under it: not carried
                             lost_off.append(oc)
                             continue
                         left = [s_ for s_ in sup if s_[0] <= tm]
@@ -434,8 +440,11 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                             _add_band(acc, sp, q, stations, band[sp[1].name])
                             if overhang:
                                 _one_way_overhang(sp, pm, q, stations, e1, e2, (ov_S, ov_o, ov_F))
+        for bname, fq in edge_f.items():
+            EDGE_RAW.append((bname, fq, overhang))
         if lost != 0.0:
-            lo_, hi_ = min(lost_off) - 0.5 * w, max(lost_off) + 0.5 * w
+            lo_ = min(a for a, b in grid if 0.5 * (a + b) in lost_off)
+            hi_ = max(b for a, b in grid if 0.5 * (a + b) in lost_off)
             p_lo, p_hi = to3(t2 * lo_ + s2 * float(along.mean())), to3(t2 * hi_ + s2 * float(along.mean()))
             NOTES.append(f"one-way strips with no beam across the span (local 1 = {_vec_text(to3(s2) - origin)}): "
                          f"{abs(lost):.4g} not carried, between the lines through "
@@ -831,6 +840,139 @@ def _one_way_overhang(sup, pm, force: float, stations: np.ndarray, e1, e2, ov) -
     ov_o[r.name][int(round(x))] += o3 * abs(S)
 
 
+def _strip_grid(poly2: np.ndarray, t2: np.ndarray, strips: int, breaks=()) -> List[Tuple[float, float]]:
+    """One-way strips across a floor: [(low offset, high offset)] - ``strips`` equal strips,
+    each one with a break line in it (where the bars across the span end) cut there, so a
+    strip is carried or not as a whole."""
+    offs = poly2 @ t2
+    o0, o1 = float(offs.min()), float(offs.max())
+    n = max(strips, 4)
+    w = (o1 - o0) / n
+    out = []
+    for k in range(n):
+        lo, hi = o0 + k * w, o0 + (k + 1) * w
+        cuts = sorted(b for b in breaks if lo + 1e-9 * max(w, 1e-12) < b < hi - 1e-9 * max(w, 1e-12))
+        for a, b in zip([lo] + cuts, cuts + [hi]):
+            out.append((a, b))
+    return out
+
+
+def _strip_supports(A, B, carriers) -> list:
+    """The crossings of the strip line A -> B with the bars across the span:
+    [(t along the strip, receiver, u along the receiver)] sorted by t."""
+    d = B - A
+    sup = []
+    for r in carriers:
+        e = r.b - r.a
+        den = d[0] * e[1] - d[1] * e[0]
+        if abs(den) < 1e-14:
+            continue
+        rr = r.a - A
+        t = (rr[0] * e[1] - rr[1] * e[0]) / den
+        u = (rr[0] * d[1] - rr[1] * d[0]) / den
+        if -1e-9 <= u <= 1 + 1e-9:
+            sup.append((t, r, min(max(u, 0.0), 1.0)))
+    sup.sort(key=lambda x: x[0])
+    return sup
+
+
+def _carrier_spans(carriers, t2) -> List[Tuple[float, float]]:
+    """The offsets (across the span, along t2) reached by the bars across the span:
+    merged intervals - a strip at an offset in them has a bar across it."""
+    iv = sorted((min(float(r.a @ t2), float(r.b @ t2)), max(float(r.a @ t2), float(r.b @ t2))) for r in carriers)
+    out: List[List[float]] = []
+    for lo, hi in iv:
+        if out and lo <= out[-1][1] + 1e-9:
+            out[-1][1] = max(out[-1][1], hi)
+        else:
+            out.append([lo, hi])
+    return [(a, b) for a, b in out]
+
+
+def strip_class(oc: float, spans, parallel, t2, tol: float = 1e-9):
+    """What carries a one-way strip at offset ``oc`` (across the span):
+    None - bars across the span (the strip spans between them);
+    ("edge", bar) - none, but a bar parallel to the span lies between the strip and the
+        part of the floor with bars across (its axis or its joint line): a floor edge cantilevering
+        sideways from that bar (its load and root moment go to it);
+    "gap" - nothing (inside the floor, no bar across and none along its outer side)."""
+    for lo, hi in spans:
+        if lo - tol <= oc <= hi + tol:
+            return None
+    if not spans:
+        return "gap"
+    lo_all, hi_all = spans[0][0], spans[-1][1]
+    if lo_all < oc < hi_all:  # between two parts with bars across: an inner gap
+        return "gap"
+    low = oc <= lo_all  # outside the part with bars across, on its low / high side
+    edge = lo_all if low else hi_all
+    best = None
+    for r in parallel:  # a bar along the span between the strip and the part with bars across
+        # (its axis, or its joint line for an axis moved off it - an edge beam moved out
+        # to the face of the columns still frames into the beams across at its joints)
+        lines = [(r.a, r.b)] + ([r.joint_off] if r.joint_off is not None else [])
+        for pa, pb in lines:
+            orr = 0.5 * float(pa @ t2 + pb @ t2)
+            if (oc - tol <= orr <= edge + tol) if low else (edge - tol <= orr <= oc + tol):
+                if best is None or abs(orr - oc) < abs(best[0] - oc):
+                    best = (orr, r)
+    return ("edge", best[1]) if best is not None else "gap"
+
+
+def _edge_overhang(r, pm, force: float, stations: np.ndarray, e1, e2, ov, acc, half: float) -> None:
+    """A piece of a sideways-cantilever edge strip: its force to bar ``r`` at the foot of
+    the normal from ``pm`` (spread over the piece's length along the bar) and, with ``ov``,
+    its moment about the bar (the lever arm from that foot, as the two-way overhang rule)."""
+    e = r.b - r.a
+    L2 = float(e @ e)
+    u = min(max(float((pm - r.a) @ e) / L2, 0.0), 1.0) if L2 > 0 else 0.0
+    _add_band(acc, (0.0, r, u), force, stations, half)
+    if ov is None:
+        return
+    ov_S, ov_o, ov_F = ov
+    v = pm - (r.a + u * e)
+    d = float(np.linalg.norm(v))
+    if d <= 1e-9 or force == 0.0:
+        return
+    o3 = (v[0] * e1 + v[1] * e2) / d
+    n = len(stations)
+    if r.name not in ov_S:
+        ov_S[r.name] = np.zeros(n)
+        ov_o[r.name] = np.zeros((n, 3))
+        ov_F[r.name] = np.zeros(n)
+    x = u * (n - 1)
+    i = min(int(math.floor(x)), n - 1)
+    f = 0.0 if i >= n - 1 else x - i
+    j = min(i + 1, n - 1)
+    S = force * d
+    ov_S[r.name][i] += S * (1 - f)
+    ov_S[r.name][j] += S * f
+    ov_F[r.name][i] += force * (1 - f)
+    ov_F[r.name][j] += force * f
+    ov_o[r.name][int(round(x))] += o3 * abs(S)
+
+
+EDGE_NOTES: List[str] = []  # sideways-cantilever edge strips of the last panel_loads_to_members (info)
+EDGE_RAW: List[tuple] = []  # (bar, force, with its moment) per distribute call, made into EDGE_NOTES
+
+
+def _edge_notes(label: str, pattern: str, n0: int) -> None:
+    """The edge strips of the distribute calls since EDGE_RAW[n0] (a floor / panel and its
+    openings taken back) as one info note per beam."""
+    tot: Dict[str, List] = {}
+    for b, f, ovh in EDGE_RAW[n0:]:
+        t = tot.setdefault(b, [0.0, ovh])
+        t[0] += f
+    del EDGE_RAW[n0:]
+    for b, (f, ovh) in tot.items():
+        if abs(f) <= 1e-12:
+            continue
+        EDGE_NOTES.append(f"{label}, {pattern}: one-way floor edge cantilevering sideways from beam {b} (no beam "
+                          f"across the span under it): {abs(f):.4g} to that beam"
+                          + (" with its root moment" if ovh else " (its force; the root moment is not "
+                             "applied to a drawn panel - draw the floor as a membrane to have it)"))
+
+
 NOTES: List[str] = []  # load notes of the last panel_loads_to_members (reported by the mesher)
 
 
@@ -984,12 +1126,118 @@ def membrane_span(model, aname: str) -> Optional[np.ndarray]:
         return None
 
 
+class OneWayLayout:
+    """How a one-way membrane floor is carried, as the loads are distributed (the same
+    strips and the same rule): ``span`` (global unit vector), ``edges`` [(bar, polygon 3D,
+    area, arrow (from 3D, to 3D))] - floor edges cantilevering sideways from a bar along
+    the span, ``gaps`` [(polygon 3D, area)] - parts with no bar across the span (not carried)."""
+
+    def __init__(self, span, edges, gaps):
+        self.span, self.edges, self.gaps = span, edges, gaps
+
+
+_LAYOUT_CACHE: Dict[tuple, Optional[OneWayLayout]] = {}
+
+
+def one_way_layout(model, aname: str, strips: int = 60) -> Optional[OneWayLayout]:
+    """The carried / edge / gap bands of one-way membrane floor ``aname`` (None: not a
+    one-way membrane floor or no bar under it).  Uses the strips of :func:`distribute`
+    (same grid, same supports, same :func:`strip_class`), so what is drawn is what the
+    loads do.  Cached per model state."""
+    span = membrane_span(model, aname)
+    if span is None:
+        return None
+    a = model.areas[aname]
+    P = np.array([model.points[p].xyz for p in a.points], float)
+    frame_ends = load_frame_ends(model)
+    key = (aname, strips, P.tobytes(), span.tobytes(),
+           tuple(sorted((k, v[0].tobytes(), v[1].tobytes()) for k, v in frame_ends.items())))
+    if key in _LAYOUT_CACHE:
+        return _LAYOUT_CACHE[key]
+    if len(_LAYOUT_CACHE) > 256:
+        _LAYOUT_CACHE.clear()
+    out = None
+    try:
+        out = _one_way_layout(P, span, frame_ends, model, strips)
+    except ValueError:
+        out = None
+    _LAYOUT_CACHE[key] = out
+    return out
+
+
+def _one_way_layout(P, span, frame_ends, model, strips):
+    from .polygon2d import _half_plane
+    origin, e1, e2, normal = polygon_frame(P)
+
+    def to2(p):
+        d_ = np.asarray(p, float) - origin
+        return np.array([d_ @ e1, d_ @ e2])
+
+    def to3(q):
+        return origin + q[0] * e1 + q[1] * e2
+    tol = max(getattr(model.options, "merge_tolerance", 1e-3), 1e-6) * 2.0
+    poly2 = np.array([to2(p) for p in P])
+    recs = receivers_in_panel(poly2, frame_ends, to2, tol, normal, origin)
+    s2 = np.array([span @ e1, span @ e2])
+    if np.linalg.norm(s2) < 1e-12:
+        return None
+    s2 = s2 / np.linalg.norm(s2)
+    t2 = np.array([-s2[1], s2[0]])
+    carriers = [r for r in recs if abs(np.cross(np.append(r.b - r.a, 0), np.append(s2, 0))[2])
+                > 1e-9 * np.linalg.norm(r.b - r.a)]
+    if not carriers:
+        return None
+    parallel = [r for r in recs if r not in carriers]
+    spans_ = _carrier_spans(carriers, t2)
+    grid = _strip_grid(poly2, t2, strips, [x for sp in spans_ for x in sp])
+    along = poly2 @ s2
+    a0, a1 = float(along.min()) - 1.0, float(along.max()) + 1.0
+    runs: List[list] = []  # [class key, lo, hi, bar]
+    for lo, hi in grid:
+        oc, w = 0.5 * (lo + hi), hi - lo
+        A, B = s2 * a0 + t2 * oc, s2 * a1 + t2 * oc
+        if not clip_segment_to_polygon(A, B, poly2):
+            continue
+        if _strip_supports(A, B, carriers):
+            key, bar = None, None
+        else:
+            cls = strip_class(oc, spans_, parallel, t2)
+            key, bar = (("edge", cls[1].name), cls[1]) if isinstance(cls, tuple) else ("gap", None)
+        if runs and runs[-1][0] == key and abs(runs[-1][2] - lo) <= 1e-9 * max(1.0, abs(w)):
+            runs[-1][2] = hi
+        else:
+            runs.append([key, lo, hi, bar])
+    edges, gaps = [], []
+    for key, lo, hi, bar in runs:
+        if key is None:
+            continue
+        Q = _half_plane(poly2, t2 * lo, t2 * lo + s2, keep_left=True)  # offset >= lo (t2 is left of s2)
+        if len(Q) >= 3:
+            Q = _half_plane(Q, t2 * hi, t2 * hi + s2, keep_left=False)  # offset <= hi
+        if len(Q) < 3:
+            continue
+        ar = polygon_area(Q)
+        if ar <= 0:
+            continue
+        Q3 = np.array([to3(q) for q in Q])
+        if key == "gap":
+            gaps.append((Q3, ar))
+            continue
+        orr = 0.5 * float(bar.a @ t2 + bar.b @ t2)
+        cm = 0.5 * (spans_[0][0] + spans_[-1][1])  # the free edge: the band end away from the carried part
+        far = hi if abs(hi - cm) > abs(lo - cm) else lo
+        mid = float((Q @ s2).mean())
+        edges.append((bar.name, Q3, ar, (to3(s2 * mid + t2 * orr), to3(s2 * mid + t2 * far))))
+    return OneWayLayout(span, edges, gaps)
+
+
 def load_frame_ends(model) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     """The frames that take panel / membrane floor loads -> their ends (model units)."""
     from .geometry import beam_axis_shift
     pts = model.points
     tol_model = max(getattr(model.options, "merge_tolerance", 1e-3), 1e-9)
-    frame_ends = {}
+    frame_ends = FrameEnds()
+    frame_ends.joints = {}
     for f in model.frames.values():
         if f.type == "Rigid":
             continue  # a rigid link carries no load
@@ -999,6 +1247,8 @@ def load_frame_ends(model) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
         # floor or not (its axis outside the floor: not under it - the mesher warns),
         # the same as that beam moved there (Move Beams to Real Axis)
         frame_ends[f.name] = (a + sh[0], b + sh[1]) if sh is not None else (a, b)
+        if sh is not None:
+            frame_ends.joints[f.name] = (a, b)
     return frame_ends
 
 
@@ -1054,6 +1304,8 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
     area_loads: Dict[str, List] = {}
     report: Dict[str, Dict[str, Tuple[float, float]]] = {}
     del NOTES[:]
+    del EDGE_NOTES[:]
+    del EDGE_RAW[:]
     membranes = membrane_floors(model)
     if not getattr(model, "panel_loads", None) and not membranes:
         return frame_loads, area_loads, report
@@ -1259,6 +1511,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
             rep[pattern] = (old[0] + got, old[1] + got)
             return
         ends = ends_for(A)
+        n_edge = len(EDGE_RAW)
         ov = may_cantilever(aname)
         span = membrane_span(model, aname)  # one-way section: spans along local 1
         dist, sdir = ("two_way", None) if span is None else ("one_way", tuple(span))
@@ -1284,6 +1537,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                     overhang_loads(aname, cut.overhangs, pattern)
                     applied += cut.applied_total
                     carried += cut.carried_total
+        _edge_notes(aname, pattern, n_edge)
         old = rep.get(pattern, (0.0, 0.0))
         rep[pattern] = (old[0] + applied, old[1] + carried)
 
@@ -1359,8 +1613,10 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                     load = dict(load, value_lower=load["value_lower"] * cosang, value_upper=load["value_upper"] * cosang)
                 else:
                     load = {"value": case.value * cosang}
+            n_edge = len(EDGE_RAW)
             res = distribute(P, panel.distribution, panel.span_dir, load, tuple(dvec), panel_ends, allowed, strips,
                              tol, area_polys)
+            _edge_notes(panel.name, case.pattern, n_edge)
             to_frames(res, case.pattern, dvec)
             carried = res.carried_total
             if panel.distribution == "shells":

@@ -142,9 +142,11 @@ class Mesher:
         self._apply_mass_source()
         # load panels -> frame / area loads (model units), before any element is built
         self._panel_frame_loads, self._panel_area_loads, am.panel_report = panel_loads_to_members(m)
-        from .panel_loads import NOTES as _panel_notes
+        from .panel_loads import EDGE_NOTES as _edge_notes, NOTES as _panel_notes
         for note in dict.fromkeys(_panel_notes):
             am.warnings.append(f"Load panels: {note}")
+        for note in dict.fromkeys(_edge_notes):  # (as drawn: View > one-way floor span)
+            am.info.append(f"Load panels: {note}")
         # membrane floors: their self weight and the loads normal to them went to the frames
         self._membrane_floors = set(membrane_floors(m))
         for sec in m.shell_sections.values():  # one-way load distribution: a membrane's only

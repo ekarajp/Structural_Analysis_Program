@@ -687,7 +687,23 @@ class AreaInfoDialog(ObjectInfoDialog):
             txt = ("two-way (tributary areas, nearest beam)" if d is None else
                    f"one-way along local 1 = ({_num(d[0], 3)}, {_num(d[1], 3)}, {_num(d[2], 3)}): to the beams "
                    f"crossing it (section {sec.name})")
-            f.addRow("Loads to the beams", QtWidgets.QLabel(txt))
+            if d is not None:
+                from ..mesh.panel_loads import one_way_layout
+                try:
+                    lay = one_way_layout(m, ar.name)
+                except Exception:
+                    lay = None
+                if lay is not None:
+                    lu, la = m.units.shown("length"), m.units.shown("area")
+                    for bname, Q, a_, (p0, p1) in lay.edges:
+                        txt += (f"\nedge strip {_num(math.dist(p1, p0), 4)} {lu} beyond beam {bname} "
+                                f"({_num(a_, 4)} {la}): cantilevers sideways to {bname}")
+                    if lay.gaps:
+                        txt += (f"\nNOT CARRIED: {len(lay.gaps)} band(s), {_num(sum(g[1] for g in lay.gaps), 4)} {la} "
+                                f"with no beam across the span (red hatch)")
+            lab = QtWidgets.QLabel(txt)
+            lab.setWordWrap(True)
+            f.addRow("Loads to the beams", lab)
         self._row_edit(f, f"Additional mass / area ({m.units.shown('mass_per_area')})", "mass_per_area",
                        ar.mass_per_area)
         self._row_edit(f, "Auto mesh", "auto_mesh", ar.auto_mesh, "bool")
