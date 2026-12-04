@@ -1363,24 +1363,71 @@ def _local_axes_actors(model: Model, frames, areas=()) -> List[vtk.vtkActor]:
     return out
 
 
+def _arrow_head(model: Model, length: float) -> float:
+    """Head length of the floor load arrows: a fifth of the arrow, at least 0.25 m (at most
+    half the arrow) - a small head on a long arrow is hard to see."""
+    try:
+        metre = 1.0 / model.units.factor("length")
+    except Exception:
+        metre = 1.0
+    return min(max(0.2 * length, 0.25 * metre), 0.45 * length)
+
+
+def _arrow_segments(model: Model, a, b, side, both: bool = False) -> list:
+    """Line segments of an arrow from a to b (head at b; ``both``: at a too), its head
+    opening across ``side`` (a unit vector in the floor plane)."""
+    d = b - a
+    la = float(np.linalg.norm(d))
+    if la <= 0:
+        return []
+    d = d / la
+    h = _arrow_head(model, la)
+    out = [(a, b), (b, b - d * h + side * 0.4 * h), (b, b - d * h - side * 0.4 * h)]
+    if both:
+        out += [(a, a + d * h + side * 0.4 * h), (a, a + d * h - side * 0.4 * h)]
+    return out
+
+
+def _membrane_kind(model: Model, ar) -> Optional[str]:
+    """"one" / "two" for a one-way / two-way membrane floor, None otherwise."""
+    sec = model.shell_sections.get(ar.section) if ar.section else None
+    if sec is None or sec.model_type != "Membrane" or ar.type not in ("Floor", "Ramp") or ar.is_opening:
+        return None
+    return "one" if getattr(sec, "one_way_load", False) else "two"
+
+
 def _one_way_span_actor(model: Model, areas) -> Optional[vtk.vtkActor]:
-    """A double arrow through the centroid of each one-way membrane floor, along its span
-    (local axis 1): the beams it crosses take the floor's loads."""
-    from ..mesh.panel_loads import membrane_span, one_way_layout
+    """The load direction of each membrane floor, through its centroid: a double arrow along
+    the span (local axis 1) of a one-way floor (the beams it crosses take the loads), two
+    crossed double arrows (local 1 and 2) on a two-way floor - a membrane floor is told from
+    a shell floor at a glance.  A floor that only cantilevers gets its own arrows instead."""
+    from ..mesh.panel_loads import membrane_span, one_way_layout, two_way_layout
     coords, lines = [], vtk.vtkCellArray()
     n = 0
     for ar in areas:
         try:
-            d = membrane_span(model, ar.name)
-            if d is None:
+            kind = _membrane_kind(model, ar)
+            if kind is None:
                 continue
-            lay = one_way_layout(model, ar.name)
-            if lay is not None and not lay.spanning and not lay.no_beam_across:
-                continue  # only cantilevers past one beam: their own arrows say it
             P = np.array([model.points[p].xyz for p in ar.points], float)
+            if kind == "one":
+                d = membrane_span(model, ar.name)
+                if d is None:
+                    continue
+                lay = one_way_layout(model, ar.name)
+                if lay is not None and not lay.spanning and not lay.no_beam_across:
+                    continue  # only cantilevers past one beam: their own arrows say it
+                dirs = [d]
+            else:
+                lay = two_way_layout(model, ar.name)
+                if lay is not None and not lay.spanning:
+                    continue  # only cantilevers: their own arrows say it
+                from ..mesh.geometry import shell_axes
+                ax = shell_axes(P, float(ar.angle or 0.0))
+                dirs = [ax[0], ax[1]]
         except (KeyError, ValueError):
             continue
-        if len(P) < 3 or not np.all(np.isfinite(d)):
+        if len(P) < 3:
             continue
         c = P.mean(axis=0)
         nrm = np.zeros(3)
@@ -1389,18 +1436,17 @@ def _one_way_span_actor(model: Model, areas) -> Optional[vtk.vtkActor]:
         nn = float(np.linalg.norm(nrm))
         if nn <= 0:
             continue
-        side = np.cross(nrm / nn, d)
-        half = 0.3 * float(np.ptp(P @ d))  # 60 % of the floor's length along the span
-        head = 0.12 * 2 * half
-        a, b = c - d * half, c + d * half
-        segs = [(a, b), (b, b - d * head + side * 0.4 * head), (b, b - d * head - side * 0.4 * head),
-                (a, a + d * head + side * 0.4 * head), (a, a + d * head - side * 0.4 * head)]
-        for q0, q1 in segs:
-            coords += [q0, q1]
-            lines.InsertNextCell(2)
-            lines.InsertCellPoint(2 * n)
-            lines.InsertCellPoint(2 * n + 1)
-            n += 1
+        for d in dirs:
+            if not np.all(np.isfinite(d)):
+                continue
+            side = np.cross(nrm / nn, d)
+            half = 0.3 * float(np.ptp(P @ d))  # 60 % of the floor's length that way
+            for q0, q1 in _arrow_segments(model, c - d * half, c + d * half, side, both=True):
+                coords += [q0, q1]
+                lines.InsertNextCell(2)
+                lines.InsertCellPoint(2 * n)
+                lines.InsertCellPoint(2 * n + 1)
+                n += 1
     if not n:
         return None
     poly = vtk.vtkPolyData()
@@ -1439,7 +1485,29 @@ def _one_way_band_actors(model: Model, areas) -> List[vtk.vtkProp]:
         co.append(p)
         cells.InsertCellPoint(len(co))
         co.append(q)
+    from ..mesh.panel_loads import two_way_layout
     for ar in areas:
+        if _membrane_kind(model, ar) == "two":  # two-way: an arrow to each bar it cantilevers past
+            try:
+                L2 = two_way_layout(model, ar.name)
+            except (KeyError, ValueError):
+                L2 = None
+            if L2 is None:
+                continue
+            P = np.array([model.points[p].xyz for p in ar.points], float)
+            n = np.cross(P[1] - P[0], P[2] - P[0])
+            n = n / (np.linalg.norm(n) or 1.0)
+            n = n if n[2] >= 0 else -n
+            for _, (p0, p1), _ in L2.cantilevers:
+                d = p1 - p0
+                ln = float(np.linalg.norm(d))
+                if ln <= 0:
+                    continue
+                d = d / ln
+                mid = 0.5 * (p0 + p1) + 2 * n * lift
+                for q0, q1 in _arrow_segments(model, mid + d * 0.3 * ln, mid - d * 0.3 * ln, np.cross(n, d)):
+                    seg("edge", q0, q1)
+            continue
         try:
             L = one_way_layout(model, ar.name)
         except (KeyError, ValueError):
@@ -1461,12 +1529,11 @@ def _one_way_band_actors(model: Model, areas) -> List[vtk.vtkProp]:
                 continue
             d = d / ln
             side = np.cross(n, d)
-            head = min(0.35 * ln, 0.25 * max(float(np.ptp(Q @ L.span)), ln))
-            # from the free edge to the beam that carries the strip (the way its load goes)
-            a, b = p1 + 2 * up, p0 + 2 * up
-            seg("edge", a, b)
-            seg("edge", b, b + d * head + side * 0.45 * head)
-            seg("edge", b, b + d * head - side * 0.45 * head)
+            # as the span arrow: 60 % of the length (beam to free edge), centred - pointing to
+            # the beam that carries it (the way its load goes)
+            mid = 0.5 * (p0 + p1) + 2 * up
+            for q0, q1 in _arrow_segments(model, mid + d * 0.3 * ln, mid - d * 0.3 * ln, side):
+                seg("edge", q0, q1)
         for Q, _ in L.gaps:
             n = np.cross(Q[1] - Q[0], Q[2] - Q[0])
             n = n / (np.linalg.norm(n) or 1.0)

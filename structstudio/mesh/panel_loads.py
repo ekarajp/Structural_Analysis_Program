@@ -1281,6 +1281,89 @@ def _one_way_layout(P, span, frame_ends, model, strips):
     return OneWayLayout(span, edges, gaps, cantilevers=cants, spanning=spanning)
 
 
+class TwoWayLayout:
+    """How a two-way membrane floor is carried, from the two-way rule of the loads:
+    ``spanning`` - some part goes to bars on more than one side (not only cantilevers);
+    ``cantilevers`` [(bar, (beam point 3D, free end 3D), force share)] - its parts cantilevering
+    past a bar (their moment goes to that bar), as an arrow from the free end to the bar."""
+
+    def __init__(self, spanning, cantilevers, axes):
+        self.spanning, self.cantilevers, self.axes = spanning, list(cantilevers), axes
+
+
+_LAYOUT2_CACHE: Dict[tuple, Optional[TwoWayLayout]] = {}
+
+
+def two_way_layout(model, aname: str) -> Optional[TwoWayLayout]:
+    """The two-way picture of membrane floor ``aname`` (None: not a two-way membrane floor
+    or no bar takes its load).  A unit load is distributed as the loads are (two-way rule,
+    overhang moments where the floor may cantilever); a bar's cantilever part is shown when
+    it is a large part of the floor (deeper than 10 % of the floor) or the floor only
+    cantilevers.  Cached per model state."""
+    a = model.areas.get(aname)
+    sec = model.shell_sections.get(a.section) if a is not None else None
+    if a is None or sec is None or sec.model_type != "Membrane" or a.type not in ("Floor", "Ramp") \
+            or a.is_opening or getattr(sec, "one_way_load", False):
+        return None
+    P = np.array([model.points[q].xyz for q in a.points], float)
+    frame_ends = load_frame_ends(model)
+    walls = []
+    for w in model.areas.values():
+        if w.type == "Wall" and not w.is_opening and len(w.points) >= 3:
+            W = [np.asarray(model.points[q].xyz, float) for q in w.points]
+            walls += [(W[k], W[(k + 1) % len(W)]) for k in range(len(W))]
+    key = (aname, P.tobytes(), float(a.angle or 0.0),
+           tuple(sorted((k, v[0].tobytes(), v[1].tobytes()) for k, v in frame_ends.items())),
+           tuple((x.tobytes(), y.tobytes()) for x, y in walls))
+    if key in _LAYOUT2_CACHE:
+        return _LAYOUT2_CACHE[key]
+    if len(_LAYOUT2_CACHE) > 256:
+        _LAYOUT2_CACHE.clear()
+    out = None
+    try:
+        out = _two_way_layout(model, P, float(a.angle or 0.0), frame_ends, walls)
+    except (ValueError, ZeroDivisionError):
+        out = None
+    _LAYOUT2_CACHE[key] = out
+    return out
+
+
+def _two_way_layout(model, P, angle, frame_ends, walls):
+    from .geometry import shell_axes
+    try:
+        metre = 1.0 / model.units.factor("length")
+    except Exception:
+        metre = 1.0
+    tol = max(getattr(model.options, "merge_tolerance", 1e-3), 1e-6) * 2.0
+    ov = floor_may_cantilever(model, P, frame_ends, walls, 0.15 * metre, tol * 5)
+    res = distribute(P, "two_way", None, {"value": 1.0}, (0.0, 0.0, -1.0), frame_ends, None, 60, tol, None,
+                     overhang=ov, supports=walls)
+    total = float(res.carried_total)
+    if total <= 0.0:
+        return None
+    ax = shell_axes(P, angle)
+    ext = float(max(np.ptp(P @ ax[0]), np.ptp(P @ ax[1])))
+    cants, ov_f = [], 0.0
+    for bo in res.overhangs:
+        F = np.abs(bo.F) if bo.F is not None else None
+        if F is None or F.sum() <= 0:
+            continue
+        ov_f += float(F.sum())
+        lever = float(np.abs(bo.S).sum() / F.sum())
+        o = (np.abs(bo.S)[:, None] * bo.outward).sum(axis=0)
+        if np.linalg.norm(o) <= 0:
+            continue
+        o = o / np.linalg.norm(o)
+        u = float((bo.stations * F).sum() / F.sum())
+        a3, b3 = frame_ends[bo.frame]
+        foot = a3 + u * (b3 - a3)
+        cants.append((bo.frame, (foot, foot + o * 2.0 * lever), float(F.sum()) / total))
+    spanning = ov_f < 0.98 * total
+    if spanning:  # only the big cantilevers of a floor that spans
+        cants = [c for c in cants if np.linalg.norm(c[1][1] - c[1][0]) >= 0.1 * ext]
+    return TwoWayLayout(spanning, cants, ax)
+
+
 def load_frame_ends(model) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     """The frames that take panel / membrane floor loads -> their ends (model units)."""
     from .geometry import beam_axis_shift

@@ -42,7 +42,7 @@ class DisplayOptions:
     releases: bool = True  # pins / releases: rings near the released ends
     local_axes: bool = False
     area_local_axes: bool = False  # shell (floor / wall / ramp) local axes 1, 2, 3 at the centroid
-    one_way_span: bool = True  # a double arrow along the span of one-way membrane floors
+    one_way_span: bool = True  # membrane floors: load direction arrows, overhangs, not carried parts
     frame_ends: bool = False  # "i" / "j" at the frame ends and an arrow i -> j (turned on by Reverse Frame Connectivity)
     frame_end_letters: bool = True  # with frame_ends: the letters i / j beside the arrow (off: the arrows only)
     # ---- labels
@@ -129,7 +129,7 @@ GROUPS: List[Tuple[str, List[Tuple[str, str]]]] = [
     ("Assignments", [("supports", "Joint restraints"), ("springs", "Joint springs"),
                      ("releases", "Frame releases"), ("local_axes", "Frame local axes"),
                      ("area_local_axes", "Shell local axes (floors / walls)"),
-                     ("one_way_span", "One-way floors: span, edge strips, not carried parts"),
+                     ("one_way_span", "Membrane floors: load direction, overhangs, not carried parts"),
                      ("frame_ends", "Frame ends i / j (direction)"),
                      ("frame_end_letters", "Frame ends: letters i / j (off: arrows only)")]),
     ("Labels", [("joint_labels", "Joint labels"), ("frame_labels", "Frame labels"), ("area_labels", "Area labels"),

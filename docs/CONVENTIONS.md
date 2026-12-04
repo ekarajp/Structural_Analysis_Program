@@ -118,7 +118,11 @@ compared item by item by `python -m structstudio.verification` and by the test s
   band with a single arrow from the free edge to the beam that carries it for (a) and for a
   part past the last beam across the span (a cantilever along the span; a floor that only
   cantilevers gets no double arrow), a red hatched band for (b) (the whole floor when no beam
-  crosses the span); the area's info form lists them under "Loads to the beams" (2026-12-04).  Each strip is cut at its supports and integrated exactly, and a
+  crosses the span); a two-way membrane floor gets two crossed double arrows (local 1 and 2),
+  so it is told from a shell floor, and an orange arrow to each beam it cantilevers past when
+  that part is deep (10 % of the floor) or the floor only cantilevers (a corner balcony on two
+  beams at 90 deg: an arrow to each, no cross) - from `two_way_layout`, the two-way rule of
+  the loads.  The arrow heads are a fifth of the arrow, at least 0.25 m; the area's info form lists them under "Loads to the beams" (2026-12-04).  Each strip is cut at its supports and integrated exactly, and a
   region on a floor (a patch over two floors) is clipped to that floor.  Openings count where
   they cut the floor, overlapping openings once; a GravityProjected load on a sloping
   membrane / bound panel is per unit of plan area (x cos).

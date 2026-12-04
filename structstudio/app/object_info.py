@@ -687,6 +687,19 @@ class AreaInfoDialog(ObjectInfoDialog):
             txt = ("two-way (tributary areas, nearest beam)" if d is None else
                    f"one-way along local 1 = ({_num(d[0], 3)}, {_num(d[1], 3)}, {_num(d[2], 3)}): to the beams "
                    f"crossing it (section {sec.name})")
+            if d is None:
+                from ..mesh.panel_loads import two_way_layout
+                try:
+                    lay2 = two_way_layout(m, ar.name)
+                except Exception:
+                    lay2 = None
+                if lay2 is not None:
+                    if not lay2.spanning:
+                        txt += "\nonly cantilevers (no beam on the far side of it):"
+                    for bname, (p0, p1), share in lay2.cantilevers:
+                        txt += (f"\ncantilever past beam {bname}: {_num(100 * share, 3)} % of its load, centred "
+                                f"{_num(0.5 * math.dist(p1, p0), 3)} {m.units.shown('length')} from {bname}, "
+                                f"to {bname} with its root moment")
             if d is not None:
                 from ..mesh.panel_loads import one_way_layout
                 try:

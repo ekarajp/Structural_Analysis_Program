@@ -186,3 +186,54 @@ def test_spanning_floor_keeps_the_double_arrow():
     assert pl.one_way_layout(m, "F1").spanning
     from structstudio.app import scene
     assert scene._one_way_span_actor(m, [m.areas["F1"]]) is not None
+
+
+def _corner_balcony():
+    """A 2.5 x 2.5 m two-way membrane balcony at the corner of a bay, on two cantilever
+    beams at 90 degrees (along its two inner edges)."""
+    m = new_building(x_spacings=(6,), y_spacings=(5,), story_heights=(3.0,), grid_only=False)
+    sec = next(x for x in m.shell_sections.values() if x.type == "Slab")
+    sec.model_type = "Membrane"
+    bs = next(f.section for f in m.frames.values() if f.type == "Beam")
+    c = next(p.name for p in m.points.values() if abs(p.x - 6) < 1e-9 and abs(p.y) < 1e-9 and abs(p.z - 3) < 1e-9)
+    e1, e2 = m.add_point(8.5, 0, 3.0).name, m.add_point(6, -2.5, 3.0).name
+    m.add_frame(c, e1, bs, type="Beam", name="BX")
+    m.add_frame(c, e2, bs, type="Beam", name="BY")
+    m.add_area([(6, -2.5, 3.0), (8.5, -2.5, 3.0), (8.5, 0, 3.0), (6, 0, 3.0)], sec.name, name="K1", type="Floor")
+    return m
+
+
+def test_two_way_corner_balcony_arrows_to_both_beams():
+    m = _corner_balcony()
+    lay = pl.two_way_layout(m, "K1")
+    assert lay is not None and not lay.spanning
+    got = {c[0]: c for c in lay.cantilevers}
+    assert set(got) == {"BX", "BY"}
+    (fx, (bx0, bx1), sx), (fy, (by0, by1), sy) = got["BX"], got["BY"]
+    assert bx1[1] < bx0[1] and abs(bx1[0] - bx0[0]) < 1e-6  # from BX (y = 0) out to -y
+    assert by1[0] > by0[0] and abs(by1[1] - by0[1]) < 1e-6  # from BY (x = 6) out to +x
+    assert abs(sx + sy - 1.0) < 1e-6
+    from structstudio.app import scene
+    assert scene._one_way_span_actor(m, [m.areas["K1"]]) is None  # no 2-way cross: it only cantilevers
+    assert len(scene._one_way_band_actors(m, [m.areas["K1"]])) == 1  # the two arrows
+
+
+def test_two_way_spanning_floor_has_the_cross_and_shell_floor_nothing():
+    m = _bay(model_type="Membrane")
+    lay = pl.two_way_layout(m, "F1")
+    assert lay.spanning and not lay.cantilevers  # 0.5 m edges: small, not drawn
+    from structstudio.app import scene
+    assert scene._one_way_span_actor(m, [m.areas["F1"]]) is not None
+    m = _bay(model_type="ShellThick")
+    assert pl.two_way_layout(m, "F1") is None
+    assert scene._one_way_span_actor(m, [m.areas["F1"]]) is None
+    assert scene._one_way_band_actors(m, [m.areas["F1"]]) == []
+
+
+def test_arrow_heads_are_seen():
+    from structstudio.app import scene
+    m = _bay(model_type="Membrane")
+    assert abs(scene._arrow_head(m, 4.0) - 0.8) < 1e-12  # a fifth of a long arrow
+    assert abs(scene._arrow_head(m, 2.0) - 0.4) < 1e-12
+    assert abs(scene._arrow_head(m, 1.0) - 0.25) < 1e-12  # at least 0.25 m
+    assert scene._arrow_head(m, 0.6) <= 0.45 * 0.6 + 1e-12

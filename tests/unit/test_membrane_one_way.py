@@ -241,10 +241,13 @@ def test_import_reads_the_one_way_option(path):
     assert m.shell_sections["SLAB1"].one_way_load is False
 
 
-def test_the_span_arrow_is_drawn_for_one_way_floors_only():
+def test_the_span_arrow_is_drawn_for_membrane_floors_only():
     pytest.importorskip("vtk")
     from structstudio.app.scene import _one_way_span_actor
     m = floor()
     assert _one_way_span_actor(m, list(m.areas.values())) is not None
+    # (2026-12-05) a two-way membrane floor gets crossed double arrows (told from a shell)
     m.shell_sections["A"].one_way_load = False
+    assert _one_way_span_actor(m, list(m.areas.values())) is not None
+    m.shell_sections["A"].model_type = "ShellThin"  # a shell floor: no arrow
     assert _one_way_span_actor(m, list(m.areas.values())) is None
