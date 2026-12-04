@@ -110,10 +110,15 @@ compared item by item by `python -m structstudio.verification` and by the test s
   across stop) is not carried and the mesher says so ("one-way strips with no beam across
   the span ...: N not carried, between the lines through ... and ...") besides the
   "% not applied" warning.  The strips are cut where the beams across end, so a band is
-  carried or not as a whole.  The display (One-way floors option) draws, from the same
+  carried or not as a whole.  A floor with no beam across its span anywhere (only beams
+  along it): all of it not carried, said ("F1, Live: one-way floor with no beam across its span
+  anywhere ... turn the span (local axis angle + 90) ..."); the not-carried bands are said one
+  by one; every note names its floor / panel and pattern.  The display (One-way floors option) draws, from the same
   layout function as the loads (`one_way_layout`, cached per model state): a light amber
-  band with a single arrow from the free edge to the beam that carries it for (a), a red hatched band for
-  (b); the area's info form lists them under "Loads to the beams" (2026-12-04).  Each strip is cut at its supports and integrated exactly, and a
+  band with a single arrow from the free edge to the beam that carries it for (a) and for a
+  part past the last beam across the span (a cantilever along the span; a floor that only
+  cantilevers gets no double arrow), a red hatched band for (b) (the whole floor when no beam
+  crosses the span); the area's info form lists them under "Loads to the beams" (2026-12-04).  Each strip is cut at its supports and integrated exactly, and a
   region on a floor (a patch over two floors) is clipped to that floor.  Openings count where
   they cut the floor, overlapping openings once; a GravityProjected load on a sloping
   membrane / bound panel is per unit of plan area (x cos).

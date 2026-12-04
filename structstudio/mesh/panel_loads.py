@@ -372,6 +372,11 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
         carriers = [r for r in recs if abs(np.cross(np.append(r.b - r.a, 0), np.append(s2, 0))[2])
                     > 1e-9 * np.linalg.norm(r.b - r.a)]
         if not carriers:
+            if host2 is None:  # (said once per floor / panel, not for its openings or patches)
+                NOTES.append(f"one-way floor with no beam across its span anywhere (local 1 = "
+                             f"{_vec_text(to3(s2) - origin)}; the beams there run along it): {abs(applied):.4g} "
+                             f"not carried - turn the span (local axis angle + 90), add beams across it, or use "
+                             f"a two-way floor")
             return PanelResult([], {}, applied, 0.0)
         spans_ = _carrier_spans(carriers, t2)
         grid = _strip_grid(poly2, t2, strips, [x for sp in spans_ for x in sp])
@@ -383,8 +388,7 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
         a0, a1 = float(along.min()) - 1.0, float(along.max()) + 1.0
         gx = np.array([0.5 - 0.5 / math.sqrt(3.0), 0.5 + 0.5 / math.sqrt(3.0)])  # 2-point Gauss on [0, 1]
         parallel = [r for r in recs if r not in carriers]
-        lost = 0.0
-        lost_off = []
+        lost_band: Dict[Tuple[float, float], float] = {}  # not carried per strip
         edge_f: Dict[str, float] = {}
         for lo_s, hi_s in grid:
             oc, w = 0.5 * (lo_s + hi_s), hi_s - lo_s
@@ -423,8 +427,7 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                                                (ov_S, ov_o, ov_F) if overhang else None, acc, half)
                                 edge_f[rb.name] = edge_f.get(rb.name, 0.0) + q
                                 continue
-                            lost += q  # inside the floor, nothing under it: not carried
-                            lost_off.append(oc)
+                            lost_band[(lo_s, hi_s)] = lost_band.get((lo_s, hi_s), 0.0) + q  # not carried
                             continue
                         left = [s_ for s_ in sup if s_[0] <= tm]
                         right = [s_ for s_ in sup if s_[0] > tm]
@@ -442,12 +445,19 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                                 _one_way_overhang(sp, pm, q, stations, e1, e2, (ov_S, ov_o, ov_F))
         for bname, fq in edge_f.items():
             EDGE_RAW.append((bname, fq, overhang))
-        if lost != 0.0:
-            lo_ = min(a for a, b in grid if 0.5 * (a + b) in lost_off)
-            hi_ = max(b for a, b in grid if 0.5 * (a + b) in lost_off)
+        bands: List[List[float]] = []  # adjacent strips not carried, as one band each
+        for (lo_s, hi_s) in sorted(lost_band):
+            if bands and abs(bands[-1][1] - lo_s) <= 1e-9 * max(1.0, abs(hi_s - lo_s)):
+                bands[-1][1] = hi_s
+                bands[-1][2] += lost_band[(lo_s, hi_s)]
+            else:
+                bands.append([lo_s, hi_s, lost_band[(lo_s, hi_s)]])
+        for lo_, hi_, fq in bands:
+            if fq == 0.0:
+                continue
             p_lo, p_hi = to3(t2 * lo_ + s2 * float(along.mean())), to3(t2 * hi_ + s2 * float(along.mean()))
             NOTES.append(f"one-way strips with no beam across the span (local 1 = {_vec_text(to3(s2) - origin)}): "
-                         f"{abs(lost):.4g} not carried, between the lines through "
+                         f"{abs(fq):.4g} not carried, between the lines through "
                          f"({_vec_text(p_lo)}) and ({_vec_text(p_hi)}) along the span - add a beam across them, "
                          f"turn the span, or use a two-way floor")
     elif distribution == "two_way":
@@ -956,6 +966,13 @@ EDGE_NOTES: List[str] = []  # sideways-cantilever edge strips of the last panel_
 EDGE_RAW: List[tuple] = []  # (bar, force, with its moment) per distribute call, made into EDGE_NOTES
 
 
+def _name_notes(label: str, pattern: str, n0: int) -> None:
+    """The NOTES since NOTES[n0] (one floor / panel and pattern) named after it."""
+    for k in range(n0, len(NOTES)):
+        if not NOTES[k].startswith(f"{label}, "):
+            NOTES[k] = f"{label}, {pattern}: {NOTES[k]}"
+
+
 def _edge_notes(label: str, pattern: str, n0: int) -> None:
     """The edge strips of the distribute calls since EDGE_RAW[n0] (a floor / panel and its
     openings taken back) as one info note per beam."""
@@ -1129,11 +1146,17 @@ def membrane_span(model, aname: str) -> Optional[np.ndarray]:
 class OneWayLayout:
     """How a one-way membrane floor is carried, as the loads are distributed (the same
     strips and the same rule): ``span`` (global unit vector), ``edges`` [(bar, polygon 3D,
-    area, arrow (from 3D, to 3D))] - floor edges cantilevering sideways from a bar along
-    the span, ``gaps`` [(polygon 3D, area)] - parts with no bar across the span (not carried)."""
+    area, arrow (beam end 3D, free edge 3D))] - floor edges cantilevering sideways from a bar
+    along the span, ``gaps`` [(polygon 3D, area)] - parts with no bar across the span (not
+    carried; the whole floor with ``no_beam_across``)."""
 
-    def __init__(self, span, edges, gaps):
+    def __init__(self, span, edges, gaps, no_beam_across: bool = False, cantilevers=(), spanning: bool = True):
         self.span, self.edges, self.gaps = span, edges, gaps
+        self.no_beam_across = no_beam_across  # no beam crosses the span anywhere: all of it is a gap
+        # [(bar, [quad 3D], area, (beam point, free end))]: parts past the last beam across the
+        # span (a cantilever along the span to that beam)
+        self.cantilevers = list(cantilevers)
+        self.spanning = spanning  # some part spans between two beams across the span
 
 
 _LAYOUT_CACHE: Dict[tuple, Optional[OneWayLayout]] = {}
@@ -1141,7 +1164,7 @@ _LAYOUT_CACHE: Dict[tuple, Optional[OneWayLayout]] = {}
 
 def one_way_layout(model, aname: str, strips: int = 60) -> Optional[OneWayLayout]:
     """The carried / edge / gap bands of one-way membrane floor ``aname`` (None: not a
-    one-way membrane floor or no bar under it).  Uses the strips of :func:`distribute`
+    one-way membrane floor).  Uses the strips of :func:`distribute`
     (same grid, same supports, same :func:`strip_class`), so what is drawn is what the
     loads do.  Cached per model state."""
     span = membrane_span(model, aname)
@@ -1185,21 +1208,43 @@ def _one_way_layout(P, span, frame_ends, model, strips):
     t2 = np.array([-s2[1], s2[0]])
     carriers = [r for r in recs if abs(np.cross(np.append(r.b - r.a, 0), np.append(s2, 0))[2])
                 > 1e-9 * np.linalg.norm(r.b - r.a)]
-    if not carriers:
-        return None
+    if not carriers:  # no beam across the span at all: the whole floor carries nothing
+        return OneWayLayout(span, [], [(P.copy(), polygon_area(poly2))], no_beam_across=True)
     parallel = [r for r in recs if r not in carriers]
     spans_ = _carrier_spans(carriers, t2)
     grid = _strip_grid(poly2, t2, strips, [x for sp in spans_ for x in sp])
     along = poly2 @ s2
     a0, a1 = float(along.min()) - 1.0, float(along.max()) + 1.0
     runs: List[list] = []  # [class key, lo, hi, bar]
+    cant: Dict[tuple, dict] = {}  # (bar, side) -> quads, area, strips
+    spanning = False
     for lo, hi in grid:
         oc, w = 0.5 * (lo + hi), hi - lo
         A, B = s2 * a0 + t2 * oc, s2 * a1 + t2 * oc
-        if not clip_segment_to_polygon(A, B, poly2):
+        inside = clip_segment_to_polygon(A, B, poly2)
+        if not inside:
             continue
-        if _strip_supports(A, B, carriers):
+        sup = _strip_supports(A, B, carriers)
+        if sup:
             key, bar = None, None
+            ts = [x[0] for x in sup]
+            d_ = B - A
+            dl = float(np.linalg.norm(d_))
+            for t0, t1 in inside:
+                eps = 1e-9 * max(1.0, t1 - t0)
+                if len([x for x in ts if t0 - eps <= x <= t1 + eps]) >= 2:  # (beams on its edges count)
+                    spanning = True
+                for side, (ta, tb, sp) in ((-1, (t0, min(ts[0], t1), sup[0])), (1, (max(ts[-1], t0), t1, sup[-1]))):
+                    if (tb - ta) * dl <= 1e-6 * max(1.0, dl):
+                        continue  # nothing past the beam on that side
+                    c = cant.setdefault((sp[1].name, side), {"quads": [], "area": 0.0, "strips": []})
+                    pa, pb = A + d_ * ta, A + d_ * tb
+                    c["quads"].append(np.array([to3(pa - t2 * 0.5 * w), to3(pb - t2 * 0.5 * w),
+                                                to3(pb + t2 * 0.5 * w), to3(pa + t2 * 0.5 * w)]))
+                    c["area"] += (tb - ta) * dl * w
+                    beam_t = sp[0]
+                    free = pa if side < 0 else pb
+                    c["strips"].append((oc, to3(A + d_ * beam_t), to3(free)))
         else:
             cls = strip_class(oc, spans_, parallel, t2)
             key, bar = (("edge", cls[1].name), cls[1]) if isinstance(cls, tuple) else ("gap", None)
@@ -1228,7 +1273,12 @@ def _one_way_layout(P, span, frame_ends, model, strips):
         far = hi if abs(hi - cm) > abs(lo - cm) else lo
         mid = float((Q @ s2).mean())
         edges.append((bar.name, Q3, ar, (to3(s2 * mid + t2 * orr), to3(s2 * mid + t2 * far))))
-    return OneWayLayout(span, edges, gaps)
+    cants = []
+    for (bname, _), c in cant.items():
+        st = sorted(c["strips"], key=lambda x: x[0])
+        _, pb, pf = st[len(st) // 2]
+        cants.append((bname, c["quads"], c["area"], (pb, pf)))
+    return OneWayLayout(span, edges, gaps, cantilevers=cants, spanning=spanning)
 
 
 def load_frame_ends(model) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
@@ -1511,7 +1561,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
             rep[pattern] = (old[0] + got, old[1] + got)
             return
         ends = ends_for(A)
-        n_edge = len(EDGE_RAW)
+        n_edge, n_note = len(EDGE_RAW), len(NOTES)
         ov = may_cantilever(aname)
         span = membrane_span(model, aname)  # one-way section: spans along local 1
         dist, sdir = ("two_way", None) if span is None else ("one_way", tuple(span))
@@ -1538,6 +1588,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                     applied += cut.applied_total
                     carried += cut.carried_total
         _edge_notes(aname, pattern, n_edge)
+        _name_notes(aname, pattern, n_note)
         old = rep.get(pattern, (0.0, 0.0))
         rep[pattern] = (old[0] + applied, old[1] + carried)
 
@@ -1613,10 +1664,11 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                     load = dict(load, value_lower=load["value_lower"] * cosang, value_upper=load["value_upper"] * cosang)
                 else:
                     load = {"value": case.value * cosang}
-            n_edge = len(EDGE_RAW)
+            n_edge, n_note = len(EDGE_RAW), len(NOTES)
             res = distribute(P, panel.distribution, panel.span_dir, load, tuple(dvec), panel_ends, allowed, strips,
                              tol, area_polys)
             _edge_notes(panel.name, case.pattern, n_edge)
+            _name_notes(panel.name, case.pattern, n_note)
             to_frames(res, case.pattern, dvec)
             carried = res.carried_total
             if panel.distribution == "shells":

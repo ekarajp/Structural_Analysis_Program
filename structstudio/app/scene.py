@@ -1366,7 +1366,7 @@ def _local_axes_actors(model: Model, frames, areas=()) -> List[vtk.vtkActor]:
 def _one_way_span_actor(model: Model, areas) -> Optional[vtk.vtkActor]:
     """A double arrow through the centroid of each one-way membrane floor, along its span
     (local axis 1): the beams it crosses take the floor's loads."""
-    from ..mesh.panel_loads import membrane_span
+    from ..mesh.panel_loads import membrane_span, one_way_layout
     coords, lines = [], vtk.vtkCellArray()
     n = 0
     for ar in areas:
@@ -1374,6 +1374,9 @@ def _one_way_span_actor(model: Model, areas) -> Optional[vtk.vtkActor]:
             d = membrane_span(model, ar.name)
             if d is None:
                 continue
+            lay = one_way_layout(model, ar.name)
+            if lay is not None and not lay.spanning and not lay.no_beam_across:
+                continue  # only cantilevers past one beam: their own arrows say it
             P = np.array([model.points[p].xyz for p in ar.points], float)
         except (KeyError, ValueError):
             continue
@@ -1414,7 +1417,8 @@ GAP_BAND_COLOR = (0.9, 0.1, 0.1)  # part of a one-way floor nothing carries (red
 def _one_way_band_actors(model: Model, areas) -> List[vtk.vtkProp]:
     """What carries each one-way membrane floor, from the same layout the loads use
     (:func:`one_way_layout`): a light band over each floor edge that cantilevers sideways
-    from a beam along the span, with a single arrow from the free edge to that beam;
+    from a beam along the span, or past the last beam across the span (a cantilever along
+    it), with a single arrow from the free edge to that beam;
     a red hatched band over each part with no beam across the span (not carried)."""
     from ..mesh.panel_loads import one_way_layout
     lift = max(model_extent(model), 1.0) * 1e-3
@@ -1442,12 +1446,15 @@ def _one_way_band_actors(model: Model, areas) -> List[vtk.vtkProp]:
             continue
         if L is None:
             continue
-        for _, Q, _, (p0, p1) in L.edges:
+        items = [(Q, Q, a) for _, Q, _, a in L.edges]
+        items += [(quads[0], quads, a) for _, quads, _, a in L.cantilevers]  # along the span past a beam
+        for Q, fill, (p0, p1) in items:
             n = np.cross(Q[1] - Q[0], Q[2] - Q[0])
             n = n / (np.linalg.norm(n) or 1.0)
             n = n if n[2] >= 0 else -n
             up = n * lift
-            poly("edge", Q + up)
+            for F in (fill if isinstance(fill, list) else [fill]):
+                poly("edge", F + up)
             d = p1 - p0
             ln = float(np.linalg.norm(d))
             if ln <= 0:

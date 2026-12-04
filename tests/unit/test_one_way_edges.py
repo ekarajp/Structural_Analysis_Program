@@ -127,3 +127,62 @@ def test_codex_control_beam_far_beyond_cut_off_cross_beams_still_not_carried():
     fl = next(n for n, a in m.areas.items() if a.type == "Floor")
     lay = pl.one_way_layout(m, fl)
     assert not lay.edges
+
+
+def _bay_keep(keep):
+    m = _one_way_bay()
+    for b in ("B1", "B2", "B3", "B4"):
+        if b not in keep:
+            del m.frames[b]
+    return m
+
+
+def test_no_beam_across_the_span_whole_floor_red_and_said():
+    m = _bay_keep(("B1", "B2"))  # only the beams along the span (X)
+    lay = pl.one_way_layout(m, "F1")
+    assert lay.no_beam_across and not lay.edges and not lay.cantilevers
+    assert abs(sum(a for _, a in lay.gaps) - 7.0 * 6.0) < 1e-9
+    m.add_area_load("F1", "Live", 2.0)
+    pl.panel_loads_to_members(m)
+    notes = [t for t in pl.NOTES if "no beam across its span anywhere" in t]
+    assert any(t.startswith("F1, Live:") and "84 not carried" in t and "+ 90" in t for t in notes)
+    from structstudio.app import scene
+    assert len(scene._one_way_band_actors(m, [m.areas["F1"]])) == 2  # red fill + hatch
+    assert scene._one_way_span_actor(m, [m.areas["F1"]]) is not None  # the span still shown (why)
+
+
+def test_not_carried_bands_said_one_by_one():
+    m = _bay_keep(("B3", "B4"))  # beams across the span only, the 0.5 m edges past their ends
+    m.add_area_load("F1", "Live", 2.0)
+    pl.panel_loads_to_members(m)
+    notes = [t for t in pl.NOTES if t.startswith("F1, Live:") and "not carried, between" in t]
+    assert len(notes) == 2
+    assert any("(3, -0.5, 3) and (3, 0, 3)" in t for t in notes)
+    assert any("(3, 5, 3) and (3, 5.5, 3)" in t for t in notes)
+    assert all(re.search(r": 7 not carried", t) for t in notes)
+
+
+def test_cantilever_along_the_span_drawn_with_its_area_and_no_double_arrow():
+    # a floor only past beam B4 (x = 6.35 real axis) along the span X: a cantilever to it
+    m = _one_way_bay()
+    ar = m.areas["F1"]
+    ar.points = [m.add_point(x, y, 3.0).name for x, y in ((6.35, 0.5), (8.35, 0.5), (8.35, 4.5), (6.35, 4.5))]
+    lay = pl.one_way_layout(m, "F1")
+    assert not lay.spanning and not lay.gaps
+    assert [c[0] for c in lay.cantilevers] == ["B4"]
+    assert abs(lay.cantilevers[0][2] - 2.0 * 4.0) < 1e-9
+    p_beam, p_free = lay.cantilevers[0][3]
+    assert abs(p_beam[0] - 6.35) < 1e-9 and abs(p_free[0] - 8.35) < 1e-9
+    m.add_area_load("F1", "Live", 2.0)
+    r = analyze(m)
+    assert abs(r.base_reactions("Live")[2] - 2.0 * 8.0) < 1e-6
+    from structstudio.app import scene
+    assert scene._one_way_span_actor(m, [m.areas["F1"]]) is None  # its own arrow, not "spans between"
+    assert len(scene._one_way_band_actors(m, [m.areas["F1"]])) == 2
+
+
+def test_spanning_floor_keeps_the_double_arrow():
+    m = _one_way_bay()
+    assert pl.one_way_layout(m, "F1").spanning
+    from structstudio.app import scene
+    assert scene._one_way_span_actor(m, [m.areas["F1"]]) is not None

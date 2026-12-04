@@ -698,7 +698,14 @@ class AreaInfoDialog(ObjectInfoDialog):
                     for bname, Q, a_, (p0, p1) in lay.edges:
                         txt += (f"\nedge strip {_num(math.dist(p1, p0), 4)} {lu} beyond beam {bname} "
                                 f"({_num(a_, 4)} {la}): cantilevers sideways to {bname}")
-                    if lay.gaps:
+                    for bname, _, a_, (p0, p1) in lay.cantilevers:
+                        txt += (f"\ncantilever {_num(math.dist(p1, p0), 4)} {lu} along the span past beam {bname} "
+                                f"({_num(a_, 4)} {la}): to {bname} with its root moment")
+                    if lay.no_beam_across:
+                        txt += ("\nNOT CARRIED: no beam crosses the span anywhere (the beams here run along it) - "
+                                "turn the span (Local axis 2 angle + 90), add beams across it, or use a two-way "
+                                "section (red hatch)")
+                    elif lay.gaps:
                         txt += (f"\nNOT CARRIED: {len(lay.gaps)} band(s), {_num(sum(g[1] for g in lay.gaps), 4)} {la} "
                                 f"with no beam across the span (red hatch)")
             lab = QtWidgets.QLabel(txt)
