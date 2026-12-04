@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from ..model.base import ModelError
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model import FIXED, PINNED
@@ -24,8 +25,10 @@ DOFS = ("UX", "UY", "UZ", "RX", "RY", "RZ")
 
 
 def _num(v, nd: int = 4) -> str:
+    """A number as the forms read it back (the decimal sign of Options > Number Format)."""
+    from .numbers import format_number
     try:
-        return f"{float(v):.{nd}g}" if abs(float(v)) < 1e6 else f"{float(v):.4e}"
+        return format_number(float(v), f".{nd}g") if abs(float(v)) < 1e6 else format_number(float(v), ".4e")
     except (TypeError, ValueError):
         return str(v)
 
@@ -250,7 +253,30 @@ class ObjectInfoDialog(QtWidgets.QDialog):
         bb.button(QtWidgets.QDialogButtonBox.Reset).clicked.connect(self.reload)
         lay.addWidget(bb)
         self._changes: Dict[str, object] = {}
+        self._bad: Dict[str, str] = {}  # fields whose text cannot be read: label -> text
+        # the form belongs to this project, this object and these units: Apply / OK refuse
+        # (and the form closes) once another project is open; typed values are not applied
+        # in other units than they were typed in
+        self._serial = getattr(doc, "project_serial", 0)
+        self._units = self._units_key()
+        doc.on_change(self._doc_changed)
         self.reload()
+
+    def _units_key(self):
+        try:
+            return (self.doc.model.units.text, repr(_du(self.doc.model).__dict__))
+        except Exception:
+            return None
+
+    def _doc_changed(self, what: str):
+        try:
+            if not self.isVisible():
+                return
+        except RuntimeError:  # (the window is gone)
+            return
+        if getattr(self.doc, "project_serial", 0) != self._serial:
+            self._changes = {}
+            self.close()
 
     # ---- helpers
     def obj(self):
@@ -258,6 +284,8 @@ class ObjectInfoDialog(QtWidgets.QDialog):
 
     def reload(self):
         self._changes = {}
+        self._bad = {}
+        self._units = self._units_key()
         while self.tabs.count():
             self.tabs.removeTab(0)
         self.build()
@@ -268,20 +296,53 @@ class ObjectInfoDialog(QtWidgets.QDialog):
     def mutate(self, model):
         raise NotImplementedError
 
-    def apply(self):
+    def apply(self) -> bool:
+        """Apply the typed values; False (the form kept as typed, nothing changed) when a
+        value cannot be read, the form is of another project, the object is gone, the units
+        changed since it was typed, or the model stays locked."""
+        if getattr(self.doc, "project_serial", 0) != self._serial:
+            QtWidgets.QMessageBox.warning(self, "Not applied", "This form belongs to the project that was open before "
+                                          "- nothing was changed in the current one.")
+            self._changes = {}
+            self.close()
+            return False
+        if self._bad:
+            lab, text = next(iter(self._bad.items()))
+            QtWidgets.QMessageBox.warning(self, "Invalid value", f"{lab}: {text!r} is not a number "
+                                          "(Options > Number Format sets the decimal sign). Correct it first.")
+            return False
         if not self._changes:
-            return
+            return True
+        try:
+            self.obj()
+        except Exception:
+            QtWidgets.QMessageBox.warning(self, "Not applied", f"{self.name} is no longer in the model.")
+            self.close()
+            return False
+        if self._units_key() != self._units:
+            QtWidgets.QMessageBox.information(
+                self, "Units changed", "The units changed after the values were typed: nothing was applied. The form "
+                "now shows the current units - enter the values again.")
+            self.reload()
+            return False
         changes = dict(self._changes)
 
         def fn(model):
             self.mutate_with(model, changes)
 
-        self.doc.edit(fn)
+        try:
+            self.doc.edit(fn)
+        except ModelError as exc:
+            if exc.code == "MODEL_LOCKED":  # (No to "unlock?": the model and results stay; the form too)
+                return False
+            QtWidgets.QMessageBox.warning(self, "Not applied", exc.message)
+            return False
         self.reload()
+        return True
 
     def _ok(self):
-        self.apply()
-        self.accept()
+        if self.apply():
+            self.accept()
 
     def _edit(self, key: str, value):
         self._changes[key] = value
@@ -311,29 +372,62 @@ class ObjectInfoDialog(QtWidgets.QDialog):
             w = QtWidgets.QLineEdit("" if value is None else str(value))
             w.editingFinished.connect(lambda k=key, ww=w: self._edit(k, ww.text().strip() or None))
         elif kind == "vec":
-            w = QtWidgets.QLineEdit(", ".join(_num(v) for v in value))
+            from .numbers import decimal_sign
+            w = QtWidgets.QLineEdit(("; " if decimal_sign() == "," else ", ").join(_num(v) for v in value))
             w.setToolTip("three values separated by commas")
 
-            def vec_done(kv=key, ww=w, kk=k):
+            shown_v = w.text()
+
+            def vec_done(kv=key, ww=w, kk=k, lab=label, shown_v=shown_v):
+                from .numbers import decimal_sign, parse_number
+                t = ww.text().strip()
+                if t == shown_v.strip():
+                    self._bad.pop(lab, None)
+                    ww.setStyleSheet("")
+                    self._changes.pop(kv, None)
+                    return
+                parts = t.split(";") if (";" in t or decimal_sign() == ",") else t.split(",")
                 try:
-                    vals = tuple(float(x) / kk for x in ww.text().replace(";", ",").split(","))
-                    if len(vals) == 3:
-                        self._edit(kv, vals)
+                    vals = tuple(parse_number(x.strip()) / kk for x in parts)
+                    if len(vals) != 3:
+                        raise ValueError("three values")
                 except ValueError:
-                    pass
+                    self._bad[lab] = t
+                    self._changes.pop(kv, None)
+                    ww.setStyleSheet("background: #ffd6d6")
+                    return
+                self._bad.pop(lab, None)
+                ww.setStyleSheet("")
+                self._edit(kv, vals)
             w.editingFinished.connect(vec_done)
         else:
             w = QtWidgets.QLineEdit("" if value is None else _num(value, 6))
 
-            def num_done(kv=key, ww=w, optional=value is None, kk=k):
+            shown0 = w.text()
+
+            def num_done(kv=key, ww=w, optional=value is None, kk=k, lab=label, shown0=shown0):
+                from .numbers import parse_number
                 t = ww.text().strip()
+                if t == shown0.strip():  # left as shown (rounded for the eye): not an edit
+                    self._bad.pop(lab, None)
+                    ww.setStyleSheet("")
+                    self._changes.pop(kv, None)
+                    return
                 if not t:
+                    self._bad.pop(lab, None)
+                    ww.setStyleSheet("")
                     self._edit(kv, None)
                     return
                 try:
-                    self._edit(kv, float(t) / kk)
+                    v = parse_number(t) / kk  # (the decimal sign of Options > Number Format)
                 except ValueError:
-                    pass
+                    self._bad[lab] = t  # (refused at Apply / OK: never the old value kept silently)
+                    self._changes.pop(kv, None)
+                    ww.setStyleSheet("background: #ffd6d6")
+                    return
+                self._bad.pop(lab, None)
+                ww.setStyleSheet("")
+                self._edit(kv, v)
             w.editingFinished.connect(num_done)
         if hint:
             w.setToolTip(hint)

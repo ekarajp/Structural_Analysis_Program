@@ -70,6 +70,24 @@ def combo_pattern_factors(model: Model, name: str, _seen: Optional[Set[str]] = N
     return {p: f for p, f in out.items() if abs(f) > 1e-12}
 
 
+def current_factors(model: Model, factors: Optional[dict], title: str) -> Optional[Dict[str, float]]:
+    """The pattern factors to draw for a Show Loads choice, from the model as it is now:
+    a case or a combination is worked out again (its factors may have been edited, or
+    another project with the same name opened); a free selection is kept as chosen.
+    None when the case / combination is no longer defined."""
+    t = title or ""
+    try:
+        if t.startswith("Combination "):
+            name = t[len("Combination "):]
+            return combo_pattern_factors(model, name) if name in model.load_combinations else None
+        if t.startswith("Case "):
+            name = t[len("Case "):]
+            return case_pattern_factors(model, name) if name in model.load_cases else None
+    except (ValueError, KeyError):
+        return None
+    return dict(factors) if factors else None
+
+
 class ShowLoadsDialog(QtWidgets.QDialog):
     def __init__(self, model: Model, kinds: Iterable[str], factors: Optional[dict] = None,
                  title: str = "", parent=None):

@@ -38,10 +38,15 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     # NaN / infinity in any input (coordinates, loads, springs, masses, properties)
     # is refused here, before meshing, rather than surfacing later as an
     # "unstable" or garbage solution (audit G01).
-    bad = [e for e in model.validate() if str(e.code).startswith("NONFINITE")]
+    errs = model.validate()
+    bad = [e for e in errs if str(e.code).startswith("NONFINITE")]
     if bad:
         raise dg.AnalysisError([dg.Issue("error", e.message, hint="Enter a finite number for this value")
                                 for e in bad[:20]], "NONFINITE_INPUT")
+    bad = [e for e in errs if e.code == "INVALID_SHELL_TYPE"]
+    if bad:  # (a misspelt shell type must not be analysed as another one)
+        raise dg.AnalysisError([dg.Issue("error", e.message, hint="Choose the model type from the list")
+                                for e in bad[:20]], "INVALID_SHELL_TYPE")
     fine_note = None
     o = model.options
     if mesh_options is None and getattr(o, "use_fine_mesh", False) and getattr(o, "fine_mesh_factor", None):

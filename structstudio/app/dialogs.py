@@ -50,6 +50,9 @@ class DataclassForm(QtWidgets.QWidget):
             from .panels import is_scale_field, make_scale_editor
             if self.model is not None and is_scale_field(obj, f.name, value):
                 editor = make_scale_editor(self.model, obj, f.name, value, self.tables)
+            elif f.metadata.get("choices") and isinstance(value, str):
+                from .panels import choice_editor
+                editor = choice_editor(value, f.metadata["choices"])
             else:
                 editor = PropertyPanel._make_editor(None, scaled(value, k))
             if editor is None or isinstance(editor, QtWidgets.QLabel):

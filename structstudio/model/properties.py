@@ -277,14 +277,30 @@ class ShellModifiers:
                                 ("f11", "f22", "f12", "m11", "m22", "m12", "v13", "v23", "mass", "weight")))
 
 
+SHELL_TYPES = ("Slab", "Wall", "Deck")
+SHELL_MODEL_TYPES = ("ShellThick", "ShellThin", "Membrane", "Plate")
+
+
+def canonical_choice(value, choices):
+    """``value`` as the choice it names (case, spaces, '-' and '_' ignored), else unchanged."""
+    if not isinstance(value, str):
+        return value
+    key = value.replace(" ", "").replace("-", "").replace("_", "").lower()
+    for c in choices:
+        if c.lower() == key:
+            return c
+    return value
+
+
 @dataclass
 class ShellSection:
     """Slab, wall or deck property assigned to area objects."""
 
     name: str
     material: str
-    type: str = "Slab"  # Slab | Wall | Deck
-    model_type: str = "ShellThick"  # ShellThick (DKMQ, thin -> DKQ) | ShellThin (DKQ) | Membrane | Plate
+    type: str = field(default="Slab", metadata={"choices": SHELL_TYPES})  # Slab | Wall | Deck
+    # ShellThick (DKMQ, thin -> DKQ) | ShellThin (DKQ) | Membrane | Plate
+    model_type: str = field(default="ShellThick", metadata={"choices": SHELL_MODEL_TYPES})
     thickness: float = q("length", 0.0)  # membrane thickness
     bending_thickness: Optional[float] = q("length", None)  # defaults to thickness
     modifiers: ShellModifiers = field(default_factory=ShellModifiers)
@@ -308,6 +324,12 @@ class ShellSection:
     # the beams that cross local 1 (not to those parallel to it).  False = two-way
     # (tributary areas).  Used by Membrane sections only (the others carry by bending).
     one_way_load: bool = False
+
+    def __post_init__(self):
+        # a known name written in another case / spacing ("membrane", "Shell Thick") is the
+        # standard one; an unknown one is kept as it is and refused by Check Model / analysis
+        self.model_type = canonical_choice(self.model_type, SHELL_MODEL_TYPES)
+        self.type = canonical_choice(self.type, SHELL_TYPES)
 
     @property
     def bending_thickness_value(self) -> float:

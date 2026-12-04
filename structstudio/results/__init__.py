@@ -124,6 +124,29 @@ class ShellForcesTable:
         return {c: self.value(r, c) for c in self.columns(r)}
 
 
+def element_stations(fe, el) -> np.ndarray:
+    """Output stations of a frame element (x from end I, SI): ``el.stations`` equally
+    spaced between the end offsets, plus the points of its point loads and the ends of
+    its partial span loads (the kinks and peaks of the diagrams)."""
+    L = fe.kin.L
+    x0 = el.end_offset_i
+    x1 = L - el.end_offset_j
+    n = max(2, el.stations)
+    xs = np.linspace(x0, x1, n)
+    extra = []
+    for ld in getattr(fe.el, "loads", []) or []:
+        if getattr(ld, "kind", "") in ("point", "distributed"):
+            extra += [float(ld.x_a), float(ld.x_b)]
+    if extra:
+        tol = 1e-6 * max(L, 1.0)
+        ex = [x for x in extra if x0 + tol < x < x1 - tol]
+        if ex:
+            allx = np.sort(np.concatenate([xs, ex]))
+            keep = np.concatenate([[True], np.diff(allx) > tol])
+            xs = allx[keep]
+    return xs
+
+
 class Results:
     def __init__(self, model: Model, am: AnalysisModel, cases: Dict[str, CaseResult], engine=None):
         self.model = model
@@ -173,10 +196,21 @@ class Results:
         env = self.displacement_envelope(case)
         return env.max[self._node_of_point(point)]
 
+    @staticmethod
+    def _th_env(r) -> Optional[dict]:
+        """The envelope over time of a time-history case (None for other cases)."""
+        h = r.history if isinstance(getattr(r, "history", None), dict) else None
+        return h.get("envelope") if h is not None and isinstance(h.get("envelope"), dict) else None
+
     def displacement_envelope(self, case: str) -> Envelope:
+        """Joint displacements (model units); a time history: max / min over all its steps."""
         if case in self.model.load_combinations:
             return self._combo_displacements(case)
         r = self._case(case)
+        th = self._th_env(r)
+        if th is not None and th.get("disp_max") is not None:
+            f = self._disp_factor()
+            return Envelope(np.asarray(th["disp_max"]) * f, np.asarray(th["disp_min"]) * f)
         d = r.displacements * self._disp_factor()
         return Envelope.symmetric(d) if r.is_envelope else Envelope.single(d)
 
@@ -203,6 +237,11 @@ class Results:
         r = self._case(case)
         ff = self._force_factor()
         out = {}
+        th = self._th_env(r)
+        if th is not None and th.get("react_max") is not None:  # max / min over all steps
+            for nid, vmax in th["react_max"].items():
+                out[nid] = Envelope(np.asarray(vmax) * ff, np.asarray(th["react_min"][nid]) * ff)
+            return out
         for nid, vec in r.reactions.items():
             v = vec * ff
             out[nid] = Envelope.symmetric(v) if r.is_envelope else Envelope.single(v)
@@ -243,6 +282,9 @@ class Results:
         if getattr(r, "spectrum_base", None) is not None:
             return Envelope.symmetric(r.spectrum_base * ff)
         h = r.history if isinstance(r.history, dict) else None
+        th = self._th_env(r)
+        if th is not None and th.get("base_max") is not None:  # peaks over every step (not only saved ones)
+            return Envelope(np.asarray(th["base_max"], float) * ff, np.asarray(th["base_min"], float) * ff)
         if h is not None and "base_reaction" in h and "envelope" in h:  # time history: peaks over time
             br = np.asarray(h["base_reaction"], float)
             return Envelope(br.max(axis=0) * ff, br.min(axis=0) * ff)
@@ -300,23 +342,7 @@ class Results:
             L = fe.kin.L
             if L_obj is None:
                 L_obj = L / max(el.rel_end - el.rel_start, 1e-12)
-            x0 = el.end_offset_i
-            x1 = L - el.end_offset_j
-            n = max(2, el.stations)
-            xs = np.linspace(x0, x1, n)
-            # also at the point loads and at the ends of partial span loads of every pattern
-            # (where the moment diagram has its kinks and peaks)
-            extra = []
-            for ld in getattr(fe.el, "loads", []) or []:
-                if getattr(ld, "kind", "") in ("point", "distributed"):
-                    extra += [float(ld.x_a), float(ld.x_b)]
-            if extra:
-                tol = 1e-6 * max(L, 1.0)
-                ex = [x for x in extra if x0 + tol < x < x1 - tol]
-                if ex:
-                    allx = np.sort(np.concatenate([xs, ex]))
-                    keep = np.concatenate([[True], np.diff(allx) > tol])
-                    xs = allx[keep]
+            xs = element_stations(fe, el)
             x_obj = el.rel_start * L_obj + xs
             out.append((eid, xs, x_obj))
         return out
@@ -334,9 +360,15 @@ class Results:
         else:
             r = self._case(case)
             stations, forces, forces_min = [], [], []
+            th = self._th_env(r)
+            th_st = th.get("stations") if th is not None else None
             for eid, xs, x_obj in self._object_stations(frame):
                 fe = self.engine.asm.frames[eid]
-                if r.is_envelope and r.modal_displacements is not None:
+                if th_st is not None and eid in th_st:  # time history: max / min over all steps
+                    xr, fmx, fmn = th_st[eid]
+                    forces.append(np.array([np.interp(xs, xr, fmx[:, j]) for j in range(6)]).T)
+                    forces_min.append(np.array([np.interp(xs, xr, fmn[:, j]) for j in range(6)]).T)
+                elif r.is_envelope and r.modal_displacements is not None:
                     # combine station forces mode by mode and direction by direction
                     f = self._rs_station_forces(r, fe, xs)
                     forces.append(f)
@@ -384,14 +416,20 @@ class Results:
                 L_obj = L / max(el.rel_end - el.rel_start, 1e-12)
             spans.append((el.rel_start * L_obj, el.rel_end * L_obj, eid, fe, el))
         ff = self._force_factor()
+        th = self._th_env(r)
+        th_st = th.get("stations") if th is not None else None
         out = np.zeros((len(stations), 6))
-        out_min = np.zeros((len(stations), 6)) if r.is_envelope else None
+        out_min = np.zeros((len(stations), 6)) if (r.is_envelope or th_st is not None) else None
         for k, x in enumerate(stations):
             xs = float(x) * Lf
             for a, b, eid, fe, el in spans:
                 if xs <= b + 1e-9 or (a, b) == spans[-1][:2]:
                     xl = min(max(xs - a, el.end_offset_i), fe.kin.L - el.end_offset_j)
-                    if r.is_envelope and r.modal_displacements is not None:
+                    if th_st is not None and eid in th_st:  # time history: between its output stations
+                        xr, fmx, fmn = th_st[eid]
+                        out[k] = np.array([np.interp(xl, xr, fmx[:, j]) for j in range(6)]) * ff
+                        out_min[k] = np.array([np.interp(xl, xr, fmn[:, j]) for j in range(6)]) * ff
+                    elif r.is_envelope and r.modal_displacements is not None:
                         f = self._rs_station_forces(r, fe, np.array([xl]))[0]
                         out[k] = f * ff
                         out_min[k] = -f * ff
@@ -676,9 +714,42 @@ class Results:
                 self._asm_case = None
         if r.is_envelope:
             raise ModelError("NOT_AVAILABLE", f"Case {case!r}: the signed response is not available")
+        if self._th_env(r) is not None:  # time history: over its recorded steps
+            env = self._th_history_envelope(r, value_of_u)
+            if env is None:
+                raise ModelError("NOT_AVAILABLE", f"Case {case!r}: this result needs every joint recorded at every "
+                                                  "saved step of the time history (monitor all joints)")
+            return env
         if value_of_case is not None:
             return Envelope.single(np.asarray(value_of_case(r), float))
         return Envelope.single(np.asarray(value_of_u(r.displacements.reshape(-1)), float))
+
+    def _th_history_envelope(self, r, value_of_u) -> Optional[Envelope]:
+        """Envelope over the saved steps of a time history of a quantity linear in the
+        displacements; None unless every joint was recorded."""
+        h = r.history
+        mon = list(h.get("monitor_nodes", []))
+        disp = h.get("displacements")
+        if disp is None or len(mon) < self.am.n_nodes:
+            return None
+        D = np.asarray(disp)
+        vals = []
+        for k in range(D.shape[0]):
+            u = np.zeros((self.am.n_nodes, 6))
+            u[mon] = D[k]
+            vals.append(np.asarray(value_of_u(u.reshape(-1)), float))
+        V = np.array(vals)
+        return Envelope(V.max(axis=0), V.min(axis=0))
+
+    def _uses_time_history(self, case: str, seen=None) -> bool:
+        seen = set() if seen is None else seen
+        if case in seen:
+            return False
+        seen.add(case)
+        if case in self.model.load_combinations:
+            return any(self._uses_time_history(it.name, seen) for it in self.model.load_combinations[case].items)
+        r = self.cases.get(case)
+        return r is not None and self._th_env(r) is not None
 
     def story_drifts(self, case: str) -> List[dict]:
         """Maximum drift ratio per story in X and Y (point-based, like CSI): the drift of
@@ -796,10 +867,10 @@ class Results:
         case) is cut first, then combined."""
         stories = self.model.stories_bottom_up()
         F = self.U.factor("force")
-        r = self.cases.get(case)
-        if r is not None and isinstance(r.history, dict) and "envelope" in r.history:
-            raise ModelError("NOT_AVAILABLE", f"Story shears of the time history {case!r} are not available (only "
-                                              "the final step is kept); use the base reaction history")
+        if self._uses_time_history(case):
+            raise ModelError("NOT_AVAILABLE", f"Story shears of {case!r} are not available: it is or contains a time "
+                                              "history (only the final step of the cuts is kept); use the base "
+                                              "reaction history")
         L = self.U.factor("length")
         multi = self.model.multi_tower
         rows = []

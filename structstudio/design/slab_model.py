@@ -115,6 +115,20 @@ def build_slab_model(model, story: str, beams: str = "flexible", columns: str = 
                 and mine("area", a.name):
             keep_areas.add(a.name)
     level_pts: Set[str] = {p for n in keep_areas for p in m.areas[n].points}
+    # joints at the level inside a floor (on it or on its edges, not in an opening): the
+    # building model's mesh connects them to the slab - a column head, a machine point,
+    # a wall end inside the slab keeps its stubs and its loads
+    from ..mesh.panel_loads import point_in_poly2
+    polys = [(np.array([[m.points[q].x, m.points[q].y] for q in a.points]), a.section is None or a.type == "Opening")
+             for a in (m.areas[n] for n in keep_areas)]
+    edge = max(tol, 1e-9)
+    for pn, P in m.points.items():
+        if pn in level_pts or abs(P.z - z) > tol or not mine("point", pn):
+            continue
+        xy = (P.x, P.y)
+        if any(point_in_poly2(xy, g, edge) for g, hole in polys if not hole) and \
+                not any(point_in_poly2(xy, g, -edge) for g, hole in polys if hole):
+            level_pts.add(pn)
 
     def vertical(f) -> bool:
         a, b = m.points[f.point_i], m.points[f.point_j]

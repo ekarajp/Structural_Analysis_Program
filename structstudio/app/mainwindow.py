@@ -1156,6 +1156,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             elif cur:
                 self.load_box.setCurrentText(cur)
             self.load_box.blockSignals(False)
+        if what in ("results", "model", "replaced"):
+            self._reconcile_window_cases()
         if what in ("results", "model"):
             self.case_box.blockSignals(True)
             cur = self.case_box.currentText()
@@ -1257,6 +1259,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self.state.load_factors, self.state.load_title = dict(factors), title
         box.blockSignals(False)
         self._display_changed()
+        # (the state already holds the new choice, so set_display saw nothing new: the
+        # windows are told here - the first OK shows the loads, with their current factors)
+        self.state.display_changed.emit()
 
     # ------------------------------------------------------- load display
     def _load_kind_toggled(self, key: str, on: bool):
@@ -1789,12 +1794,53 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self.act_cutbox.setChecked(vp.cut_on())
             self.act_cutbox.blockSignals(False)
 
+    def _available_cases(self) -> set:
+        res = self.doc.results
+        if res is None:
+            return set()
+        return set(res.cases) | set(self.doc.model.load_combinations)
+
+    def _reconcile_window_cases(self):
+        """Every window's result display names a case of the current results: a case that
+        is gone (another project, a new analysis without it) is cleared in that window - it
+        shows no result and says so - instead of being asked for and drawn from nothing."""
+        if self.doc.results is None:  # no results at all (unlocked, a new model): nothing to choose from
+            for vp in getattr(getattr(self, "views", None), "viewports", []) or []:
+                vp._gone_case = None
+            return
+        avail = self._available_cases()
+        for vp in getattr(getattr(self, "views", None), "viewports", []) or []:
+            rd = getattr(vp, "result_display", None)
+            if not rd:
+                continue
+            case = rd.get("display_case")
+            if case and case not in avail:
+                rd["display_case"] = None
+                rd["display_mode"] = None
+                rd["deformed"] = False
+                rd["display_diagram"] = None
+                rd["display_frame_color"] = None
+                rd["show_reactions"] = False
+                vp._gone_case = case
+                if getattr(vp, "_active", False):
+                    self.state.set_display(display_case=None, display_mode=None, deformed=False, display_diagram=None,
+                                           display_frame_color=None, show_reactions=False)
+                try:
+                    vp.refresh()
+                except Exception:
+                    pass
+                self.statusBar().showMessage(f"A window showed case {case!r}, which has no results now: "
+                                             "choose a case of the current results", 8000)
+
     def _sync_result_toolbar(self, vp):
         """Another window became active: the Results / Loads toolbar shows what that
         window displays (and the next Display command changes that window only)."""
         rd = getattr(vp, "result_display", None)
         if not rd or not hasattr(self, "case_box"):
             return
+        if rd.get("display_case") and self.doc.results is not None \
+                and rd["display_case"] not in self._available_cases():
+            self._reconcile_window_cases()  # (a case that is gone is not shown as another one)
         for k, v in rd.items():  # the active window's values, without redrawing anything
             setattr(self.state, k, set(v) if k == "load_kinds" else v)
         widgets = (self.case_box, self.mode_box, self.diagram_box, self.frame_color_box, self.load_box,
@@ -3040,6 +3086,10 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
     def _set_issues(self, issues):
         """The problems of a check / analysis, kept with the project they belong to."""
         self._last_issues = list(issues)
+        try:  # the model the list was made from (a list shown later for an edited model says so)
+            self._issues_made_from = self.doc.model.to_json()
+        except Exception:
+            self._issues_made_from = None
         self._issues_serial = getattr(self.doc, "project_serial", 0)
 
     def _current_issues(self):
@@ -3065,5 +3115,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._issues_dlg = IssuesDialog(issues, self._locate_issue, self, title,
                                         model_path=self.doc.path, model_name=self.doc.model.info.name)
         self._issues_dlg.on_refresh = self.validate_model
-        self._issues_model = self.doc.model.to_json()  # (what the list was made from)
+        self._issues_model = getattr(self, "_issues_made_from", None)  # (what the list was made from)
+        try:
+            now = self.doc.model.to_json()
+        except Exception:
+            now = None
+        if self._issues_model is None or now != self._issues_model:
+            self._issues_dlg.mark_stale()  # (opened again after an edit: out of date from the start)
         self._issues_dlg.show()

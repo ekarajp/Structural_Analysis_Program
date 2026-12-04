@@ -68,6 +68,63 @@ def parse_units(text: str) -> Optional[UnitSystem]:
     return None
 
 
+_UNIT_FORCE = {"n": "N", "kn": "kN", "kgf": "kgf", "kg": "kgf", "tonf": "tonf", "ton": "tonf", "t": "tonf",
+               "lb": "lb", "lbf": "lb", "lbs": "lb", "kip": "kip", "kips": "kip", "k": "kip"}
+_UNIT_LENGTH = {"m": "m", "cm": "cm", "mm": "mm", "in": "in", "inch": "in", "ft": "ft", "feet": "ft"}
+_UNIT_NEUTRAL = {"s": 0, "sec": 0, "rad": 0, "radians": 0, "deg": 0, "degrees": 0, "unitless": 0, "%": 0,
+                 "": 0, "cyc": 0, "cyc/sec": 0, "hz": 0, "1": 0}
+
+
+class _NamedTables(list):
+    """A list of tables that names the table being read (for the reports of numbers
+    that cannot be read) while it is iterated."""
+
+    def __iter__(self):
+        from . import csi_tables as _ct
+        for t in list.__iter__(self):
+            _ct.CURRENT_TABLE[0] = t.name
+            yield t
+
+
+def column_unit_factor(label: str, U: UnitSystem) -> Optional[float]:
+    """Factor turning a value given in ``label`` ("lb", "kip-in", "kN/m2", "lb/in^2", "in4",
+    "1/F", "kip-s2/in", "C") into the model units ``U``; 1.0 for dimensionless / time /
+    angle labels, None when a part of the label is not understood."""
+    from ..units import _FORCE, _LENGTH, _TEMPERATURE
+    t = str(label or "").strip().replace(" ", "").replace("^", "").replace("·", "-").replace("*", "-")
+    if t.lower() in _UNIT_NEUTRAL:
+        return 1.0
+    num, _, den = t.partition("/")
+    si, fe, le, te = 1.0, 0, 0, 0
+    for part, sgn in ((num, 1), (den, -1)):
+        if not part:
+            continue
+        for tok in part.split("-"):
+            if not tok:
+                continue
+            m = re.match(r"^([A-Za-z%°]+)(\d*)$", tok)
+            if not m:
+                if tok == "1" and sgn == 1:
+                    continue
+                return None
+            name, p = m.group(1).lower().lstrip("°"), int(m.group(2) or 1)
+            if name in _UNIT_FORCE:
+                si *= _FORCE[_UNIT_FORCE[name]] ** (sgn * p)
+                fe += sgn * p
+            elif name in _UNIT_LENGTH:
+                si *= _LENGTH[_UNIT_LENGTH[name]] ** (sgn * p)
+                le += sgn * p
+            elif name in ("c", "f"):
+                si *= _TEMPERATURE[name.upper()] ** (sgn * p)
+                te += sgn * p
+            elif name in _UNIT_NEUTRAL:
+                continue
+            else:
+                return None
+    model = (_FORCE[U.force] ** fe) * (_LENGTH[U.length] ** le) * (_TEMPERATURE[U.temperature] ** te)
+    return si / model
+
+
 def _direction(text, default: str = "Gravity") -> str:
     t = norm(text or "")
     mapping = {
@@ -147,13 +204,15 @@ class CsiImporter:
         if t is None:
             return []
         self._used.add(t.key)
+        from . import csi_tables as _ct
+        _ct.CURRENT_TABLE[0] = t.name  # (named in the reports of numbers that cannot be read)
         return t.rows
 
     def _tables(self, *prefixes: str, contains: Sequence[str] = ()):
         ts = self.tables.matching(*prefixes, contains=contains)
         for t in ts:
             self._used.add(t.key)
-        return ts
+        return _NamedTables(ts)
 
     def _warn(self, text: str):
         if text not in self.warnings:
@@ -162,8 +221,11 @@ class CsiImporter:
     # --------------------------------------------------------------- build
     def build(self) -> Model:
         self.model.use_csi_frame_defaults()  # frames keep what the CSI tables say
+        from . import csi_tables as _ct
+        del _ct.PARSE_PROBLEMS[:]
         self._detect()
         self._units()
+        self._column_units()
         self._active_dofs()
         self._mesh_options()
         self._materials()
@@ -192,8 +254,51 @@ class CsiImporter:
         self._levels()
         self._report_unused()
         self._report_losses()
+        self._report_numbers()
         self.model.convert_area_loads()  # CSI area loads -> area-load panels
         return self.model
+
+    def _report_numbers(self):
+        """Numbers that could not be read (malformed, ambiguous): named with their table and
+        field - their value was NOT used (a load / property may be missing)."""
+        from . import csi_tables as _ct
+        seen = []
+        for table, fieldname, text, why in _ct.PARSE_PROBLEMS:
+            key = (table, fieldname, text)
+            if key in seen:
+                continue
+            seen.append(key)
+        for table, fieldname, text in seen[:30]:
+            why = next(w for t, f, x, w in _ct.PARSE_PROBLEMS if (t, f, x) == (table, fieldname, text))
+            self._warn(f"Number not read: table {table!r}, field {fieldname or '?'}: {text!r} is {why} - the value was "
+                       f"not used (fix the file and import again)")
+        if len(seen) > 30:
+            self._warn(f"... and {len(seen) - 30} more numbers that could not be read")
+        del _ct.PARSE_PROBLEMS[:]
+
+    def _column_units(self):
+        """Excel exports carry a unit per column: values in another unit than the model's
+        (a force in lb in a kip-in model) are converted; a unit that cannot be read is named
+        (sheet, column, unit) and its values are left as they are."""
+        U = self.model.units
+        for t in self.tables.tables.values():
+            if not t.units:
+                continue
+            for fld, label in t.units.items():
+                conv = column_unit_factor(label, U)
+                if conv is None:
+                    self._warn(f"Unit not understood: sheet {t.name!r}, column {fld!r}, unit {label!r} - its values "
+                               f"were taken in the model units ({U.text}); check them")
+                    continue
+                if abs(conv - 1.0) <= 1e-12:
+                    continue
+                for row in t.rows:
+                    v = row.get(fld)
+                    if v is None or v == "":
+                        continue
+                    x = to_float(v)
+                    if x is not None:
+                        row[fld] = repr(x * conv)
 
     def _report_losses(self):
         """A file whose tables list points / frames / areas that did not come in is said so

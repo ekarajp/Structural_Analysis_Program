@@ -66,14 +66,88 @@ def _strength(model: Model, sec) -> Optional[float]:
     return float(mat.fc) if mat.fc else None
 
 
+def _event_leaves(model: Model, results, name: str, scale: float = 1.0, seen=None):
+    """The cases / combinations whose forces happen together, under an Envelope
+    combination (its items are separate events): [(scale, name, simultaneous)].
+    ``simultaneous``: the forces of the leaf belong to one instant (a static case, or a
+    linear sum of such cases); else the leaf's max / min are of different instants."""
+    seen = set() if seen is None else seen
+    combos = model.load_combinations
+    if name in combos and name not in seen:
+        c = combos[name]
+        t = c.type.replace(" ", "").lower()
+        if t == "envelope":
+            out = []
+            for it in c.items:
+                out += _event_leaves(model, results, it.name, scale * it.scale, seen | {name})
+            return out
+        if t in ("linearadd", "additive", "add"):
+            ok = all(_simultaneous(model, results, it.name, seen | {name}) for it in c.items)
+            return [(scale, name, ok)]
+        return [(scale, name, False)]
+    return [(scale, name, _simultaneous(model, results, name, seen))]
+
+
+def _simultaneous(model: Model, results, name: str, seen=None) -> bool:
+    seen = set() if seen is None else seen
+    combos = model.load_combinations
+    if name in combos:
+        if name in seen:
+            return False
+        c = combos[name]
+        if c.type.replace(" ", "").lower() not in ("linearadd", "additive", "add"):
+            return False
+        return all(_simultaneous(model, results, it.name, seen | {name}) for it in c.items)
+    r = getattr(results, "cases", {}).get(name)
+    if r is None:
+        return False
+    th = isinstance(getattr(r, "history", None), dict) and "envelope" in r.history
+    return not (r.is_envelope or th)
+
+
+def stress_ratio_is_bound(model: Model, results, case: str) -> bool:
+    """True when the stress ratio of ``case`` combines components of different instants
+    (a spectrum / time history, an SRSS / absolute combination): an upper bound."""
+    try:
+        return not all(ok for _s, _n, ok in _event_leaves(model, results, case))
+    except Exception:
+        return True
+
+
 def frame_values(model: Model, results, case: str, quantity: str, frames=None):
     """{frame: (stations, values)} - the largest magnitude at each station
-    (both the maximum and minimum of an envelope / combination)."""
+    (both the maximum and minimum of an envelope / combination).  The stress ratio of an
+    Envelope combination is the largest ratio of its items (each item one event), never
+    the ratio of the largest components of different items."""
     out: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+    leaves = _event_leaves(model, results, case) if quantity == "Stress ratio" else None
     for f in model.frames.values():
         if frames is not None and f.name not in frames:
             continue
         if f.type in ("Null", "Rigid"):
+            continue
+        if quantity == "Stress ratio":
+            sec = model.frame_sections.get(f.section)
+            prop, fs = section_moduli(model, sec), _strength(model, sec)
+            if prop is None or not fs:
+                continue
+            A, S22, S33 = prop
+            v = None
+            st0 = None
+            for sc, leaf, _ok in leaves:
+                try:
+                    st = results.frame_forces(f.name, leaf)
+                except Exception:
+                    continue
+                st0 = st0 or st
+                F = np.abs(st.forces) * abs(sc)
+                if st.forces_min is not None:
+                    F = np.maximum(F, np.abs(st.forces_min) * abs(sc))
+                r = (F[:, 0] / A + F[:, 4] / S22 + F[:, 5] / S33) / fs
+                v = r if v is None or len(v) != len(r) else np.maximum(v, r)
+            if v is None:
+                continue
+            out[f.name] = (np.asarray(st0.station, float), np.asarray(v, float))
             continue
         try:
             st = results.frame_forces(f.name, case)
@@ -82,15 +156,7 @@ def frame_values(model: Model, results, case: str, quantity: str, frames=None):
         F = np.abs(st.forces)
         if st.forces_min is not None:
             F = np.maximum(F, np.abs(st.forces_min))
-        if quantity == "Stress ratio":
-            sec = model.frame_sections.get(f.section)
-            prop, fs = section_moduli(model, sec), _strength(model, sec)
-            if prop is None or not fs:
-                continue
-            A, S22, S33 = prop
-            v = (F[:, 0] / A + F[:, 4] / S22 + F[:, 5] / S33) / fs
-        else:
-            v = F[:, _INDEX[quantity]]
+        v = F[:, _INDEX[quantity]]
         out[f.name] = (np.asarray(st.station, float), np.asarray(v, float))
     return out
 
@@ -468,10 +534,13 @@ def frame_color_actors(model: Model, results, case: str, quantity: str, frames=N
     if lines.pts:
         out.append(mapped_actor(lines.polydata(), lut, lit=False, line_width=line_width))
     if out:
+        title = quantity_title(model, quantity)
+        if quantity == "Stress ratio" and stress_ratio_is_bound(model, results, case):
+            title += "\n(upper bound: parts of different instants)"
         if nice is None:
-            out.append(scalar_bar(lut, quantity_title(model, quantity), labels=0))
+            out.append(scalar_bar(lut, title, labels=0))
         else:
-            out.append(scene.legend_bar(lut, quantity_title(model, quantity), *nice))
+            out.append(scene.legend_bar(lut, title, *nice))
     return out
 
 

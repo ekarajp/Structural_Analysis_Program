@@ -3016,6 +3016,9 @@ class ModelViewport(QtWidgets.QWidget):
         self._overlay_actors += self._grid_selection_actors()
         pats = self.doc.model.load_patterns
         factors = getattr(rd, "load_factors", None)
+        if factors:  # a case / combination: its factors as the model defines them now
+            from .load_display import current_factors
+            factors = current_factors(self.doc.model, factors, getattr(rd, "load_title", "") or "")
         factors = ({p: f for p, f in factors.items() if p in pats} if factors else
                    ({rd.load_pattern: 1.0} if rd.load_pattern and rd.load_pattern in pats else None))
         if factors:
@@ -3028,6 +3031,16 @@ class ModelViewport(QtWidgets.QWidget):
                     level=self.plane().value if kind in scene.VIEW_NORMALS else None)
             except Exception as exc:
                 print("load display error:", exc)
+        gone = getattr(self, "_gone_case", None)
+        if gone and getattr(rd, "display_case", None):
+            self._gone_case = gone = None
+        if gone:  # this window showed a case the current results do not have: said here
+            t = vtk.vtkTextActor()
+            t.SetInput(f"No results for case '{gone}' - choose a case")
+            t.GetTextProperty().SetFontSize(14)
+            t.GetTextProperty().SetColor(0.8, 0.1, 0.1)
+            t.SetDisplayPosition(10, 10)
+            self._overlay_actors.append(t)
         for a in self._overlay_actors:
             self.renderer.AddActor(a)
         self._make_legend_room(any(isinstance(a, vtk.vtkScalarBarActor) for a in self._overlay_actors))

@@ -375,16 +375,22 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
         band = {r.name: 0.5 * w / abs(float((r.b - r.a)[0] * s2[1] - (r.b - r.a)[1] * s2[0])) for r in carriers}
         along = poly2 @ s2
         a0, a1 = float(along.min()) - 1.0, float(along.max()) + 1.0
+        gx = np.array([0.5 - 0.5 / math.sqrt(3.0), 0.5 + 0.5 / math.sqrt(3.0)])  # 2-point Gauss on [0, 1]
+        lost = 0.0
+        lost_off = []
         for k in range(n_strip):
             oc = o0 + (k + 0.5) * w
             A = s2 * a0 + t2 * oc
             B = s2 * a1 + t2 * oc
             inside = clip_segment_to_polygon(A, B, poly2)
+            if inside and host2 is not None:  # a region on a floor: only its part on that floor
+                inside = _intersect_intervals(inside, clip_segment_to_polygon(A, B, host2))
             if not inside:
                 continue
-            # supports: crossings of the strip line with the carriers
-            sup: List[Tuple[float, Receiver, float]] = []  # (t along strip, receiver, u along receiver)
             d = B - A
+            dl = float(np.linalg.norm(d))
+            # supports: crossings of the strip line with the carriers (bars across the span)
+            sup: List[Tuple[float, Receiver, float]] = []  # (t along strip, receiver, u along receiver)
             for r in carriers:
                 e = r.b - r.a
                 den = d[0] * e[1] - d[1] * e[0]
@@ -395,57 +401,46 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                 u = (rr[0] * d[1] - rr[1] * d[0]) / den
                 if -1e-9 <= u <= 1 + 1e-9:
                     sup.append((t, r, min(max(u, 0.0), 1.0)))
-            if not sup:
-                # the strip passes beyond the ends of every carrier (a panel edge strip
-                # past the last column line): its load goes to the nearest bar (the
-                # two-way rule) instead of being lost
-                for t0, t1 in inside:
-                    nseg = 8
-                    for i in range(nseg):
-                        ta = t0 + (t1 - t0) * i / nseg
-                        tb = t0 + (t1 - t0) * (i + 1) / nseg
-                        pm = A + d * (0.5 * (ta + tb))
-                        q = _height_value(to3(pm), load) * w * (tb - ta) * np.linalg.norm(d)
+            sup.sort(key=lambda x: x[0])
+            # the strip is cut at its supports; each piece is integrated exactly (2-point
+            # Gauss: a load linear along the strip times the linear share of the support)
+            ts = sorted({s[0] for s in sup})
+            for t0, t1 in inside:
+                cuts = [t0] + [t for t in ts if t0 < t < t1] + [t1]
+                for ta, tb in zip(cuts[:-1], cuts[1:]):
+                    if tb - ta <= 1e-15:
+                        continue
+                    for g in gx:
+                        tm = ta + g * (tb - ta)
+                        pm = A + d * tm
+                        q = 0.5 * _height_value(to3(pm), load) * w * (tb - ta) * dl
                         if q == 0.0:
                             continue
-                        best = None
-                        for r in recs:
-                            e = r.b - r.a
-                            L2 = float(e @ e)
-                            u = 0.0 if L2 <= 0 else min(max(float((pm - r.a) @ e) / L2, 0.0), 1.0)
-                            dist = float(np.linalg.norm(pm - (r.a + u * e)))
-                            if best is None or dist < best[0]:
-                                best = (dist, r, u)
-                        if best is not None:
-                            _add(acc, (0.0, best[1], best[2]), q, stations)
-                continue
-            sup.sort(key=lambda x: x[0])
-            # integrate the strip load (piecewise) and hand it to the supports
-            for t0, t1 in inside:
-                nseg = 8
-                for i in range(nseg):
-                    ta = t0 + (t1 - t0) * i / nseg
-                    tb = t0 + (t1 - t0) * (i + 1) / nseg
-                    tm = 0.5 * (ta + tb)
-                    pm = A + d * tm
-                    q = _height_value(to3(pm), load) * w * (tb - ta) * np.linalg.norm(d)  # force of this piece
-                    if q == 0.0:
-                        continue
-                    # supports left / right of the piece
-                    left = [s for s in sup if s[0] <= tm]
-                    right = [s for s in sup if s[0] > tm]
-                    if left and right:
-                        sl, sr = left[-1], right[0]
-                        span = sr[0] - sl[0]
-                        fr = (tm - sl[0]) / span if span > 0 else 0.5
-                        _add_band(acc, sl, q * (1 - fr), stations, band[sl[1].name])
-                        _add_band(acc, sr, q * fr, stations, band[sr[1].name])
-                    else:  # cantilever beyond the last support: the force to it, and (a
-                        # membrane floor overhang) its moment about the bar as the two-way rule
-                        sp = left[-1] if left else right[0]
-                        _add_band(acc, sp, q, stations, band[sp[1].name])
-                        if overhang:
-                            _one_way_overhang(sp, pm, q, stations, e1, e2, (ov_S, ov_o, ov_F))
+                        if not sup:  # no bar across the span under this strip: not carried
+                            lost += q
+                            lost_off.append(oc)
+                            continue
+                        left = [s_ for s_ in sup if s_[0] <= tm]
+                        right = [s_ for s_ in sup if s_[0] > tm]
+                        if left and right:
+                            sl, sr = left[-1], right[0]
+                            span = sr[0] - sl[0]
+                            fr = (tm - sl[0]) / span if span > 0 else 0.5
+                            _add_band(acc, sl, q * (1 - fr), stations, band[sl[1].name])
+                            _add_band(acc, sr, q * fr, stations, band[sr[1].name])
+                        else:  # cantilever beyond the last support: the force to it, and (a
+                            # membrane floor overhang) its moment about the bar as the two-way rule
+                            sp = left[-1] if left else right[0]
+                            _add_band(acc, sp, q, stations, band[sp[1].name])
+                            if overhang:
+                                _one_way_overhang(sp, pm, q, stations, e1, e2, (ov_S, ov_o, ov_F))
+        if lost != 0.0:
+            lo_, hi_ = min(lost_off) - 0.5 * w, max(lost_off) + 0.5 * w
+            p_lo, p_hi = to3(t2 * lo_ + s2 * float(along.mean())), to3(t2 * hi_ + s2 * float(along.mean()))
+            NOTES.append(f"one-way strips with no beam across the span (local 1 = {_vec_text(to3(s2) - origin)}): "
+                         f"{abs(lost):.4g} not carried, between the lines through "
+                         f"({_vec_text(p_lo)}) and ({_vec_text(p_hi)}) along the span - add a beam across them, "
+                         f"turn the span, or use a two-way floor")
     elif distribution == "two_way":
         sup2 = [(to2(a), to2(b)) for a, b in supports
                 if abs((np.asarray(a, float) - origin) @ normal) <= plane_tol
@@ -529,6 +524,31 @@ def _ray_hits_many(P: np.ndarray, V: np.ndarray, a: np.ndarray, b: np.ndarray) -
     return np.where(hit, t, np.inf)
 
 
+def _exact_integral_2d(poly2, host2, load, origin, e1, e2) -> Optional[float]:
+    """Exact integral of the (linear) load over ``poly2`` inside ``host2`` (None: all)."""
+    from .polygon2d import clip_convex, signed_area, triangulate
+    try:
+        pieces = [np.asarray(poly2, float)] if host2 is None else \
+            [clip_convex(np.asarray(poly2, float), np.asarray(host2, float)[list(t)]) for t in triangulate(host2)]
+        tot = 0.0
+        for pc in pieces:
+            if len(pc) < 3:
+                continue
+            for i, j, k in triangulate(pc):
+                tri = pc[[i, j, k]]
+                c = tri.mean(axis=0)
+                if load.get("varying"):
+                    z0, z1, v0, v1 = load["z0"], load["z1"], load["value_lower"], load["value_upper"]
+                    z = origin[2] + c[0] * e1[2] + c[1] * e2[2]
+                    v = 0.5 * (v0 + v1) if abs(z1 - z0) < 1e-12 else v0 + (v1 - v0) * min(max((z - z0) / (z1 - z0), 0.0), 1.0)
+                else:
+                    v = float(load["value"])
+                tot += abs(signed_area(tri)) * v
+        return tot
+    except Exception:
+        return None
+
+
 def _two_way(poly2, host2, recs, sup2, load, origin, e1, e2, stations, acc, ov):
     """Two-way (nearest bar) distribution of the load on the polygon: a 128 x 128 grid of
     cells (a cell partly inside counts by 4 x 4 sub-samples), each cell's load to the
@@ -578,6 +598,13 @@ def _two_way(poly2, host2, recs, sup2, load, origin, e1, e2, stations, acc, ov):
     else:
         val = np.full(len(Q), float(load["value"]))
     force = val * cell * frac
+    # the grid samples the area: their total is made the exact integral of the load over
+    # the polygon (inside the host) - a small piece (an opening taken back) is otherwise
+    # off by the cells cut by its edges
+    exact = _exact_integral_2d(poly2, host2, load, origin, e1, e2)
+    tot = float(force.sum())
+    if exact is not None and tot != 0.0 and 0.8 < exact / tot < 1.25:
+        force = force * (exact / tot)
     # nearest bar; a sample as near to two bars or more (the diagonal of a square bay)
     # is shared equally between them (not all to the first: the result must not depend
     # on the order of the bars)
@@ -671,6 +698,7 @@ def _two_way_reference(poly2, host2, recs, sup2, load, origin, e1, e2, stations,
     cell = np.prod(hi - lo) / (g * g)
     sub = 4  # sub-samples per cell: the fraction of a boundary cell inside the panel
     offs = [((a + 0.5) / sub, (b + 0.5) / sub) for a in range(sub) for b in range(sub)]
+    samples = []
     for i in range(g):
         for j in range(g):
             corners_in = [point_in_poly2(lo + (hi - lo) * ((i + a) / g, (j + b) / g), poly2)
@@ -690,7 +718,12 @@ def _two_way_reference(poly2, host2, recs, sup2, load, origin, e1, e2, stations,
             q2 = lo + (hi - lo) * ((i + 0.5) / g, (j + 0.5) / g)
             if host2 is not None and not point_in_poly2(q2, host2):
                 continue
-            force = _height_value(to3(q2), load) * cell * frac
+            samples.append((q2, _height_value(to3(q2), load) * cell * frac))
+    exact = _exact_integral_2d(poly2, host2, load, origin, e1, e2)  # (as _two_way: the exact total)
+    tot = sum(f for _, f in samples)
+    k_ex = exact / tot if (exact is not None and tot != 0.0 and 0.8 < exact / tot < 1.25) else 1.0
+    for q2, force in samples:
+            force = force * k_ex
             cand = []
             for r in recs:
                 e = r.b - r.a
@@ -798,6 +831,24 @@ def _one_way_overhang(sup, pm, force: float, stations: np.ndarray, e1, e2, ov) -
     ov_o[r.name][int(round(x))] += o3 * abs(S)
 
 
+NOTES: List[str] = []  # load notes of the last panel_loads_to_members (reported by the mesher)
+
+
+def _vec_text(v) -> str:
+    return ", ".join(f"{float(x):.4g}" for x in v)
+
+
+def _intersect_intervals(a, b):
+    """Intersection of two lists of (t0, t1) intervals."""
+    out = []
+    for x0, x1 in a:
+        for y0, y1 in b:
+            lo, hi = max(x0, y0), min(x1, y1)
+            if hi > lo + 1e-15:
+                out.append((lo, hi))
+    return out
+
+
 def _hat_shares(u0: float, u1: float, n: int) -> np.ndarray:
     """The shares of a load spread uniformly over u0..u1 (0 <= u0 < u1 <= 1) taken by the
     n equally spaced stations (hat functions: linear sharing between neighbours)."""
@@ -867,6 +918,15 @@ def panel_direction(panel_points, text: str) -> Tuple[np.ndarray, bool]:
     if t in ("normal", "local 3", "local3", "3"):
         _, _, _, n = polygon_frame(np.asarray(panel_points, float))
         return n, False
+    if t.startswith("vec:"):  # a global vector ("vec:x,y,z", as the frame loads write it)
+        try:
+            v = np.array([float(x) for x in t[4:].split(",")], float)
+        except ValueError:
+            raise ValueError(f"Unknown panel load direction {text!r}")
+        nv = float(np.linalg.norm(v)) if v.shape == (3,) else 0.0
+        if nv <= 0:
+            raise ValueError(f"Unknown panel load direction {text!r}")
+        return v / nv, projected
     dirs = {"gravity": (0, 0, -1), "grav": (0, 0, -1), "-z": (0, 0, -1), "x": (1, 0, 0), "y": (0, 1, 0),
             "z": (0, 0, 1), "-x": (-1, 0, 0), "-y": (0, -1, 0)}
     if t not in dirs:
@@ -993,6 +1053,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
     frame_loads: Dict[str, List] = {}
     area_loads: Dict[str, List] = {}
     report: Dict[str, Dict[str, Tuple[float, float]]] = {}
+    del NOTES[:]
     membranes = membrane_floors(model)
     if not getattr(model, "panel_loads", None) and not membranes:
         return frame_loads, area_loads, report
@@ -1022,22 +1083,26 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
     hole_cache: Dict[str, list] = {}
 
     def holes_of(aname):
-        """Openings in the plane of area ``aname`` with their centre inside it."""
+        """The openings in the plane of area ``aname``, as the part of them over the area
+        (an opening reaching past its edge counts only where it cuts the floor) and their
+        union (overlapping openings count once): convex, non-overlapping 3-D pieces."""
         if aname not in hole_cache:
+            from .polygon2d import disjoint_union
             A = area_polys[aname]
             out = []
             try:
                 o, e1, e2, n = polygon_frame(A)
                 A2 = np.array([[(q - o) @ e1, (q - o) @ e2] for q in A])
+                H2s = []
                 for op in model.areas.values():
                     if not op.is_opening or op.name == aname or len(op.points) < 3:
                         continue
                     H = area_polys[op.name]
                     if np.max(np.abs((H - o) @ n)) > tol:
                         continue
-                    c = H.mean(axis=0) - o
-                    if point_in_poly2(np.array([c @ e1, c @ e2]), A2):
-                        out.append(H)
+                    H2s.append(np.array([[(q - o) @ e1, (q - o) @ e2] for q in H]))
+                for pc in disjoint_union(H2s, within=A2):
+                    out.append(np.array([o + q[0] * e1 + q[1] * e2 for q in pc]))
             except ValueError:
                 pass
             hole_cache[aname] = out
@@ -1171,8 +1236,14 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
         load is distributed as it is, not as its mean over the whole floor (recheck CIV-01 /
         CIV-02: a 1 m2 patch on a 16 m2 membrane floor gave 16 times its load)."""
         A = area_polys[aname]
-        dvec, _ = panel_direction(A, "Normal" if str(direction).strip() == "3" else direction)
+        dvec, projected = panel_direction(A, "Normal" if str(direction).strip() == "3" else direction)
         _, _, _, n = polygon_frame(A)
+        if projected:  # per unit of the area seen along the load: per unit of the floor x cos
+            c = abs(float(n @ dvec))
+            value = value * c
+            if height is not None:
+                height = (height[0], height[1], height[2] * c, height[3] * c)
+            direction = _direction_text(dvec)
         load = {"value": value} if height is None else \
             {"varying": True, "z0": height[0], "z1": height[1], "value_lower": height[2], "value_upper": height[3]}
         if abs(float(n @ dvec)) <= 1e-9:
@@ -1181,6 +1252,11 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
             else:  # (in its plane: stays on the floor, where it is drawn)
                 area_loads.setdefault(aname, []).append(RegionAreaLoad(
                     pattern, value, direction, None if region is None else np.asarray(region, float), 1.0, height))
+            # (reported: the floor carries it in its plane, less its openings)
+            fun = (lambda x: value) if height is None else (lambda x: _height_value(x, load))
+            got = integral_over(A, region, fun, holes_of(aname))
+            old = rep.get(pattern, (0.0, 0.0))
+            rep[pattern] = (old[0] + got, old[1] + got)
             return
         ends = ends_for(A)
         ov = may_cantilever(aname)
@@ -1242,14 +1318,21 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
             except ValueError:
                 ar = 0.0
             zs = [p[2] for p in panel.points] or [0.0]
+            hs = holes_of(bound.name) if not bound.is_opening else []
             for case, ld in zip(panel.loads, area_items(panel)):
-                total = ld.value * ar
+                try:  # a projected load: per unit of the area seen along it
+                    dv_, proj_ = panel_direction(A, ld.direction)
+                    cproj = abs(float(polygon_frame(A)[3] @ dv_)) if proj_ else 1.0
+                except ValueError:
+                    cproj = 1.0
+                total = ld.value * cproj * integral_over(A, None, lambda x: 1.0, hs) if ar > 0 else 0.0
                 if case.varying:  # (varying with height: integrated over each element - the
                     # value at the centroid put the resultant at mid-height: 784.8 for 523.2 kN m)
                     ld = RegionAreaLoad(ld.pattern, ld.value, ld.direction, None, 1.0,
                                         (min(zs), max(zs), case.value_lower, case.value_upper))
-                    total = integral_over(A, None, lambda x, ld=ld: ld.at(x[2])) if ar > 0 else 0.0
-                    ld.value = total / ar if ar > 0 else ld.value  # (the mean, for reports)
+                    full = integral_over(A, None, lambda x, ld=ld: ld.at(x[2])) if ar > 0 else 0.0
+                    total = cproj * integral_over(A, None, lambda x, ld=ld: ld.at(x[2]), hs) if ar > 0 else 0.0
+                    ld.value = full / ar if ar > 0 else ld.value  # (the mean, for reports)
                 area_loads.setdefault(bound.name, []).append(ld)
                 old = rep.get(ld.pattern, (0.0, 0.0))
                 carried = total if not bound.is_opening else 0.0

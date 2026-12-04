@@ -101,6 +101,20 @@ compared item by item by `python -m structstudio.verification` and by the test s
   exact base moments).  No beam across the span: Check Model error MEMBRANE_NO_BEAMS.  Import:
   `ONEWAYLOADDIST "Yes"` (text model) / `OneWayLoad=Yes` (database tables).  Shown as a double
   arrow along the span (View > Set Display Options > One-way floor span).
+* One-way strips with no beam across the span (a floor edge past the last beam line along
+  the span, beams across ending short): their load is not carried and the mesher says so
+  ("one-way strips with no beam across the span ...: N not carried, between the lines through
+  ... and ...") besides the "% not applied" warning (2026-12-04; they went to the nearest,
+  parallel beam unsaid).  Each strip is cut at its supports and integrated exactly, and a
+  region on a floor (a patch over two floors) is clipped to that floor.  Openings count where
+  they cut the floor, overlapping openings once; a GravityProjected load on a sloping
+  membrane / bound panel is per unit of plan area (x cos).
+* Time-history cases: joint displacements, reactions, frame station forces and the base
+  resultant are max / min over every solution step (not only the saved steps, not the last
+  step), directly and in combinations; story shears of a time history (or a combination
+  containing one) are refused (NOT_AVAILABLE).  A nonlinear direct integration with an
+  initial dynamic case starts with its velocity.  CQC of modes of one frequency: rho = 1,
+  combined algebraically (ABS adds absolute values).
 * Line loads from panels / membrane floors are stored at 41 stations per beam (piecewise
   linear; 11 before 2026-12-04): the force is exact, a load varying along the beam has a small
   moment error (a 40 -> 0 kPa ramp, one-way: Mx -853.92 for -853.33, 0.07 %; 11 stations gave

@@ -1643,6 +1643,10 @@ class Model:
                     f"shell_sections.{name}")
             if s.thickness <= 0:
                 err("INVALID_SECTION", f"Shell section {name!r} needs a positive thickness", f"shell_sections.{name}")
+            from .properties import SHELL_MODEL_TYPES
+            if s.model_type not in SHELL_MODEL_TYPES:
+                err("INVALID_SHELL_TYPE", f"Shell section {name!r}: model type {s.model_type!r} is not one of "
+                    f"{', '.join(SHELL_MODEL_TYPES)} (Define > Slab / Wall Sections)", f"shell_sections.{name}")
         for name, m in self.materials.items():
             if m.E <= 0:
                 err("INVALID_MATERIAL", f"Material {name!r} needs E > 0", f"materials.{name}")

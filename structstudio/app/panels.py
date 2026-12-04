@@ -571,6 +571,8 @@ class PropertyPanel(QtWidgets.QWidget):
             k, unit = field_unit(obj, f)
             if is_scale_field(obj, f.name, value):
                 editor = make_scale_editor(self.doc.model, obj, f.name, value)
+            elif f.metadata.get("choices") and isinstance(value, str):
+                editor = choice_editor(value, f.metadata["choices"])
             else:
                 editor = self._make_editor(scaled(value, k))
             if editor is None:
@@ -666,10 +668,24 @@ def scaled(value, k: float):
     return value
 
 
+def choice_editor(value: str, choices) -> QtWidgets.QComboBox:
+    """A list of the supported values; a value read from a file that is not one of them
+    is shown (marked) so it can be seen and replaced, and is refused when kept."""
+    cb = QtWidgets.QComboBox()
+    cb.addItems(list(choices))
+    if value not in choices:
+        cb.addItem(f"{value} (not supported)", value)
+    cb.setCurrentIndex(list(choices).index(value) if value in choices else cb.count() - 1)
+    return cb
+
+
 def _parse(editor, old):
     from .numbers import parse_number
     if isinstance(editor, QtWidgets.QCheckBox):
         return editor.isChecked()
+    if isinstance(editor, QtWidgets.QComboBox):
+        data = editor.currentData()
+        return data if data is not None else editor.currentText()  # (kept as read: Check Model names it)
     if isinstance(editor, ScaleTable):
         rows = editor.rows()
         if isinstance(old, dict):

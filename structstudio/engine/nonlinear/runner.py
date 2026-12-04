@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from ..station_envelope import StationEnvelope
 import numpy as np
 from scipy import sparse
 
@@ -310,6 +311,8 @@ class NonlinearRunner:
         extra = None
         if np.any(ref_vec) or ref0 is not None:
             extra = (ref0 if ref0 is not None else 0.0) + sa.lam * ref_vec
+        dom.v_fna = np.zeros(dom.n)  # a static case ends at rest
+        dom.a_dyn = np.zeros(dom.n)
         self.states[case.name] = NLState(dom, final, extra)
         return res
 
@@ -435,6 +438,12 @@ class NonlinearRunner:
         ta = TransientAnalysis(dom, const, ground, tloads, damp, integrator=case.integrator, gamma=case.gamma,
                                beta=case.beta, alpha=case.alpha, test=test, max_subdivisions=case.max_subdivisions,
                                const_vector=ref0)
+        if case.nonlinear and case.initial_case:  # continue the motion of a dynamic initial case
+            v0 = getattr(dom, "v_fna", None)
+            if v0 is not None and len(v0) == dom.n:
+                ta.v = np.array(v0, float)
+                ta.a = ta._initial_acceleration(ta._F_prev)  # equilibrium with that velocity
+                ta.energy["kinetic"] = ta.energy["_kinetic0"] = 0.5 * float(ta.v @ (ta.M @ ta.v))
         # monitors
         mon = []
         for p in case.monitor_points:
@@ -454,6 +463,8 @@ class NonlinearRunner:
         fmax = fmin = None
         rmax: Dict[int, np.ndarray] = {}
         rmin: Dict[int, np.ndarray] = {}
+        sta = StationEnvelope(self.asm, self.am)  # section forces at every step
+        bpk = {}  # base resultant at every step (not only the saved ones)
         dt = float(case.dt)
         every = max(int(case.save_every), 1)
         failed = None
@@ -467,15 +478,19 @@ class NonlinearRunner:
             ef = dom.frame_end_forces(uf)
             fmax = ef.copy() if fmax is None else np.maximum(fmax, ef)
             fmin = ef.copy() if fmin is None else np.minimum(fmin, ef)
+            sta.update(ef, dom.frame_loads_scaled())
             for nid, r in react.items():
                 rmax[nid] = np.maximum(rmax.get(nid, r), r)
                 rmin[nid] = np.minimum(rmin.get(nid, r), r)
+            br = self._base_reaction(react, uf)
+            bpk["max"] = br.copy() if "max" not in bpk else np.maximum(bpk["max"], br)
+            bpk["min"] = br.copy() if "min" not in bpk else np.minimum(bpk["min"], br)
             if k % every == 0:
                 times.append(ta.t)
                 D.append(u6[mon].copy())
                 V.append(dom.full(ta.v).reshape(-1, 6)[mon].copy())
                 A.append(dom.full(ta.a).reshape(-1, 6)[mon].copy())
-                BR.append(self._base_reaction(react, uf))
+                BR.append(br)
                 AG.append([ta.ground_accel(ta.t).get(d, 0.0) for d in ("UX", "UY", "UZ")])
 
         record(0)
@@ -490,7 +505,8 @@ class NonlinearRunner:
                 "displacements": np.array(D), "velocities": np.array(V), "accelerations": np.array(A),
                 "ground_acceleration": np.array(AG), "base_reaction": np.array(BR),
                 "envelope": {"disp_max": dmax, "disp_min": dmin, "frame_max": fmax, "frame_min": fmin,
-                             "react_max": rmax, "react_min": rmin},
+                             "react_max": rmax, "react_min": rmin, "stations": sta.as_dict(),
+                             "base_max": bpk.get("max"), "base_min": bpk.get("min"), "steps": "all"},
                 "hinges": dom.hinge_results(), "failed": failed, "log": ta.log[-20:],
                 "iterations": ta.iterations,
                 "damping": {"alpha_m": damp.alpha_m, "beta_k": damp.beta_k, "stiffness": damp.stiffness,
@@ -516,6 +532,8 @@ class NonlinearRunner:
         final = dict(const)
         for tl in tloads:
             final[tl.pattern] = final.get(tl.pattern, 0.0) + tl(ta.t)
+        dom.v_fna = np.array(ta.v, float)  # velocity / acceleration at the end: a following
+        dom.a_dyn = np.array(ta.a, float)  # dynamic case continues the motion
         self.states[case.name] = NLState(dom, final, ref0)
         return res
 
@@ -698,6 +716,8 @@ class NonlinearRunner:
         env = {"frame_max": None, "frame_min": None}
         rmax: Dict[int, np.ndarray] = {}
         rmin: Dict[int, np.ndarray] = {}
+        sta = StationEnvelope(self.asm, self.am)
+        bpk = {}
         every = max(int(case.save_every), 1)
         iters = []
         failed = None
@@ -710,15 +730,19 @@ class NonlinearRunner:
             ef = dom.frame_end_forces(uf)
             env["frame_max"] = ef.copy() if env["frame_max"] is None else np.maximum(env["frame_max"], ef)
             env["frame_min"] = ef.copy() if env["frame_min"] is None else np.minimum(env["frame_min"], ef)
+            sta.update(ef, dom.frame_loads_scaled())
             for nid, r in react.items():
                 rmax[nid] = np.maximum(rmax.get(nid, r), r)
                 rmin[nid] = np.minimum(rmin.get(nid, r), r)
+            br = self._base_reaction(react, uf)
+            bpk["max"] = br.copy() if "max" not in bpk else np.maximum(bpk["max"], br)
+            bpk["min"] = br.copy() if "min" not in bpk else np.minimum(bpk["min"], br)
             if k % every == 0:
                 times.append(ta.t)
                 D.append(u6[mon].copy())
                 V.append(dom.full(ta.v).reshape(-1, 6)[mon].copy())
                 A.append(dom.full(ta.a).reshape(-1, 6)[mon].copy())
-                BR.append(self._base_reaction(react, uf))
+                BR.append(br)
                 AG.append([ta.ground_accel(ta.t).get(d, 0.0) for d in ("UX", "UY", "UZ")])
                 LK.append([(lk.d.copy(), lk.f.copy()) for lk in dom.links])
 
@@ -766,7 +790,9 @@ class NonlinearRunner:
                 "displacements": np.array(D), "velocities": np.array(V), "accelerations": np.array(A),
                 "ground_acceleration": np.array(AG), "base_reaction": np.array(BR),
                 "envelope": {"disp_max": dmax, "disp_min": dmin, "frame_max": env["frame_max"],
-                             "frame_min": env["frame_min"], "react_max": rmax, "react_min": rmin},
+                             "frame_min": env["frame_min"], "react_max": rmax, "react_min": rmin,
+                             "stations": sta.as_dict(), "base_max": bpk.get("max"), "base_min": bpk.get("min"),
+                             "steps": "all"},
                 "hinges": [], "failed": failed, "log": [], "iterations": iters,
                 "fna": {"n_vectors": m, "n_eigen": n_eig, "periods": [float(2 * np.pi / x) if x > 1e-9 else None
                                                                        for x in om], "damping_ratios": z.tolist()},
@@ -856,6 +882,7 @@ class NonlinearRunner:
         # response of the DOFs without mass (which the modes follow only through the
         # stiffness: u_z = K_zz^-1 (F_z - K_zm u_m)); both at the instantaneous load factor
         final_loads: Dict[int, list] = {}
+        pattern_loads = []  # (factor history, {eid: loads}) of each loaded pattern
         if tloads:
             stiff = getattr(self.model.load_cases.get(case.modal_case), "stiffness_from", None)
             K_red = eng._pdelta_K[stiff] if stiff else eng.K_reduced()
@@ -886,6 +913,7 @@ class NonlinearRunner:
                 fac = np.array([tl(tt) for tt in t])
                 if eng._last_distributed is not None:
                     DIST = DIST + np.outer(fac, eng._last_distributed)
+                pattern_loads.append((fac, el_p))
                 for eid, lds in el_p.items():  # span loads of the final step (station forces)
                     if lds and fac[-1]:
                         final_loads.setdefault(eid, []).extend(_scale_load(ld, float(fac[-1])) for ld in lds)
@@ -895,6 +923,15 @@ class NonlinearRunner:
                 for nid, rv in react_p.items():
                     RE[nid] = RE.get(nid, np.zeros((n + 1, 6))) + np.outer(fac, rv)
             U6 = U.reshape(n + 1, n_nodes, 6)
+        sta = StationEnvelope(asm, self.am)  # section forces at every step
+        for k in range(EF.shape[0]):
+            lk = {}
+            for fac, el_p in pattern_loads:
+                if fac[k]:
+                    for eid, lds in el_p.items():
+                        if lds:
+                            lk.setdefault(eid, []).extend(_scale_load(ld, float(fac[k])) for ld in lds)
+            sta.update(EF[k], lk)
         BR = DIST.copy()  # supports, springs and distributed supports
         for nid, r in RE.items():
             x = np.asarray(self.am.nodes[nid].xyz, float)
@@ -906,7 +943,8 @@ class NonlinearRunner:
                                                  for tt in t]),
                 "envelope": {"disp_max": U6.max(0), "disp_min": U6.min(0), "frame_max": EF.max(0),
                              "frame_min": EF.min(0), "react_max": {k: v.max(0) for k, v in RE.items()},
-                             "react_min": {k: v.min(0) for k, v in RE.items()}},
+                             "react_min": {k: v.min(0) for k, v in RE.items()}, "stations": sta.as_dict(),
+                             "base_max": BR.max(0), "base_min": BR.min(0), "steps": "all"},
                 "modal_damping": z}
         react_end = {nid: r[-1] for nid, r in RE.items()}
         res = CaseResult(case.name, "LinearModalTimeHistory", U6[-1], react_end, EF[-1], final_loads, {})

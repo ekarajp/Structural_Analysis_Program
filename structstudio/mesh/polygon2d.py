@@ -268,3 +268,89 @@ def triangulate(Q: np.ndarray) -> List[Tuple[int, int, int]]:
     if len(idx) == 3:
         tris.append(tuple(idx))
     return tris
+
+
+def _half_plane(P: np.ndarray, a: np.ndarray, b: np.ndarray, keep_left: bool) -> np.ndarray:
+    """The part of convex polygon P on the left (or right) of the line a -> b."""
+    out = []
+    n = len(P)
+    if n == 0:
+        return np.zeros((0, 2))
+
+    def side(q):
+        v = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])
+        return v if keep_left else -v
+    for i in range(n):
+        p, q = P[i], P[(i + 1) % n]
+        sp, sq = side(p), side(q)
+        if sp >= 0:
+            out.append(p)
+        if (sp >= 0) != (sq >= 0) and sp != sq:
+            t = sp / (sp - sq)
+            out.append(p + t * (q - p))
+    return np.array(out) if out else np.zeros((0, 2))
+
+
+def _clean(P: np.ndarray, tol: float = 1e-12) -> np.ndarray:
+    """Without repeated (consecutive) vertices."""
+    if len(P) == 0:
+        return P
+    scale = max(float(np.ptp(P, axis=0).max()), 1.0)
+    out = []
+    for q in P:
+        if not out or np.linalg.norm(q - out[-1]) > tol * scale:
+            out.append(q)
+    while len(out) > 1 and np.linalg.norm(out[0] - out[-1]) <= tol * scale:
+        out.pop()
+    return np.array(out)
+
+
+def subtract_convex(P: np.ndarray, Q: np.ndarray) -> List[np.ndarray]:
+    """Convex pieces of convex polygon P outside convex polygon Q (both counter-
+    clockwise or not: Q is oriented here)."""
+    P = np.asarray(P, float)
+    Q = np.asarray(Q, float)
+    if signed_area(Q) < 0:
+        Q = Q[::-1]
+    out = []
+    rest = P
+    for i in range(len(Q)):
+        a, b = Q[i], Q[(i + 1) % len(Q)]
+        outside = _clean(_half_plane(rest, a, b, keep_left=False))
+        if len(outside) >= 3 and abs(signed_area(outside)) > 1e-14:
+            out.append(outside)
+        rest = _clean(_half_plane(rest, a, b, keep_left=True))
+        if len(rest) < 3:
+            return out
+    return out
+
+
+def disjoint_union(polys: Sequence[np.ndarray], within: Optional[np.ndarray] = None) -> List[np.ndarray]:
+    """Convex, non-overlapping pieces covering the union of ``polys`` (any simple
+    polygons), each clipped to ``within`` (any simple polygon) when given."""
+    pieces: List[np.ndarray] = []
+    for H in polys:
+        H = np.asarray(H, float)
+        new = []
+        for t in triangulate(H):
+            tri = H[list(t)]
+            if within is not None:
+                W = np.asarray(within, float)
+                parts = [clip_convex(tri, W[list(u)]) for u in triangulate(W)]
+            else:
+                parts = [tri]
+            for pc in parts:
+                pc = _clean(np.asarray(pc, float))
+                if len(pc) < 3 or abs(signed_area(pc)) <= 1e-14:
+                    continue
+                cur = [pc]
+                for old in pieces:
+                    nxt = []
+                    for c in cur:
+                        nxt.extend(subtract_convex(c, old))
+                    cur = nxt
+                    if not cur:
+                        break
+                new.extend(cur)
+        pieces.extend(new)
+    return pieces

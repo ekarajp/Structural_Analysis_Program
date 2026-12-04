@@ -50,6 +50,79 @@ def norm(text) -> str:
 # ----------------------------------------------------------------------------
 # values
 # ----------------------------------------------------------------------------
+# numbers that could not be read (or are ambiguous): (field, text, reason), collected
+# while a model is imported and reported by the importer with the table name
+PARSE_PROBLEMS: List[Tuple[str, str, str, str]] = []  # (table, field, text, reason)
+_CURRENT_FIELD = [""]
+CURRENT_TABLE = [""]
+
+_MINUS = "\u2212\u2012\u2013\u2014\ufe63\uff0d"  # minus sign, dashes used as minus
+_SPACES = "\u00a0\u2009\u202f\u2007"  # no-break / thin spaces (digit grouping)
+_NUM_TAIL = re.compile(r"^\s+\S")  # "10 (Centroid)", "1.2E+03 kN": text after a space
+
+
+def _number(t: str) -> Tuple[Optional[float], Optional[str]]:
+    """(value, None) or (None, reason) for a numeric text: "-1.5", "-1,5" (decimal comma),
+    "-1,000.5" / "-1.000,5" / "1 000.5" (grouped thousands), Unicode minus signs.
+    A comma alone followed by exactly three digits ("1,000") is ambiguous (thousands or
+    decimal comma) and refused."""
+    for ch in _MINUS:
+        t = t.replace(ch, "-")
+    for ch in _SPACES:
+        t = t.replace(ch, " ")
+    t = t.strip()
+    m = re.match(r"^[-+]?[\d.,' ]*\d[\d.,' ]*(?:[eE][-+]?\d+)?", t)
+    if not m:
+        return None, "not a number"
+    body, tail = m.group(0).rstrip(), t[len(m.group(0).rstrip()):]
+    if tail and not _NUM_TAIL.match(tail):
+        return None, "not a number"
+    sign = ""
+    if body[0] in "+-":
+        sign, body = body[0], body[1:]
+    exp = ""
+    me = re.search(r"[eE][-+]?\d+$", body)
+    if me:
+        exp, body = me.group(0), body[:me.start()]
+    if not body or not body[0].isdigit() and body[0] not in ".,":
+        return None, "not a number"
+    seps = [c for c in body if c in ".,' "]
+    if not seps:
+        return float(sign + body + exp), None
+    marks = [c for c in seps if c in ".,"]
+    if len(set(marks)) == 2:  # "1,000.5" / "1.000,5": the last is the decimal mark
+        dec = marks[-1]
+        grp = "," if dec == "." else "."
+        if marks.count(dec) != 1 or body.rfind(dec) < body.rfind(grp):
+            return None, "malformed number"
+        ip, fp = body.split(dec)
+        groups = ip.split(grp)
+        if not groups[0] or len(groups[0]) > 3 or any(len(g) != 3 or not g.isdigit() for g in groups[1:]) \
+                or not fp.isdigit():
+            return None, "digits grouped wrongly"
+        return float(sign + "".join(groups) + "." + fp + exp), None
+    if any(c in "' " for c in seps):  # "1 000.5", "1'000.5"
+        g = "'" if "'" in seps else " "
+        dec = marks[0] if marks else None
+        if dec and marks.count(dec) > 1:
+            return None, "malformed number"
+        ip, fp = (body.split(dec) if dec else (body, ""))
+        groups = ip.split(g)
+        if any(c in ip for c in "' " if c != g) or not groups[0] or len(groups[0]) > 3 \
+                or any(len(x) != 3 or not x.isdigit() for x in groups[1:]) or (fp and not fp.isdigit()):
+            return None, "digits grouped wrongly"
+        return float(sign + "".join(groups) + ("." + fp if fp else "") + exp), None
+    mark = marks[0]
+    if marks.count(mark) > 1:
+        return None, "malformed number"
+    ip, fp = body.split(mark)
+    if (ip and not ip.isdigit()) or (fp and not fp.isdigit()) or (not ip and not fp):
+        return None, "malformed number"
+    if mark == "," and len(fp) == 3 and 0 < len(ip) <= 3 and not exp:
+        return None, "ambiguous (thousands separator or decimal comma)"
+    return float(sign + (ip or "0") + "." + (fp or "0") + exp), None
+
+
 def to_float(value, default: Optional[float] = None) -> Optional[float]:
     if value is None:
         return default
@@ -64,13 +137,10 @@ def to_float(value, default: Optional[float] = None) -> Optional[float]:
         return float(t)
     except ValueError:
         pass
-    # "10 (Centroid)", "1,5" (decimal comma), "1.2E+03 kN"
-    m = re.match(r"^[-+]?(\d+[.,]?\d*|[.,]\d+)([eE][-+]?\d+)?", t)
-    if m:
-        try:
-            return float(m.group(0).replace(",", "."))
-        except ValueError:
-            return default
+    v, why = _number(t)
+    if v is not None:
+        return v
+    PARSE_PROBLEMS.append((CURRENT_TABLE[0], _CURRENT_FIELD[0], t, why))
     return default
 
 
@@ -137,7 +207,11 @@ def get(row: Dict[str, object], *aliases: str, default=None):
 
 
 def getf(row, *aliases, default: Optional[float] = None) -> Optional[float]:
-    return to_float(get(row, *aliases), default)
+    _CURRENT_FIELD[0] = aliases[0] if aliases else ""
+    try:
+        return to_float(get(row, *aliases), default)
+    finally:
+        _CURRENT_FIELD[0] = ""
 
 
 def gets(row, *aliases, default: Optional[str] = None) -> Optional[str]:

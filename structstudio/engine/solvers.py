@@ -1042,8 +1042,8 @@ def _correlation(omega: np.ndarray, zeta: float, method: str) -> np.ndarray:
     method = method.upper().replace(" ", "").replace("%", "PCT")
     if method in ("SRSS",):
         return np.eye(n)
-    if method in ("ABS", "ABSSUM"):
-        return np.ones((n, n))
+    if method in ("ABS", "ABSSUM"):  # the sum of the absolute values: |v| rho |v| with rho = 1
+        return np.ones((n, n)).view(AbsoluteCorrelation)
     if method in ("NRC10", "10PCT", "NRC10PCT", "TENPERCENT"):
         # US NRC Reg. Guide 1.92 ten-percent method: modes i, j are closely spaced when
         # their frequencies differ by at most 10 % of the lower one; their responses are
@@ -1106,9 +1106,7 @@ def _combine_modes(values: np.ndarray, rho: np.ndarray) -> np.ndarray:
         return out.reshape(shape)
     if np.array_equal(rho, np.eye(len(rho))):
         out = np.sqrt(np.sum(v * v, axis=0))
-    elif np.all(rho == 1.0):
-        out = np.sum(np.abs(v), axis=0)
-    else:
+    else:  # CQC / GMC / NRC: signed - two modes of one frequency (rho = 1) add algebraically
         out = np.sqrt(np.maximum(np.einsum("ik,ij,jk->k", v, rho, v), 0.0))
     return out.reshape(shape)
 

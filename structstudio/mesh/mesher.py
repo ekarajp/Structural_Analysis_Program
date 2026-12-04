@@ -142,6 +142,9 @@ class Mesher:
         self._apply_mass_source()
         # load panels -> frame / area loads (model units), before any element is built
         self._panel_frame_loads, self._panel_area_loads, am.panel_report = panel_loads_to_members(m)
+        from .panel_loads import NOTES as _panel_notes
+        for note in dict.fromkeys(_panel_notes):
+            am.warnings.append(f"Load panels: {note}")
         # membrane floors: their self weight and the loads normal to them went to the frames
         self._membrane_floors = set(membrane_floors(m))
         for sec in m.shell_sections.values():  # one-way load distribution: a membrane's only
@@ -297,20 +300,11 @@ class Mesher:
 
         # 4c. generated nodes at a story level join the diaphragm defined at that level
         # (CSI: wall/floor mesh joints at a story are part of the story diaphragm) - of
-        # their own tower when the model has several
-        level_diaphragms = {}
-        for (dname, story, zkey), nodes in self._diaphragm_nodes.items():
-            tw = am.story_towers.get(story) if story is not None else None
-            if tw is None and nodes:
-                tw = am.nodes[next(iter(nodes))].tower
-            level_diaphragms.setdefault((tw, zkey), (dname, story))
-        for node in am.nodes:
-            if node.point is not None or node.id in self._internal_nodes:
-                continue
-            zkey = round(node.xyz[2] / self.tol)
-            hit = level_diaphragms.get((node.tower, zkey))
-            if hit is not None:
-                self._diaphragm_nodes.setdefault((hit[0], hit[1], zkey), set()).add(node.id)
+        # their own tower when the model has several - but only those connected to it: a
+        # chain of elements through generated joints at the same level reaching a joint of
+        # that diaphragm (a separate floor at the same level, or the second diaphragm of a
+        # level, takes nothing from it)
+        self._join_level_diaphragms()
 
         # 4d. slab inside each column's cross-section: a rigid zone
         if m.options.slab_column_rigid_zone:
@@ -410,6 +404,60 @@ class Mesher:
         if story is not None and node.story is None:
             node.story = story
         return nid
+
+    def _join_level_diaphragms(self):
+        am = self.am
+        level = {}  # (tower, zkey) -> [(dname, story, member nodes)]
+        for (dname, story, zkey), nodes in self._diaphragm_nodes.items():
+            if not nodes:
+                continue
+            tw = am.story_towers.get(story) if story is not None else None
+            if tw is None:
+                tw = am.nodes[next(iter(nodes))].tower
+            level.setdefault((tw, zkey), []).append((dname, story, nodes))
+        if not level:
+            return
+
+        def zk(n):
+            return round(am.nodes[n].xyz[2] / self.tol)
+
+        def free(n):
+            nd = am.nodes[n]
+            return nd.point is None and n not in self._internal_nodes
+        adj = {}
+
+        def link(ids):
+            ids = [int(i) for i in ids]
+            for a in ids:
+                for b in ids:
+                    if a != b and zk(a) == zk(b):
+                        adj.setdefault(a, set()).add(b)
+        for fe in am.frames:
+            link((fe.node_i, fe.node_j))
+        for se in am.shells:
+            link(se.nodes)
+        owner = {}
+        from collections import deque
+        for (tw, zkey), groups in level.items():
+            q = deque()
+            for gi, (dname, story, nodes) in enumerate(groups):
+                for n in nodes:
+                    q.append((n, gi))
+            seen = {}
+            while q:
+                n, gi = q.popleft()
+                for b in adj.get(n, ()):
+                    if b in seen or not free(b) or am.nodes[b].tower != tw or zk(b) != zkey:
+                        continue
+                    if any(b in g[2] for g in groups):
+                        continue
+                    seen[b] = gi
+                    q.append((b, gi))
+            for b, gi in seen.items():
+                dname, story, _ = groups[gi]
+                owner[b] = (dname, story, zkey)
+        for b, key in owner.items():
+            self._diaphragm_nodes.setdefault(key, set()).add(b)
 
     def _assign_node_towers(self):
         """Several towers: node.tower for every node and, for generated nodes, the story

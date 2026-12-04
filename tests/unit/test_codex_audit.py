@@ -282,7 +282,9 @@ def test_ca19_modal_time_history_keeps_fixed_end_actions():
         assert r.cases[case].history["base_reaction"][-1][2] == pytest.approx(4000.0, rel=1e-9), case
     beam = [f for f in r.model.frames.values() if abs(r.model.points[f.point_i].z - r.model.points[f.point_j].z) < 1e-9]
     ff = r.frame_forces(beam[0].name, "Modal")
-    assert abs(ff.forces[0, 5]) == pytest.approx(1000 * 16 / 12, rel=1e-6)
+    # a time history gives its frame forces as max / min over all steps (2026-12-04, EN-01):
+    # the load builds up from zero, so the end moment -wL^2/12 is the minimum
+    assert max(abs(ff.forces[0, 5]), abs(ff.forces_min[0, 5])) == pytest.approx(1000 * 16 / 12, rel=1e-6)
 
 
 def test_ca20_overdamped_modal_time_history_is_exact():

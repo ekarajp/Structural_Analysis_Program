@@ -327,6 +327,8 @@ class IssuesDialog(QtWidgets.QDialog):
                                          for k, w in (("error", "error"), ("warning", "warning"),
                                                       ("info", "note"))),
                  ""]
+        if self.stale:
+            lines[1:1] = ["OUT OF DATE: the model was changed after this list was made - run Check Model again"]
         for sev, head in order:
             group = [i for i in self.issues if i.severity == sev]
             if not group:
