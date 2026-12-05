@@ -152,20 +152,23 @@ def test_nonlinear_properties_default_curve_and_saved_with_the_materials(app):
     assert s.max() == pytest.approx(390e3, rel=0.1)
     cyc = stress_strain(nr, cyclic=True)
     assert len(cyc) == 1 and cyc[0][1].min() < 0 < cyc[0][1].max()
-    # the dialog: Steel01 chosen, OK -> saved with the materials on OK of Define > Materials
+    # the dialog: confined concrete (Mander) chosen, OK -> saved with the materials on OK
     doc = Document(m)
     d = dialogs.DefineDialog(doc, "materials", "Materials", dialogs.material_factory)
     mat = d.table["C28"]
     n = NonlinearMaterialDialog(mat, m, None, d)
-    assert n.kind.currentData() == "Concrete02"
-    n.kind.setCurrentIndex(n.kind.findData("Concrete01"))
+    assert n.curve.currentData() == "unconfined"
+    assert float(n.edits["fc"].text()) == pytest.approx(abs(mat.fc))  # from the material
+    n.curve.setCurrentIndex(n.curve.findData("mander"))
     n._ok()
-    assert n.result.type == "Concrete01"
+    assert n.result.type == "Concrete02" and n.result.curve == "mander"
+    assert abs(n.result.params["fpc"]) > abs(mat.fc)  # f'cc > f'c
     d.nl_table[n.result.name] = n.result
     mat.nonlinear = n.result.name
     d.accept()
     assert doc.model.materials["C28"].nonlinear == "C28"
-    assert doc.model.nonlinear_materials["C28"].type == "Concrete01"
+    got = doc.model.nonlinear_materials["C28"]
+    assert got.curve == "mander" and got.inputs["rho_s"] == 0.01
 
 
 def test_nonlinear_link_saved_and_opened():
@@ -179,3 +182,23 @@ def test_nonlinear_link_saved_and_opened():
     m2 = Model.from_json(m.to_json())
     assert m2.materials["C28"].nonlinear == "C28" and m2.materials["C28"].notes == "two\nlines"
     assert m2.nonlinear_materials["C28"].params == pytest.approx(nm.params)
+
+
+def test_model_names_shown_say_the_behaviour_not_another_programs_code():
+    import re
+    from structstudio.app.nonlinear_material_dialog import CURVES, MODELS
+    for t, (title, rows) in MODELS.items():
+        assert not re.search(r"(Concrete|Steel)0\d|OpenSees", title), title
+    for c, (title, help_, rows) in CURVES.items():
+        assert not re.search(r"(Concrete|Steel)0\d|OpenSees", title + help_), title
+        assert all(not re.search(r"(Concrete|Steel)0\d|OpenSees", lab) for _, lab, _, _ in rows)
+
+
+def test_curve_inputs_follow_the_units():
+    from structstudio.app.nonlinear_material_dialog import make_curve
+    from structstudio.units import UnitSystem
+    nm = make_curve("X", "mander", {"fc": 28e3, "fyh": 390e3, "rho_s": 0.01, "ke": 0.75})
+    km, nmm = UnitSystem("kN", "m", "C"), UnitSystem("N", "mm", "C")
+    c = nm.convert_units(km, nmm)
+    assert c.inputs["fc"] == pytest.approx(28.0) and c.inputs["fyh"] == pytest.approx(390.0)
+    assert c.inputs["rho_s"] == 0.01

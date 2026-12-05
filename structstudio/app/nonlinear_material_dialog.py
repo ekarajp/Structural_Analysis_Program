@@ -14,29 +14,30 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..model.nonlinear import NonlinearMaterial
 from ..model.properties import Material
 
-# engine type -> (title, [(param, label, kind)]); kind: stress | strain | ratio
+# engine type -> (title, [(param, label, kind)]); kind: stress | strain | ratio, or
+# cstress / cstrain: a compressive value, typed and shown positive (kept negative inside)
 MODELS: Dict[str, Tuple[str, List[Tuple[str, str, str]]]] = {
-    "Concrete02": ("Concrete with tension (Concrete02)", [
-        ("fpc", "Compressive strength f'c (negative)", "stress"),
-        ("epsc0", "Strain at f'c, εc0 (negative)", "strain"),
-        ("fpcu", "Crushing stress f'cu (negative)", "stress"),
-        ("epscu", "Crushing strain εcu (negative)", "strain"),
+    "Concrete02": ("Concrete with tension softening (Kent-Park)", [
+        ("fpc", "Compressive strength f'c", "cstress"),
+        ("epsc0", "Strain at f'c, εc0", "cstrain"),
+        ("fpcu", "Crushing stress f'cu", "cstress"),
+        ("epscu", "Crushing strain εcu", "cstrain"),
         ("lam", "Unloading slope ratio λ", "ratio"),
         ("ft", "Tensile strength ft", "stress"),
         ("Ets", "Tension softening slope Ets", "stress")]),
-    "Concrete01": ("Kent-Scott-Park, no tension (Concrete01)", [
-        ("fpc", "Compressive strength f'c (negative)", "stress"),
-        ("epsc0", "Strain at f'c, εc0 (negative)", "strain"),
-        ("fpcu", "Crushing stress f'cu (negative)", "stress"),
-        ("epscu", "Crushing strain εcu (negative)", "strain")]),
-    "Steel02": ("Menegotto-Pinto steel (Steel02)", [
+    "Concrete01": ("Concrete, no tension (Kent-Scott-Park)", [
+        ("fpc", "Compressive strength f'c", "cstress"),
+        ("epsc0", "Strain at f'c, εc0", "cstrain"),
+        ("fpcu", "Crushing stress f'cu", "cstress"),
+        ("epscu", "Crushing strain εcu", "cstrain")]),
+    "Steel02": ("Steel, smooth yielding (Menegotto-Pinto)", [
         ("Fy", "Yield strength fy", "stress"),
         ("E0", "Modulus of elasticity E", "stress"),
         ("b", "Strain-hardening ratio b", "ratio"),
         ("R0", "Transition R0", "ratio"),
         ("cR1", "cR1", "ratio"),
         ("cR2", "cR2", "ratio")]),
-    "Steel01": ("Bilinear steel (Steel01)", [
+    "Steel01": ("Steel, bilinear", [
         ("Fy", "Yield strength fy", "stress"),
         ("E0", "Modulus of elasticity E", "stress"),
         ("b", "Strain-hardening ratio b", "ratio")]),
@@ -53,27 +54,101 @@ def models_for(mtype: str) -> List[str]:
     return BY_TYPE.get(mtype, list(MODELS))
 
 
+# the curves offered, in engineering terms: key -> (title, help, [(input, label, kind, default)])
+# kind: stress (display units) | strain | ratio | flag; defaults in MPa for stresses
+CURVES: Dict[str, Tuple[str, str, List[Tuple[str, str, str, float]]]] = {
+    "unconfined": ("Unconfined concrete (Kent-Park)",
+                   "Cover / plain concrete: a parabola up to f'c at \u03b5c0, then a straight line down to "
+                   "0.2 f'c at \u03b5cu.", [
+                       ("fc", "Compressive strength f'c", "stress", 28.0),
+                       ("eps_c0", "Strain at f'c, \u03b5c0", "strain", 0.002),
+                       ("eps_cu", "Ultimate strain \u03b5cu", "strain", 0.005),
+                       ("tension", "Include tensile strength (0.1 f'c)", "flag", 0.0)]),
+    "mander": ("Confined concrete (Mander)",
+               "Core concrete confined by ties or spirals (Mander, Priestley & Park 1988): a higher "
+               "strength f'cc and a much larger ultimate strain.", [
+                   ("fc", "Compressive strength f'c (unconfined)", "stress", 28.0),
+                   ("fyh", "Yield strength of the ties fyh", "stress", 390.0),
+                   ("rho_s", "Volumetric ratio of the ties \u03c1s", "ratio", 0.01),
+                   ("ke", "Confinement effectiveness ke (rectangular 0.75, circular 0.95)", "ratio", 0.75)]),
+    "epp": ("Elastic-perfectly plastic",
+            "Elastic up to fy, then flat - simple and conservative.", [
+                ("fy", "Yield strength fy", "stress", 345.0),
+                ("E", "Modulus of elasticity E", "stress", 200e3)]),
+    "bilinear": ("Bilinear with strain hardening",
+                 "Elastic up to fy, then a straight line with slope b\u00b7E.", [
+                     ("fy", "Yield strength fy", "stress", 345.0),
+                     ("E", "Modulus of elasticity E", "stress", 200e3),
+                     ("b", "Hardening ratio b (post-yield slope / E)", "ratio", 0.01)]),
+    "smooth": ("Smooth yielding (Menegotto-Pinto)",
+               "Reinforcing steel: a smooth knee at yield, hardening b\u00b7E, and the rounded loops "
+               "(Bauschinger effect) of cyclic loading.", [
+                   ("fy", "Yield strength fy", "stress", 390.0),
+                   ("E", "Modulus of elasticity E", "stress", 200e3),
+                   ("b", "Hardening ratio b (post-yield slope / E)", "ratio", 0.01)]),
+}
+CURVES_BY_TYPE = {"Concrete": ["unconfined", "mander"], "Masonry": ["unconfined"],
+                  "Steel": ["bilinear", "smooth", "epp"], "Rebar": ["smooth", "bilinear", "epp"],
+                  "Tendon": ["smooth", "epp"]}
+
+
+def curves_for(mtype: str) -> List[str]:
+    return CURVES_BY_TYPE.get(mtype, list(CURVES))
+
+
+def curve_inputs_from(mat: Material, curve: str, model) -> Dict[str, float]:
+    """The inputs of ``curve`` for material ``mat``: its own f'c, fy, E where it has them,
+    the typical values otherwise (model units)."""
+    mpa = _mpa(model)
+    out = {}
+    for key, _, kind, d in CURVES[curve][2]:
+        v = d * mpa if kind == "stress" else d
+        if key == "fc" and mat.fc:
+            v = abs(mat.fc)
+        elif key == "fy" and mat.fy:
+            v = mat.fy
+        elif key == "E" and mat.E:
+            v = mat.E
+        elif key == "fy" and mat.type == "Tendon":
+            v = 1675.0 * mpa
+        out[key] = v
+    return out
+
+
+def make_curve(name: str, curve: str, inp: Dict[str, float], mat: Optional[Material] = None,
+               model=None) -> NonlinearMaterial:
+    """The engine material of a curve from its inputs (model units)."""
+    if curve == "unconfined":
+        nm = NonlinearMaterial.unconfined_concrete(name, inp["fc"], inp.get("eps_c0", 0.002),
+                                                   inp.get("eps_cu", 0.005), 0.1 if inp.get("tension") else 0.0)
+    elif curve == "mander":
+        nm = NonlinearMaterial.confined_concrete_mander(name, inp["fc"], inp["fyh"], inp["rho_s"],
+                                                        inp.get("ke", 0.75), Ec=(mat.E if mat is not None and mat.E else None))
+    elif curve == "epp":
+        nm = NonlinearMaterial(name, "ElasticPP", {"E": inp["E"], "epsyP": inp["fy"] / inp["E"]})
+    elif curve == "bilinear":
+        nm = NonlinearMaterial.bilinear_steel(name, inp["fy"], inp["E"], inp.get("b", 0.01))
+    elif curve == "smooth":
+        nm = NonlinearMaterial.rebar(name, inp["fy"], inp["E"], inp.get("b", 0.01))
+    else:
+        raise ValueError(f"unknown curve {curve!r}")
+    nm.curve, nm.inputs = curve, dict(inp)
+    return nm
+
+
 def _mpa(model) -> float:
     """1 MPa in model stress units."""
     try:
-        return 1000.0 / model.units.factor("stress")
+        return 1.0e6 / model.units.factor("stress")  # (factor: Pa per model stress unit)
     except Exception:
         return 1000.0
 
 
 def default_nonlinear(mat: Material, model, name: Optional[str] = None) -> NonlinearMaterial:
-    """A first nonlinear law for ``mat``: unconfined Kent-Park concrete from f'c, Steel02 from
-    fy and E (typical values where the material has none)."""
-    mpa = _mpa(model)
-    name = name or mat.name
-    E = mat.E if mat.E else 200e3 * mpa
-    if mat.type in ("Concrete", "Masonry"):
-        fc = abs(mat.fc) if mat.fc else 28.0 * mpa
-        return NonlinearMaterial.unconfined_concrete(name, fc)
-    fy = mat.fy if mat.fy else {"Rebar": 390.0, "Tendon": 1675.0}.get(mat.type, 345.0) * mpa
-    nm = NonlinearMaterial.rebar(name, fy, E, b=0.01 if mat.type != "Tendon" else 0.02)
-    nm.params["R0"] = 18.0
-    return nm
+    """A first nonlinear law for ``mat``: the first curve offered for its type, from its own
+    f'c / fy / E (typical values where it has none)."""
+    curve = curves_for(mat.type)[0]
+    return make_curve(name or mat.name, curve, curve_inputs_from(mat, curve, model), mat, model)
 
 
 def stress_strain(nm: NonlinearMaterial, cyclic: bool = False) -> List[Tuple[np.ndarray, np.ndarray]]:
@@ -127,9 +202,14 @@ class StressStrainPlot(QtWidgets.QWidget):
         self.branches: List[Tuple[np.ndarray, np.ndarray]] = []
         self.k_stress, self.stress_unit = 1.0, ""
         self.message = ""
+        self.compression_up = False
 
-    def set_data(self, branches, k_stress: float, unit: str, message: str = ""):
-        self.branches, self.k_stress, self.stress_unit, self.message = branches, k_stress, unit, message
+    def set_data(self, branches, k_stress: float, unit: str, message: str = "", compression_up: bool = False):
+        """``compression_up``: concrete - compression drawn positive (strain and stress)."""
+        sg = -1.0 if compression_up else 1.0
+        self.branches = [(sg * e, sg * s) for e, s in branches]
+        self.k_stress, self.stress_unit, self.message = k_stress, unit, message
+        self.compression_up = compression_up
         self.update()
 
     @staticmethod
@@ -186,12 +266,14 @@ class StressStrainPlot(QtWidgets.QWidget):
         p.setPen(QtGui.QPen(fg, 1.2))
         p.drawLine(QtCore.QPointF(L, Y(0)), QtCore.QPointF(L + w, Y(0)))
         p.drawLine(QtCore.QPointF(X(0), T), QtCore.QPointF(X(0), T + h))
-        p.drawText(QtCore.QRectF(L, T + h + 18, w, 16), QtCore.Qt.AlignHCenter, "Strain")
+        p.drawText(QtCore.QRectF(L, T + h + 18, w, 16), QtCore.Qt.AlignHCenter,
+                   "Strain (compression +)" if self.compression_up else "Strain")
         p.save()
         p.translate(12, T + h / 2)
         p.rotate(-90)
         p.drawText(QtCore.QRectF(-h / 2, -10, h, 16), QtCore.Qt.AlignHCenter,
-                   f"Stress [{self.stress_unit}]" if self.stress_unit else "Stress")
+                   ("Stress (compression +)" if self.compression_up else "Stress")
+                   + (f" [{self.stress_unit}]" if self.stress_unit else ""))
         p.restore()
         pen = QtGui.QPen(QtGui.QColor(200, 40, 40), 2.0)
         p.setPen(pen)
@@ -204,21 +286,22 @@ class StressStrainPlot(QtWidgets.QWidget):
         p.setBrush(QtGui.QColor(200, 40, 40))
         p.drawEllipse(QtCore.QPointF(X(xs[i]), Y(ys[i])), 3.5, 3.5)
         p.setPen(fg)
-        txt = f"{ys[i]:.4g} at ε = {xs[i]:.4g}"
+        txt = f"peak {ys[i]:.6g} at strain {xs[i]:.4g}"
         tw = p.fontMetrics().horizontalAdvance(txt)
         px = X(xs[i]) + 6 if X(xs[i]) + 6 + tw < L + w else X(xs[i]) - 6 - tw  # (kept inside the graph)
         p.drawText(QtCore.QPointF(px, Y(ys[i]) + (14 if ys[i] < 0 else -6)), txt)
 
 
 class NonlinearMaterialDialog(QtWidgets.QDialog):
-    """Edit the nonlinear law of one material.  ``result``: the NonlinearMaterial (None =
-    the material has no nonlinear law) after OK."""
+    """Edit the nonlinear law of one material: pick a curve, type its engineering values
+    (taken from the material), see the stress-strain graph.  ``result``: the
+    NonlinearMaterial after OK (None with ``removed``: the material stays elastic)."""
 
     def __init__(self, mat: Material, model, current: Optional[NonlinearMaterial], parent=None):
         super().__init__(parent)
         self.mat, self.model = mat, model
         self.setWindowTitle(f"Nonlinear Properties - {mat.name} ({mat.type})")
-        self.resize(860, 520)
+        self.resize(900, 520)
         self.result: Optional[NonlinearMaterial] = None
         self.removed = False
         from .panels import field_unit
@@ -226,44 +309,44 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
         fE = next(f for f in _dc.fields(Material) if f.name == "E")
         self.k, unit = field_unit(mat, fE)  # stress: model -> shown (Options > Display Units)
         self.unit = unit or ""
-        nm = current if current is not None else default_nonlinear(mat, model)
-        self.name = nm.name
+        self.name = current.name if current is not None else mat.name
+        self._custom = current if (current is not None and current.curve not in CURVES) else None
+        self._inputs: Dict[str, Dict[str, float]] = {}
+        if current is not None and current.curve in CURVES:
+            self._inputs[current.curve] = dict(current.inputs)
         lay = QtWidgets.QHBoxLayout(self)
         left = QtWidgets.QVBoxLayout()
         lay.addLayout(left, 1)
         top = QtWidgets.QFormLayout()
-        self.kind = QtWidgets.QComboBox()
-        for t in models_for(mat.type) + ([nm.type] if nm.type not in models_for(mat.type) and nm.type in MODELS else []):
-            self.kind.addItem(MODELS[t][0], t)
-        top.addRow("Model", self.kind)
+        self.curve = QtWidgets.QComboBox()
+        for c in curves_for(mat.type):
+            self.curve.addItem(CURVES[c][0], c)
+        if self._custom is not None:
+            self.curve.addItem("Parameters typed directly", "custom")
+        top.addRow("Stress-strain curve", self.curve)
         left.addLayout(top)
-        fill = QtWidgets.QHBoxLayout()
-        fill.addWidget(QtWidgets.QLabel("Fill in:"))
-        if mat.type in ("Concrete", "Masonry", "Other"):
-            b1 = QtWidgets.QPushButton("Unconfined (Kent-Park)")
-            b1.setToolTip("From f'c of the material: parabola to f'c at 0.002, linear to 0.2 f'c at 0.005")
-            b1.clicked.connect(self._fill_unconfined)
-            b2 = QtWidgets.QPushButton("Confined (Mander)...")
-            b2.setToolTip("Mander, Priestley & Park (1988) from f'c, the ties' fy and volumetric ratio")
-            b2.clicked.connect(self._fill_mander)
-            fill.addWidget(b1)
-            fill.addWidget(b2)
-        if mat.type not in ("Concrete", "Masonry"):
-            b3 = QtWidgets.QPushButton("From fy and E of the material")
-            b3.clicked.connect(self._fill_steel)
-            fill.addWidget(b3)
-        fill.addStretch(1)
-        left.addLayout(fill)
-        self.params_box = QtWidgets.QWidget()
-        self.params_form = QtWidgets.QFormLayout(self.params_box)
-        left.addWidget(self.params_box)
-        self.notes = QtWidgets.QLabel(nm.notes)
-        self.notes.setWordWrap(True)
-        left.addWidget(self.notes)
+        self.help = QtWidgets.QLabel("")
+        self.help.setWordWrap(True)
+        self.help.setStyleSheet("color: #555555;")
+        left.addWidget(self.help)
+        self.inputs_box = QtWidgets.QWidget()
+        self.inputs_form = QtWidgets.QFormLayout(self.inputs_box)
+        left.addWidget(self.inputs_box)
+        self.result_label = QtWidgets.QLabel("")
+        self.result_label.setWordWrap(True)
+        left.addWidget(self.result_label)
+        self.adv_toggle = QtWidgets.QCheckBox("Show the solver parameters (advanced)")
+        self.adv_toggle.toggled.connect(lambda on: self.adv.setVisible(on))
+        left.addWidget(self.adv_toggle)
+        self.adv = QtWidgets.QLabel("")
+        self.adv.setWordWrap(True)
+        self.adv.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.adv.setVisible(False)
+        left.addWidget(self.adv)
         left.addStretch(1)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        rm = bb.addButton("No nonlinear properties", QtWidgets.QDialogButtonBox.DestructiveRole)
-        rm.setToolTip("The material stays linear (elastic) in the nonlinear analyses")
+        rm = bb.addButton("Keep it linear", QtWidgets.QDialogButtonBox.DestructiveRole)
+        rm.setToolTip("No nonlinear law: the material stays elastic in the nonlinear analyses")
         rm.clicked.connect(self._remove)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
@@ -271,74 +354,86 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
         right = QtWidgets.QVBoxLayout()
         self.plot = StressStrainPlot()
         right.addWidget(self.plot, 1)
-        self.cyclic = QtWidgets.QCheckBox("Cyclic loading (growing amplitude)")
+        self.cyclic = QtWidgets.QCheckBox("Show cyclic loading (loops of growing size)")
         self.cyclic.toggled.connect(self._redraw)
         right.addWidget(self.cyclic)
         lay.addLayout(right, 1)
-        self.edits: Dict[str, QtWidgets.QLineEdit] = {}
-        self._values: Dict[str, Dict[str, float]] = {nm.type: dict(nm.params)}
-        self.kind.setCurrentIndex(max(0, self.kind.findData(nm.type)))
-        self.kind.currentIndexChanged.connect(self._kind_changed)
-        self._build(nm.type, nm.params)
+        self.edits: Dict[str, QtWidgets.QWidget] = {}
+        start = current.curve if (current is not None and current.curve in CURVES) else (
+            "custom" if self._custom is not None else curves_for(mat.type)[0])
+        self.curve.setCurrentIndex(max(0, self.curve.findData(start)))
+        self.curve.currentIndexChanged.connect(self._curve_changed)
+        self._build()
 
-    # ---- parameters -----------------------------------------------------
-    def _shown(self, kind, v):
-        return v * self.k if (kind == "stress" and v is not None) else v
+    # ---- inputs -----------------------------------------------------------
+    def _key(self):
+        return self.curve.currentData()
 
-    def _build(self, t, params):
+    def _build(self):
         from .numbers import format_number
-        while self.params_form.rowCount():
-            self.params_form.removeRow(0)
+        while self.inputs_form.rowCount():
+            self.inputs_form.removeRow(0)
         self.edits.clear()
-        self._t = t
-        for key, label, kind in MODELS[t][1]:
-            v = params.get(key)
-            e = QtWidgets.QLineEdit("" if v is None else format_number(self._shown(kind, v), ".6g"))
-            e.textChanged.connect(self._redraw)
-            unit = f" [{self.unit}]" if kind == "stress" and self.unit else (" [-]" if kind != "stress" else "")
-            self.params_form.addRow(label + unit, e)
+        c = self._key()
+        if c == "custom":
+            self.help.setText("These parameters were typed directly (e.g. by an older version or a "
+                              "fiber section). Choose a curve above to make them from engineering values.")
+            self._redraw()
+            return
+        title, help_, rows = CURVES[c]
+        self.help.setText(help_)
+        inp = self._inputs.get(c) or curve_inputs_from(self.mat, c, self.model)
+        self._inputs[c] = dict(inp)
+        for key, label, kind, _ in rows:
+            v = inp.get(key)
+            if kind == "flag":
+                e = QtWidgets.QCheckBox()
+                e.setChecked(bool(v))
+                e.toggled.connect(self._redraw)
+                self.inputs_form.addRow(label, e)
+            else:
+                shown = v * self.k if (kind == "stress" and v is not None) else v
+                e = QtWidgets.QLineEdit("" if shown is None else format_number(shown, ".6g"))
+                e.textChanged.connect(self._redraw)
+                unit = f" [{self.unit}]" if kind == "stress" and self.unit else ""
+                self.inputs_form.addRow(label + unit, e)
             self.edits[key] = e
         self._redraw()
 
-    def _kind_changed(self, *_):
-        t = self.kind.currentData()
-        try:
-            self._values[self._t] = self.params()
-        except ValueError:
-            pass
-        if t not in self._values:  # a new model: from the material
-            base = default_nonlinear(self.mat, self.model)
-            if t == base.type:
-                p = base.params
-            elif t == "Concrete01":
-                p = {k: base.params[k] for k in ("fpc", "epsc0", "fpcu", "epscu")} if base.type == "Concrete02" else \
-                    {"fpc": -28.0 * _mpa(self.model), "epsc0": -0.002, "fpcu": -5.6 * _mpa(self.model), "epscu": -0.005}
-            elif t == "Concrete02":
-                p = NonlinearMaterial.unconfined_concrete("x", abs(self.mat.fc or 28.0 * _mpa(self.model))).params
-            elif t == "Steel01":
-                p = {"Fy": base.params.get("Fy", 345.0 * _mpa(self.model)), "E0": base.params.get("E0", self.mat.E),
-                     "b": 0.01}
-            elif t == "ElasticPP":
-                E = base.params.get("E0", self.mat.E) or 200e3 * _mpa(self.model)
-                p = {"E": E, "epsyP": base.params.get("Fy", 345.0 * _mpa(self.model)) / E}
-            else:
-                p = base.params
-            self._values[t] = dict(p)
-        self._build(t, self._values[t])
+    def _curve_changed(self, *_):
+        last = getattr(self, "_last", None)
+        if last in CURVES:  # what was typed for the previous curve, kept for a return to it
+            try:
+                self._inputs[last] = self.inputs(last)
+            except (ValueError, KeyError):
+                pass
+        self._build()
 
-    def params(self) -> Dict[str, float]:
+    def inputs(self, c: Optional[str] = None) -> Dict[str, float]:
+        """The values typed for curve ``c`` (the one shown), in model units."""
         from .numbers import parse_number
+        c = c or self._key()
         out = {}
-        for key, label, kind in MODELS[self._t][1]:
-            text = self.edits[key].text().strip()
-            if text == "":
+        for key, label, kind, _ in CURVES[c][2]:
+            e = self.edits[key]
+            if kind == "flag":
+                out[key] = 1.0 if e.isChecked() else 0.0
                 continue
+            text = e.text().strip()
+            if text == "":
+                raise ValueError(f"{label}: enter a value")
             v = parse_number(text)
+            if v <= 0 and kind != "flag":
+                raise ValueError(f"{label}: must be more than zero")
             out[key] = v / self.k if kind == "stress" else v
         return out
 
     def material(self) -> NonlinearMaterial:
-        return NonlinearMaterial(self.name, self._t, self.params(), self.notes.text())
+        c = self._key()
+        self._last = c
+        if c == "custom":
+            return self._custom
+        return make_curve(self.name, c, self.inputs(), self.mat, self.model)
 
     def _redraw(self, *_):
         try:
@@ -346,65 +441,33 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
             br = stress_strain(nm, self.cyclic.isChecked())
             if not all(np.all(np.isfinite(b[1])) for b in br):
                 raise ValueError("the curve is not finite")
-            self.plot.set_data(br, self.k, self.unit)
+            self.plot.set_data(br, self.k, self.unit, compression_up=nm.type.startswith("Concrete"))
+            self._describe(nm)
         except (ValueError, TypeError, ZeroDivisionError, KeyError) as exc:
-            self.plot.set_data([], self.k, self.unit, f"Cannot draw: {exc}")
+            self.plot.set_data([], self.k, self.unit, f"{exc}")
+            self.result_label.setText("")
 
-    # ---- fill in ----------------------------------------------------------
-    def _set(self, nm: NonlinearMaterial):
-        self._values[nm.type] = dict(nm.params)
-        self.notes.setText(nm.notes)
-        i = self.kind.findData(nm.type)
-        self.kind.blockSignals(True)
-        self.kind.setCurrentIndex(i)
-        self.kind.blockSignals(False)
-        self._build(nm.type, nm.params)
+    def _describe(self, nm: NonlinearMaterial):
+        p, k, u = nm.params, self.k, self.unit
 
-    def _fill_unconfined(self):
-        fc = abs(self.mat.fc) if self.mat.fc else 28.0 * _mpa(self.model)
-        nm = NonlinearMaterial.unconfined_concrete(self.name, fc)
-        nm.notes = f"Unconfined (Kent-Park) from f'c = {fc * self.k:.4g} {self.unit}"
-        self._set(nm)
-
-    def _fill_mander(self):
-        mpa = _mpa(self.model)
-        d = QtWidgets.QDialog(self)
-        d.setWindowTitle("Confined concrete (Mander)")
-        f = QtWidgets.QFormLayout(d)
-        fc = QtWidgets.QLineEdit(f"{(abs(self.mat.fc) if self.mat.fc else 28 * mpa) * self.k:.6g}")
-        fyh = QtWidgets.QLineEdit(f"{390 * mpa * self.k:.6g}")
-        rho = QtWidgets.QLineEdit("0.01")
-        ke = QtWidgets.QLineEdit("0.75")
-        f.addRow(f"f'c of the concrete [{self.unit}]", fc)
-        f.addRow(f"Yield strength of the ties fyh [{self.unit}]", fyh)
-        f.addRow("Volumetric ratio of the ties ρs [-]", rho)
-        f.addRow("Confinement effectiveness ke [-]", ke)
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        bb.accepted.connect(d.accept)
-        bb.rejected.connect(d.reject)
-        f.addRow(bb)
-        if d.exec() != QtWidgets.QDialog.Accepted:
-            return
-        from .numbers import parse_number
-        try:
-            nm = NonlinearMaterial.confined_concrete_mander(
-                self.name, parse_number(fc.text()) / self.k, parse_number(fyh.text()) / self.k,
-                parse_number(rho.text()), parse_number(ke.text()), Ec=self.mat.E or None)
-        except (ValueError, ZeroDivisionError) as exc:
-            QtWidgets.QMessageBox.warning(self, "Mander", str(exc))
-            return
-        self._set(nm)
-
-    def _fill_steel(self):
-        base = default_nonlinear(self.mat, self.model, self.name)
-        t = self.kind.currentData()
-        if t == "Steel01":
-            base = NonlinearMaterial.bilinear_steel(self.name, base.params["Fy"], base.params["E0"])
-        elif t == "ElasticPP":
-            base = NonlinearMaterial(self.name, "ElasticPP", {"E": base.params["E0"],
-                                                               "epsyP": base.params["Fy"] / base.params["E0"]})
-        base.notes = "From fy and E of the material"
-        self._set(base)
+        def g(v):
+            return f"{v:.6g}"
+        if nm.type.startswith("Concrete"):
+            txt = (f"Peak {g(abs(p['fpc']) * k)} {u} at strain {abs(p['epsc0']):.4g};  "
+                   f"ultimate strain {abs(p['epscu']):.4g} ({g(abs(p['fpcu']) * k)} {u})")
+            if p.get("ft"):
+                txt += f";  tension {g(p['ft'] * k)} {u}"
+        elif nm.type == "ElasticPP":
+            txt = f"Yield {g(p['E'] * p['epsyP'] * k)} {u} at strain {p['epsyP']:.4g}"
+        else:
+            txt = (f"Yield {g(p['Fy'] * k)} {u} at strain {p['Fy'] / p['E0']:.4g};  "
+                   f"hardening {p['b'] * 100:.3g} % of E")
+        self.result_label.setText(txt)
+        names = {"fpc": "f'c", "epsc0": "\u03b5c0", "fpcu": "f'cu", "epscu": "\u03b5cu", "lam": "\u03bb (unloading)",
+                 "ft": "ft", "Ets": "Ets (tension softening)", "Fy": "fy", "E0": "E", "b": "b", "R0": "R0",
+                 "cR1": "cR1", "cR2": "cR2", "E": "E", "epsyP": "\u03b5y"}
+        self.adv.setText("  ".join(f"{names.get(kk, kk)} = {v:.6g}" for kk, v in p.items() if v is not None)
+                         + "\n(stresses in model units; compression negative)")
 
     # ---- result -------------------------------------------------------------
     def _ok(self):

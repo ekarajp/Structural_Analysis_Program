@@ -41,6 +41,9 @@ MATERIAL_PARAM_QUANTITY: Dict[str, Dict[str, str]] = {
 }
 
 
+CURVE_INPUT_QUANTITY: Dict[str, str] = {"fc": "stress", "fyh": "stress", "fy": "stress", "E": "stress"}
+
+
 def _conv(value, quantity, src, dst):
     if value is None or quantity is None:
         return value
@@ -56,11 +59,17 @@ class NonlinearMaterial:
     type: str = "Steel02"
     params: Dict[str, float] = field(default_factory=dict)
     notes: str = ""
+    # how the parameters were made (Define > Materials > Nonlinear Properties): the curve
+    # ("unconfined", "mander", "epp", "bilinear", "smooth"; "" = parameters typed directly)
+    # and its engineering inputs (fc, fyh, rho_s, ke, fy, E, b, eps_c0, eps_cu, tension)
+    curve: str = ""
+    inputs: Dict[str, float] = field(default_factory=dict)
 
     def convert_units(self, src, dst) -> "NonlinearMaterial":
         qmap = MATERIAL_PARAM_QUANTITY.get(self.type, {})
         p = {k: _conv(v, qmap.get(k), src, dst) for k, v in self.params.items()}
-        return dataclasses.replace(self, params=p)
+        inp = {k: _conv(v, CURVE_INPUT_QUANTITY.get(k), src, dst) for k, v in self.inputs.items()}
+        return dataclasses.replace(self, params=p, inputs=inp)
 
     def si_params(self, units) -> Dict[str, float]:
         qmap = MATERIAL_PARAM_QUANTITY.get(self.type, {})

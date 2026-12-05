@@ -265,8 +265,9 @@ class DefineDialog(QtWidgets.QDialog):
         if nm is None:
             self.nl_state.setText("linear (elastic) in the nonlinear analyses")
         else:
-            from .nonlinear_material_dialog import MODELS
-            self.nl_state.setText(f"nonlinear: {MODELS.get(nm.type, (nm.type,))[0]}")
+            from .nonlinear_material_dialog import CURVES, MODELS
+            title = CURVES[nm.curve][0] if nm.curve in CURVES else MODELS.get(nm.type, (nm.type,))[0]
+            self.nl_state.setText(f"nonlinear: {title}")
 
     def edit_nonlinear(self):
         """The nonlinear law of the material shown (its own dialog, with the graph)."""
