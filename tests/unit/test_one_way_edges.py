@@ -233,7 +233,6 @@ def test_two_way_spanning_floor_has_the_cross_and_shell_floor_nothing():
 def test_arrow_heads_are_seen():
     from structstudio.app import scene
     m = _bay(model_type="Membrane")
-    assert abs(scene._arrow_head(m, 4.0) - 0.8) < 1e-12  # a fifth of a long arrow
-    assert abs(scene._arrow_head(m, 2.0) - 0.4) < 1e-12
-    assert abs(scene._arrow_head(m, 1.0) - 0.25) < 1e-12  # at least 0.25 m
-    assert scene._arrow_head(m, 0.6) <= 0.45 * 0.6 + 1e-12
+    assert abs(scene._arrow_head(m, 4.0) - 0.6) < 1e-12  # 15 % of a long arrow
+    assert abs(scene._arrow_head(m, 0.8) - 0.15) < 1e-12  # at least 0.15 m
+    assert scene._arrow_head(m, 0.3) <= 0.4 * 0.3 + 1e-12

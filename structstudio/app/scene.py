@@ -1364,13 +1364,13 @@ def _local_axes_actors(model: Model, frames, areas=()) -> List[vtk.vtkActor]:
 
 
 def _arrow_head(model: Model, length: float) -> float:
-    """Head length of the floor load arrows: a fifth of the arrow, at least 0.25 m (at most
-    half the arrow) - a small head on a long arrow is hard to see."""
+    """Head length of the floor load arrows: 15 % of the arrow, at least 0.15 m (at most
+    40 % of the arrow) - seen, without crowding the plan."""
     try:
         metre = 1.0 / model.units.factor("length")
     except Exception:
         metre = 1.0
-    return min(max(0.2 * length, 0.25 * metre), 0.45 * length)
+    return min(max(0.15 * length, 0.15 * metre), 0.4 * length)
 
 
 def _arrow_segments(model: Model, a, b, side, both: bool = False) -> list:
@@ -1440,7 +1440,7 @@ def _one_way_span_actor(model: Model, areas) -> Optional[vtk.vtkActor]:
             if not np.all(np.isfinite(d)):
                 continue
             side = np.cross(nrm / nn, d)
-            half = 0.3 * float(np.ptp(P @ d))  # 60 % of the floor's length that way
+            half = 0.2 * float(np.ptp(P @ d))  # 40 % of the floor's length that way
             for q0, q1 in _arrow_segments(model, c - d * half, c + d * half, side, both=True):
                 coords += [q0, q1]
                 lines.InsertNextCell(2)

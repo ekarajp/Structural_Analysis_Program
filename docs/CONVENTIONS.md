@@ -122,7 +122,8 @@ compared item by item by `python -m structstudio.verification` and by the test s
   so it is told from a shell floor, and an orange arrow to each beam it cantilevers past when
   that part is deep (10 % of the floor) or the floor only cantilevers (a corner balcony on two
   beams at 90 deg: an arrow to each, no cross) - from `two_way_layout`, the two-way rule of
-  the loads.  The arrow heads are a fifth of the arrow, at least 0.25 m; the area's info form lists them under "Loads to the beams" (2026-12-04).  Each strip is cut at its supports and integrated exactly, and a
+  the loads.  The span / cross arrows are 40 % of the floor, the cantilever arrows 60 % of their depth; the
+  heads 15 % of the arrow, at least 0.15 m; the area's info form lists them under "Loads to the beams" (2026-12-04).  Each strip is cut at its supports and integrated exactly, and a
   region on a floor (a patch over two floors) is clipped to that floor.  Openings count where
   they cut the floor, overlapping openings once; a GravityProjected load on a sloping
   membrane / bound panel is per unit of plan area (x cos).
