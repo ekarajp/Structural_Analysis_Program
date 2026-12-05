@@ -100,7 +100,7 @@ compared item by item by `python -m structstudio.verification` and by the test s
   distribution keeps it.  Along the span the load keeps its place (a patch near a beam: the
   exact base moments).  No beam across the span: Check Model error MEMBRANE_NO_BEAMS.  Import:
   `ONEWAYLOADDIST "Yes"` (text model) / `OneWayLoad=Yes` (database tables).  Shown as a double
-  arrow along the span (View > Set Display Options > One-way floors).
+  arrow along the span (View > Set Display Options > Object Visibility > Floors: membrane floor load arrows, membrane parts not carried).
 * One-way strips with no beam across the span: (a) a floor edge outside a beam along the
   span (that beam - its axis, or its joint line for an axis moved to the column face - lies
   between the strip and the part with beams across) cantilevers sideways to that beam: its
@@ -113,11 +113,11 @@ compared item by item by `python -m structstudio.verification` and by the test s
   carried or not as a whole.  A floor with no beam across its span anywhere (only beams
   along it): all of it not carried, said ("F1, Live: one-way floor with no beam across its span
   anywhere ... turn the span (local axis angle + 90) ..."); the not-carried bands are said one
-  by one; every note names its floor / panel and pattern.  The display (One-way floors option) draws, from the same
-  layout function as the loads (`one_way_layout`, cached per model state): a light amber
-  band with a single arrow from the free edge to the beam that carries it for (a) and for a
+  by one; every note names its floor / panel and pattern.  The display (Object Visibility > Floors: membrane floor load arrows / parts not carried,
+  two switches) draws, from the same layout function as the loads (`one_way_layout`, cached
+  per model state; drawn one-way load panels too, `panel_one_way_layout`): a single orange arrow from the free edge to the beam that carries it for (a) and for a
   part past the last beam across the span (a cantilever along the span; a floor that only
-  cantilevers gets no double arrow), a red hatched band for (b) (the whole floor when no beam
+  cantilevers gets no double arrow), a red hatched band for (b) (Check Model warns ONE_WAY_NOT_CARRIED before the run; the whole floor when no beam
   crosses the span); a two-way membrane floor gets two crossed double arrows (local 1 and 2),
   so it is told from a shell floor, and an orange arrow to each beam it cantilevers past when
   that part is deep (10 % of the floor) or the floor only cantilevers (a corner balcony on two

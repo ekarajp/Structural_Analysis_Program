@@ -103,7 +103,7 @@ def test_scene_draws_the_bands():
     from structstudio.app import scene
     m = _one_way_bay()
     acts = scene._one_way_band_actors(m, [m.areas["F1"]])
-    assert len(acts) == 2  # the light band and its arrows
+    assert len(acts) == 1  # the arrows (the floor keeps its colour)
     m = _gap_floor()
     fl = [a for a in m.areas.values() if a.type == "Floor"]
     acts = scene._one_way_band_actors(m, fl)
@@ -178,7 +178,7 @@ def test_cantilever_along_the_span_drawn_with_its_area_and_no_double_arrow():
     assert abs(r.base_reactions("Live")[2] - 2.0 * 8.0) < 1e-6
     from structstudio.app import scene
     assert scene._one_way_span_actor(m, [m.areas["F1"]]) is None  # its own arrow, not "spans between"
-    assert len(scene._one_way_band_actors(m, [m.areas["F1"]])) == 2
+    assert len(scene._one_way_band_actors(m, [m.areas["F1"]])) == 1
 
 
 def test_spanning_floor_keeps_the_double_arrow():
@@ -236,3 +236,59 @@ def test_arrow_heads_are_seen():
     assert abs(scene._arrow_head(m, 4.0) - 0.6) < 1e-12  # 15 % of a long arrow
     assert abs(scene._arrow_head(m, 0.8) - 0.15) < 1e-12  # at least 0.15 m
     assert scene._arrow_head(m, 0.3) <= 0.4 * 0.3 + 1e-12
+
+
+def _issues(m):
+    from structstudio.model.checks import geometry_issues
+    return [g for g in geometry_issues(m) if g.code == "ONE_WAY_NOT_CARRIED"]
+
+
+def test_check_model_warns_of_not_carried_bands_before_the_run():
+    assert not _issues(_one_way_bay())  # all carried
+    m = _bay_keep(("B3", "B4"))  # the 0.5 m edges past the ends of the beams across
+    iss = _issues(m)
+    assert len(iss) == 1 and iss[0].severity == "warning" and iss[0].areas == ["F1"]
+    assert "3.5" not in iss[0].message and "7 m2 (17 %) in 2 band(s)" in iss[0].message
+    # no beam across at all: the error MEMBRANE_NO_BEAMS says it, not this warning
+    assert not _issues(_bay_keep(("B1", "B2")))
+
+
+def _panel_on(m):
+    P = [m.points[p].xyz for p in m.areas["F1"].points]
+    m.add_panel_load(P, "one_way", span_dir=(1, 0, 0), loads=[PanelLoadCase("Live", 2.0)])
+    return next(iter(m.panel_loads))
+
+
+def test_drawn_one_way_panel_layout_bands_and_check():
+    m = _bay(model_type="ShellThick")
+    pn = _panel_on(m)
+    lay = pl.panel_one_way_layout(m, pn)
+    assert sorted(e[0] for e in lay.edges) == ["B1", "B2"] and not lay.gaps
+    from structstudio.app import scene
+    acts = scene.build_panel_actors(m)
+    assert len(acts) == 2 + 1  # fill + outline, the edge arrows
+    assert not _issues(m)
+    for b in ("B3", "B4"):  # nothing across its span
+        del m.frames[b]
+    lay = pl.panel_one_way_layout(m, pn)
+    assert lay.no_beam_across
+    iss = _issues(m)
+    assert len(iss) == 1 and "no beam across its span at all" in iss[0].message
+    assert len(scene.build_panel_actors(m)) == 2 + 2  # + the red band and its hatch
+
+
+def test_visibility_switches_for_arrows_and_red_hatch():
+    from structstudio.app import scene
+    from structstudio.app.display import GROUPS, DisplayOptions
+    vis = dict(GROUPS)["Object Visibility"]
+    keys = [k for k, _ in vis]
+    assert "one_way_span" in keys and "membrane_gaps" in keys
+    assert DisplayOptions().one_way_span and DisplayOptions().membrane_gaps
+    m = _bay_keep(("B3", "B4"))  # spanning + two red edge bands
+    fl = [m.areas["F1"]]
+    assert len(scene._one_way_band_actors(m, fl, arrows=False)) == 2  # red fill + hatch
+    assert len(scene._one_way_band_actors(m, fl, gaps=False)) == 1  # the arrows (0.15 m past B3 / B4)
+    assert scene._one_way_band_actors(m, fl, arrows=False, gaps=False) == []
+    m = _one_way_bay()
+    assert len(scene._one_way_band_actors(m, [m.areas["F1"]])) == 1
+    assert scene._one_way_band_actors(m, [m.areas["F1"]], arrows=False) == []

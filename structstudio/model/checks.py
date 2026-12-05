@@ -257,7 +257,7 @@ def geometry_issues(model) -> List[GeometryIssue]:
                                  f"({', '.join(lonely[:8])}{'...' if len(lonely) > 8 else ''})", points=lonely))
     for check in (_near_misses, _area_overlaps, _base_without_support, _columns_through_floors, _far_away, _section_sizes,
                   _material_moduli, _self_weight, _upward_gravity_loads, _membrane_cantilevers,
-                  _membrane_without_beams, _stiffness_sets):
+                  _membrane_without_beams, _one_way_not_carried, _stiffness_sets):
         try:
             out += check(model, tol)
         except Exception:  # a check must never stop Check Model / the analysis
@@ -725,6 +725,53 @@ def _membrane_without_beams(model, tol) -> List[GeometryIssue]:
             f"of its plane, so its loads and self weight would go nowhere. A flat slab / post-tensioned slab "
             f"without beams must be a shell (Define > Shell Sections: Shell-Thin / Shell-Thick), or draw the "
             f"beams under it", areas=[name]))
+    return out
+
+
+def _one_way_not_carried(model, tol) -> List[GeometryIssue]:
+    """Parts of one-way membrane floors / drawn one-way load panels with no beam across the
+    span (the red hatched bands): their loads go nowhere (a warning, said before the run;
+    a floor with no beam across it at all is MEMBRANE_NO_BEAMS)."""
+    from ..mesh.panel_loads import one_way_layout, panel_one_way_layout, polygon_area, polygon_frame
+    out = []
+    m2 = _metre(model) ** 2
+
+    def whole(P):
+        try:
+            o, e1, e2, _ = polygon_frame(P)
+        except ValueError:
+            return 0.0
+        return polygon_area(np.array([[(p - o) @ e1, (p - o) @ e2] for p in P]))
+    for name, a in model.areas.items():
+        try:
+            lay = one_way_layout(model, name)
+        except (KeyError, ValueError):
+            continue
+        if lay is None or not lay.gaps or lay.no_beam_across:
+            continue
+        g = sum(x[1] for x in lay.gaps)
+        P = np.array([model.points[q].xyz for q in a.points], float)
+        pct = 100.0 * g / (whole(P) or 1.0)
+        out.append(GeometryIssue(
+            "warning", "ONE_WAY_NOT_CARRIED",
+            f"One-way floor {name}: {g / m2:.3g} m2 ({pct:.0f} %) in {len(lay.gaps)} band(s) has no beam across "
+            f"its span (the red hatch): the loads there go nowhere. Add a beam across, turn the span (Local "
+            f"axis 2 angle + 90) or make the section two-way", areas=[name]))
+    for pname, pl in getattr(model, "panel_loads", {}).items():
+        try:
+            lay = panel_one_way_layout(model, pname)
+        except (KeyError, ValueError):
+            continue
+        if lay is None or not lay.gaps:
+            continue
+        g = sum(x[1] for x in lay.gaps)
+        pct = 100.0 * g / (whole(np.asarray(pl.points, float)) or 1.0)
+        what = "has no beam across its span at all" if lay.no_beam_across else \
+            f"has {g / m2:.3g} m2 ({pct:.0f} %) with no beam across its span"
+        out.append(GeometryIssue(
+            "warning", "ONE_WAY_NOT_CARRIED",
+            f"One-way load panel {pname} {what} (the red hatch): that load goes nowhere. Add a beam across, "
+            f"turn its span or make it two-way"))
     return out
 
 

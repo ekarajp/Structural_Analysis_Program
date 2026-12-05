@@ -834,13 +834,14 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
     if base_on and (ax_frames or ax_areas):
         for k, a in enumerate(_local_axes_actors(model, ax_frames, ax_areas)):
             out.actors[f"local_axes_{k}"] = a
-    if base_on and getattr(opts, "one_way_span", True):
+    arrows_on, gaps_on = getattr(opts, "one_way_span", True), getattr(opts, "membrane_gaps", True)
+    if base_on and (arrows_on or gaps_on):
         ow = [a for a in model.areas.values() if (vis_a is None or a.name in vis_a)
               and a.type in ("Floor", "Ramp") and opts.shows_area_type(a.type)]
-        a = _one_way_span_actor(model, ow)
+        a = _one_way_span_actor(model, ow) if arrows_on else None
         if a is not None:
             out.actors["one_way_span"] = a
-        for k, a in enumerate(_one_way_band_actors(model, ow)):
+        for k, a in enumerate(_one_way_band_actors(model, ow, arrows=arrows_on, gaps=gaps_on)):
             out.actors[f"one_way_band_{k}"] = a
     if base_on and getattr(opts, "frame_ends", False) and vis_frames:
         ends_of = vis_frames
@@ -1456,17 +1457,20 @@ def _one_way_span_actor(model: Model, areas) -> Optional[vtk.vtkActor]:
     return _actor_from_polydata(poly, color, max(2.0, gsize("local_axes_width")), lighting=False)
 
 
-EDGE_BAND_COLOR = (1.0, 0.72, 0.25)  # floor edge cantilevering sideways from a beam (light amber)
+EDGE_BAND_COLOR = (1.0, 0.72, 0.25)  # (cantilever parts: their arrows only, the floor keeps its colour)
 GAP_BAND_COLOR = (0.9, 0.1, 0.1)  # part of a one-way floor nothing carries (red, hatched)
 
 
-def _one_way_band_actors(model: Model, areas) -> List[vtk.vtkProp]:
-    """What carries each one-way membrane floor, from the same layout the loads use
-    (:func:`one_way_layout`): a light band over each floor edge that cantilevers sideways
-    from a beam along the span, or past the last beam across the span (a cantilever along
-    it), with a single arrow from the free edge to that beam;
-    a red hatched band over each part with no beam across the span (not carried)."""
-    from ..mesh.panel_loads import one_way_layout
+def _one_way_band_actors(model: Model, areas, panels=(), arrows: bool = True, gaps: bool = True) -> List[vtk.vtkProp]:
+    """What carries each membrane floor, from the same layout the loads use
+    (:func:`one_way_layout`, :func:`two_way_layout`): over each part that cantilevers past a
+    beam (sideways from a beam along the span, past the last beam across it, or a two-way
+    overhang) a single arrow from the free edge to that beam (the floor keeps its colour);
+    a red hatched band over each part with no beam across the span (not carried).
+    ``panels``: drawn one-way load panels (Load menu), the same way
+    (:func:`panel_one_way_layout`)."""
+    from ..mesh.panel_loads import one_way_layout, panel_one_way_layout
+    layouts = []
     lift = max(model_extent(model), 1.0) * 1e-3
     fills = {"edge": ([], vtk.vtkCellArray()), "gap": ([], vtk.vtkCellArray())}
     lines = {"edge": ([], vtk.vtkCellArray()), "gap": ([], vtk.vtkCellArray())}
@@ -1512,8 +1516,16 @@ def _one_way_band_actors(model: Model, areas) -> List[vtk.vtkProp]:
             L = one_way_layout(model, ar.name)
         except (KeyError, ValueError):
             continue
-        if L is None:
-            continue
+        if L is not None:
+            layouts.append(L)
+    for pn in panels:
+        try:
+            L = panel_one_way_layout(model, pn)
+        except (KeyError, ValueError):
+            L = None
+        if L is not None:
+            layouts.append(L)
+    for L in layouts:
         items = [(Q, Q, a) for _, Q, _, a in L.edges]
         items += [(quads[0], quads, a) for _, quads, _, a in L.cantilevers]  # along the span past a beam
         for Q, fill, (p0, p1) in items:
@@ -1521,8 +1533,6 @@ def _one_way_band_actors(model: Model, areas) -> List[vtk.vtkProp]:
             n = n / (np.linalg.norm(n) or 1.0)
             n = n if n[2] >= 0 else -n
             up = n * lift
-            for F in (fill if isinstance(fill, list) else [fill]):
-                poly("edge", F + up)
             d = p1 - p0
             ln = float(np.linalg.norm(d))
             if ln <= 0:
@@ -1562,6 +1572,8 @@ def _one_way_band_actors(model: Model, areas) -> List[vtk.vtkProp]:
                 c += step
     out: List[vtk.vtkProp] = []
     for kind, color, op in (("edge", EDGE_BAND_COLOR, 0.45), ("gap", GAP_BAND_COLOR, 0.25)):
+        if (kind == "edge" and not arrows) or (kind == "gap" and not gaps):
+            continue
         co, cells = fills[kind]
         if co:
             pd = vtk.vtkPolyData()
@@ -3282,6 +3294,9 @@ def build_panel_actors(model: Model, selected: Optional[set] = None,
         out.append(_actor_from_polydata(poly, color, opacity=0.12))
     if seg:
         out.append(_dashed_lines_actor(model, seg, color, 2.0))
+    # a one-way panel: what carries it (edge strips, cantilevers, parts not carried), as
+    # the loads do it - the same bands as a one-way membrane floor
+    out += _one_way_band_actors(model, [], [pl.name for pl in panels if pl.distribution == "one_way"])
     if selected:
         sel = []
         for pl in panels:

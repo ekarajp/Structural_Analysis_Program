@@ -1188,6 +1188,40 @@ def one_way_layout(model, aname: str, strips: int = 60) -> Optional[OneWayLayout
     return out
 
 
+def panel_one_way_layout(model, pname: str, strips: int = 60) -> Optional[OneWayLayout]:
+    """:func:`one_way_layout` for a drawn one-way load panel (Load menu): its polygon, its
+    span and the frames it may load (``receivers``), as :func:`panel_loads_to_members`
+    distributes it.  None: not a drawn one-way panel."""
+    pl = getattr(model, "panel_loads", {}).get(pname)
+    if pl is None or pl.distribution != "one_way" or pl.span_dir is None or pl.area:
+        return None  # (an area load follows its area: a membrane floor is drawn as the floor)
+    P = np.asarray(pl.points, float)
+    if len(P) < 3:
+        return None
+    span = np.asarray(pl.span_dir, float)
+    if np.linalg.norm(span) <= 0:
+        return None
+    span = span / np.linalg.norm(span)
+    frame_ends = load_frame_ends(model)
+    if pl.receivers is not None:
+        keep = set(pl.receivers)
+        fe = FrameEnds({k: v for k, v in frame_ends.items() if k in keep})
+        fe.joints = {k: v for k, v in frame_ends.joints.items() if k in keep}
+        frame_ends = fe
+    key = ("panel", pname, strips, P.tobytes(), span.tobytes(),
+           tuple(sorted((k, v[0].tobytes(), v[1].tobytes()) for k, v in frame_ends.items())))
+    if key in _LAYOUT_CACHE:
+        return _LAYOUT_CACHE[key]
+    if len(_LAYOUT_CACHE) > 256:
+        _LAYOUT_CACHE.clear()
+    try:
+        out = _one_way_layout(P, span, frame_ends, model, strips)
+    except ValueError:
+        out = None
+    _LAYOUT_CACHE[key] = out
+    return out
+
+
 def _one_way_layout(P, span, frame_ends, model, strips):
     from .polygon2d import _half_plane
     origin, e1, e2, normal = polygon_frame(P)

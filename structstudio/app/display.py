@@ -42,7 +42,8 @@ class DisplayOptions:
     releases: bool = True  # pins / releases: rings near the released ends
     local_axes: bool = False
     area_local_axes: bool = False  # shell (floor / wall / ramp) local axes 1, 2, 3 at the centroid
-    one_way_span: bool = True  # membrane floors: load direction arrows, overhangs, not carried parts
+    one_way_span: bool = True  # membrane floors: load direction arrows (span / cross / cantilever)
+    membrane_gaps: bool = True  # membrane floors: parts no beam carries (red hatch)
     frame_ends: bool = False  # "i" / "j" at the frame ends and an arrow i -> j (turned on by Reverse Frame Connectivity)
     frame_end_letters: bool = True  # with frame_ends: the letters i / j beside the arrow (off: the arrows only)
     # ---- labels
@@ -121,15 +122,16 @@ class DisplayOptions:
 # dialog layout: (group title, [(field, label), ...]) - follows the ETABS dialog
 GROUPS: List[Tuple[str, List[Tuple[str, str]]]] = [
     ("Object Visibility", [("joints", "Joints"), ("beams", "Beams"), ("columns", "Columns"), ("braces", "Braces"),
-                           ("null_lines", "Null lines"), ("rigid_links", "Rigid links"), ("floors", "Floors"), ("walls", "Walls"),
-                           ("ramps", "Ramps"), ("openings", "Openings / null areas"),
+                           ("null_lines", "Null lines"), ("rigid_links", "Rigid links"), ("floors", "Floors"),
+                           ("one_way_span", "   membrane floor load arrows"),
+                           ("membrane_gaps", "   membrane parts not carried (red hatch)"),
+                           ("walls", "Walls"), ("ramps", "Ramps"), ("openings", "Openings / null areas"),
                            ("load_panels", "Load panels (drawn load areas)"),
                            ("design_strips", "Design strips (slab design)"), ("strips_layer_a", "   layer A"),
                            ("strips_layer_b", "   layer B"), ("strip_labels", "   strip names")]),
     ("Assignments", [("supports", "Joint restraints"), ("springs", "Joint springs"),
                      ("releases", "Frame releases"), ("local_axes", "Frame local axes"),
                      ("area_local_axes", "Shell local axes (floors / walls)"),
-                     ("one_way_span", "Membrane floors: load direction, overhangs, not carried parts"),
                      ("frame_ends", "Frame ends i / j (direction)"),
                      ("frame_end_letters", "Frame ends: letters i / j (off: arrows only)")]),
     ("Labels", [("joint_labels", "Joint labels"), ("frame_labels", "Frame labels"), ("area_labels", "Area labels"),
