@@ -42,33 +42,79 @@ class DataclassForm(QtWidgets.QWidget):
         self.obj = obj
         from .panels import field_unit, scaled
         self.scales = {}
+        from .panels import ShowIf, field_editor, field_label
+        from .symbols import rich
         for f in dataclasses.fields(obj):
             if f.name in self.skip:
                 continue
             value = getattr(obj, f.name)
             k, unit = field_unit(obj, f)  # shown in the display units (Options > Display Units)
-            from .panels import is_scale_field, make_scale_editor
-            if self.model is not None and is_scale_field(obj, f.name, value):
-                editor = make_scale_editor(self.model, obj, f.name, value, self.tables)
-            elif f.metadata.get("choices") and isinstance(value, str):
-                from .panels import choice_editor
-                editor = choice_editor(value, f.metadata["choices"])
-            else:
-                editor = PropertyPanel._make_editor(None, scaled(value, k))
+            editor = field_editor(obj, f, value, k, self.model, self.tables)
             if editor is None or isinstance(editor, QtWidgets.QLabel):
                 continue
             self.editors[f.name] = editor
             self.scales[f.name] = (k, editor.text() if isinstance(editor, QtWidgets.QLineEdit) else None)
-            from .symbols import rich
-            lab = QtWidgets.QLabel(rich(f"{f.name} [{unit}]" if unit else f.name))
+            lab = QtWidgets.QLabel(rich(field_label(f, unit)))
             lab.setTextFormat(QtCore.Qt.RichText)
             self.form.addRow(lab, editor)
+        self.show_if = ShowIf(self.form, obj, self.editors)
+        self._type_defaults_hook(obj)
+
+    def _type_defaults_hook(self, obj):
+        """A material: changing its type fills the typical values of the new type into the
+        fields that are blank or still hold the old type's typical value (E, nu, unit weight,
+        alpha, f'c / fy / fu) - what the user typed is kept."""
+        from ..model.properties import MATERIAL_DEFAULTS, Material
+        ed = self.editors.get("type")
+        if not isinstance(obj, Material) or not isinstance(ed, QtWidgets.QComboBox):
+            return
+        self._mat_type = obj.type
+
+        def shown_defaults(t):
+            d = MATERIAL_DEFAULTS.get(t)
+            if d is None:
+                return {}
+            from .panels import field_unit as fu_, scaled as sc_
+            m = _in_model_units(Material(name="x", type=t, **{k: v for k, v in d.items()}), self.model) \
+                if self.model is not None else Material(name="x", type=t, **d)
+            out = {}
+            for f in dataclasses.fields(m):
+                if f.name in d:
+                    k, _ = fu_(m, f)
+                    out[f.name] = sc_(getattr(m, f.name), k)
+            return out
+
+        def changed(*_):
+            new = ed.currentData() if ed.currentData() is not None else ed.currentText()
+            old_d, new_d = shown_defaults(self._mat_type), shown_defaults(new)
+            self._mat_type = new
+            if not new_d:
+                return
+            from .numbers import format_number, parse_number
+            for name, v in new_d.items():
+                le = self.editors.get(name)
+                if not isinstance(le, QtWidgets.QLineEdit):
+                    continue
+                text = le.text().strip()
+                try:
+                    cur = parse_number(text) if text else None
+                except ValueError:
+                    continue  # (something being typed: left alone)
+                was = old_d.get(name)
+                same_as_old = cur is None or (was is not None and abs(cur - was) <= 1e-9 * max(1.0, abs(was)))
+                if same_as_old:
+                    le.setText("" if v is None else format_number(v, ".12g"))
+        ed.currentIndexChanged.connect(changed)
 
     def values(self) -> dict:
         from .panels import scaled
         out = {}
+        si = getattr(self, "show_if", None)
         for name, ed in self.editors.items():
             old = getattr(self.obj, name)
+            if si is not None and not si.shown(name):  # a hidden row: its value is not this type's
+                out[name] = si.hidden_value.get(name, old)
+                continue
             k, shown = self.scales.get(name, (1.0, None))
             if shown is not None and isinstance(ed, QtWidgets.QLineEdit) and ed.text() == shown:
                 out[name] = old  # untouched
@@ -101,7 +147,7 @@ class DefineDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.doc, self.attr, self.factory = doc, attr, factory
         self.setWindowTitle(title)
-        self.resize(640, 440)
+        self.resize(820, 560)
         self.table: Dict[str, object] = {k: dataclasses.replace(v) for k, v in getattr(doc.model, attr).items()}
         self.deleted: set = set()
         lay = QtWidgets.QHBoxLayout(self)
@@ -262,7 +308,9 @@ def shell_section_factory(name: str, model: Model):
     mat = next(iter(model.materials), None)
     if mat is None:
         raise ModelError("NO_MATERIAL", "Define a material first")
-    return _in_model_units(ShellSection(name, mat, type="Slab", thickness=0.15), model)  # 150 mm
+    # a new floor section: a thin shell (it carries load by bending; Membrane for a floor whose
+    # loads go to the beams)
+    return _in_model_units(ShellSection(name, mat, type="Slab", model_type="ShellThin", thickness=0.15), model)  # 150 mm
 
 
 def load_pattern_factory(name: str, model: Model):

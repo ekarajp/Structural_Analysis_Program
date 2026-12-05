@@ -566,20 +566,19 @@ class PropertyPanel(QtWidgets.QWidget):
             self.form_host.setWidget(w)
             return
         self._scales = {}
+        from .symbols import rich
         for f in dataclasses.fields(obj):
             value = getattr(obj, f.name)
             k, unit = field_unit(obj, f)
-            if is_scale_field(obj, f.name, value):
-                editor = make_scale_editor(self.doc.model, obj, f.name, value)
-            elif f.metadata.get("choices") and isinstance(value, str):
-                editor = choice_editor(value, f.metadata["choices"])
-            else:
-                editor = self._make_editor(scaled(value, k))
+            editor = field_editor(obj, f, value, k, self.doc.model)
             if editor is None:
                 continue
             self._editors[f.name] = editor
             self._scales[f.name] = (k, editor.text() if isinstance(editor, QtWidgets.QLineEdit) else None)
-            form.addRow(f"{f.name} [{unit}]" if unit else f.name, editor)
+            lab = QtWidgets.QLabel(rich(field_label(f, unit)))
+            lab.setTextFormat(QtCore.Qt.RichText)
+            form.addRow(lab, editor)
+        self._show_if = ShowIf(form, obj, self._editors)
         self.form_host.setWidget(w)
 
     def _make_editor(self, value) -> Optional[QtWidgets.QWidget]:
@@ -668,6 +667,116 @@ def scaled(value, k: float):
     return value
 
 
+class ColorEditor(QtWidgets.QWidget):
+    """A colour picked from the colour dialog (a swatch button) or "Automatic" (None: the
+    program's own colour for the name) - nothing to type."""
+
+    def __init__(self, value: Optional[str] = None, parent=None):
+        super().__init__(parent)
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.button = QtWidgets.QPushButton()
+        self.button.setToolTip("Choose a colour")
+        self.button.clicked.connect(self._pick)
+        self.auto = QtWidgets.QPushButton("Automatic")
+        self.auto.setToolTip("Use the program's own colour")
+        self.auto.clicked.connect(lambda: self.set_value(None))
+        lay.addWidget(self.button, 1)
+        lay.addWidget(self.auto)
+        self._value: Optional[str] = None
+        self.set_value(value)
+
+    def value(self) -> Optional[str]:
+        return self._value
+
+    def set_value(self, value: Optional[str]) -> None:
+        from PySide6 import QtGui
+        c = QtGui.QColor(value) if value else QtGui.QColor()
+        self._value = c.name() if (value and c.isValid()) else None
+        if self._value:
+            fg = "#000000" if c.lightness() > 140 else "#ffffff"
+            self.button.setText(self._value)
+            self.button.setStyleSheet(f"background-color: {self._value}; color: {fg};")
+        else:
+            self.button.setText("Automatic (choose...)")
+            self.button.setStyleSheet("")
+        self.auto.setEnabled(self._value is not None)
+
+    def _pick(self) -> None:
+        from PySide6 import QtGui
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(self._value or "#8fb3d9"), self, "Display colour")
+        if c.isValid():
+            self.set_value(c.name())
+
+
+def field_label(f, unit: Optional[str]) -> str:
+    """The text of a form row: the field's own label (metadata) or its name in words, and the unit."""
+    text = f.metadata.get("label")
+    if not text:
+        text = f.name if len(f.name) <= 3 else f.name.replace("_", " ").capitalize()
+    return f"{text} [{unit}]" if unit else text
+
+
+def field_editor(obj, f, value, k: float, model=None, tables=None):
+    """The editor of one dataclass field: a colour picker (``color``), a list of the allowed
+    values (``choices`` / ``offer``), a list of the model's names (``choices_from``, e.g. the
+    materials), the scale table, else a line edit / check box."""
+    if f.metadata.get("color"):
+        return ColorEditor(value if isinstance(value, str) else None)
+    if model is not None and is_scale_field(obj, f.name, value):
+        return make_scale_editor(model, obj, f.name, value, tables)
+    if f.metadata.get("choices") and isinstance(value, str):
+        offer = list(f.metadata.get("offer") or f.metadata["choices"])
+        if value in f.metadata["choices"] and value not in offer:
+            offer.append(value)  # (a supported type no longer offered, from an older file: kept as is)
+        return choice_editor(value, offer)
+    src = f.metadata.get("choices_from")
+    if src and model is not None and isinstance(value, str):
+        names = list((tables or {}).get(src) or getattr(model, src, {}) or [])
+        if names:
+            return choice_editor(value, names)
+    return PropertyPanel._make_editor(None, scaled(value, k))
+
+
+class ShowIf:
+    """The rows of a form shown only for some values of another field (``show_if``:
+    (field, values)) - e.g. f'c for concrete, fy / fu for steel, rebar and tendons, the
+    one-way option for membranes.  A hidden field keeps its value (or ``hidden_value``)."""
+
+    def __init__(self, form: QtWidgets.QFormLayout, obj, editors: dict):
+        self.form, self.editors = form, editors
+        self.rules = {f.name: f.metadata["show_if"] for f in dataclasses.fields(obj)
+                      if f.metadata.get("show_if") and f.name in editors}
+        self.hidden_value = {f.name: f.metadata["hidden_value"] for f in dataclasses.fields(obj)
+                             if "hidden_value" in f.metadata}
+        for src in {r[0] for r in self.rules.values()}:
+            ed = editors.get(src)
+            if isinstance(ed, QtWidgets.QComboBox):
+                ed.currentIndexChanged.connect(lambda *_: self.sync())
+            elif isinstance(ed, QtWidgets.QCheckBox):
+                ed.toggled.connect(lambda *_: self.sync())
+        self.sync()
+
+    def current(self, name):
+        ed = self.editors.get(name)
+        if isinstance(ed, QtWidgets.QCheckBox):
+            return ed.isChecked()
+        if isinstance(ed, QtWidgets.QComboBox):
+            d = ed.currentData()
+            return d if d is not None else ed.currentText()
+        return None
+
+    def shown(self, name) -> bool:
+        if name not in self.rules:
+            return True
+        src, values = self.rules[name]
+        return self.shown(src) and self.current(src) in values
+
+    def sync(self) -> None:
+        for name in self.rules:
+            self.form.setRowVisible(self.editors[name], self.shown(name))
+
+
 def choice_editor(value: str, choices) -> QtWidgets.QComboBox:
     """A list of the supported values; a value read from a file that is not one of them
     is shown (marked) so it can be seen and replaced, and is refused when kept."""
@@ -681,6 +790,8 @@ def choice_editor(value: str, choices) -> QtWidgets.QComboBox:
 
 def _parse(editor, old):
     from .numbers import parse_number
+    if isinstance(editor, ColorEditor):
+        return editor.value()
     if isinstance(editor, QtWidgets.QCheckBox):
         return editor.isChecked()
     if isinstance(editor, QtWidgets.QComboBox):

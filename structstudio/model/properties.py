@@ -16,6 +16,22 @@ from typing import Optional
 from .base import q
 
 
+MATERIAL_TYPES = ("Concrete", "Steel", "Rebar", "Tendon", "Aluminum", "Masonry", "Other")
+# offered in the Define > Materials form (the other types of older files are kept as they are)
+MATERIAL_TYPES_OFFERED = ("Concrete", "Steel", "Rebar", "Tendon", "Other")
+# typical values of a new material of each type, in kN, m, C (Define > Materials fills them in
+# when the type is changed and the field is blank or still the previous type's value):
+# concrete about 28 MPa, structural steel A992 / SS400-like, rebar SD40, strand 1860 MPa
+MATERIAL_DEFAULTS = {
+    "Concrete": dict(E=25e6, nu=0.2, weight_density=24.0, alpha=9.9e-6, fc=28e3, fy=None, fu=None),
+    "Steel": dict(E=200e6, nu=0.3, weight_density=77.0, alpha=1.17e-5, fc=None, fy=345e3, fu=450e3),
+    "Rebar": dict(E=200e6, nu=0.3, weight_density=77.0, alpha=1.17e-5, fc=None, fy=390e3, fu=560e3),
+    "Tendon": dict(E=195e6, nu=0.3, weight_density=77.0, alpha=1.17e-5, fc=None, fy=1675e3, fu=1860e3),
+}
+_BARS = ("Steel", "Rebar", "Tendon", "Aluminum", "Other")  # with a yield / tensile strength
+_SOLIDS = ("Concrete", "Steel", "Aluminum", "Masonry", "Other")  # bars and strands are uniaxial
+
+
 @dataclass
 class Material:
     """Isotropic linear-elastic material.
@@ -26,19 +42,31 @@ class Material:
     """
 
     name: str
-    type: str = "Concrete"  # Concrete | Steel | Rebar | Tendon | Aluminum | Masonry | Other
-    E: float = q("stress", 0.0)
-    nu: float = 0.2
-    G: Optional[float] = q("stress", None)
-    weight_density: float = q("weight_per_volume", 0.0)
-    mass_density: Optional[float] = q("mass_per_volume", None)
-    alpha: float = q("per_temperature", 0.0)  # coefficient of thermal expansion (1/deg)
-    fc: Optional[float] = q("stress", None)  # concrete compressive strength
-    fy: Optional[float] = q("stress", None)  # steel / rebar yield
-    fu: Optional[float] = q("stress", None)
-    damping: float = 0.0  # material modal damping ratio
-    color: Optional[str] = None
-    notes: str = ""
+    # (the form shows the label; ``show_if``: the row only for those material types)
+    type: str = field(default="Concrete", metadata={"choices": MATERIAL_TYPES, "offer": MATERIAL_TYPES_OFFERED,
+                                                     "label": "Material type"})
+    E: float = q("stress", 0.0, metadata={"label": "Modulus of elasticity E"})
+    nu: float = field(default=0.2, metadata={"label": "Poisson's ratio \u03bd", "show_if": ("type", _SOLIDS)})
+    G: Optional[float] = q("stress", None, metadata={"label": "Shear modulus G (blank = auto)",
+                                                     "show_if": ("type", _SOLIDS)})
+    weight_density: float = q("weight_per_volume", 0.0, metadata={"label": "Unit weight"})
+    mass_density: Optional[float] = q("mass_per_volume", None,
+                                      metadata={"label": "Mass / volume (blank = auto)"})
+    alpha: float = q("per_temperature", 0.0,  # coefficient of thermal expansion (1/deg)
+                     metadata={"label": "Thermal expansion coefficient \u03b1"})
+    fc: Optional[float] = q("stress", None, metadata={  # concrete compressive strength
+        "label": "Compressive strength f'c", "show_if": ("type", ("Concrete", "Masonry", "Other"))})
+    fy: Optional[float] = q("stress", None, metadata={  # steel / rebar yield
+        "label": "Yield strength fy", "show_if": ("type", _BARS)})
+    fu: Optional[float] = q("stress", None, metadata={
+        "label": "Tensile strength fu", "show_if": ("type", _BARS)})
+    damping: float = field(default=0.0, metadata={"label": "Damping ratio (material)"})  # modal damping ratio
+    color: Optional[str] = field(default=None, metadata={"label": "Display colour", "color": True})
+    notes: str = field(default="", metadata={"label": "Notes"})
+
+    def __post_init__(self):
+        # "concrete", "STEEL", "re-bar" are the standard names; an unknown one is kept
+        self.type = canonical_choice(self.type, MATERIAL_TYPES)
 
     @property
     def shear_modulus(self) -> float:
@@ -297,33 +325,41 @@ class ShellSection:
     """Slab, wall or deck property assigned to area objects."""
 
     name: str
-    material: str
-    type: str = field(default="Slab", metadata={"choices": SHELL_TYPES})  # Slab | Wall | Deck
+    material: str = field(metadata={"label": "Material", "choices_from": "materials"})
+    type: str = field(default="Slab", metadata={"choices": SHELL_TYPES, "label": "Use"})  # Slab | Wall | Deck
     # ShellThick (DKMQ, thin -> DKQ) | ShellThin (DKQ) | Membrane | Plate
-    model_type: str = field(default="ShellThick", metadata={"choices": SHELL_MODEL_TYPES})
-    thickness: float = q("length", 0.0)  # membrane thickness
-    bending_thickness: Optional[float] = q("length", None)  # defaults to thickness
+    model_type: str = field(default="ShellThick", metadata={"choices": SHELL_MODEL_TYPES,
+                                                            "label": "Model type"})
+    thickness: float = q("length", 0.0, metadata={"label": "Thickness"})  # membrane thickness
+    bending_thickness: Optional[float] = q("length", None, metadata={
+        "label": "Bending thickness (blank = thickness)", "show_if": ("model_type", ("ShellThick", "ShellThin", "Plate"))})
     modifiers: ShellModifiers = field(default_factory=ShellModifiers)
     # the modifiers of the lateral load cases (earthquake, wind, modal, response spectrum)
     # when they differ (a post-tensioned flat slab that is to take no part in the lateral
     # system): None = the same as ``modifiers``.  Mass / weight stay ``modifiers``'.
     lateral_modifiers: Optional[ShellModifiers] = None
-    mass_per_area: float = q("mass_per_area", 0.0)  # additional
-    weight_per_area: float = q("force_per_area", 0.0)  # additional
-    color: Optional[str] = None
-    notes: str = ""
+    mass_per_area: float = q("mass_per_area", 0.0, metadata={"label": "Additional mass / area"})  # additional
+    weight_per_area: float = q("force_per_area", 0.0, metadata={"label": "Additional weight / area"})  # additional
+    color: Optional[str] = field(default=None, metadata={"label": "Display colour", "color": True})
+    notes: str = field(default="", metadata={"label": "Notes"})
     # slab design data (punching / slab-column checks): distance from each face to the
     # centroid of the reinforcement (None = 30 mm), unbonded post-tensioning and the
     # effective prestress fpc in the two directions (None = not prestressed)
-    rebar_cover: Optional[float] = q("length", None)
-    post_tensioned: bool = False
-    fpc1: Optional[float] = q("stress", None)
-    fpc2: Optional[float] = q("stress", None)
+    rebar_cover: Optional[float] = q("length", None, metadata={
+        "label": "Rebar cover (blank = 30 mm)", "show_if": ("type", ("Slab", "Deck"))})
+    post_tensioned: bool = field(default=False, metadata={"label": "Post-tensioned (unbonded)",
+                                                          "show_if": ("type", ("Slab", "Deck"))})
+    fpc1: Optional[float] = q("stress", None, metadata={"label": "Precompression fpc, local 1",
+                                                        "show_if": ("post_tensioned", (True,))})
+    fpc2: Optional[float] = q("stress", None, metadata={"label": "Precompression fpc, local 2",
+                                                        "show_if": ("post_tensioned", (True,))})
     # a membrane floor of this section spans one way, in the local 1 direction of each
     # area (a one-way slab, precast planks, a deck): the loads normal to it go only to
     # the beams that cross local 1 (not to those parallel to it).  False = two-way
     # (tributary areas).  Used by Membrane sections only (the others carry by bending).
-    one_way_load: bool = False
+    one_way_load: bool = field(default=False, metadata={
+        "label": "One-way load (to beams crossing local 1)",
+        "show_if": ("model_type", ("Membrane",)), "hidden_value": False})
 
     def __post_init__(self):
         # a known name written in another case / spacing ("membrane", "Shell Thick") is the
