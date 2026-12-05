@@ -24,8 +24,8 @@ PATTERN_TYPES = (
 @dataclass
 class LoadPattern:
     name: str
-    type: str = "Other"
-    self_weight_multiplier: float = 0.0
+    type: str = field(default="Other", metadata={"choices": PATTERN_TYPES, "label": "Type"})
+    self_weight_multiplier: float = field(default=0.0, metadata={"label": "Self weight multiplier"})
     auto_load: Optional[dict] = None  # code-generated lateral load definition (later phases)
 
 
@@ -95,17 +95,20 @@ class LinearStaticCase:
     acceleration_loads: Dict[str, float] = field(default_factory=dict)  # "UX"/"UY"/"UZ" -> factor of g
     stiffness_from: Optional[str] = None  # name of nonlinear case providing stiffness (P-Delta)
     design_type: Optional[str] = None
-    type: str = "LinearStatic"
+    type: str = field(default="LinearStatic", metadata={"form": False})  # (the kind of case: not typed)
     # stiffness set: auto | gravity | lateral (see stiffness_set_of)
-    stiffness: str = "auto"
+    stiffness: str = field(default="auto", metadata={"choices": ("auto", "gravity", "lateral"),
+                                                     "label": "Stiffness set"})
     # CSI nonlinear static case without geometric nonlinearity: solved iteratively when
     # members have tension / compression limits, otherwise identical to a linear case
-    nonlinear: bool = False
+    # (not the material nonlinearity of pushover / time-history cases)
+    nonlinear: bool = field(default=False, metadata={
+        "label": "Iterate for tension- / compression-only members"})
     # earthquake cases: deflection amplification Cd and importance factor Ie - the design
     # story drift is Cd / Ie x the elastic drift (ASCE 7 12.8.6, มยผ. 1301/1302-61);
     # None = not given (the slab-column drift check then asks for it)
-    cd: Optional[float] = None
-    ie: float = 1.0
+    cd: Optional[float] = field(default=None, metadata={"label": "Deflection amplification Cd (earthquake cases)"})
+    ie: float = field(default=1.0, metadata={"label": "Importance factor Ie"})
 
 
 @dataclass
@@ -120,7 +123,7 @@ class ModalCase:
     tolerance: float = 1e-9
     stiffness_from: Optional[str] = None
     ritz_vectors: List[str] = field(default_factory=lambda: ["UX", "UY", "UZ"])
-    type: str = "Modal"
+    type: str = field(default="Modal", metadata={"form": False})  # (the kind of case: not typed)
     stiffness: str = "auto"  # stiffness set: auto (= lateral) | gravity | lateral
     mass_target: float = 0.90  # cumulative effective mass ratio expected per excited direction (warning below)
 
@@ -144,7 +147,7 @@ class ResponseSpectrumCase:
     angle: float = 0.0  # rotation of U1/U2 from global X/Y (degrees)
     eccentricity_ratio: float = 0.0  # accidental eccentricity (later)
     rigid_response: Optional[Tuple[float, float]] = None  # (f1, f2) Gupta; None = all periodic
-    type: str = "ResponseSpectrum"
+    type: str = field(default="ResponseSpectrum", metadata={"form": False})  # (the kind of case: not typed)
     cd: Optional[float] = None  # deflection amplification (see LinearStaticCase.cd)
     ie: float = 1.0
 
@@ -188,7 +191,7 @@ class PDeltaCase:
     loads: Dict[str, float] = field(default_factory=dict)
     max_iterations: int = 40
     tolerance: float = 1e-8
-    type: str = "PDelta"
+    type: str = field(default="PDelta", metadata={"form": False})  # (the kind of case: not typed)
 
 
 @dataclass
@@ -196,7 +199,7 @@ class LinearBucklingCase:
     name: str
     loads: Dict[str, float] = field(default_factory=dict)
     modes: int = 6
-    type: str = "Buckling"
+    type: str = field(default="Buckling", metadata={"form": False})  # (the kind of case: not typed)
 
 
 LoadCase = LinearStaticCase | ModalCase | ResponseSpectrumCase | PDeltaCase | LinearBucklingCase
@@ -212,7 +215,8 @@ class ComboItem:
 @dataclass
 class LoadCombination:
     name: str
-    type: str = "LinearAdd"  # LinearAdd | Envelope | Absolute | SRSS | Range
+    type: str = field(default="LinearAdd", metadata={"choices": ("LinearAdd", "Envelope", "Absolute", "SRSS", "Range"),
+                                                     "label": "Combination type"})
     items: List[ComboItem] = field(default_factory=list)
     is_auto: bool = False
     notes: str = ""

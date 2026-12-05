@@ -704,17 +704,37 @@ class ColorEditor(QtWidgets.QWidget):
     def __init__(self, value: Optional[str] = None, auto: Optional[str] = None, parent=None):
         super().__init__(parent)
         self.auto_color = auto
-        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)  # (one row high)
-        lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Maximum)  # (not stretched)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(2)
+        lay = QtWidgets.QHBoxLayout()
+        outer.addLayout(lay)
         self.button = QtWidgets.QPushButton()
         self.button.setToolTip("Choose a colour")
         self.button.clicked.connect(self._pick)
-        self.auto = QtWidgets.QPushButton("Automatic")
-        self.auto.setToolTip("Use the program's own colour")
+        self.auto = QtWidgets.QPushButton("Reset")
+        self.auto.setToolTip("Back to the automatic colour of the program")
         self.auto.clicked.connect(lambda: self.set_value(None))
         lay.addWidget(self.button, 1)
         lay.addWidget(self.auto)
+        # the drawing uses these colours only when it colours by section / material
+        hint = "Used when the objects are coloured by section or material (Options > Graphics Colors > " \
+               "Display Colors > Color objects by)"
+        self.button.setToolTip("Choose a colour. " + hint)
+        self.hint = QtWidgets.QLabel("")
+        try:
+            from .scene import DISPLAY as _SD
+            if _SD.get("color_by", "object") == "object":  # (said under the buttons, small)
+                self.hint.setText("Not shown now: the objects are coloured by object type (Options > Graphics Colors)")
+                self.hint.setToolTip(hint)
+                self.hint.setWordWrap(True)
+                f = self.hint.font()
+                f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
+                self.hint.setFont(f)
+                outer.addWidget(self.hint)
+        except Exception:  # noqa: BLE001
+            pass
         self._value: Optional[str] = None
         self.set_value(value)
 
@@ -744,6 +764,19 @@ class ColorEditor(QtWidgets.QWidget):
             self.set_value(c.name())
 
 
+class NotesEdit(QtWidgets.QPlainTextEdit):
+    """A box of a few lines for notes: about four lines high, taller when the form has room
+    (the plain text box asks for ten lines, and a form of many rows then scrolls)."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setMinimumHeight(60)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+
+    def sizeHint(self):
+        return QtCore.QSize(220, 84)
+
+
 def field_label(f, unit: Optional[str]) -> str:
     """The text of a form row: the field's own label (metadata) or its name in words, and the unit."""
     text = f.metadata.get("label")
@@ -761,8 +794,7 @@ def field_editor(obj, f, value, k: float, model=None, tables=None):
     if f.metadata.get("color"):
         return ColorEditor(value if isinstance(value, str) else None, auto_color_of(obj, model, tables))
     if f.metadata.get("multiline") or (f.name == "notes" and isinstance(value, str)):
-        e = QtWidgets.QPlainTextEdit(value or "")
-        e.setMinimumHeight(90)  # (it takes the room left in the form)
+        e = NotesEdit(value or "")
         e.setTabChangesFocus(True)
         return e
     if model is not None and is_scale_field(obj, f.name, value):
@@ -774,24 +806,28 @@ def field_editor(obj, f, value, k: float, model=None, tables=None):
         return choice_editor(value, offer)
     src = f.metadata.get("choices_from")
     if src and model is not None and isinstance(value, str):
-        names = list((tables or {}).get(src) or getattr(model, src, {}) or [])
+        table = (tables or {}).get(src) or getattr(model, src, {}) or {}
+        kinds = f.metadata.get("choices_types")
+        names = [n for n, d in table.items() if not kinds or getattr(d, "type", None) in kinds or n == value]
         if names:
-            return choice_editor(value, names)
+            return choice_editor(value, names, missing="not defined")
     return PropertyPanel._make_editor(None, scaled(value, k))
 
 
 class ShowIf:
-    """The rows of a form shown only for some values of another field (``show_if``:
-    (field, values)) - e.g. f'c for concrete, fy / fu for steel, rebar and tendons, the
+    """The rows of a form shown only for some values of other fields (``show_if``:
+    (field, values), or several) - e.g. f'c for concrete, fy / fu for steel, rebar and tendons, the
     one-way option for membranes.  A hidden field keeps its value (or ``hidden_value``)."""
 
     def __init__(self, form: QtWidgets.QFormLayout, obj, editors: dict):
         self.form, self.editors = form, editors
-        self.rules = {f.name: f.metadata["show_if"] for f in dataclasses.fields(obj)
-                      if f.metadata.get("show_if") and f.name in editors}
+        # a rule: (field, values), or several of them (all must hold)
+        self.rules = {f.name: ([f.metadata["show_if"]] if isinstance(f.metadata["show_if"][0], str)
+                               else list(f.metadata["show_if"]))
+                      for f in dataclasses.fields(obj) if f.metadata.get("show_if") and f.name in editors}
         self.hidden_value = {f.name: f.metadata["hidden_value"] for f in dataclasses.fields(obj)
                              if "hidden_value" in f.metadata}
-        for src in {r[0] for r in self.rules.values()}:
+        for src in {c[0] for r in self.rules.values() for c in r}:
             ed = editors.get(src)
             if isinstance(ed, QtWidgets.QComboBox):
                 ed.currentIndexChanged.connect(lambda *_: self.sync())
@@ -811,21 +847,20 @@ class ShowIf:
     def shown(self, name) -> bool:
         if name not in self.rules:
             return True
-        src, values = self.rules[name]
-        return self.shown(src) and self.current(src) in values
+        return all(self.shown(src) and self.current(src) in values for src, values in self.rules[name])
 
     def sync(self) -> None:
         for name in self.rules:
             self.form.setRowVisible(self.editors[name], self.shown(name))
 
 
-def choice_editor(value: str, choices) -> QtWidgets.QComboBox:
+def choice_editor(value: str, choices, missing: str = "not supported") -> QtWidgets.QComboBox:
     """A list of the supported values; a value read from a file that is not one of them
     is shown (marked) so it can be seen and replaced, and is refused when kept."""
     cb = QtWidgets.QComboBox()
     cb.addItems(list(choices))
     if value not in choices:
-        cb.addItem(f"{value} (not supported)", value)
+        cb.addItem(f"{value} ({missing})", value)
     cb.setCurrentIndex(list(choices).index(value) if value in choices else cb.count() - 1)
     return cb
 

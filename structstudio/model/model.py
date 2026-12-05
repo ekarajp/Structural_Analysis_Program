@@ -1782,6 +1782,17 @@ class Model:
                 err("INVALID_MATERIAL", f"Material {name!r}: negative weight density", f"materials.{name}.weight_density")
             if m.mass_density is not None and fin(m.mass_density) and m.mass_density < 0:
                 err("INVALID_MATERIAL", f"Material {name!r}: negative mass density", f"materials.{name}.mass_density")
+            # strengths are entered positive (f'c too); a negative one broke sqrt(f'c) in the checks
+            for attr, text in (("fc", "compressive strength f'c"), ("fy", "yield strength fy"),
+                               ("fu", "tensile strength fu"), ("damping", "damping ratio")):
+                v = getattr(m, attr, None)
+                if v is not None and fin(v) and v < 0:
+                    err("INVALID_MATERIAL", f"Material {name!r}: the {text} cannot be negative ({v:g})",
+                        f"materials.{name}.{attr}")
+            nl = getattr(m, "nonlinear", None)
+            if nl and nl not in self.nonlinear_materials:
+                err("UNKNOWN_NL_MATERIAL", f"Material {name!r}: its nonlinear curve {nl!r} is not defined "
+                    f"(Define > Materials > Nonlinear Properties)", f"materials.{name}.nonlinear")
         used = {f.section for f in self.frames.values()}
         for name, s in self.frame_sections.items():
             if name not in used:

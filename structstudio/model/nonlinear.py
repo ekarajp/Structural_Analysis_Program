@@ -35,6 +35,7 @@ MATERIAL_PARAM_QUANTITY: Dict[str, Dict[str, str]] = {
     "Steel02": {"Fy": "stress", "E0": "stress", "sigini": "stress"},
     "Concrete01": {"fpc": "stress", "fpcu": "stress"},
     "Concrete02": {"fpc": "stress", "fpcu": "stress", "ft": "stress", "Ets": "stress"},
+    "ConcreteMander": {"fpc": "stress", "Ec": "stress", "ft": "stress", "Ets": "stress"},
     "Hysteretic": {k: "stress" for k in ("s1p", "s2p", "s3p", "s1n", "s2n", "s3n")},
     "BoucWen": {"ko": "stress"},
     "Viscous": {"C": "stress"},
@@ -118,6 +119,29 @@ class NonlinearMaterial:
         p = {"fpc": -fcc, "epsc0": -ecc, "fpcu": -fcu, "epscu": -ecu, "lam": lam,
              "ft": ft_ratio * fco, "Ets": 0.1 * 2 * fcc / ecc}
         return cls(name, "Concrete02", p, notes=f"Mander: f'cc={fcc:.4g}, ecc={ecc:.4g}, ecu={ecu:.4g}")
+
+    @classmethod
+    def mander_concrete(cls, name: str, fc: float, fyh: float, rho_s: float, ke: float = 0.75, Ec: Optional[float] = None,
+                        eps_c0: float = 0.002, eps_su: float = 0.09, ft_ratio: float = 0.0) -> "NonlinearMaterial":
+        """Confined core concrete, Mander, Priestley & Park (1988), with its own (Popovics)
+        curve - engine type ConcreteMander: the initial stiffness is ``Ec`` (default
+        2 fc / eps_c0), the peak (f'cc, eps_cc), the ultimate strain
+        eps_cu = 0.004 + 1.4 rho_s fyh eps_su / f'cc (the first hoop fractures).
+        ``fc`` / ``fyh`` / ``Ec`` in model stress units, ``rho_s`` the volumetric ratio of
+        the transverse steel, ``ke`` the confinement effectiveness."""
+        fco = abs(fc)
+        fl = 0.5 * ke * rho_s * fyh
+        fcc = fco * (-1.254 + 2.254 * math.sqrt(1 + 7.94 * fl / fco) - 2 * fl / fco)
+        ecc = eps_c0 * (1 + 5 * (fcc / fco - 1))
+        ecu = max(0.004 + 1.4 * rho_s * fyh * eps_su / fcc, 1.05 * ecc)
+        Ec = abs(Ec) if Ec else 2 * fco / eps_c0
+        Ec = max(Ec, 1.02 * fcc / ecc)
+        r = Ec / (Ec - fcc / ecc)
+        x = ecu / ecc
+        fcu = fcc * x * r / (r - 1 + x ** r)
+        lam = min(max(0.1, 1.1 * fcu / (Ec * ecu)), 0.9)  # (the reloading focus point in tension)
+        p = {"fpc": -fcc, "epsc0": -ecc, "epscu": -ecu, "Ec": Ec, "lam": lam, "ft": ft_ratio * fco, "Ets": 0.1 * Ec}
+        return cls(name, "ConcreteMander", p, notes=f"Mander: f'cc={fcc:.4g}, ecc={ecc:.4g}, ecu={ecu:.4g}")
 
     @classmethod
     def bilinear_steel(cls, name: str, fy: float, E: float, b: float = 0.01) -> "NonlinearMaterial":

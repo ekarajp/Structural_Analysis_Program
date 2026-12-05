@@ -185,10 +185,15 @@ def test_df01_define_add_defaults_are_the_same_material_in_any_units(units):
     m.materials[mat.name] = mat
     s = shell_section_factory("NewSlab", m)
     U = m.units
-    assert mat.E * U.factor("stress") == pytest.approx(25e9)  # Pa  (kN-mm: was 2.5e16)
-    assert mat.weight_density * U.factor("weight_per_volume") == pytest.approx(24e3)  # N/m3
+    # the typical concrete, converted to the model's units (kN-mm: E was 2.5e16).  Models in kgf /
+    # tonf get the round ksc values instead (deliberate, Define audit D: 280 ksc, E 253000 ksc,
+    # 2400 kgf/m3 - what is typed in those units), the same in kgf-cm and tonf-m
+    ksc = U.force in ("kgf", "tonf")
+    E, w = (253000 * 98066.5, 2400 * 9.80665) if ksc else (25e9, 24e3)  # Pa, N/m3
+    assert mat.E * U.factor("stress") == pytest.approx(E)
+    assert mat.weight_density * U.factor("weight_per_volume") == pytest.approx(w)
     assert s.thickness * U.factor("length") == pytest.approx(0.15)
-    # a 4 x 4 m slab of it weighs 57.6 kN in every unit system
+    # a 4 x 4 m slab of it weighs the same in every unit system: 57.6 kN (5760 kgf with ksc values)
     m.shell_sections[s.name] = s
     Lm = 1.0 / U.factor("length")
     a = m.add_area([(0, 0, 0), (4 * Lm, 0, 0), (4 * Lm, 4 * Lm, 0), (0, 4 * Lm, 0)], s.name)
@@ -198,7 +203,7 @@ def test_df01_define_add_defaults_are_the_same_material_in_any_units(units):
     m.add_load_pattern("SW", "Dead", self_weight_multiplier=1.0)
     m.add_linear_static_case("SW", {"SW": 1})
     r = solve(m, "SW")
-    assert r.base_reaction_envelope("SW").max[2] * U.factor("force") / 1000 == pytest.approx(57.6)
+    assert r.base_reaction_envelope("SW").max[2] * U.factor("force") / 1000 == pytest.approx(16 * 0.15 * w / 1000)
 
 
 # --------------------------------------------------------------------------- DF02

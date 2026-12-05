@@ -45,7 +45,11 @@ class DataclassForm(QtWidgets.QWidget):
         self.scales = {}
         from .panels import ShowIf, field_editor, field_label
         from .symbols import rich
-        for f in dataclasses.fields(obj):
+        self.labels = {}
+        # the colour and the notes (a tall box) close the form, whatever their place in the class
+        fields = sorted(dataclasses.fields(obj), key=lambda f: 2 if (f.metadata.get("multiline") or f.name == "notes")
+                        else 1 if f.metadata.get("color") else 0)
+        for f in fields:
             if f.name in self.skip:
                 continue
             value = getattr(obj, f.name)
@@ -55,35 +59,69 @@ class DataclassForm(QtWidgets.QWidget):
                 continue
             self.editors[f.name] = editor
             self.scales[f.name] = (k, editor.text() if isinstance(editor, QtWidgets.QLineEdit) else None)
+            self.labels[f.name] = field_label(f, None)
+            auto = f.metadata.get("auto")
+            if auto and isinstance(editor, QtWidgets.QLineEdit):
+                editor.setPlaceholderText(f"auto: {auto}")  # (blank = that value)
             lab = QtWidgets.QLabel(rich(field_label(f, unit)))
             lab.setTextFormat(QtCore.Qt.RichText)
             self.form.addRow(lab, editor)
         self.show_if = ShowIf(self.form, obj, self.editors)
         self._type_defaults_hook(obj)
+        self._auto_values_hook(obj)
+
+    def _auto_values_hook(self, obj):
+        """The value a blank "auto" field takes, shown in it (grey): G = E / 2(1 + nu) and
+        the mass per volume of a material as E, nu and the unit weight are typed; the 30 mm
+        rebar cover of a slab section in the units shown."""
+        from ..model.properties import Material, ShellSection
+        from .numbers import format_number, parse_number
+        ed = self.editors
+
+        def six(v):  # six significant digits, written out (10416700, not 1.04167e+07)
+            return format_number(float(f"{v:.6g}"), ".12g")
+
+        def num(name):
+            try:
+                t = ed[name].text().strip()
+                return parse_number(t) if t else None
+            except (ValueError, KeyError, AttributeError):
+                return None
+        if isinstance(obj, Material):
+            def refresh(*_):
+                E, nu, w = num("E"), num("nu"), num("weight_density")
+                if isinstance(ed.get("G"), QtWidgets.QLineEdit):
+                    ok = E is not None and nu is not None and nu > -1.0
+                    ed["G"].setPlaceholderText("auto: E / 2(1 + \u03bd)" + (f" = {six(E / (2 * (1 + nu)))}"
+                                                                           if ok else ""))
+                if isinstance(ed.get("mass_density"), QtWidgets.QLineEdit) and self.model is not None:
+                    kw, km = self.scales["weight_density"][0], self.scales["mass_density"][0]
+                    g = 9.80665 / self.model.units.factor("length")  # standard gravity in model units
+                    ed["mass_density"].setPlaceholderText(
+                        "auto: unit weight / g" + (f" = {six(w / kw / g * km)}" if w is not None else ""))
+            for n in ("E", "nu", "weight_density"):
+                if isinstance(ed.get(n), QtWidgets.QLineEdit):
+                    ed[n].textChanged.connect(refresh)
+            refresh()
+        elif isinstance(obj, ShellSection) and self.model is not None \
+                and isinstance(ed.get("rebar_cover"), QtWidgets.QLineEdit):
+            k = self.scales["rebar_cover"][0]
+            ed["rebar_cover"].setPlaceholderText(
+                f"auto: {six(0.030 / self.model.units.factor('length') * k)} (30 mm)")
 
     def _type_defaults_hook(self, obj):
         """A material: changing its type fills the typical values of the new type into the
         fields that are blank or still hold the old type's typical value (E, nu, unit weight,
         alpha, f'c / fy / fu) - what the user typed is kept."""
-        from ..model.properties import MATERIAL_DEFAULTS, Material
+        from ..model.properties import Material, material_defaults
         ed = self.editors.get("type")
-        if not isinstance(obj, Material) or not isinstance(ed, QtWidgets.QComboBox):
+        if not isinstance(obj, Material) or not isinstance(ed, QtWidgets.QComboBox) or self.model is None:
             return
         self._mat_type = obj.type
 
-        def shown_defaults(t):
-            d = MATERIAL_DEFAULTS.get(t)
-            if d is None:
-                return {}
-            from .panels import field_unit as fu_, scaled as sc_
-            m = _in_model_units(Material(name="x", type=t, **{k: v for k, v in d.items()}), self.model) \
-                if self.model is not None else Material(name="x", type=t, **d)
-            out = {}
-            for f in dataclasses.fields(m):
-                if f.name in d:
-                    k, _ = fu_(m, f)
-                    out[f.name] = sc_(getattr(m, f.name), k)
-            return out
+        def shown_defaults(t):  # (in the units shown; round ksc values in a kgf / tonf model)
+            d = material_defaults(t, self.model.units)
+            return {n: (v if v is None else v * self.scales.get(n, (1.0, None))[0]) for n, v in d.items()}
 
         def changed(*_):
             new = ed.currentData() if ed.currentData() is not None else ed.currentText()
@@ -102,7 +140,7 @@ class DataclassForm(QtWidgets.QWidget):
                 except ValueError:
                     continue  # (something being typed: left alone)
                 was = old_d.get(name)
-                same_as_old = cur is None or (was is not None and abs(cur - was) <= 1e-9 * max(1.0, abs(was)))
+                same_as_old = cur is None or (was is not None and abs(cur - was) <= 1e-6 * max(1.0, abs(was)))
                 if same_as_old:
                     le.setText("" if v is None else format_number(v, ".12g"))
         ed.currentIndexChanged.connect(changed)
@@ -128,13 +166,20 @@ class DataclassForm(QtWidgets.QWidget):
                     ed.setFocus()
                     if isinstance(ed, QtWidgets.QLineEdit):
                         ed.selectAll()
-                raise ValueError(f"{name}: {exc}") from None
+                raise ValueError(f"{getattr(self, 'labels', {}).get(name, name)}: {exc}") from None
         return out
 
     def apply(self, obj=None):
         obj = obj or self.obj
         for k, v in self.values().items():
             setattr(obj, k, v)
+        if obj is self.obj:
+            # the text now in a box is that of the value just stored: "untouched" from here on
+            # (a value refused at OK - E = 0 - then typed back as it was used to be taken as
+            # untouched, and the refused value kept)
+            for name, ed in self.editors.items():
+                if isinstance(ed, QtWidgets.QLineEdit) and name in self.scales:
+                    self.scales[name] = (self.scales[name][0], ed.text())
         return obj
 
 
@@ -158,7 +203,7 @@ class DefineDialog(QtWidgets.QDialog):
         self.list.currentTextChanged.connect(self._show)
         left.addWidget(self.list, 1)
         btns = QtWidgets.QHBoxLayout()
-        for text, slot in (("Add", self.add), ("Copy", self.copy), ("Delete", self.delete)):
+        for text, slot in (("Add", self.add), ("Copy", self.copy), ("Delete", self._delete_clicked)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(slot)
             btns.addWidget(b)
@@ -175,11 +220,15 @@ class DefineDialog(QtWidgets.QDialog):
         # materials: their nonlinear laws (edited here, saved with the materials on OK)
         self.nl_table = None
         if attr == "materials":
-            self.nl_table = {k: dataclasses.replace(v) for k, v in getattr(doc.model, "nonlinear_materials", {}).items()}
+            self.nl_table = {k: dataclasses.replace(v, params=dict(v.params), inputs=dict(v.inputs))
+                             for k, v in getattr(doc.model, "nonlinear_materials", {}).items()}
+            # the curves this dialog may remove when no material uses them any more: those the
+            # materials had, and those made here (never one only a fiber section names)
+            self._nl_owned = {m.nonlinear for m in self.table.values() if getattr(m, "nonlinear", None)}
             row = QtWidgets.QHBoxLayout()
             self.nl_button = QtWidgets.QPushButton("Nonlinear Properties...")
-            self.nl_button.setToolTip("The stress-strain curve of this material, used when a load case is "
-                                      "nonlinear (fibers, pushover, time history) - with its graph")
+            self.nl_button.setToolTip("The stress-strain curve of this material for the nonlinear analyses, "
+                                      "with its graph")
             self.nl_button.clicked.connect(self.edit_nonlinear)
             self.nl_state = QtWidgets.QLabel("")
             row.addWidget(self.nl_button)
@@ -204,6 +253,7 @@ class DefineDialog(QtWidgets.QDialog):
                 QtWidgets.QMessageBox.warning(self, "Invalid value", f"{self._current}: {exc}\n\n"
                                               "Correct it (or press Cancel: nothing is changed).")
                 return False
+            self._reconcile_nl()
         return True
 
     def _show(self, name: str):
@@ -218,6 +268,13 @@ class DefineDialog(QtWidgets.QDialog):
         self._current = name or None
         if name and name in self.table:
             self.form.set_object(self.table[name])
+            if self.nl_table is not None:  # the curve named beside the button follows the form
+                for n in ("type", "fc", "fy", "fu", "E"):
+                    ed = self.form.editors.get(n)
+                    if isinstance(ed, QtWidgets.QComboBox):
+                        ed.currentIndexChanged.connect(lambda *_: self._nl_state_text())
+                    elif isinstance(ed, QtWidgets.QLineEdit):
+                        ed.editingFinished.connect(self._nl_state_text)
         self._nl_state_text()
 
     def _new_name(self, base: str) -> str:
@@ -226,17 +283,53 @@ class DefineDialog(QtWidgets.QDialog):
             n += 1
         return f"{base}{n}"
 
+    def _ask_new(self):
+        """(name, kind) of a definition to add - kind: the type of a new material; None: cancelled."""
+        if self.attr != "materials":
+            name, ok = QtWidgets.QInputDialog.getText(self, "New", "Name:", text=self._new_name("New"))
+            return (name.strip(), None) if ok else None
+        from ..model.properties import MATERIAL_TYPES_OFFERED
+        d = QtWidgets.QDialog(self)
+        d.setWindowTitle("New Material")
+        f = QtWidgets.QFormLayout(d)
+        name = QtWidgets.QLineEdit(self._new_name("Mat"))
+        kind = QtWidgets.QComboBox()
+        kind.addItems(list(MATERIAL_TYPES_OFFERED))
+        f.addRow("Name", name)
+        f.addRow("Material type", kind)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        f.addRow(bb)
+        name.selectAll()
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return name.text().strip(), kind.currentText()
+
     def add(self):
-        name, ok = QtWidgets.QInputDialog.getText(self, "New", "Name:", text=self._new_name("New"))
-        if not ok or not name or name in self.table:
-            return
+        got = self._ask_new()
+        if got is not None:
+            self.add_named(*got)
+
+    def add_named(self, name: str, kind: Optional[str] = None) -> bool:
+        """A new definition ``name`` (a material: of type ``kind``, with the typical values of
+        the type); False, with the reason shown, for no name or a name already there."""
+        if not self._commit_form():
+            return False
+        if not name:
+            QtWidgets.QMessageBox.warning(self, "New", "Type a name.")
+            return False
+        if name in self.table:
+            QtWidgets.QMessageBox.warning(self, "New", f"{name!r} is already defined: choose another name.")
+            return False
         try:
-            self.table[name] = self.factory(name, self.doc.model)
+            self.table[name] = self.factory(name, self.doc.model, kind) if kind else self.factory(name, self.doc.model)
         except ModelError as exc:
             QtWidgets.QMessageBox.warning(self, "Cannot add", exc.message)
-            return
+            return False
         self.list.addItem(name)
         self.list.setCurrentRow(self.list.count() - 1)
+        return True
 
     def copy(self):
         if not self._current or not self._commit_form():
@@ -246,8 +339,15 @@ class DefineDialog(QtWidgets.QDialog):
         if hasattr(obj, "name"):
             obj.name = name
         self.table[name] = obj
+        self._reconcile_nl()  # (a material: the copy gets its own copy of the curve)
         self.list.addItem(name)
         self.list.setCurrentRow(self.list.count() - 1)
+
+    def _delete_clicked(self):
+        if not self._current:
+            return
+        if QtWidgets.QMessageBox.question(self, "Delete", f"Delete {self._current!r}?") == QtWidgets.QMessageBox.Yes:
+            self.delete()
 
     def delete(self):
         if not self._current:
@@ -257,35 +357,132 @@ class DefineDialog(QtWidgets.QDialog):
         self.deleted.add(name)
         self._current = None
         self.list.takeItem(self.list.currentRow())
+        self._reconcile_nl()
+
+    # ---- materials: their stress-strain curves ----------------------------------------
+    def _free_law_name(self, base: str) -> str:
+        """A name for a new curve: that of the material, unless a curve of that name is
+        there already (one made for a fiber section: never written over)."""
+        if base not in self.nl_table:
+            return base
+        k = 2
+        while f"{base} ({k})" in self.nl_table:
+            k += 1
+        return f"{base} ({k})"
+
+    def _reconcile_nl(self) -> None:
+        """The stored curves made to agree with the materials as they are now:
+
+        * two materials naming one curve (a copy): the second gets its own copy;
+        * a curve the type of the material no longer offers (concrete -> steel): back to
+          the default curve of the new type;
+        * a curve with a recipe is made again from the material's present f'c / fy / fu / E
+          (kept as it is while the material lacks a value it needs);
+        * a curve that is the default one is not stored;
+        * a curve of this dialog that no material uses any more is removed (never one a
+          fiber section names)."""
+        if self.nl_table is None:
+            return
+        from .nonlinear_material_dialog import CURVES, curves_for, is_default, regenerate
+        model = self.doc.model
+        linked = set()
+        for mat in self.table.values():
+            name = getattr(mat, "nonlinear", None)
+            if not name:
+                continue
+            law = self.nl_table.get(name)
+            if law is None:  # (a link to nothing: the default curve)
+                mat.nonlinear = None
+                continue
+            if name in linked:
+                new = self._free_law_name(mat.name)
+                law = dataclasses.replace(law, name=new, params=dict(law.params), inputs=dict(law.inputs))
+                self.nl_table[new] = law
+                self._nl_owned.add(new)
+                mat.nonlinear = name = new
+            if law.curve in CURVES:
+                if law.curve not in curves_for(mat.type):
+                    mat.nonlinear = None
+                    continue
+                try:
+                    law = regenerate(law, mat, model)
+                except ValueError:
+                    linked.add(name)  # (the material lacks a value now: kept, said beside the button)
+                    continue
+                if is_default(law, mat, model):
+                    mat.nonlinear = None
+                    continue
+                self.nl_table[name] = law
+            linked.add(name)
+        used = {m for fs in getattr(model, "fiber_sections", {}).values()
+                for m in (fs.core_material, fs.cover_material, fs.steel_material) if m}
+        for name in list(self.nl_table):
+            if name in self._nl_owned and name not in linked and name not in used:
+                del self.nl_table[name]
+
+    def _form_material(self):
+        """The material shown, with what is typed in the form now (where it can be read)."""
+        mat = self.table.get(self._current or "")
+        if mat is None:
+            return None
+        tmp = dataclasses.replace(mat)
+        from .numbers import parse_number
+        ed = self.form.editors
+        t = ed.get("type")
+        if isinstance(t, QtWidgets.QComboBox):
+            tmp.type = t.currentData() if t.currentData() is not None else t.currentText()
+        for n in ("fc", "fy", "fu", "E"):
+            e = ed.get(n)
+            if isinstance(e, QtWidgets.QLineEdit) and self.form.show_if.shown(n):
+                try:
+                    txt = e.text().strip()
+                    setattr(tmp, n, parse_number(txt) / self.form.scales[n][0] if txt else None)
+                except ValueError:
+                    pass
+            elif n != "E" and not self.form.show_if.shown(n):
+                setattr(tmp, n, None)
+        return tmp
 
     def _nl_state_text(self):
         if self.nl_table is None or not hasattr(self, "nl_state"):
             return
-        mat = self.table.get(self._current or "")
+        mat = self._form_material()
         if mat is None:
             self.nl_state.setText("")
             return
-        from .nonlinear_material_dialog import CURVES, MODELS, default_nonlinear
-        nm = self.nl_table.get(mat.nonlinear) if mat.nonlinear else None
-        default = nm is None
-        if default:  # every material has a curve: the default one, from its own values
-            nm = default_nonlinear(mat, self.doc.model)
-        title = CURVES[nm.curve][0] if nm.curve in CURVES else MODELS.get(nm.type, (nm.type,))[0]
-        self.nl_state.setText(f"{title}" + (" (default, from this material)" if default else ""))
+        from .nonlinear_material_dialog import CURVES, curves_for, default_nonlinear, law_title, regenerate
+        law = self.nl_table.get(mat.nonlinear) if mat.nonlinear else None
+        if law is not None and law.curve in CURVES and law.curve not in curves_for(mat.type):
+            law = None  # (the type was changed: the default curve of the new type)
+        try:
+            if law is None:
+                self.nl_state.setText(f"{law_title(default_nonlinear(mat, self.doc.model))} (default)")
+            else:
+                self.nl_state.setText(law_title(regenerate(law, mat, self.doc.model)))
+        except ValueError as exc:
+            self.nl_state.setText(f"No curve yet: {exc}")
 
     def edit_nonlinear(self):
-        """The nonlinear law of the material shown (its own dialog, with the graph)."""
+        """The stress-strain curve of the material shown (its own dialog, with the graph)."""
         if not self._commit_form() or not self._current or self._current not in self.table:
             return
         from .nonlinear_material_dialog import NonlinearMaterialDialog
         mat = self.table[self._current]
         cur = self.nl_table.get(mat.nonlinear) if mat.nonlinear else None
-        d = NonlinearMaterialDialog(mat, self.doc.model, cur, self)
+        d = NonlinearMaterialDialog(mat, self.doc.model, cur, self, name=self._free_law_name(mat.name))
         if d.exec() != QtWidgets.QDialog.Accepted:
             return
-        if d.result is not None:
-            self.nl_table[d.result.name] = d.result
-            mat.nonlinear = d.result.name
+        self.set_law(mat, d.result)
+
+    def set_law(self, mat, law) -> None:
+        """``law`` (None: the default curve) as the curve of ``mat``."""
+        if law is None:
+            mat.nonlinear = None
+        else:
+            self.nl_table[law.name] = law
+            self._nl_owned.add(law.name)
+            mat.nonlinear = law.name
+        self._reconcile_nl()
         self._nl_state_text()
 
     def _same_as_model(self) -> bool:
@@ -305,6 +502,13 @@ class DefineDialog(QtWidgets.QDialog):
         if not self._commit_form():
             return
         table, attr = self.table, self.attr
+        if attr == "materials":  # (not a model error - an older file may hold it - but not typed here)
+            for name, m in table.items():
+                if m.fy and m.fu and m.fu < m.fy:
+                    QtWidgets.QMessageBox.warning(
+                        self, "Invalid value", f"{name}: the tensile strength fu is smaller than the yield "
+                        f"strength fy.\n\nCorrect it (or press Cancel: nothing is changed).")
+                    return
         if self._same_as_model():
             # looked at, nothing changed: the model, its lock and its results stay as they are
             # (OK used to round the factors shown - 1.23456789012345 became 1.23456789 - and
@@ -352,10 +556,15 @@ def _in_model_units(obj, model: Model):
     return convert_dataclass(obj, UnitSystem("kN", "m", model.units.temperature), model.units)
 
 
-def material_factory(name: str, model: Model):
-    from ..model.properties import Material
-    # concrete of about 28 MPa: E 25 GPa, 24 kN/m3 (any unit system)
-    return _in_model_units(Material(name=name, type="Concrete", E=25e6, nu=0.2, weight_density=24.0), model)
+def material_factory(name: str, model: Model, mtype: str = "Concrete"):
+    """A new material of type ``mtype`` with the typical values of the type in the model's
+    units (concrete 28 MPa / 280 ksc with its f'c, E, unit weight and thermal coefficient;
+    SS400; SD40; strand 1860) - Other: an elastic material to fill in."""
+    from ..model.properties import Material, material_defaults
+    d = material_defaults(mtype, model.units)
+    if not d:
+        d = {k: v for k, v in material_defaults("Concrete", model.units).items() if k in ("E", "nu", "weight_density")}
+    return Material(name=name, type=mtype, **d)
 
 
 def shell_section_factory(name: str, model: Model):

@@ -595,6 +595,66 @@ class Concrete02(UniaxialMaterial):
 
 
 # ============================================================================
+class ConcreteMander(Concrete02):
+    """Concrete with the Popovics envelope of Mander, Priestley & Park (1988):
+
+        sigma = fpc x r / (r - 1 + x^r),  x = eps / epsc0,  r = Ec / (Ec - fpc / epsc0)
+
+    so the initial stiffness is the modulus of elasticity ``Ec`` (not 2 fpc / epsc0 as the
+    parabola of Concrete01 / 02 - half of Ec for a well confined core).  Up to ``epscu``
+    (the first hoop fractures); beyond it the stress stays at the envelope value there.
+    Unloading / reloading and tension follow Concrete02 (linear tension softening ``Ets``,
+    unloading ratio ``lam``) with ``Ec`` as the elastic stiffness.  fpc, epsc0, epscu are
+    compressive (negative) values; ``Ec`` is raised to 1.02 fpc / epsc0 when it is not
+    above the secant stiffness at the peak (a warning)."""
+
+    type_name = "ConcreteMander"
+
+    def __init__(self, fpc: float, epsc0: float, epscu: float, Ec: float, lam: float = 0.1, ft: float = 0.0,
+                 Ets: float = 0.0, n: int = 1):
+        fpc_, e0, ecu = -abs(float(fpc)), -abs(float(epsc0)), -abs(float(epscu))
+        esec = fpc_ / e0
+        ec = abs(float(Ec))
+        note = None
+        if ec <= 1.02 * esec:
+            note = (f"ConcreteMander: Ec = {ec:.4g} is not above the secant stiffness at the peak "
+                    f"({esec:.4g}); {1.02 * esec:.4g} is used")
+            ec = 1.02 * esec
+        self._r = ec / (ec - esec)
+        self._esec = esec
+        x = ecu / e0
+        fcu = fpc_ * x * self._r / (self._r - 1.0 + x ** self._r)
+        super().__init__(fpc_, e0, fcu, ecu, lam, ft, Ets if Ets else 0.1 * ec, n)
+        # (Concrete02 took 2 fpc / epsc0 as the elastic stiffness: Ec here)
+        self.Ec0 = ec
+        self.Ets = float(Ets) if Ets else 0.1 * ec
+        self.P["e"] = np.full(self.n, ec)
+        self._load()
+        self.epsr = (self.fcu - self.rat * ec * self.epscu) / (ec * (1.0 - self.rat))
+        self.warning = note
+        if self.epsr < 0.0:
+            lam_min = self.fcu / (ec * self.epscu)
+            w = (f"ConcreteMander: the unloading focus point lies in compression (eps_r = {self.epsr:.3g}); "
+                 f"use lambda >= {lam_min:.3g} for a continuous unloading branch")
+            self.warning = w if note is None else note + "; " + w
+
+    def params(self):
+        return {"fpc": self.fc, "epsc0": self.epsc0, "epscu": self.epscu, "Ec": self.Ec0, "lam": self.rat,
+                "ft": self.ft, "Ets": self.Ets}
+
+    def _compr(self, e):
+        r = self._r
+        x = np.maximum(e / self.epsc0, 0.0)
+        xr = x ** r
+        den = r - 1.0 + xr
+        s1 = self.fc * x * r / den
+        k1 = self._esec * r * (r - 1.0) * (1.0 - xr) / (den * den)
+        s = np.where(e > self.epscu, s1, self.fcu)
+        k = np.where(e > self.epscu, k1, 1.0e-10)
+        return s, k
+
+
+# ============================================================================
 class _ScalarGroup(UniaxialMaterial):
     """Vector wrapper around a scalar state machine (few material points)."""
 
@@ -1483,6 +1543,7 @@ class Parallel(UniaxialMaterial):
 
 # ============================================================================
 MATERIAL_TYPES = {cls.type_name: cls for cls in (Elastic, ElasticPP, Steel01, Steel02, Concrete01, Concrete02,
+                                                  ConcreteMander,
                                                   Hysteretic, BoucWen, Viscous, HingeMaterial)}
 
 

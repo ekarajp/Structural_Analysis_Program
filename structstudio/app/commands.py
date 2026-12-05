@@ -276,6 +276,8 @@ def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], p
     for t in ("frame_sections", "shell_sections"):
         for d in list(out[t].values()):
             take("materials", getattr(d, "material", None))
+    for m in list(out["materials"].values()):  # a material's own stress-strain curve goes with it
+        take("nonlinear_materials", getattr(m, "nonlinear", None))
     return out
 
 
@@ -342,6 +344,8 @@ def _missing_definitions(model: Model, clip: Clipboard) -> Tuple[Dict[str, List[
     for t in ("frame_sections", "shell_sections"):
         for n in add[t]:
             need("materials", getattr(clip.definitions[t][n], "material", None), "material")
+    for n in add["materials"]:
+        need("nonlinear_materials", getattr(defs["materials"][n], "nonlinear", None), "nonlinear material")
     pats = {ld.pattern for f in clip.frames for ld in f.loads} | {ld.pattern for a in clip.areas for ld in a.loads}
     pats |= {ld.pattern for p in clip.points.values() for ld in list(p.loads) + list(p.ground_displacements)}
     for lst in list(clip.panels.values()) + [clip.free_panels]:
@@ -423,6 +427,9 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
             for g in getattr(d, "geometry", None) or []:
                 if isinstance(g, dict) and g.get("material"):
                     g["material"] = ren("materials", g["material"])
+    for m in out.definitions.get("materials", {}).values():
+        if getattr(m, "nonlinear", None):
+            m.nonlinear = ren("nonlinear_materials", m.nonlinear)
     for h in out.definitions.get("hinge_properties", {}).values():
         if getattr(h, "fiber_section", None):
             h.fiber_section = ren("fiber_sections", h.fiber_section)

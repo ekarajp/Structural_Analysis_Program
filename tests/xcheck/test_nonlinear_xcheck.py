@@ -58,6 +58,25 @@ def test_material_strain_history_matches_opensees(cmd, mat, amp):
             assert m.tangent[0] == pytest.approx(ops.getTangent(), rel=1e-9, abs=1e-9 * abs(cmd[3]) + 1e-6)
 
 
+def test_mander_envelope_matches_opensees_concrete04():
+    """ConcreteMander: the monotonic compression envelope is the Popovics curve of Concrete04
+    (same f'cc, strain at f'cc, crushing strain and Ec).  Only the envelope is compared: the
+    unloading rules of the two materials differ (ConcreteMander unloads as Concrete02)."""
+    nm = NonlinearMaterial.mander_concrete("core", 28e6, 390e6, 0.01, 0.75, Ec=25e9)
+    p = nm.params
+    mat = M.make_material(nm.type, p)
+    ops.wipe()
+    ops.uniaxialMaterial("Concrete04", 1, p["fpc"], p["epsc0"], p["epscu"], p["Ec"])
+    ops.testUniaxialMaterial(1)
+    m = mat.clone()
+    for e in np.linspace(0.0, 0.98 * p["epscu"], 400):
+        ops.setStrain(float(e))
+        m.set_trial(np.array([e]))
+        m.commit()
+        assert m.stress[0] == pytest.approx(ops.getStress(), rel=1e-9, abs=1e-9 * abs(p["fpc"]))
+        assert m.tangent[0] == pytest.approx(ops.getTangent(), rel=1e-7, abs=1e-9 * p["Ec"])
+
+
 # ----------------------------------------------------------------------------
 def _building(beams: str):
     """3D two-storey frame (N, m): fiber columns, rigid diaphragms, joint loads and masses."""
