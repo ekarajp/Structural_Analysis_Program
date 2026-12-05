@@ -102,3 +102,80 @@ def test_new_floor_section_is_a_thin_shell_without_the_one_way_option(app):
     assert not _shown(f, "fpc1")
     f.editors["post_tensioned"].setChecked(True)
     assert _shown(f, "fpc1") and _shown(f, "fpc2")
+
+
+def test_units_on_every_field_with_a_quantity(app):
+    from structstudio.app import forms
+    from structstudio.display_units import DisplayUnits
+    m = _model()
+    old = forms.DISPLAY["units"]
+    forms.DISPLAY["units"] = DisplayUnits.of(m)
+    try:
+        f = _form(app, dialogs.material_factory("M1", m), m)
+        labels = {}
+        for i in range(f.form.rowCount()):
+            lab = f.form.itemAt(i, QtWidgets.QFormLayout.LabelRole)
+            fld = f.form.itemAt(i, QtWidgets.QFormLayout.FieldRole)
+            if lab and fld:
+                labels[next(k for k, v in f.editors.items() if v is fld.widget())] = lab.widget().text()
+        for name in ("E", "G", "weight_density", "mass_density", "alpha", "fc", "fy", "fu"):
+            assert "[" in labels[name], (name, labels[name])
+    finally:
+        forms.DISPLAY["units"] = old
+
+
+def test_automatic_colour_is_shown_and_notes_take_lines(app):
+    m = _model()
+    f = _form(app, dialogs.material_factory("M1", m), m)
+    ed = f.editors["color"]
+    assert ed.value() is None and ed.auto_color and ed.auto_color.startswith("#")
+    assert ed.auto_color in ed.button.text() and ed.auto_color in ed.button.styleSheet()
+    notes = f.editors["notes"]
+    assert isinstance(notes, QtWidgets.QPlainTextEdit)
+    notes.setPlainText("line 1\nline 2")
+    assert f.values()["notes"] == "line 1\nline 2"
+    assert "nonlinear" not in f.editors  # (its own dialog)
+
+
+def test_nonlinear_properties_default_curve_and_saved_with_the_materials(app):
+    from structstudio.app.nonlinear_material_dialog import NonlinearMaterialDialog, default_nonlinear, stress_strain
+    m = _model()
+    con = m.materials["C28"]
+    nm = default_nonlinear(con, m)
+    assert nm.type == "Concrete02" and nm.params["fpc"] == pytest.approx(-abs(con.fc))
+    (e, s), _ = stress_strain(nm)
+    assert s.min() == pytest.approx(-abs(con.fc), rel=2e-3)  # the peak of the curve is f'c
+    reb = Material("SD40", type="Rebar", E=200e6, fy=390e3)
+    nr = default_nonlinear(reb, m)
+    assert nr.type == "Steel02" and nr.params["Fy"] == 390e3
+    (e, s), _ = stress_strain(nr)
+    assert s.max() == pytest.approx(390e3, rel=0.1)
+    cyc = stress_strain(nr, cyclic=True)
+    assert len(cyc) == 1 and cyc[0][1].min() < 0 < cyc[0][1].max()
+    # the dialog: Steel01 chosen, OK -> saved with the materials on OK of Define > Materials
+    doc = Document(m)
+    d = dialogs.DefineDialog(doc, "materials", "Materials", dialogs.material_factory)
+    mat = d.table["C28"]
+    n = NonlinearMaterialDialog(mat, m, None, d)
+    assert n.kind.currentData() == "Concrete02"
+    n.kind.setCurrentIndex(n.kind.findData("Concrete01"))
+    n._ok()
+    assert n.result.type == "Concrete01"
+    d.nl_table[n.result.name] = n.result
+    mat.nonlinear = n.result.name
+    d.accept()
+    assert doc.model.materials["C28"].nonlinear == "C28"
+    assert doc.model.nonlinear_materials["C28"].type == "Concrete01"
+
+
+def test_nonlinear_link_saved_and_opened():
+    from structstudio.app.nonlinear_material_dialog import default_nonlinear
+    from structstudio.model import Model
+    m = _model()
+    nm = default_nonlinear(m.materials["C28"], m)
+    m.nonlinear_materials[nm.name] = nm
+    m.materials["C28"].nonlinear = nm.name
+    m.materials["C28"].notes = "two\nlines"
+    m2 = Model.from_json(m.to_json())
+    assert m2.materials["C28"].nonlinear == "C28" and m2.materials["C28"].notes == "two\nlines"
+    assert m2.nonlinear_materials["C28"].params == pytest.approx(nm.params)

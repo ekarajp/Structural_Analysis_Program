@@ -171,6 +171,19 @@ class DefineDialog(QtWidgets.QDialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.form)
         right.addWidget(scroll, 1)
+        # materials: their nonlinear laws (edited here, saved with the materials on OK)
+        self.nl_table = None
+        if attr == "materials":
+            self.nl_table = {k: dataclasses.replace(v) for k, v in getattr(doc.model, "nonlinear_materials", {}).items()}
+            row = QtWidgets.QHBoxLayout()
+            self.nl_button = QtWidgets.QPushButton("Nonlinear Properties...")
+            self.nl_button.setToolTip("The stress-strain law of this material in the nonlinear analyses "
+                                      "(fibers, pushover, time history), with its graph")
+            self.nl_button.clicked.connect(self.edit_nonlinear)
+            self.nl_state = QtWidgets.QLabel("")
+            row.addWidget(self.nl_button)
+            row.addWidget(self.nl_state, 1)
+            right.addLayout(row)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -204,6 +217,7 @@ class DefineDialog(QtWidgets.QDialog):
         self._current = name or None
         if name and name in self.table:
             self.form.set_object(self.table[name])
+        self._nl_state_text()
 
     def _new_name(self, base: str) -> str:
         n = 1
@@ -243,7 +257,39 @@ class DefineDialog(QtWidgets.QDialog):
         self._current = None
         self.list.takeItem(self.list.currentRow())
 
+    def _nl_state_text(self):
+        if self.nl_table is None or not hasattr(self, "nl_state"):
+            return
+        mat = self.table.get(self._current or "")
+        nm = self.nl_table.get(mat.nonlinear) if (mat is not None and mat.nonlinear) else None
+        if nm is None:
+            self.nl_state.setText("linear (elastic) in the nonlinear analyses")
+        else:
+            from .nonlinear_material_dialog import MODELS
+            self.nl_state.setText(f"nonlinear: {MODELS.get(nm.type, (nm.type,))[0]}")
+
+    def edit_nonlinear(self):
+        """The nonlinear law of the material shown (its own dialog, with the graph)."""
+        if not self._commit_form() or not self._current or self._current not in self.table:
+            return
+        from .nonlinear_material_dialog import NonlinearMaterialDialog
+        mat = self.table[self._current]
+        cur = self.nl_table.get(mat.nonlinear) if mat.nonlinear else None
+        d = NonlinearMaterialDialog(mat, self.doc.model, cur, self)
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return
+        if d.removed:
+            mat.nonlinear = None  # (the law itself stays: a fiber section may use it)
+        elif d.result is not None:
+            self.nl_table[d.result.name] = d.result
+            mat.nonlinear = d.result.name
+        self._nl_state_text()
+
     def _same_as_model(self) -> bool:
+        if self.nl_table is not None:
+            nl = getattr(self.doc.model, "nonlinear_materials", {})
+            if list(nl) != list(self.nl_table) or any(_plain(nl[k]) != _plain(self.nl_table[k]) for k in nl):
+                return False
         cur = getattr(self.doc.model, self.attr)
         if list(cur) != list(self.table):
             return False
@@ -263,10 +309,15 @@ class DefineDialog(QtWidgets.QDialog):
             super().accept()
             return
 
+        nl = self.nl_table
+
         def mutate(model: Model):
             target = getattr(model, attr)
             target.clear()
             target.update(table)
+            if nl is not None:
+                model.nonlinear_materials.clear()
+                model.nonlinear_materials.update(nl)
 
         # a value that breaks the model (E = 0, no thickness, a deleted definition that is
         # still used ...) is refused here, with the reason - not found at the analysis

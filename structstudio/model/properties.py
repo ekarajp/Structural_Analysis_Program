@@ -62,7 +62,10 @@ class Material:
         "label": "Tensile strength fu", "show_if": ("type", _BARS)})
     damping: float = field(default=0.0, metadata={"label": "Damping ratio (material)"})  # modal damping ratio
     color: Optional[str] = field(default=None, metadata={"label": "Display colour", "color": True})
-    notes: str = field(default="", metadata={"label": "Notes"})
+    notes: str = field(default="", metadata={"label": "Notes", "multiline": True})
+    # the uniaxial law of the nonlinear analyses: the name of a NonlinearMaterial of the model
+    # (Define > Materials > Nonlinear Properties); None = elastic
+    nonlinear: Optional[str] = field(default=None, metadata={"form": False})
 
     def __post_init__(self):
         # "concrete", "STEEL", "re-bar" are the standard names; an unknown one is kept
@@ -341,7 +344,7 @@ class ShellSection:
     mass_per_area: float = q("mass_per_area", 0.0, metadata={"label": "Additional mass / area"})  # additional
     weight_per_area: float = q("force_per_area", 0.0, metadata={"label": "Additional weight / area"})  # additional
     color: Optional[str] = field(default=None, metadata={"label": "Display colour", "color": True})
-    notes: str = field(default="", metadata={"label": "Notes"})
+    notes: str = field(default="", metadata={"label": "Notes", "multiline": True})
     # slab design data (punching / slab-column checks): distance from each face to the
     # centroid of the reinforcement (None = 30 mm), unbonded post-tensioning and the
     # effective prestress fpc in the two directions (None = not prestressed)

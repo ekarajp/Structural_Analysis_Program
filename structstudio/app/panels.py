@@ -667,12 +667,43 @@ def scaled(value, k: float):
     return value
 
 
+def auto_color_of(obj, model, tables=None) -> Optional[str]:
+    """The colour the program gives a material / section with no colour of its own (as the
+    drawing does: by name and its place in the table), as #rrggbb."""
+    try:
+        from .theme import auto_color
+        try:
+            from .scene import DISPLAY as _SD  # (the theme the drawing uses)
+            theme = _SD.get("theme") or "light"
+        except Exception:  # noqa: BLE001
+            theme = "light"
+        name = getattr(obj, "name", "")
+        cls = type(obj).__name__
+        tables = tables or {}
+        idx = None
+        if model is not None:
+            if cls == "Material":
+                names = list(tables.get("materials") or model.materials)
+                idx = names.index(name) if name in names else len(names)
+            elif cls == "ShellSection":
+                names = list(tables.get("shell_sections") or model.shell_sections)
+                idx = (names.index(name) if name in names else len(names)) + len(model.frame_sections)
+            elif cls in ("FrameSection",):
+                names = list(tables.get("frame_sections") or model.frame_sections)
+                idx = names.index(name) if name in names else len(names)
+        rgb = auto_color(name, theme, idx)
+        return "#%02x%02x%02x" % tuple(int(round(max(0.0, min(1.0, c)) * 255)) for c in rgb[:3])
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class ColorEditor(QtWidgets.QWidget):
     """A colour picked from the colour dialog (a swatch button) or "Automatic" (None: the
-    program's own colour for the name) - nothing to type."""
+    program's own colour for the name, shown on the button) - nothing to type."""
 
-    def __init__(self, value: Optional[str] = None, parent=None):
+    def __init__(self, value: Optional[str] = None, auto: Optional[str] = None, parent=None):
         super().__init__(parent)
+        self.auto_color = auto
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.button = QtWidgets.QPushButton()
@@ -693,10 +724,12 @@ class ColorEditor(QtWidgets.QWidget):
         from PySide6 import QtGui
         c = QtGui.QColor(value) if value else QtGui.QColor()
         self._value = c.name() if (value and c.isValid()) else None
-        if self._value:
-            fg = "#000000" if c.lightness() > 140 else "#ffffff"
-            self.button.setText(self._value)
-            self.button.setStyleSheet(f"background-color: {self._value}; color: {fg};")
+        shown = self._value or self.auto_color
+        if shown:
+            cc = QtGui.QColor(shown)
+            fg = "#000000" if cc.lightness() > 140 else "#ffffff"
+            self.button.setText(self._value if self._value else f"Automatic ({shown})")
+            self.button.setStyleSheet(f"background-color: {shown}; color: {fg};")
         else:
             self.button.setText("Automatic (choose...)")
             self.button.setStyleSheet("")
@@ -704,7 +737,8 @@ class ColorEditor(QtWidgets.QWidget):
 
     def _pick(self) -> None:
         from PySide6 import QtGui
-        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(self._value or "#8fb3d9"), self, "Display colour")
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(self._value or self.auto_color or "#8fb3d9"), self,
+                                            "Display colour")
         if c.isValid():
             self.set_value(c.name())
 
@@ -721,8 +755,16 @@ def field_editor(obj, f, value, k: float, model=None, tables=None):
     """The editor of one dataclass field: a colour picker (``color``), a list of the allowed
     values (``choices`` / ``offer``), a list of the model's names (``choices_from``, e.g. the
     materials), the scale table, else a line edit / check box."""
+    if f.metadata.get("form") is False:
+        return None  # (edited elsewhere: e.g. a material's nonlinear law, its own dialog)
     if f.metadata.get("color"):
-        return ColorEditor(value if isinstance(value, str) else None)
+        return ColorEditor(value if isinstance(value, str) else None, auto_color_of(obj, model, tables))
+    if f.metadata.get("multiline") or (f.name == "notes" and isinstance(value, str)):
+        e = QtWidgets.QPlainTextEdit(value or "")
+        e.setMinimumHeight(70)
+        e.setMaximumHeight(120)  # (about six lines; it scrolls beyond)
+        e.setTabChangesFocus(True)
+        return e
     if model is not None and is_scale_field(obj, f.name, value):
         return make_scale_editor(model, obj, f.name, value, tables)
     if f.metadata.get("choices") and isinstance(value, str):
@@ -792,6 +834,8 @@ def _parse(editor, old):
     from .numbers import parse_number
     if isinstance(editor, ColorEditor):
         return editor.value()
+    if isinstance(editor, QtWidgets.QPlainTextEdit):
+        return editor.toPlainText()
     if isinstance(editor, QtWidgets.QCheckBox):
         return editor.isChecked()
     if isinstance(editor, QtWidgets.QComboBox):
