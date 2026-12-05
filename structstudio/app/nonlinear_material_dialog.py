@@ -63,14 +63,15 @@ CURVES: Dict[str, Tuple[str, str, List[Tuple[str, str, str, float]]]] = {
                        ("fc", "Compressive strength f'c", "stress", 28.0),
                        ("eps_c0", "Strain at f'c, \u03b5c0", "strain", 0.002),
                        ("eps_cu", "Ultimate strain \u03b5cu", "strain", 0.005),
-                       ("tension", "Include tensile strength (0.1 f'c)", "flag", 0.0)]),
+                       ("tension", "Include tensile strength ft = 0.1 f'c", "flag", 1.0)]),
     "mander": ("Confined concrete (Mander)",
                "Core concrete confined by ties or spirals (Mander, Priestley & Park 1988): a higher "
                "strength f'cc and a much larger ultimate strain.", [
                    ("fc", "Compressive strength f'c (unconfined)", "stress", 28.0),
                    ("fyh", "Yield strength of the ties fyh", "stress", 390.0),
                    ("rho_s", "Volumetric ratio of the ties \u03c1s", "ratio", 0.01),
-                   ("ke", "Confinement effectiveness ke (rectangular 0.75, circular 0.95)", "ratio", 0.75)]),
+                   ("ke", "Confinement effectiveness ke (rectangular 0.75, circular 0.95)", "ratio", 0.75),
+                   ("tension", "Include tensile strength ft = 0.1 f'c", "flag", 1.0)]),
     "epp": ("Elastic-perfectly plastic",
             "Elastic up to fy, then flat - simple and conservative.", [
                 ("fy", "Yield strength fy", "stress", 345.0),
@@ -123,7 +124,8 @@ def make_curve(name: str, curve: str, inp: Dict[str, float], mat: Optional[Mater
                                                    inp.get("eps_cu", 0.005), 0.1 if inp.get("tension") else 0.0)
     elif curve == "mander":
         nm = NonlinearMaterial.confined_concrete_mander(name, inp["fc"], inp["fyh"], inp["rho_s"],
-                                                        inp.get("ke", 0.75), Ec=(mat.E if mat is not None and mat.E else None))
+                                                        inp.get("ke", 0.75), Ec=(mat.E if mat is not None and mat.E else None),
+                                                        ft_ratio=0.1 if inp.get("tension") else 0.0)
     elif curve == "epp":
         nm = NonlinearMaterial(name, "ElasticPP", {"E": inp["E"], "epsyP": inp["fy"] / inp["E"]})
     elif curve == "bilinear":
@@ -203,6 +205,7 @@ class StressStrainPlot(QtWidgets.QWidget):
         self.k_stress, self.stress_unit = 1.0, ""
         self.message = ""
         self.compression_up = False
+        self.title = ""
 
     def set_data(self, branches, k_stress: float, unit: str, message: str = "", compression_up: bool = False):
         """``compression_up``: concrete - compression drawn positive (strain and stress)."""
@@ -229,12 +232,15 @@ class StressStrainPlot(QtWidgets.QWidget):
         pal = self.palette()
         p.fillRect(self.rect(), pal.color(QtGui.QPalette.Base))
         fg = pal.color(QtGui.QPalette.Text)
-        L, R, T, B = 64, 14, 14, 40
+        L, R, T, B = 64, 14, (20 if self.title else 14), 40
         w, h = self.width() - L - R, self.height() - T - B
         if self.message or not self.branches:
             p.setPen(fg)
             p.drawText(self.rect(), QtCore.Qt.AlignCenter, self.message or "No curve")
             return
+        if self.title:
+            p.setPen(fg)
+            p.drawText(QtCore.QRectF(L, 0, w, T + 2), QtCore.Qt.AlignLeft | QtCore.Qt.AlignBottom, self.title)
         xs = np.concatenate([b[0] for b in self.branches])
         ys = np.concatenate([b[1] for b in self.branches]) * self.k_stress
         x0, x1 = min(float(xs.min()), 0.0), max(float(xs.max()), 0.0)
@@ -289,13 +295,17 @@ class StressStrainPlot(QtWidgets.QWidget):
         txt = f"peak {ys[i]:.6g} at strain {xs[i]:.4g}"
         tw = p.fontMetrics().horizontalAdvance(txt)
         px = X(xs[i]) + 6 if X(xs[i]) + 6 + tw < L + w else X(xs[i]) - 6 - tw  # (kept inside the graph)
-        p.drawText(QtCore.QPointF(px, Y(ys[i]) + (14 if ys[i] < 0 else -6)), txt)
+        below = ys[i] < 0 or Y(ys[i]) < T + 18  # (not over the title at the top)
+        if below and Y(ys[i]) + 16 > T + h - 2:  # (nor over the strain numbers at the bottom)
+            below = False
+        p.drawText(QtCore.QPointF(px, Y(ys[i]) + (16 if below else -6)), txt)
 
 
 class NonlinearMaterialDialog(QtWidgets.QDialog):
     """Edit the nonlinear law of one material: pick a curve, type its engineering values
     (taken from the material), see the stress-strain graph.  ``result``: the
-    NonlinearMaterial after OK (None with ``removed``: the material stays elastic)."""
+    NonlinearMaterial after OK.  (Whether an analysis is nonlinear is chosen in its load
+    case: every material has a curve, the default one until it is set here.)"""
 
     def __init__(self, mat: Material, model, current: Optional[NonlinearMaterial], parent=None):
         super().__init__(parent)
@@ -303,7 +313,6 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
         self.setWindowTitle(f"Nonlinear Properties - {mat.name} ({mat.type})")
         self.resize(900, 520)
         self.result: Optional[NonlinearMaterial] = None
-        self.removed = False
         from .panels import field_unit
         import dataclasses as _dc
         fE = next(f for f in _dc.fields(Material) if f.name == "E")
@@ -345,15 +354,18 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
         left.addWidget(self.adv)
         left.addStretch(1)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        rm = bb.addButton("Keep it linear", QtWidgets.QDialogButtonBox.DestructiveRole)
-        rm.setToolTip("No nonlinear law: the material stays elastic in the nonlinear analyses")
-        rm.clicked.connect(self._remove)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         left.addWidget(bb)
         right = QtWidgets.QVBoxLayout()
         self.plot = StressStrainPlot()
-        right.addWidget(self.plot, 1)
+        right.addWidget(self.plot, 3)
+        # concrete in tension: strains about ten times smaller than in compression - its own,
+        # enlarged graph (on the main one it lies on the zero line)
+        self.tplot = StressStrainPlot()
+        self.tplot.title = "Tension (enlarged)"
+        self.tplot.setMinimumHeight(170)
+        right.addWidget(self.tplot, 2)
         self.cyclic = QtWidgets.QCheckBox("Show cyclic loading (loops of growing size)")
         self.cyclic.toggled.connect(self._redraw)
         right.addWidget(self.cyclic)
@@ -441,7 +453,18 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
             br = stress_strain(nm, self.cyclic.isChecked())
             if not all(np.all(np.isfinite(b[1])) for b in br):
                 raise ValueError("the curve is not finite")
-            self.plot.set_data(br, self.k, self.unit, compression_up=nm.type.startswith("Concrete"))
+            concrete = nm.type.startswith("Concrete")
+            self.plot.title = "Compression" if concrete else ""
+            self.plot.set_data(br, self.k, self.unit, compression_up=concrete)
+            self.tplot.setVisible(concrete)
+            if concrete:
+                tb = [b for b in stress_strain(nm, False)[1:]]  # the monotonic tension branch
+                if (nm.params.get("ft") or 0.0) > 0 and tb:
+                    # the same signs as the compression graph (compression +): tension to the
+                    # left and down, so the two read as one curve
+                    self.tplot.set_data(tb, self.k, self.unit, compression_up=True)
+                else:
+                    self.tplot.set_data([], self.k, self.unit, "No tensile strength (ft = 0): cracks at once")
             self._describe(nm)
         except (ValueError, TypeError, ZeroDivisionError, KeyError) as exc:
             self.plot.set_data([], self.k, self.unit, f"{exc}")
@@ -478,8 +501,4 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, "Nonlinear properties", f"Cannot use these values: {exc}")
             return
         self.result = nm
-        self.accept()
-
-    def _remove(self):
-        self.result, self.removed = None, True
         self.accept()

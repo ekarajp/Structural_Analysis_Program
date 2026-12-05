@@ -26,6 +26,7 @@ class DataclassForm(QtWidgets.QWidget):
                  tables: Optional[dict] = None):
         super().__init__(parent)
         self.form = QtWidgets.QFormLayout(self)
+        self.form.setFormAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)  # (rows packed at the top)
         self.editors: Dict[str, QtWidgets.QWidget] = {}
         self.obj = None
         self.skip = set(skip)
@@ -177,8 +178,8 @@ class DefineDialog(QtWidgets.QDialog):
             self.nl_table = {k: dataclasses.replace(v) for k, v in getattr(doc.model, "nonlinear_materials", {}).items()}
             row = QtWidgets.QHBoxLayout()
             self.nl_button = QtWidgets.QPushButton("Nonlinear Properties...")
-            self.nl_button.setToolTip("The stress-strain law of this material in the nonlinear analyses "
-                                      "(fibers, pushover, time history), with its graph")
+            self.nl_button.setToolTip("The stress-strain curve of this material, used when a load case is "
+                                      "nonlinear (fibers, pushover, time history) - with its graph")
             self.nl_button.clicked.connect(self.edit_nonlinear)
             self.nl_state = QtWidgets.QLabel("")
             row.addWidget(self.nl_button)
@@ -261,13 +262,16 @@ class DefineDialog(QtWidgets.QDialog):
         if self.nl_table is None or not hasattr(self, "nl_state"):
             return
         mat = self.table.get(self._current or "")
-        nm = self.nl_table.get(mat.nonlinear) if (mat is not None and mat.nonlinear) else None
-        if nm is None:
-            self.nl_state.setText("linear (elastic) in the nonlinear analyses")
-        else:
-            from .nonlinear_material_dialog import CURVES, MODELS
-            title = CURVES[nm.curve][0] if nm.curve in CURVES else MODELS.get(nm.type, (nm.type,))[0]
-            self.nl_state.setText(f"nonlinear: {title}")
+        if mat is None:
+            self.nl_state.setText("")
+            return
+        from .nonlinear_material_dialog import CURVES, MODELS, default_nonlinear
+        nm = self.nl_table.get(mat.nonlinear) if mat.nonlinear else None
+        default = nm is None
+        if default:  # every material has a curve: the default one, from its own values
+            nm = default_nonlinear(mat, self.doc.model)
+        title = CURVES[nm.curve][0] if nm.curve in CURVES else MODELS.get(nm.type, (nm.type,))[0]
+        self.nl_state.setText(f"{title}" + (" (default, from this material)" if default else ""))
 
     def edit_nonlinear(self):
         """The nonlinear law of the material shown (its own dialog, with the graph)."""
@@ -279,9 +283,7 @@ class DefineDialog(QtWidgets.QDialog):
         d = NonlinearMaterialDialog(mat, self.doc.model, cur, self)
         if d.exec() != QtWidgets.QDialog.Accepted:
             return
-        if d.removed:
-            mat.nonlinear = None  # (the law itself stays: a fiber section may use it)
-        elif d.result is not None:
+        if d.result is not None:
             self.nl_table[d.result.name] = d.result
             mat.nonlinear = d.result.name
         self._nl_state_text()

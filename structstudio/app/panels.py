@@ -704,6 +704,7 @@ class ColorEditor(QtWidgets.QWidget):
     def __init__(self, value: Optional[str] = None, auto: Optional[str] = None, parent=None):
         super().__init__(parent)
         self.auto_color = auto
+        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)  # (one row high)
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.button = QtWidgets.QPushButton()
@@ -761,8 +762,7 @@ def field_editor(obj, f, value, k: float, model=None, tables=None):
         return ColorEditor(value if isinstance(value, str) else None, auto_color_of(obj, model, tables))
     if f.metadata.get("multiline") or (f.name == "notes" and isinstance(value, str)):
         e = QtWidgets.QPlainTextEdit(value or "")
-        e.setMinimumHeight(70)
-        e.setMaximumHeight(120)  # (about six lines; it scrolls beyond)
+        e.setMinimumHeight(90)  # (it takes the room left in the form)
         e.setTabChangesFocus(True)
         return e
     if model is not None and is_scale_field(obj, f.name, value):

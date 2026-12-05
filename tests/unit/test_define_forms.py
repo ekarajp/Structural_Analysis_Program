@@ -202,3 +202,20 @@ def test_curve_inputs_follow_the_units():
     c = nm.convert_units(km, nmm)
     assert c.inputs["fc"] == pytest.approx(28.0) and c.inputs["fyh"] == pytest.approx(390.0)
     assert c.inputs["rho_s"] == 0.01
+
+
+def test_every_material_has_a_curve_concrete_default_with_tension(app):
+    from structstudio.app.nonlinear_material_dialog import NonlinearMaterialDialog, default_nonlinear, stress_strain
+    m = _model()
+    nm = default_nonlinear(m.materials["C28"], m)
+    assert nm.params["ft"] == pytest.approx(0.1 * abs(m.materials["C28"].fc))  # with tension
+    comp, ten = stress_strain(nm)
+    assert ten[1].max() == pytest.approx(nm.params["ft"], rel=0.02)  # the tension branch reaches ft
+    doc = Document(m)
+    d = dialogs.DefineDialog(doc, "materials", "Materials", dialogs.material_factory)
+    assert "default" in d.nl_state.text()  # no switch: the default curve, said
+    n = NonlinearMaterialDialog(d.table["C28"], m, None, d)
+    n.show()
+    app.processEvents()
+    assert n.tplot.isVisible() and n.tplot.branches  # the enlarged tension graph
+    assert not any(b.text() == "Keep it linear" for b in n.findChildren(QtWidgets.QPushButton))
