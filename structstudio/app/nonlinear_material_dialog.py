@@ -583,11 +583,15 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
         # enlarged graph (on the main one it lies on the zero line)
         self.tplot = StressStrainPlot()
         self.tplot.title = "Tension (enlarged)"
-        self.tplot.setMinimumHeight(170)
-        right.addWidget(self.tplot, 2)
-        self.cyclic = QtWidgets.QCheckBox("Show cyclic loading (loops of growing size)")
-        self.cyclic.toggled.connect(self._redraw)
-        right.addWidget(self.cyclic)
+        self.tplot.setMinimumSize(300, 190)
+        # cyclic loading, shown all the time for every material: the curves of one material
+        # differ most there (unloading, reloading, the Bauschinger effect of steel)
+        self.cplot = StressStrainPlot()
+        self.cplot.setMinimumSize(300, 190)
+        below = QtWidgets.QHBoxLayout()
+        below.addWidget(self.tplot, 1)
+        below.addWidget(self.cplot, 1)
+        right.addLayout(below, 2)
         lay.addLayout(right, 1)
         self.edits: Dict[str, QtWidgets.QWidget] = {}
         start = current.curve if (current is not None and current.curve in CURVES
@@ -713,11 +717,7 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
         try:
             nm = self.material()
             concrete = nm.type.startswith("Concrete")
-            # steel: the loops are shown in the second graph all the time (the curves differ
-            # mainly there - the knee and the Bauschinger effect): no switch
-            self.cyclic.setVisible(concrete)
-            cyc = self.cyclic.isChecked() and concrete
-            br = stress_strain(nm, cyc)
+            br = stress_strain(nm, False)
             if not all(np.all(np.isfinite(b[1])) for b in br):
                 raise ValueError("These values give no finite curve")
             kp = key_points(nm)
@@ -731,13 +731,14 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
             else:
                 marks = [at("yield", "fy")] + ([at("at_eu", "εu:")] if "at_eu" in kp else [])
             self.plot.title = "Compression" if concrete else "Monotonic loading"
-            self.plot.set_data(br, k, u, compression_up=concrete, markers=[] if cyc else marks)
-            if not concrete:
-                ey = abs(kp["yield"][0])
-                self.tplot.title = f"Cyclic loading, loops to ±8 εy (±{8 * ey:.3g})"
-                self.tplot.set_data(stress_strain(nm, True), k, u)
+            self.plot.set_data(br, k, u, compression_up=concrete, markers=marks)
+            if concrete:
+                self.cplot.title = "Cyclic loading"
             else:
-                self.tplot.title = "Tension (enlarged)"
+                self.cplot.title = "Cyclic loading (to ±8 εy)"
+            self.cplot.set_data(stress_strain(nm, True), k, u, compression_up=concrete)
+            self.tplot.setVisible(concrete)
+            if concrete:
                 tb = stress_strain(nm, False)[1:]  # the monotonic tension branch
                 if "tension" in kp and tb:
                     # the same signs as the compression graph (compression +): tension to the
@@ -750,6 +751,7 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
             text = "These values give no curve" if isinstance(exc, ArithmeticError) else str(exc)
             self.plot.set_data([], self.k, self.unit, text)
             self.tplot.set_data([], self.k, self.unit, " ")
+            self.cplot.set_data([], self.k, self.unit, " ")
             self.result_label.setText("")
             self.adv.setText("")
 

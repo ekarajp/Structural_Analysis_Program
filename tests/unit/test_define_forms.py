@@ -305,6 +305,10 @@ def test_the_dialog_reads_the_material_and_stores_only_what_differs(app, quiet):
     n.show()
     app.processEvents()
     assert n.tplot.isVisible() and n.tplot.branches and [t for *_, t in n.plot.markers][0].startswith("f'c 28000 at")
+    # cyclic loading shown all the time, for concrete as for steel (no switch)
+    assert n.cplot.branches and not hasattr(n, "cyclic")
+    s2 = nl.NonlinearMaterialDialog(Material("SD40", type="Rebar", E=200e6, fy=390e3, fu=560e3), m, None)
+    assert s2.cplot.branches and s2.tplot.isHidden()
     # OK with nothing changed: the default curve, nothing stored, the model untouched
     _edit_law(d)
     assert mat.nonlinear is None and d.nl_table == {} and d._same_as_model()
