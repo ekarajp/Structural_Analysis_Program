@@ -196,20 +196,28 @@ def test_default_curves_from_the_material_and_the_points_of_the_graph(app):
     assert kp["peak"] == pytest.approx((-2 * con.fc / con.E, -con.fc)) and kp["ultimate"][0] == -0.005
     # steel: the hardening goes to fu at eps_u; no fu: fu = 1.25 fy assumed
     reb = Material("SD40", type="Rebar", E=200e6, fy=390e3, fu=560e3)
-    nr = nl.default_nonlinear(reb, m)
+    # default (6 Dec 2026, deliberate): yield plateau and hardening for rebar and mild steel
+    pl = nl.default_nonlinear(reb, m)
+    assert (pl.curve, pl.type) == ("plateau", "SteelPlateau")
+    assert pl.inputs == {"eps_sh": 0.01, "eps_u": 0.10, "p": 2.0}
+    kpp = nl.key_points(pl)
+    assert kpp["hardening"] == (0.01, 390e3) and kpp["at_eu"][1] == pytest.approx(560e3, rel=1e-9)
+    nr = nl.make_curve("SD40", "smooth", {"eps_u": 0.10}, reb, m)
     assert (nr.curve, nr.type) == ("smooth", "Steel02")
     assert nr.params["b"] == pytest.approx((560e3 - 390e3) / (200e6 * (0.10 - 390e3 / 200e6)))
     kp = nl.key_points(nr)
     assert kp["yield"] == pytest.approx((390e3 / 200e6, 390e3)) and kp["at_eu"][1] == pytest.approx(560e3, rel=5e-3)
     ss = nl.default_nonlinear(Material("SS", type="Steel", E=200e6, fy=245e3), m)
-    assert ss.curve == "smooth" and nl.key_points(ss)["at_eu"][1] == pytest.approx(1.25 * 245e3, rel=5e-3)
+    assert ss.curve == "plateau" and ss.params["epssh"] == 0.015 and ss.params["fu"] == pytest.approx(1.25 * 245e3)
+    assert nl.key_points(ss)["at_eu"][1] == pytest.approx(1.25 * 245e3, rel=1e-9)
+    assert nl.default_nonlinear(Material("T", type="Tendon", E=195e6, fy=1675e3, fu=1860e3), m).curve == "smooth"
     sb = nl.make_curve("SS", "bilinear", {"eps_u": 0.15}, Material("SS", type="Steel", E=200e6, fy=245e3), m)
     assert nl.key_points(sb)["at_eu"][1] == pytest.approx(1.25 * 245e3, rel=1e-6)
     cyc = nl.stress_strain(nr, cyclic=True)
     assert len(cyc) == 1 and cyc[0][1].min() < 0 < cyc[0][1].max()
     # other types by what they have; a material without the value: said in words
     assert nl.default_nonlinear(Material("A", type="Aluminum", E=70e6, fy=240e3), m).curve == "smooth"
-    assert nl.default_nonlinear(Material("O", type="Other", E=70e6, fy=240e3), m).curve == "smooth"
+    assert nl.default_nonlinear(Material("O", type="Other", E=70e6, fy=240e3), m).curve == "plateau"
     assert nl.default_nonlinear(Material("O", type="Other", E=20e6, fc=20e3), m).curve == "thorenfeldt"
     with pytest.raises(ValueError, match="compressive strength f'c"):
         nl.default_nonlinear(Material("N", type="Concrete", E=25e6), m)
@@ -359,7 +367,7 @@ def test_a_stored_curve_follows_the_material(app, quiet):
     # the type changed to steel: the concrete curve is not kept for it
     doc, d = _define(doc.model)
     d.form.editors["type"].setCurrentText("Steel")
-    assert d.nl_state.text() == "Smooth yielding (Menegotto-Pinto) (default)"  # (follows the form at once)
+    assert d.nl_state.text() == "Yield plateau and strain hardening (Mander) (default)"  # (follows the form at once)
     d.accept()
     assert doc.model.materials["C28"].nonlinear is None and doc.model.nonlinear_materials == {}
     assert doc.model.materials["C28"].fc is None  # (and the hidden f'c is not carried by a steel)
@@ -489,7 +497,7 @@ def test_add_says_why_a_name_is_refused_and_takes_a_type(app, quiet):
     assert not d.add_named("") and "name" in quiet[-1]
     assert not d.add_named("C28") and "already defined" in quiet[-1]
     assert d.add_named("SD40", "Rebar") and d.table["SD40"].type == "Rebar" and d.table["SD40"].fy == 390e3
-    assert d.nl_state.text() == "Smooth yielding (Menegotto-Pinto) (default)"
+    assert d.nl_state.text() == "Yield plateau and strain hardening (Mander) (default)"
 
 
 def test_a_value_refused_at_ok_can_be_typed_back(app, quiet):
@@ -653,3 +661,52 @@ def test_the_other_concrete_curves_follow_their_formulas(app, units, fc, E):
         assert off.params["ft"] == 0.0
         # cyclic history: finite
         assert all(np.all(np.isfinite(b[1])) for b in nl.stress_strain(nm, True))
+
+
+def test_steel_with_a_yield_plateau(app):
+    """Skeleton: E to fy, flat to εsh, Mander's power curve to fu at εu (exact values, tangent
+    = the derivative), the same in compression; cyclic: the plateau until the first reversal
+    after yielding, then Bauschinger yielding (Steel02) from the reversal point; refused values
+    in words; revert keeps the committed state."""
+    import numpy as np
+    from structstudio.engine.nonlinear.materials import SteelPlateau
+    nl = _nl()
+    m = _model()
+    reb = Material("SD40", type="Rebar", E=200e6, fy=390e3, fu=560e3)
+    st = SteelPlateau(390e3, 200e6, 560e3, 0.01, 0.10, p=2.0)
+    ey = 390e3 / 200e6
+    for e, want in ((0.5 * ey, 0.5 * 390e3), (0.005, 390e3), (0.01, 390e3), (0.10, 560e3), (0.12, 560e3),
+                    (0.04, 560e3 - 170e3 * ((0.10 - 0.04) / 0.09) ** 2)):
+        s, _ = st.skeleton(np.array([e]))
+        assert s[0] == pytest.approx(want)
+        assert st.skeleton(np.array([-e]))[0][0] == pytest.approx(-want)
+    e = np.linspace(0.0105, 0.0995, 50)
+    h = 1e-8
+    num = (st.skeleton(e + h)[0] - st.skeleton(e - h)[0]) / (2 * h)
+    assert np.allclose(num, st.skeleton(e)[1], rtol=1e-5)
+    # cyclic: on the plateau, then a reversal - Bauschinger (yields before -fy), no plateau after
+    mat = SteelPlateau(390e3, 200e6, 560e3, 0.01, 0.10)
+    for x in np.linspace(0, 0.008, 40)[1:]:
+        mat.set_trial(np.array([x])); mat.commit()
+    assert mat.stress[0] == pytest.approx(390e3) and mat.P["virgin"][0]
+    for x in np.linspace(0.008, 0.008 - 1.9 * ey, 40)[1:]:
+        mat.set_trial(np.array([x])); mat.commit()
+    # (an elastic unloading would be at 390 - 1.9 x 390 = -351 MPa: Bauschinger yields earlier, so less)
+    assert not mat.P["virgin"][0] and 390e3 - 1.9 * 390e3 < mat.stress[0] < 0.0
+    # a trial that is not committed changes nothing
+    before = mat.stress.copy()
+    mat.set_trial(np.array([-0.02])); mat.revert()
+    mat.set_trial(np.array([mat.P["eps"][0]]))
+    assert mat.stress[0] == pytest.approx(before[0])
+    # the form: εsh outside, p outside - in words
+    with pytest.raises(ValueError, match="start of hardening"):
+        nl.make_curve("x", "plateau", {"eps_sh": 0.001, "eps_u": 0.1, "p": 2.0}, reb, m)
+    with pytest.raises(ValueError, match="exponent p"):
+        nl.make_curve("x", "plateau", {"eps_sh": 0.01, "eps_u": 0.1, "p": 0.5}, reb, m)
+    # units: the same curve in N-mm
+    from structstudio.model.nonlinear import NonlinearMaterial
+    from structstudio.units import UnitSystem
+    law = nl.default_nonlinear(reb, m)
+    c = law.convert_units(UnitSystem("kN", "m", "C"), UnitSystem("N", "mm", "C"))
+    assert c.params["Fy"] == pytest.approx(390.0) and c.params["fu"] == pytest.approx(560.0)
+    assert c.params["epssh"] == 0.01 and isinstance(c, NonlinearMaterial)

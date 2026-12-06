@@ -382,6 +382,121 @@ class Steel02(UniaxialMaterial):
         self._load_trial()
 
 
+class SteelPlateau(UniaxialMaterial):
+    """Reinforcing / mild steel with a yield plateau and strain hardening.
+
+    Skeleton (the same in tension and compression): E up to fy; flat at fy up to ``epssh``;
+    the power curve of Mander (1984)
+
+        sigma = fu - (fu - fy) ((epssu - eps) / (epssu - epssh))^p
+
+    up to fu at ``epssu`` (p = 2 as in Priestley, Calvi & Kowalsky 2007), then flat at fu.
+    The skeleton is followed until the first reversal after yielding.  From that reversal on
+    the bar is a Giuffre-Menegotto-Pinto steel (Steel02: Bauschinger effect, no plateau any
+    more - as observed in tests) with the secant hardening from (fy, eps_y) to (fu, epssu),
+    started from the reversal point.  (A simplification of the cyclic rules of Chang & Mander
+    1994 / Dodd & Restrepo 1995: partial unloading on the plateau also ends the plateau.)"""
+
+    type_name = "SteelPlateau"
+
+    def __init__(self, Fy: float, E0: float, fu: float, epssh: float, epssu: float, p: float = 2.0,
+                 R0: float = 18.0, cR1: float = 0.925, cR2: float = 0.15, n: int = 1):
+        super().__init__(n)
+        self.Fy, self.E0, self.fu = abs(float(Fy)), abs(float(E0)), abs(float(fu))
+        self.epssh, self.epssu, self.p = abs(float(epssh)), abs(float(epssu)), float(p)
+        self.R0, self.cR1, self.cR2 = float(R0), float(cR1), float(cR2)
+        ey = self.Fy / self.E0
+        if not (ey < self.epssh < self.epssu):
+            raise ValueError(f"SteelPlateau: need eps_y ({ey:.4g}) < epssh ({self.epssh:.4g}) < epssu "
+                             f"({self.epssu:.4g})")
+        if self.fu < self.Fy:
+            raise ValueError(f"SteelPlateau: fu ({self.fu:.4g}) below fy ({self.Fy:.4g})")
+        if self.p < 1.0:
+            raise ValueError(f"SteelPlateau: the exponent p ({self.p:g}) must be at least 1")
+        b = (self.fu - self.Fy) / (self.E0 * (self.epssu - ey))
+        self.inner = Steel02(self.Fy, self.E0, b, self.R0, self.cR1, self.cR2, n=n)
+        z = np.zeros(n)
+        self.P = dict(eps=z.copy(), sig=z.copy(), e=np.full(n, self.E0), virgin=np.ones(n, dtype=bool),
+                      yielded=np.zeros(n, dtype=bool))
+        self._inner_backup = None
+        self._load_trial()
+
+    def params(self):
+        return {"Fy": self.Fy, "E0": self.E0, "fu": self.fu, "epssh": self.epssh, "epssu": self.epssu,
+                "p": self.p, "R0": self.R0, "cR1": self.cR1, "cR2": self.cR2}
+
+    @property
+    def initial_tangent(self):
+        return np.full(self.n, self.E0)
+
+    def skeleton(self, eps):
+        """Stress and tangent on the monotonic curve (tension +, compression mirrored)."""
+        e = np.asarray(eps, float)
+        x, sg = np.abs(e), np.sign(e)
+        ey = self.Fy / self.E0
+        L = self.epssu - self.epssh
+        r = np.clip((self.epssu - x) / L, 0.0, 1.0)
+        hard_s = self.fu - (self.fu - self.Fy) * r ** self.p
+        hard_k = self.p * (self.fu - self.Fy) / L * r ** (self.p - 1.0)
+        flat = 1.0e-10 * self.E0
+        s = np.where(x <= ey, self.E0 * x, np.where(x <= self.epssh, self.Fy,
+                                                     np.where(x <= self.epssu, hard_s, self.fu)))
+        k = np.where(x <= ey, self.E0, np.where(x <= self.epssh, flat,
+                                                np.where(x <= self.epssu, np.maximum(hard_k, flat), flat)))
+        return sg * s, k
+
+    def _load_trial(self):
+        self.T = {k: v.copy() for k, v in self.P.items()}
+        self.strain = self.T["eps"].copy()
+        self.stress = self.T["sig"].copy()
+        self.tangent = self.T["e"].copy()
+
+    def set_trial(self, strain, rate=None):
+        P = self.P
+        eps = _arr(strain, self.n)
+        deps = eps - P["eps"]
+        # the first reversal after yielding: the skeleton ends there, Steel02 takes over
+        hand = P["virgin"] & P["yielded"] & (deps * P["eps"] < 0.0) & (np.abs(deps) > 10.0 * EPS)
+        if self._inner_backup is not None:  # (a previous trial: start again from the committed state)
+            self.inner.P = self._inner_backup
+        self._inner_backup = {k: v.copy() for k, v in self.inner.P.items()}
+        if hand.any():
+            ip = {k: v.copy() for k, v in self.inner.P.items()}
+            ey = self.Fy / self.E0
+            ten = P["eps"] > 0.0
+            ip["eps"] = np.where(hand, P["eps"], ip["eps"])
+            ip["sig"] = np.where(hand, P["sig"], ip["sig"])
+            ip["kon"] = np.where(hand, np.where(ten, 1, 2), ip["kon"])
+            ip["epsmax"] = np.where(hand, np.where(ten, P["eps"], ey), ip["epsmax"])
+            ip["epsmin"] = np.where(hand, np.where(ten, -ey, P["eps"]), ip["epsmin"])
+            ip["epspl"] = np.where(hand, np.where(ten, P["eps"], P["eps"]), ip["epspl"])
+            ip["e"] = np.where(hand, self.E0, ip["e"])
+            self.inner.P = ip
+        self.inner.set_trial(eps)
+        sk, kk = self.skeleton(eps)
+        on_sk = P["virgin"] & ~hand
+        T = {k: v.copy() for k, v in P.items()}
+        T["eps"] = eps
+        T["sig"] = np.where(on_sk, sk, self.inner.stress)
+        T["e"] = np.where(on_sk, kk, self.inner.tangent)
+        T["virgin"] = on_sk
+        T["yielded"] = P["yielded"] | (np.abs(eps) > self.Fy / self.E0)
+        self.T = T
+        self.strain, self.stress, self.tangent = eps.copy(), T["sig"].copy(), T["e"].copy()
+
+    def commit(self):
+        self.inner.commit()
+        self._inner_backup = None
+        self.P = {k: v.copy() for k, v in self.T.items()}
+
+    def revert(self):
+        if self._inner_backup is not None:
+            self.inner.P = self._inner_backup
+            self._inner_backup = None
+        self.inner.revert()
+        self._load_trial()
+
+
 # ============================================================================
 class Concrete01(UniaxialMaterial):
     """Kent-Scott-Park concrete, degraded linear unloading, no tensile strength.
@@ -1614,7 +1729,7 @@ class Parallel(UniaxialMaterial):
 
 
 # ============================================================================
-MATERIAL_TYPES = {cls.type_name: cls for cls in (Elastic, ElasticPP, Steel01, Steel02, Concrete01, Concrete02,
+MATERIAL_TYPES = {cls.type_name: cls for cls in (Elastic, ElasticPP, Steel01, Steel02, SteelPlateau, Concrete01, Concrete02,
                                                   ConcreteMander, ConcreteThorenfeldt, ConcreteEPP,
                                                   Hysteretic, BoucWen, Viscous, HingeMaterial)}
 

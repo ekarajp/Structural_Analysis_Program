@@ -34,6 +34,7 @@ MODELS: Dict[str, str] = {
     "ConcreteMander": "Confined concrete (Mander)",
     "ConcreteThorenfeldt": "Concrete, Popovics-Thorenfeldt",
     "ConcreteEPP": "Concrete, elastic-perfectly plastic",
+    "SteelPlateau": "Steel with yield plateau and hardening",
     "Steel02": "Steel, smooth yielding (Menegotto-Pinto)",
     "Steel01": "Steel, bilinear",
     "ElasticPP": "Elastic-perfectly plastic",
@@ -76,6 +77,16 @@ CURVES: Dict[str, Tuple[str, str, Tuple[str, ...], List[tuple]]] = {
                      ("fc", "E"), [
                          ("eps_cu", "Ultimate strain εcu", "strain", 0.0035),
                          ("tension", "Include tensile strength ft = 0.1 f'c", "flag", 1.0)]),
+    "plateau": ("Yield plateau and strain hardening (Mander)",
+                "As mill tests of hot-rolled bars and mild steel show: elastic to fy, flat at fy (the "
+                "yield plateau) up to εsh, then the hardening curve σ = fu − (fu − fy)·((εu − ε)/(εu − εsh))^p "
+                "up to the material's fu at εu. Under cyclic load the plateau is followed until the first "
+                "reversal after yielding; after it the bar yields gradually (Bauschinger effect, as Smooth). "
+                "εsh is about 0.008-0.02 (take it from the mill certificate when known).",
+                ("fy", "E"), [
+                    ("eps_sh", "Strain at the start of hardening, εsh", "strain", None),
+                    ("eps_u", "Strain at fu, εu", "strain", None),
+                    ("p", "Hardening exponent p", "ratio", 2.0)]),
     "bilinear": ("Bilinear with strain hardening",
                  "Elastic up to fy with a sharp corner, then a straight line that reaches the "
                  "material's fu at εu (the slope follows from fy, fu and εu: to change it, change fu "
@@ -96,14 +107,16 @@ CURVES: Dict[str, Tuple[str, str, Tuple[str, ...], List[tuple]]] = {
             ("fy", "E"), []),
 }
 # the first of each list is the default: the curve closest to tests and most used in practice -
-# concrete: Popovics-Thorenfeldt (strength-dependent descent, starts with E); steel and rebar:
-# Menegotto-Pinto (Bauschinger effect under cyclic load).  Neither steel curve has a yield plateau.
-_STEELS = ["smooth", "bilinear", "epp"]
+# concrete: Popovics-Thorenfeldt (strength-dependent descent, starts with E); hot-rolled rebar
+# and mild steel: the yield plateau and hardening of their tests; tendons and aluminium (no
+# plateau): Menegotto-Pinto (Bauschinger effect under cyclic load).
+_STEELS = ["plateau", "smooth", "bilinear", "epp"]
 _CONCRETES = ["thorenfeldt", "unconfined", "hognestad", "concrete_epp"]
 CURVES_BY_TYPE = {"Concrete": _CONCRETES, "Masonry": ["unconfined", "concrete_epp"],
-                  "Steel": _STEELS, "Aluminum": _STEELS, "Rebar": ["smooth", "bilinear", "epp"],
+                  "Steel": _STEELS, "Aluminum": ["smooth", "bilinear", "epp"], "Rebar": _STEELS,
                   "Tendon": ["smooth", "epp"]}
 _EPS_U = {"Rebar": 0.10, "Steel": 0.15, "Tendon": 0.04}  # strain at the tensile strength (typical)
+_EPS_SH = {"Rebar": 0.01, "Steel": 0.015}  # strain at the start of hardening (typical)
 
 
 def curves_for(mtype: str) -> List[str]:
@@ -115,7 +128,7 @@ def default_curve(mat: Material) -> str:
     with every curve (Other) by what the material has (fy: steel, else f'c: concrete)."""
     if mat.type in CURVES_BY_TYPE:
         return CURVES_BY_TYPE[mat.type][0]
-    return "smooth" if (mat.fy or not mat.fc) else "thorenfeldt"
+    return "plateau" if (mat.fy or not mat.fc) else "thorenfeldt"
 
 
 def missing_values(curve: str, mat: Material) -> List[str]:
@@ -131,6 +144,8 @@ def default_inputs(curve: str, mat: Material, model) -> Dict[str, float]:
             continue  # blank: automatic
         if key == "eps_u":
             d = _EPS_U.get(mat.type, 0.10)
+        elif key == "eps_sh":
+            d = _EPS_SH.get(mat.type, 0.01)
         out[key] = float(d)
     return out
 
@@ -238,8 +253,23 @@ def make_curve(name: str, curve: str, inputs: Dict[str, float], mat: Material, m
             if not 0.0 <= b < 1.0:
                 raise ValueError(f"The hardening ratio b ({b:g}) must be between 0 and 1 (1 % is typed 0.01)")
             inp["eps_u"] = eu
-            nm = NonlinearMaterial.bilinear_steel(name, fy, E, b) if curve == "bilinear" \
-                else NonlinearMaterial.rebar(name, fy, E, b)
+            if curve == "plateau":
+                esh = inp.get("eps_sh") or _EPS_SH.get(mat.type, 0.01)
+                pw = inp.get("p", 2.0)
+                if not 1.05 * ey < esh < 0.95 * eu:
+                    raise ValueError(f"The strain at the start of hardening (εsh = {esh:.4g}) must lie between "
+                                     f"the yield strain ({ey:.4g}) and εu ({eu:.4g})")
+                if not 1.0 <= pw <= 10.0:
+                    raise ValueError(f"The hardening exponent p ({pw:g}) must be between 1 and 10 (2 is usual)")
+                fu_ = fu if fu >= fy else 1.25 * fy
+                inp["eps_sh"], inp["p"] = esh, pw
+                nm = NonlinearMaterial(name, "SteelPlateau", {"Fy": fy, "E0": E, "fu": fu_, "epssh": esh,
+                                                              "epssu": eu, "p": pw, "R0": 18.0,
+                                                              "cR1": 0.925, "cR2": 0.15})
+            elif curve == "bilinear":
+                nm = NonlinearMaterial.bilinear_steel(name, fy, E, b)
+            else:
+                nm = NonlinearMaterial.rebar(name, fy, E, b)
     nm.curve, nm.inputs, nm.notes = curve, inp, note
     return nm
 
@@ -328,7 +358,8 @@ def stress_strain(nm: NonlinearMaterial, cyclic: bool = False) -> List[Tuple[np.
             path += list(np.linspace(path[-1], amp, 40)) + list(np.linspace(amp, -amp, 80))
         return [run(path)]
     emax = 1.1 * eu if eu else max(10.0 * ey, 0.02)
-    return [mono(emax, (ey, eu or 0.0), 240), mono(-emax, (ey, eu or 0.0), 240)]
+    keys = (ey, eu or 0.0, p.get("epssh", 0.0))
+    return [mono(emax, keys, 240), mono(-emax, keys, 240)]
 
 
 def key_points(nm: NonlinearMaterial) -> Dict[str, Tuple[float, float]]:
@@ -344,6 +375,8 @@ def key_points(nm: NonlinearMaterial) -> Dict[str, Tuple[float, float]]:
         return {"yield": (p["epsyP"], p["E"] * p["epsyP"])}
     ey = p["Fy"] / p["E0"]
     out = {"yield": (ey, p["Fy"])}
+    if nm.type == "SteelPlateau":
+        out["hardening"] = (p["epssh"], p["Fy"])
     eu = (nm.inputs or {}).get("eps_u")
     if eu:
         m = _engine(nm)
@@ -732,7 +765,8 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
             if concrete:
                 marks = [at("peak", "f'cc" if nm.type == "ConcreteMander" else "f'c"), at("ultimate", "εcu:")]
             else:
-                marks = [at("yield", "fy")] + ([at("at_eu", "εu:")] if "at_eu" in kp else [])
+                marks = ([at("yield", "fy")] + ([at("hardening", "εsh:")] if "hardening" in kp else [])
+                         + ([at("at_eu", "εu:")] if "at_eu" in kp else []))
             self.plot.title = "Compression" if concrete else "Monotonic loading"
             self.plot.set_data(br, k, u, compression_up=concrete, markers=marks)
             if concrete:
@@ -770,6 +804,10 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
                 txt += f";  tensile strength {g(ft * k)} {u}"
         elif nm.type == "ElasticPP":
             txt = f"Yield {g(p['E'] * p['epsyP'] * k)} {u} at strain {p['epsyP']:.4g}"
+        elif nm.type == "SteelPlateau":
+            esh_slope = p["p"] * (p["fu"] - p["Fy"]) / (p["epssu"] - p["epssh"])
+            txt = (f"Yield {g(p['Fy'] * k)} {u} at strain {p['Fy'] / p['E0']:.4g};  plateau to εsh = "
+                   f"{p['epssh']:.4g};  hardening starts with {esh_slope / p['E0'] * 100:.3g} % of E")
         else:
             txt = (f"Yield {g(p['Fy'] * k)} {u} at strain {p['Fy'] / p['E0']:.4g};  "
                    f"hardening b = {p['b'] * 100:.3g} % of E")
@@ -781,7 +819,8 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
         self.result_label.setText(txt)
         names = {"fpc": "f'c", "epsc0": "εc0", "fpcu": "f'cu", "epscu": "εcu", "lam": "λ (unloading)",
                  "ft": "ft", "Ets": "Ets (tension softening)", "Fy": "fy", "E0": "E", "b": "b", "R0": "R0",
-                 "cR1": "cR1", "cR2": "cR2", "E": "E", "epsyP": "εy", "Ec": "Ec", "k": "k (after the peak)"}
+                 "cR1": "cR1", "cR2": "cR2", "E": "E", "epsyP": "εy", "Ec": "Ec", "k": "k (after the peak)",
+                 "fu": "fu", "epssh": "εsh", "epssu": "εu", "p": "p"}
         self.adv.setText("  ".join(f"{names.get(kk, kk)} = {v:.6g}" for kk, v in p.items() if v is not None)
                          + "\n(stresses in model units; compression negative)")
 
