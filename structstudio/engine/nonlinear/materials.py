@@ -510,6 +510,21 @@ class Concrete02(UniaxialMaterial):
     def initial_tangent(self):
         return np.full(self.n, self.Ec0)
 
+    def _use_elastic_stiffness(self, ec: float, Ets: float, note: Optional[str] = None):
+        """For an envelope that starts with ``ec`` (not 2 fpc / epsc0 as the parabola):
+        the elastic stiffness of unloading / reloading and the start of tension."""
+        self.Ec0 = ec
+        self.Ets = float(Ets) if Ets else 0.1 * ec
+        self.P["e"] = np.full(self.n, ec)
+        self._load()
+        self.epsr = (self.fcu - self.rat * ec * self.epscu) / (ec * (1.0 - self.rat))
+        self.warning = note
+        if self.epsr < 0.0:
+            lam_min = self.fcu / (ec * self.epscu)
+            w = (f"{self.type_name}: the unloading focus point lies in compression (eps_r = {self.epsr:.3g}); "
+                 f"use lambda >= {lam_min:.3g} for a continuous unloading branch")
+            self.warning = w if note is None else note + "; " + w
+
     def _load(self):
         self.T = {k: v.copy() for k, v in self.P.items()}
         self.strain, self.stress, self.tangent = self.T["eps"].copy(), self.T["sig"].copy(), self.T["e"].copy()
@@ -626,17 +641,7 @@ class ConcreteMander(Concrete02):
         fcu = fpc_ * x * self._r / (self._r - 1.0 + x ** self._r)
         super().__init__(fpc_, e0, fcu, ecu, lam, ft, Ets if Ets else 0.1 * ec, n)
         # (Concrete02 took 2 fpc / epsc0 as the elastic stiffness: Ec here)
-        self.Ec0 = ec
-        self.Ets = float(Ets) if Ets else 0.1 * ec
-        self.P["e"] = np.full(self.n, ec)
-        self._load()
-        self.epsr = (self.fcu - self.rat * ec * self.epscu) / (ec * (1.0 - self.rat))
-        self.warning = note
-        if self.epsr < 0.0:
-            lam_min = self.fcu / (ec * self.epscu)
-            w = (f"ConcreteMander: the unloading focus point lies in compression (eps_r = {self.epsr:.3g}); "
-                 f"use lambda >= {lam_min:.3g} for a continuous unloading branch")
-            self.warning = w if note is None else note + "; " + w
+        self._use_elastic_stiffness(ec, Ets, note)
 
     def params(self):
         return {"fpc": self.fc, "epsc0": self.epsc0, "epscu": self.epscu, "Ec": self.Ec0, "lam": self.rat,
@@ -652,6 +657,73 @@ class ConcreteMander(Concrete02):
         s = np.where(e > self.epscu, s1, self.fcu)
         k = np.where(e > self.epscu, k1, 1.0e-10)
         return s, k
+
+
+class ConcreteThorenfeldt(Concrete02):
+    """Unconfined concrete, Popovics curve with the Thorenfeldt factor (Thorenfeldt, Tomaszewicz
+    & Jensen 1987; Collins & Mitchell 1991):
+
+        sigma = fpc x n / (n - 1 + x^(n k)),  x = eps / epsc0,  n = Ec / (Ec - fpc / epsc0)
+
+    k = 1 up to the peak and ``k`` (>= 1, steeper descent of stronger concrete) beyond it, so
+    the curve starts with ``Ec``.  Beyond ``epscu`` the stress stays at the envelope value
+    there.  Unloading / reloading and tension as Concrete02 (elastic stiffness ``Ec``)."""
+
+    type_name = "ConcreteThorenfeldt"
+
+    def __init__(self, fpc: float, epsc0: float, epscu: float, Ec: float, k: float = 1.0, lam: float = 0.1,
+                 ft: float = 0.0, Ets: float = 0.0, n: int = 1):
+        fpc_, e0, ecu = -abs(float(fpc)), -abs(float(epsc0)), -abs(float(epscu))
+        esec = fpc_ / e0
+        ec = abs(float(Ec))
+        if ec <= 1.02 * esec:
+            raise ValueError(f"ConcreteThorenfeldt: Ec = {ec:.4g} must be above the secant stiffness at the "
+                             f"peak, fpc / epsc0 = {esec:.4g}")
+        self._r, self._esec, self._k = ec / (ec - esec), esec, max(1.0, float(k))
+        x = ecu / e0
+        fcu = fpc_ * x * self._r / (self._r - 1.0 + x ** (self._r * (self._k if x > 1.0 else 1.0)))
+        super().__init__(fpc_, e0, fcu, ecu, lam, ft, Ets if Ets else 0.1 * ec, n)
+        self._use_elastic_stiffness(ec, Ets)
+
+    def params(self):
+        return {"fpc": self.fc, "epsc0": self.epsc0, "epscu": self.epscu, "Ec": self.Ec0, "k": self._k,
+                "lam": self.rat, "ft": self.ft, "Ets": self.Ets}
+
+    def _compr(self, e):
+        r = self._r
+        x = np.maximum(e / self.epsc0, 0.0)
+        q = np.where(x > 1.0, r * self._k, r)
+        xq = x ** q
+        den = r - 1.0 + xq
+        s1 = self.fc * x * r / den
+        k1 = self._esec * r * ((r - 1.0) + xq * (1.0 - q)) / (den * den)
+        s = np.where(e > self.epscu, s1, self.fcu)
+        k = np.where(e > self.epscu, k1, 1.0e-10)
+        return s, k
+
+
+class ConcreteEPP(Concrete02):
+    """Concrete, elastic-perfectly plastic in compression: stiffness fpc / epsc0 up to fpc at
+    epsc0, then constant fpc (the hand-calculation block; ``epscu`` is the strain limit kept
+    for the section checks - the stress stays fpc beyond it).  Unloading / reloading and
+    tension as Concrete02."""
+
+    type_name = "ConcreteEPP"
+
+    def __init__(self, fpc: float, epsc0: float, epscu: float, lam: float = 0.1, ft: float = 0.0,
+                 Ets: float = 0.0, n: int = 1):
+        fpc_, e0, ecu = -abs(float(fpc)), -abs(float(epsc0)), -abs(float(epscu))
+        ec = fpc_ / e0
+        super().__init__(fpc_, e0, fpc_, ecu, lam, ft, Ets if Ets else 0.1 * ec, n)
+        self._use_elastic_stiffness(ec, Ets)
+
+    def params(self):
+        return {"fpc": self.fc, "epsc0": self.epsc0, "epscu": self.epscu, "lam": self.rat, "ft": self.ft,
+                "Ets": self.Ets}
+
+    def _compr(self, e):
+        el = e > self.epsc0
+        return np.where(el, self.Ec0 * e, self.fc), np.where(el, self.Ec0, 1.0e-10)
 
 
 # ============================================================================
@@ -1543,7 +1615,7 @@ class Parallel(UniaxialMaterial):
 
 # ============================================================================
 MATERIAL_TYPES = {cls.type_name: cls for cls in (Elastic, ElasticPP, Steel01, Steel02, Concrete01, Concrete02,
-                                                  ConcreteMander,
+                                                  ConcreteMander, ConcreteThorenfeldt, ConcreteEPP,
                                                   Hysteretic, BoucWen, Viscous, HingeMaterial)}
 
 

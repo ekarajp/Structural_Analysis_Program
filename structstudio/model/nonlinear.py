@@ -36,6 +36,8 @@ MATERIAL_PARAM_QUANTITY: Dict[str, Dict[str, str]] = {
     "Concrete01": {"fpc": "stress", "fpcu": "stress"},
     "Concrete02": {"fpc": "stress", "fpcu": "stress", "ft": "stress", "Ets": "stress"},
     "ConcreteMander": {"fpc": "stress", "Ec": "stress", "ft": "stress", "Ets": "stress"},
+    "ConcreteThorenfeldt": {"fpc": "stress", "Ec": "stress", "ft": "stress", "Ets": "stress"},
+    "ConcreteEPP": {"fpc": "stress", "ft": "stress", "Ets": "stress"},
     "Hysteretic": {k: "stress" for k in ("s1p", "s2p", "s3p", "s1n", "s2n", "s3n")},
     "BoucWen": {"ko": "stress"},
     "Viscous": {"C": "stress"},

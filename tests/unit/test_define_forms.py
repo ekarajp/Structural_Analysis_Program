@@ -268,12 +268,16 @@ def test_values_no_curve_can_be_made_from_are_refused_in_words(app, quiet):
             ("unconfined", con, {"eps_cu": 0.001}, "must be larger than the strain at f'c"),
             ("unconfined", con, {"eps_cu": 0.00224}, "must be larger than the strain at f'c"),
             ("unconfined", con, {"eps_c0": 0.05}, "out of range"),
-            ("smooth", reb, {"b": 1.0}, "between 0 and 1"), ("bilinear", reb, {"b": 5.0}, "between 0 and 1"),
             ("smooth", reb, {"eps_u": 0.001}, "beyond the yield strain")):
         inp = {**nl.default_inputs(curve, mat, m), **bad}
         with pytest.raises(ValueError, match=word):
             nl.make_curve("x", curve, inp, mat, m)
-    assert nl.make_curve("x", "smooth", {"eps_u": 0.1, "b": 0.0}, reb, m).params["b"] == 0.0  # b = 0 is a curve
+    # the hardening slope is not typed: it follows from the material's fu (b = 0 when fu = fy)
+    assert nl.make_curve("x", "smooth", {"eps_u": 0.1, "b": 0.5}, reb, m).params["b"] == pytest.approx(
+        (560e3 - 390e3) / (200e6 * (0.1 - 390e3 / 200e6)))
+    flat = Material("SD40", type="Rebar", E=200e6, fy=390e3, fu=390e3)
+    assert nl.make_curve("x", "smooth", {"eps_u": 0.1}, flat, m).params["b"] == 0.0
+    assert "b" not in [r[0] for c in ("smooth", "bilinear") for r in nl.CURVES[c][3]]
     with pytest.raises(ValueError, match="fy / E"):
         nl.make_curve("x", "epp", {}, Material("W", type="Steel", E=1.0, fy=390e3), m)
     # the dialog: the message, no Python error text; nothing accepted
@@ -305,7 +309,8 @@ def test_the_dialog_reads_the_material_and_stores_only_what_differs(app, quiet):
     _edit_law(d)
     assert mat.nonlinear is None and d.nl_table == {} and d._same_as_model()
     # confined concrete is not a material's curve (the section's ties): not offered
-    assert [n.curve.itemData(i) for i in range(n.curve.count())] == ["unconfined"]
+    assert [n.curve.itemData(i) for i in range(n.curve.count())] == [
+        "unconfined", "thorenfeldt", "hognestad", "concrete_epp"]
     assert "section" in n.help.text()
     # another ultimate strain: stored, linked, named after the material
     n = _edit_law(d, eps_cu="0.004")
@@ -588,3 +593,47 @@ def test_a_material_confined_curve_of_an_older_file_goes_back_to_unconfined(app,
     assert len(warn) == 2 and "ρs = 0.01" in warn[0] and "unconfined" in warn[0]
     # a file without one: no message, nothing changed
     assert Model.from_json(_model().to_json()).retired_confinement == []
+
+
+@pytest.mark.parametrize("units, fc, E", [("kN m C", 28e3, 25e6), ("kgf cm C", 280.0, 253000.0),
+                                          ("N mm C", 40.0, 30000.0)])
+def test_the_other_concrete_curves_follow_their_formulas(app, units, fc, E):
+    """Popovics-Thorenfeldt (Collins & Mitchell), Hognestad and the simple elastic-perfectly
+    plastic curve: each starts with E, peaks at f'c, and has the stress of its formula at εcu;
+    the same curve (in MPa) whatever the units; λ raised so unloading has no jump."""
+    import numpy as np
+    from structstudio.engine.nonlinear.materials import make_material
+    from structstudio.model import Model
+    nl = _nl()
+    m = Model("x", units)
+    mat = Material("C", type="Concrete", E=E, fc=fc)
+    mpa = m.units.factor("stress") / 1e6
+    f = fc * mpa
+    for curve in ("thorenfeldt", "hognestad", "concrete_epp"):
+        nm = nl.make_curve("C", curve, nl.default_inputs(curve, mat, m), mat, m)
+        eng = make_material(nm.type, nm.params)
+        assert eng.initial_tangent[0] == pytest.approx(E) and eng.warning is None
+        kp = nl.key_points(nm)
+        e0, s0 = kp["peak"]
+        assert s0 == pytest.approx(-fc)
+        ecu, scu = kp["ultimate"]
+        if curve == "thorenfeldt":
+            n, k = 0.8 + f / 17, max(1.0, 0.67 + f / 62)
+            assert -e0 == pytest.approx(fc / E * n / (n - 1)) and nm.params["k"] == pytest.approx(k)
+            x = ecu / e0
+            assert scu == pytest.approx(-fc * x * n / (n - 1 + x ** (n * k)))
+            assert ecu == -0.0035
+        elif curve == "hognestad":
+            assert -e0 == pytest.approx(2 * fc / E) and scu == pytest.approx(-0.85 * fc) and ecu == -0.0038
+        else:
+            assert -e0 == pytest.approx(fc / E) and scu == pytest.approx(-fc)
+        # follows the envelope on the way up (engine stress at the formula points)
+        mm = make_material(nm.type, nm.params)
+        mm.set_trial(np.array([0.5 * e0]))
+        assert mm.stress[0] == pytest.approx(eng._compr(np.array([0.5 * e0]))[0][0])
+        # tension: ft = 0.1 f'c by default, none when switched off
+        assert nm.params["ft"] == pytest.approx(0.1 * fc)
+        off = nl.make_curve("C", curve, {**nl.default_inputs(curve, mat, m), "tension": 0.0}, mat, m)
+        assert off.params["ft"] == 0.0
+        # cyclic history: finite
+        assert all(np.all(np.isfinite(b[1])) for b in nl.stress_strain(nm, True))
