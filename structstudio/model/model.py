@@ -2093,6 +2093,7 @@ class Model:
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 2):
             m.options.mesh_refine_check = False  # was saved on by default: the analysis took minutes
             m.options.mesh_refine_tolerance = max(m.options.mesh_refine_tolerance, 0.02)
+        m.retired_confinement = m.retire_material_confinement()
         bad = nonfinite_points(m)
         if bad:  # a file with Infinity / NaN coordinates cannot be drawn or analysed: refuse it, say where
             raise ModelError("NONFINITE_COORDINATE",
@@ -2100,6 +2101,33 @@ class Model:
                              f"(first: {bad[0]} at {m.points[bad[0]].xyz!r}); the file was not opened",
                              f"points.{bad[0]}")
         return m
+
+    def retire_material_confinement(self) -> List[Tuple[str, dict]]:
+        """Confined concrete (Mander) is not a material's curve any more - confinement comes
+        from the ties of a section, not from the concrete.  A material that stored such a
+        curve goes back to the default (unconfined) curve of its type.  The curve itself is
+        deleted, unless a fiber section names it: then it stays as that section's material.
+        Returns [(material, the tie values it had - fyh, rho_s, ke ...)] for a message; the
+        file is not changed until it is saved."""
+        laws = {k: v for k, v in self.nonlinear_materials.items() if getattr(v, "curve", "") == "mander"}
+        if not laws:
+            return []
+        used = {n for fs in self.fiber_sections.values()
+                for n in (fs.core_material, fs.cover_material, fs.steel_material) if n}
+        out = []
+        linked = set()
+        for name, mat in self.materials.items():
+            key = getattr(mat, "nonlinear", None)
+            if key in laws:
+                out.append((name, dict(laws[key].inputs or {})))
+                linked.add(key)
+                mat.nonlinear = None
+        for key, law in laws.items():
+            if key in linked and key not in used:
+                del self.nonlinear_materials[key]
+            else:  # a section's material (or one of nobody's): kept, as parameters typed directly
+                law.curve, law.inputs = "", {}
+        return out
 
     @classmethod
     def from_json(cls, path_or_text: str) -> "Model":

@@ -61,7 +61,8 @@ class NonlinearMaterial:
     params: Dict[str, float] = field(default_factory=dict)
     notes: str = ""
     # how the parameters were made (Define > Materials > Nonlinear Properties): the curve
-    # ("unconfined", "mander", "epp", "bilinear", "smooth"; "" = parameters typed directly)
+    # ("unconfined", "epp", "bilinear", "smooth"; "" = parameters typed directly; "mander" in files
+    # before 6 Dec 2026 - a material's confined curve, retired on opening: Model.retire_material_confinement)
     # and its engineering inputs (fc, fyh, rho_s, ke, fy, E, b, eps_c0, eps_cu, tension)
     curve: str = ""
     inputs: Dict[str, float] = field(default_factory=dict)

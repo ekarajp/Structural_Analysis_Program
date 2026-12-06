@@ -1,11 +1,16 @@
 """Define > Materials > Nonlinear Properties: the uniaxial stress-strain curve of a material
 for the nonlinear analyses.
 
-A curve is chosen by its engineering name (unconfined / confined concrete, bilinear /
-smooth / elastic-perfectly plastic steel) and made from the material's own values
-(f'c, fy, fu, E - read from the material, never typed twice) plus the few values that are
-the curve's own (ultimate strains, the ties of a confined core ...).  The graph is drawn by
-the engine's material - what an analysis uses.
+A curve is chosen by its engineering name (unconfined concrete, bilinear / smooth /
+elastic-perfectly plastic steel) and made from the material's own values (f'c, fy, fu, E -
+read from the material, never typed twice) plus the few values that are the curve's own
+(ultimate strains ...).  The graph is drawn by the engine's material - what an analysis uses.
+
+Confined concrete is not offered here: confinement comes from the ties of a section (one
+concrete serves many sections, each with a cover and a core), so it belongs to the section.
+The engine material (``ConcreteMander``) and ``NonlinearMaterial.mander_concrete`` remain;
+files that stored a confined curve on a material are read by
+``Model.retire_material_confinement``.
 
 Every material has a curve: the default one of its type until another is chosen; a curve
 is stored (``Material.nonlinear`` -> a :class:`NonlinearMaterial` with ``curve`` and
@@ -20,7 +25,7 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.nonlinear import NonlinearMaterial
-from ..model.properties import Material, typical_stress
+from ..model.properties import Material
 
 # engine type -> title (a curve whose parameters were typed directly: no recipe)
 MODELS: Dict[str, str] = {
@@ -40,22 +45,14 @@ _MAT_LABEL = {"fc": "Compressive strength f'c", "fy": "Yield strength fy", "fu":
 # opt_strain / opt_ratio (blank = automatic) | flag
 CURVES: Dict[str, Tuple[str, str, Tuple[str, ...], List[tuple]]] = {
     "unconfined": ("Unconfined concrete (Kent-Park)",
-                   "Cover / plain concrete: a parabola up to f'c at εc0, then a straight line down to "
-                   "0.2 f'c at εcu. With εc0 = 2 f'c / E the curve starts with the modulus E of the material.",
+                   "Concrete without confinement: a parabola up to f'c at εc0, then a straight line down to "
+                   "0.2 f'c at εcu. With εc0 = 2 f'c / E the curve starts with the modulus E of the material. "
+                   "Confinement by ties or spirals is a property of the section (its core), not of the "
+                   "material: it is not set here.",
                    ("fc", "E"), [
                        ("eps_c0", "Strain at f'c, εc0", "opt_strain", "2 f'c / E"),
                        ("eps_cu", "Ultimate strain εcu", "strain", 0.005),
                        ("tension", "Include tensile strength ft = 0.1 f'c", "flag", 1.0)]),
-    "mander": ("Confined concrete (Mander)",
-               "Core concrete confined by ties or spirals (Mander, Priestley & Park 1988): the strength "
-               "rises to f'cc and the ultimate strain εcu is where the first tie fractures. ke is about "
-               "0.75 for rectangular ties and 0.95 for spirals; the unconfined strain at f'c is 0.002.",
-               ("fc", "E"), [
-                   ("fyh", "Yield strength of the ties fyh", "stress", None),
-                   ("rho_s", "Volumetric ratio of the ties ρs", "ratio", 0.01),
-                   ("ke", "Confinement effectiveness ke", "ratio", 0.75),
-                   ("eps_su", "Ultimate strain of the ties εsu", "strain", 0.09),
-                   ("tension", "Include tensile strength ft = 0.1 f'c", "flag", 1.0)]),
     "bilinear": ("Bilinear with strain hardening",
                  "Elastic up to fy, then a straight line toward fu at εu (slope b·E).",
                  ("fy", "E"), [
@@ -72,7 +69,7 @@ CURVES: Dict[str, Tuple[str, str, Tuple[str, ...], List[tuple]]] = {
             ("fy", "E"), []),
 }
 _STEELS = ["bilinear", "smooth", "epp"]
-CURVES_BY_TYPE = {"Concrete": ["unconfined", "mander"], "Masonry": ["unconfined"],
+CURVES_BY_TYPE = {"Concrete": ["unconfined"], "Masonry": ["unconfined"],
                   "Steel": _STEELS, "Aluminum": _STEELS, "Rebar": ["smooth", "bilinear", "epp"],
                   "Tendon": ["smooth", "epp"]}
 _EPS_U = {"Rebar": 0.10, "Steel": 0.15, "Tendon": 0.04}  # strain at the tensile strength (typical)
@@ -101,9 +98,7 @@ def default_inputs(curve: str, mat: Material, model) -> Dict[str, float]:
     for key, _, kind, d in CURVES[curve][3]:
         if kind in ("opt_strain", "opt_ratio"):
             continue  # blank: automatic
-        if key == "fyh":
-            d = typical_stress(model.units, 390.0, 4000.0)  # SD40 ties
-        elif key == "eps_u":
+        if key == "eps_u":
             d = _EPS_U.get(mat.type, 0.10)
         out[key] = float(d)
     return out
@@ -136,10 +131,9 @@ def make_curve(name: str, curve: str, inputs: Dict[str, float], mat: Material, m
     inp = clean_inputs(curve, inputs)
     E = float(mat.E)
     note = ""
-    if curve in ("unconfined", "mander"):
+    if curve == "unconfined":
         fc = abs(float(mat.fc))
         ft_ratio = 0.1 if inp.get("tension", 1.0) else 0.0
-    if curve == "unconfined":
         e0 = inp.get("eps_c0") or 2.0 * fc / E
         ecu = inp.get("eps_cu", 0.005)
         if not 0.0 < e0 < 0.02:
@@ -151,22 +145,6 @@ def make_curve(name: str, curve: str, inputs: Dict[str, float], mat: Material, m
         if ecu > 0.1:
             raise ValueError(f"The ultimate strain εcu ({ecu:.4g}) is out of range (up to 0.1)")
         nm = NonlinearMaterial.unconfined_concrete(name, fc, e0, ecu, ft_ratio)
-    elif curve == "mander":
-        if "fyh" not in inp or "rho_s" not in inp:
-            raise ValueError("Enter the yield strength fyh and the volumetric ratio ρs of the ties")
-        fyh, rho, ke, esu = inp["fyh"], inp["rho_s"], inp.get("ke", 0.75), inp.get("eps_su", 0.09)
-        if not 0.0 < ke <= 1.0:
-            raise ValueError(f"The confinement effectiveness ke ({ke:g}) must be between 0 and 1")
-        if not 0.0 < rho <= 0.1:
-            raise ValueError(f"The volumetric ratio of the ties ρs ({rho:g}) must be between 0 and 0.1 "
-                             f"(1 % is typed 0.01)")
-        if not 0.0 < esu <= 0.3:
-            raise ValueError(f"The ultimate strain of the ties εsu ({esu:g}) must be between 0 and 0.3")
-        if fyh < fc:
-            raise ValueError("The yield strength of the ties fyh is smaller than f'c of the concrete: check its value "
-                             "and unit")
-        nm = NonlinearMaterial.mander_concrete(name, fc, fyh, rho, ke, Ec=E, eps_su=esu, ft_ratio=ft_ratio)
-        note = nm.notes
     else:
         fy = float(mat.fy)
         ey = fy / E
@@ -568,6 +546,9 @@ class NonlinearMaterialDialog(QtWidgets.QDialog):
                 form.removeRow(0)
         self.edits.clear()
         c = self._key()
+        if c is None:  # (no entry chosen: the default curve of the material)
+            self.curve.setCurrentIndex(max(0, self.curve.findData(default_curve(self.mat))))
+            return
         if c == "custom":
             self.help.setText("The parameters of this curve were typed directly (an older file, or a material "
                               "made for a fiber section). Choose a curve above to make it from the material.")

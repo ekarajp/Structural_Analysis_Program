@@ -710,6 +710,13 @@ class Document:
             self.dirty = False
             self._mark_saved()
             report = ""
+            for mname, tie in getattr(self.model, "retired_confinement", None) or []:
+                had = ", ".join(f"{t} = {tie[k]:g}" for k, t in (("fyh", "fyh"), ("rho_s", "ρs"), ("ke", "ke"),
+                                                                ("eps_su", "εsu")) if k in tie)
+                self.note(f"Material {mname}: its confined concrete (Mander) curve is no longer a material curve - "
+                          f"confinement belongs to the ties of a section. The material has the unconfined curve now"
+                          f"{' (it had: ' + had + ', model units)' if had else ''}. The file changes when it is saved",
+                          "warning")
             if getattr(self.model, "references", None):  # linked drawings that are not there
                 from . import cadref
                 cadref.reload()

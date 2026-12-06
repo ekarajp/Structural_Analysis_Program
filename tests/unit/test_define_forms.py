@@ -208,10 +208,12 @@ def test_default_curves_from_the_material_and_the_points_of_the_graph(app):
 
 
 def test_mander_curve_starts_with_e_and_matches_its_formula(app):
+    # (the engine material of a confined core: kept for the sections, no longer a material's curve)
+    from structstudio.model.nonlinear import NonlinearMaterial
     nl = _nl()
     m = _model()
     con = m.materials["C28"]
-    nm = nl.make_curve("C", "mander", nl.default_inputs("mander", con, m), con, m)
+    nm = NonlinearMaterial.mander_concrete("C", con.fc, 390e3, 0.01, 0.75, Ec=con.E, ft_ratio=0.1)
     assert nm.type == "ConcreteMander" and nm.params["Ec"] == con.E
     fco, fl = con.fc, 0.5 * 0.75 * 0.01 * 390e3
     fcc = fco * (-1.254 + 2.254 * (1 + 7.94 * fl / fco) ** 0.5 - 2 * fl / fco)
@@ -266,8 +268,6 @@ def test_values_no_curve_can_be_made_from_are_refused_in_words(app, quiet):
             ("unconfined", con, {"eps_cu": 0.001}, "must be larger than the strain at f'c"),
             ("unconfined", con, {"eps_cu": 0.00224}, "must be larger than the strain at f'c"),
             ("unconfined", con, {"eps_c0": 0.05}, "out of range"),
-            ("mander", con, {"ke": 5.0}, "ke"), ("mander", con, {"rho_s": 0.5}, "0.01"),
-            ("mander", con, {"fyh": 1.0}, "fyh"),
             ("smooth", reb, {"b": 1.0}, "between 0 and 1"), ("bilinear", reb, {"b": 5.0}, "between 0 and 1"),
             ("smooth", reb, {"eps_u": 0.001}, "beyond the yield strain")):
         inp = {**nl.default_inputs(curve, mat, m), **bad}
@@ -304,20 +304,23 @@ def test_the_dialog_reads_the_material_and_stores_only_what_differs(app, quiet):
     # OK with nothing changed: the default curve, nothing stored, the model untouched
     _edit_law(d)
     assert mat.nonlinear is None and d.nl_table == {} and d._same_as_model()
-    # confined concrete: stored, linked, named after the material
-    n = _edit_law(d, "mander")
-    assert not n.is_default and mat.nonlinear == "C28" and d.nl_table["C28"].curve == "mander"
-    assert d.nl_state.text() == "Confined concrete (Mander)"
+    # confined concrete is not a material's curve (the section's ties): not offered
+    assert [n.curve.itemData(i) for i in range(n.curve.count())] == ["unconfined"]
+    assert "section" in n.help.text()
+    # another ultimate strain: stored, linked, named after the material
+    n = _edit_law(d, eps_cu="0.004")
+    assert not n.is_default and mat.nonlinear == "C28" and d.nl_table["C28"].curve == "unconfined"
+    assert d.nl_state.text() == "Unconfined concrete (Kent-Park)"
     d.accept()
     got = doc.model.nonlinear_materials["C28"]
-    assert doc.model.materials["C28"].nonlinear == "C28" and got.type == "ConcreteMander"
-    assert got.inputs == {"fyh": 390e3, "rho_s": 0.01, "ke": 0.75, "eps_su": 0.09, "tension": 1.0}
+    assert doc.model.materials["C28"].nonlinear == "C28" and got.type == "Concrete02"
+    assert got.inputs == {"eps_cu": 0.004, "tension": 1.0} and got.params["epscu"] == -0.004
     # the Default curve button: back to nothing stored
     doc, d = _define(doc.model)
     n = nl.NonlinearMaterialDialog(d.table["C28"], doc.model, d.nl_table["C28"], d)
-    assert n.curve.currentData() == "mander"
+    assert n.edits["eps_cu"].text() == "0.004"
     n.reset_default()
-    assert n.curve.currentData() == "unconfined"
+    assert n.curve.currentData() == "unconfined" and n.edits["eps_cu"].text() == "0.005"
     n._ok()
     d.set_law(d.table["C28"], n.result)
     d.accept()
@@ -327,13 +330,13 @@ def test_the_dialog_reads_the_material_and_stores_only_what_differs(app, quiet):
 def test_a_stored_curve_follows_the_material(app, quiet):
     m = _model()
     doc, d = _define(m)
-    _edit_law(d, "mander", rho_s="0.02")
-    fcc0 = d.nl_table["C28"].params["fpc"]
+    _edit_law(d, eps_cu="0.004")
+    assert d.nl_table["C28"].params["fpc"] == -28000.0
     d.form.editors["fc"].setText("40000")  # f'c changed in the material form
     d.accept()
     law = doc.model.nonlinear_materials["C28"]
-    assert doc.model.materials["C28"].fc == 40000.0 and law.inputs["rho_s"] == 0.02
-    assert abs(law.params["fpc"]) > 40000.0 and abs(law.params["fpc"]) > abs(fcc0)  # made again from f'c = 40 MPa
+    assert doc.model.materials["C28"].fc == 40000.0 and law.inputs["eps_cu"] == 0.004
+    assert law.params["fpc"] == -40000.0 and law.params["epsc0"] == pytest.approx(-2 * 40000.0 / 25e6)  # made again
     assert law.params == _nl().regenerate(law, doc.model.materials["C28"], doc.model).params
     # the type changed to steel: the concrete curve is not kept for it
     doc, d = _define(doc.model)
@@ -347,12 +350,12 @@ def test_a_stored_curve_follows_the_material(app, quiet):
 def test_copy_gets_its_own_curve_and_delete_leaves_none_behind(app, quiet):
     m = _model()
     doc, d = _define(m)
-    _edit_law(d, "mander")
+    _edit_law(d, eps_cu="0.004")
     d.copy()
     cp = d._current
     assert cp == "C28-1" and d.table[cp].nonlinear == "C28-1" and d.table["C28"].nonlinear == "C28"
-    _edit_law(d, rho_s="0.03")  # the copy's curve edited
-    assert d.nl_table["C28-1"].inputs["rho_s"] == 0.03 and d.nl_table["C28"].inputs["rho_s"] == 0.01
+    _edit_law(d, eps_cu="0.006")  # the copy's curve edited
+    assert d.nl_table["C28-1"].inputs["eps_cu"] == 0.006 and d.nl_table["C28"].inputs["eps_cu"] == 0.004
     d.delete()
     assert "C28-1" not in d.nl_table and "C28" in d.nl_table
 
@@ -365,12 +368,12 @@ def test_a_curve_made_for_a_fiber_section_is_never_written_over(app, quiet):
     m.fiber_sections["F"] = FiberSectionDef("F", core_material="C28", cover_material="C28")
     doc, d = _define(m)
     assert d.nl_state.text().endswith("(default)")  # not the material's: it has no link
-    _edit_law(d, "mander")
+    _edit_law(d, eps_cu="0.004")
     assert d.table["C28"].nonlinear == "C28 (2)" and d.nl_table["C28"].params == own
     d.accept()
     assert doc.model.nonlinear_materials["C28"].params == own and "C28 (2)" in doc.model.nonlinear_materials
     doc, d = _define(doc.model)
-    _edit_law(d, "unconfined")  # back to the default: its own curve goes, the fiber one stays
+    _edit_law(d, eps_cu="0.005")  # back to the default: its own curve goes, the fiber one stays
     d.accept()
     assert list(doc.model.nonlinear_materials) == ["C28"] and doc.model.nonlinear_materials["C28"].params == own
 
@@ -381,13 +384,13 @@ def test_nonlinear_link_saved_opened_checked_and_pasted(app):
     nl = _nl()
     m = _model()
     con = m.materials["C28"]
-    law = nl.make_curve("C28", "mander", nl.default_inputs("mander", con, m), con, m)
+    law = nl.make_curve("C28", "unconfined", {"eps_cu": 0.004, "tension": 1.0}, con, m)
     m.nonlinear_materials["C28"] = law
     con.nonlinear, con.notes = "C28", "two\nlines"
     m2 = Model.from_json(m.to_json())
     assert m2.materials["C28"].nonlinear == "C28" and m2.materials["C28"].notes == "two\nlines"
     assert m2.nonlinear_materials["C28"].params == pytest.approx(law.params)
-    assert m2.nonlinear_materials["C28"].curve == "mander" and not m2.validate()
+    assert m2.nonlinear_materials["C28"].curve == "unconfined" and not m2.validate()
     # copied to another model with a member that uses the material: the curve goes with it
     f = next(iter(m.frames))
     clip = commands.copy_objects(m, [f], [], [])
@@ -548,3 +551,40 @@ def test_load_forms_offer_lists_and_say_what_the_boxes_are(app):
     assert "type" not in f.editors and f.labels["nonlinear"].startswith("Iterate for tension")
     assert "Cd" in f.labels["cd"] and "Ie" in f.labels["ie"]
     assert isinstance(_form(app, LoadCombination("C"), m).editors["type"], QtWidgets.QComboBox)
+
+
+def test_a_material_confined_curve_of_an_older_file_goes_back_to_unconfined(app, tmp_path):
+    """Confinement is the section's (its ties), not the concrete's: a material that stored a
+    confined (Mander) curve opens with the unconfined one and the user is told what it had;
+    a confined curve that a fiber section names stays (as that section's material)."""
+    from structstudio.model import Model
+    from structstudio.model.nonlinear import FiberSectionDef, NonlinearMaterial
+    m = _model()
+    con = m.materials["C28"]
+    old = NonlinearMaterial.mander_concrete("C28", con.fc, 390e3, 0.01, 0.75, Ec=con.E, ft_ratio=0.1)
+    old.curve, old.inputs = "mander", {"fyh": 390e3, "rho_s": 0.01, "ke": 0.75, "eps_su": 0.09, "tension": 1.0}
+    m.nonlinear_materials["C28"] = old
+    con.nonlinear = "C28"
+    core = NonlinearMaterial.mander_concrete("Core", con.fc, 390e3, 0.02, 0.75, Ec=con.E)
+    core.curve, core.inputs = "mander", {"fyh": 390e3, "rho_s": 0.02}
+    m.nonlinear_materials["Core"] = core
+    m.add_material("C35", E=27e6, nu=0.2, fc=35e3)
+    m.materials["C35"].type, m.materials["C35"].nonlinear = "Concrete", "Core"
+    m.fiber_sections["F"] = FiberSectionDef("F", core_material="Core", cover_material="Core")
+    path = tmp_path / "old.json"
+    path.write_text(m.to_json(), encoding="utf-8")
+    m2 = Model.from_json(str(path))
+    assert m2.materials["C28"].nonlinear is None and m2.materials["C35"].nonlinear is None
+    assert "C28" not in m2.nonlinear_materials  # (only the material used it)
+    kept = m2.nonlinear_materials["Core"]  # (a fiber section's: its parameters unchanged)
+    assert kept.type == "ConcreteMander" and kept.params == pytest.approx(core.params) and kept.curve == ""
+    assert [n for n, _ in m2.retired_confinement] == ["C28", "C35"]
+    assert not [e for e in m2.validate() if e.code == "UNKNOWN_NL_MATERIAL" and "Material" in e.message]
+    # opened in the program: a warning per material, with the tie values it had
+    doc = Document(_model())
+    doc.notes.clear()
+    doc.open(str(path))
+    warn = [t for lvl, t in doc.notes if lvl == "warning" and "confined" in t]
+    assert len(warn) == 2 and "ρs = 0.01" in warn[0] and "unconfined" in warn[0]
+    # a file without one: no message, nothing changed
+    assert Model.from_json(_model().to_json()).retired_confinement == []
