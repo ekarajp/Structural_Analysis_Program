@@ -247,9 +247,13 @@ def reference(base):
 def test_same_structure_same_answer_in_every_unit_set(base, reference, units):
     got = _si_results(base.convert_units(units))
     assert got.keys() == reference.keys()
-    # round-off of the solution (a unit mistake shows as a factor of 1.8, 10, 12, 1000 ...);
-    # eigenvectors are iterative (converged to ~1e-9)
-    for group, tol in (("static", 1e-7), ("dynamic", 1e-6)):
+    # round-off of the solution (a unit mistake shows as a factor of 1.8, 10, 12, 1000 ...).
+    # dynamic 1e-5: modes 1 and 2 of this model are 1 % apart (0.2381 / 0.2356 s) and cond(K)
+    # is ~5e8, so the mode shapes are sensitive to the last bits of K - about eps * cond / gap
+    # ~ 5e-6.  Measured (Dec 2026): the same model in the same units with K x (1 +- 1e-15)
+    # changes the response-spectrum forces by up to 1.2e-6; the unit sets differ by 1.3e-6 at
+    # most, periods by 5e-8.  (1e-6 passed with older numpy / scipy by the luck of rounding.)
+    for group, tol in (("static", 1e-7), ("dynamic", 1e-5)):
         worst, where = 0.0, ""
         for k, ref in reference.items():
             if (k.startswith("RS") or k == "periods") != (group == "dynamic"):
