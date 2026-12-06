@@ -177,8 +177,14 @@ def test_default_curves_from_the_material_and_the_points_of_the_graph(app):
     nl = _nl()
     m = _model()
     con = m.materials["C28"]
-    nm = nl.default_nonlinear(con, m)
-    assert (nm.curve, nm.type) == ("unconfined", "Concrete02") and nl.is_default(nm, con, m)
+    # default (6 Dec 2026, deliberate): Popovics-Thorenfeldt - starts with E, peaks at f'c
+    dn = nl.default_nonlinear(con, m)
+    assert (dn.curve, dn.type) == ("thorenfeldt", "ConcreteThorenfeldt") and nl.is_default(dn, con, m)
+    assert dn.params["Ec"] == con.E and dn.params["fpc"] == -con.fc and dn.params["epscu"] == -0.0035
+    assert nl.key_points(dn)["peak"][1] == pytest.approx(-con.fc)
+    # Kent-Park, chosen
+    nm = nl.make_curve("C28", "unconfined", nl.default_inputs("unconfined", con, m), con, m)
+    assert (nm.curve, nm.type) == ("unconfined", "Concrete02") and not nl.is_default(nm, con, m)
     assert nm.params["fpc"] == pytest.approx(-abs(con.fc)) and nm.params["ft"] == pytest.approx(0.1 * con.fc)
     # eps_c0 = 2 f'c / E: the curve starts with the modulus of the material
     assert nm.params["epsc0"] == pytest.approx(-2 * con.fc / con.E)
@@ -196,13 +202,15 @@ def test_default_curves_from_the_material_and_the_points_of_the_graph(app):
     kp = nl.key_points(nr)
     assert kp["yield"] == pytest.approx((390e3 / 200e6, 390e3)) and kp["at_eu"][1] == pytest.approx(560e3, rel=5e-3)
     ss = nl.default_nonlinear(Material("SS", type="Steel", E=200e6, fy=245e3), m)
-    assert ss.curve == "bilinear" and nl.key_points(ss)["at_eu"][1] == pytest.approx(1.25 * 245e3, rel=1e-6)
+    assert ss.curve == "smooth" and nl.key_points(ss)["at_eu"][1] == pytest.approx(1.25 * 245e3, rel=5e-3)
+    sb = nl.make_curve("SS", "bilinear", {"eps_u": 0.15}, Material("SS", type="Steel", E=200e6, fy=245e3), m)
+    assert nl.key_points(sb)["at_eu"][1] == pytest.approx(1.25 * 245e3, rel=1e-6)
     cyc = nl.stress_strain(nr, cyclic=True)
     assert len(cyc) == 1 and cyc[0][1].min() < 0 < cyc[0][1].max()
     # other types by what they have; a material without the value: said in words
-    assert nl.default_nonlinear(Material("A", type="Aluminum", E=70e6, fy=240e3), m).curve == "bilinear"
-    assert nl.default_nonlinear(Material("O", type="Other", E=70e6, fy=240e3), m).curve == "bilinear"
-    assert nl.default_nonlinear(Material("O", type="Other", E=20e6, fc=20e3), m).curve == "unconfined"
+    assert nl.default_nonlinear(Material("A", type="Aluminum", E=70e6, fy=240e3), m).curve == "smooth"
+    assert nl.default_nonlinear(Material("O", type="Other", E=70e6, fy=240e3), m).curve == "smooth"
+    assert nl.default_nonlinear(Material("O", type="Other", E=20e6, fc=20e3), m).curve == "thorenfeldt"
     with pytest.raises(ValueError, match="compressive strength f'c"):
         nl.default_nonlinear(Material("N", type="Concrete", E=25e6), m)
 
@@ -282,7 +290,7 @@ def test_values_no_curve_can_be_made_from_are_refused_in_words(app, quiet):
         nl.make_curve("x", "epp", {}, Material("W", type="Steel", E=1.0, fy=390e3), m)
     # the dialog: the message, no Python error text; nothing accepted
     n = nl.NonlinearMaterialDialog(con, m, None)
-    n.edits["eps_cu"].setText("0.00224")
+    n.edits["eps_cu"].setText("0.0019")
     assert "must be larger" in n.plot.message and "division" not in n.plot.message
     n._ok()
     assert n.result is None and not n.is_default and quiet and "must be larger" in quiet[-1]
@@ -295,9 +303,9 @@ def test_the_dialog_reads_the_material_and_stores_only_what_differs(app, quiet):
     m = _model()
     doc, d = _define(m)
     mat = d.table["C28"]
-    assert d.nl_state.text() == "Unconfined concrete (Kent-Park) (default)"
+    assert d.nl_state.text() == "Popovics-Thorenfeldt (Collins & Mitchell) (default)"
     n = nl.NonlinearMaterialDialog(mat, m, None, d)
-    assert n.curve.currentData() == "unconfined" and "fc" not in n.edits and "fy" not in n.edits
+    assert n.curve.currentData() == "thorenfeldt" and "fc" not in n.edits and "fy" not in n.edits
     texts = [n.mat_form.itemAt(i, QtWidgets.QFormLayout.FieldRole).widget().text() for i in range(n.mat_form.rowCount())]
     assert texts == ["28000", "25000000"]  # f'c and E of the material, shown - not typed again
     assert not any(b.text() == "Keep it linear" for b in n.findChildren(QtWidgets.QPushButton))
@@ -314,10 +322,11 @@ def test_the_dialog_reads_the_material_and_stores_only_what_differs(app, quiet):
     assert mat.nonlinear is None and d.nl_table == {} and d._same_as_model()
     # confined concrete is not a material's curve (the section's ties): not offered
     assert [n.curve.itemData(i) for i in range(n.curve.count())] == [
-        "unconfined", "thorenfeldt", "hognestad", "concrete_epp"]
+        "thorenfeldt", "unconfined", "hognestad", "concrete_epp"]
+    n.curve.setCurrentIndex(n.curve.findData("unconfined"))
     assert "section" in n.help.text()
-    # another ultimate strain: stored, linked, named after the material
-    n = _edit_law(d, eps_cu="0.004")
+    # Kent-Park with another ultimate strain: stored, linked, named after the material
+    n = _edit_law(d, "unconfined", eps_cu="0.004")
     assert not n.is_default and mat.nonlinear == "C28" and d.nl_table["C28"].curve == "unconfined"
     assert d.nl_state.text() == "Unconfined concrete (Kent-Park)"
     d.accept()
@@ -329,7 +338,7 @@ def test_the_dialog_reads_the_material_and_stores_only_what_differs(app, quiet):
     n = nl.NonlinearMaterialDialog(d.table["C28"], doc.model, d.nl_table["C28"], d)
     assert n.edits["eps_cu"].text() == "0.004"
     n.reset_default()
-    assert n.curve.currentData() == "unconfined" and n.edits["eps_cu"].text() == "0.005"
+    assert n.curve.currentData() == "thorenfeldt" and n.edits["eps_cu"].text() == "0.0035"
     n._ok()
     d.set_law(d.table["C28"], n.result)
     d.accept()
@@ -339,7 +348,7 @@ def test_the_dialog_reads_the_material_and_stores_only_what_differs(app, quiet):
 def test_a_stored_curve_follows_the_material(app, quiet):
     m = _model()
     doc, d = _define(m)
-    _edit_law(d, eps_cu="0.004")
+    _edit_law(d, "unconfined", eps_cu="0.004")
     assert d.nl_table["C28"].params["fpc"] == -28000.0
     d.form.editors["fc"].setText("40000")  # f'c changed in the material form
     d.accept()
@@ -350,7 +359,7 @@ def test_a_stored_curve_follows_the_material(app, quiet):
     # the type changed to steel: the concrete curve is not kept for it
     doc, d = _define(doc.model)
     d.form.editors["type"].setCurrentText("Steel")
-    assert d.nl_state.text() == "Bilinear with strain hardening (default)"  # (follows the form at once)
+    assert d.nl_state.text() == "Smooth yielding (Menegotto-Pinto) (default)"  # (follows the form at once)
     d.accept()
     assert doc.model.materials["C28"].nonlinear is None and doc.model.nonlinear_materials == {}
     assert doc.model.materials["C28"].fc is None  # (and the hidden f'c is not carried by a steel)
@@ -382,7 +391,7 @@ def test_a_curve_made_for_a_fiber_section_is_never_written_over(app, quiet):
     d.accept()
     assert doc.model.nonlinear_materials["C28"].params == own and "C28 (2)" in doc.model.nonlinear_materials
     doc, d = _define(doc.model)
-    _edit_law(d, eps_cu="0.005")  # back to the default: its own curve goes, the fiber one stays
+    _edit_law(d, eps_cu="0.0035")  # back to the default: its own curve goes, the fiber one stays
     d.accept()
     assert list(doc.model.nonlinear_materials) == ["C28"] and doc.model.nonlinear_materials["C28"].params == own
 
@@ -430,7 +439,10 @@ def test_a_curve_of_the_first_version_of_the_form_is_read(app):
                                                   "lam": 0.1, "ft": 2.8e3, "Ets": 2.8e6},
                             curve="unconfined", inputs={"fc": 28e3, "eps_c0": 0.002, "eps_cu": 0.005, "tension": 1.0})
     assert nl.clean_inputs("unconfined", old.inputs) == {"eps_cu": 0.005, "tension": 1.0}
-    assert nl.is_default(nl.regenerate(old, con, m), con, m)  # (it was the default then: it is the default now)
+    # it was the default then; the default is another curve now, so it stays the Kent-Park it was
+    again = nl.regenerate(old, con, m)
+    assert again.curve == "unconfined" and not nl.is_default(again, con, m)
+    assert again.params["epsc0"] == pytest.approx(-2 * con.fc / con.E)
 
 
 def test_names_shown_say_the_behaviour_not_another_programs_code():

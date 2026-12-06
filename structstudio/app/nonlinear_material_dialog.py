@@ -59,7 +59,7 @@ CURVES: Dict[str, Tuple[str, str, Tuple[str, ...], List[tuple]]] = {
                     "A smooth curve that starts with E, rises to f'c and falls more steeply for stronger "
                     "concrete: σ = f'c·n·x / (n − 1 + x^(n·k)), x = ε/εc0, n = 0.8 + f'c/17, "
                     "k = 1 before the peak and 0.67 + f'c/62 (at least 1) after it (f'c in MPa); "
-                    "εc0 = (f'c / E)·n / (n − 1).",
+                    "εc0 = (f'c / E)·n / (n − 1). Confinement by ties is set with the section, not here.",
                     ("fc", "E"), [
                         ("eps_cu", "Ultimate strain εcu", "strain", 0.0035),
                         ("tension", "Include tensile strength ft = 0.1 f'c", "flag", 1.0)]),
@@ -95,8 +95,11 @@ CURVES: Dict[str, Tuple[str, str, Tuple[str, ...], List[tuple]]] = {
             "Elastic up to fy, then flat - simple and conservative.",
             ("fy", "E"), []),
 }
-_STEELS = ["bilinear", "smooth", "epp"]
-_CONCRETES = ["unconfined", "thorenfeldt", "hognestad", "concrete_epp"]
+# the first of each list is the default: the curve closest to tests and most used in practice -
+# concrete: Popovics-Thorenfeldt (strength-dependent descent, starts with E); steel and rebar:
+# Menegotto-Pinto (Bauschinger effect under cyclic load).  Neither steel curve has a yield plateau.
+_STEELS = ["smooth", "bilinear", "epp"]
+_CONCRETES = ["thorenfeldt", "unconfined", "hognestad", "concrete_epp"]
 CURVES_BY_TYPE = {"Concrete": _CONCRETES, "Masonry": ["unconfined", "concrete_epp"],
                   "Steel": _STEELS, "Aluminum": _STEELS, "Rebar": ["smooth", "bilinear", "epp"],
                   "Tendon": ["smooth", "epp"]}
@@ -112,7 +115,7 @@ def default_curve(mat: Material) -> str:
     with every curve (Other) by what the material has (fy: steel, else f'c: concrete)."""
     if mat.type in CURVES_BY_TYPE:
         return CURVES_BY_TYPE[mat.type][0]
-    return "bilinear" if (mat.fy or not mat.fc) else "unconfined"
+    return "smooth" if (mat.fy or not mat.fc) else "thorenfeldt"
 
 
 def missing_values(curve: str, mat: Material) -> List[str]:
