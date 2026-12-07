@@ -300,16 +300,18 @@ def test_a_tag_can_be_unlocked_and_locked_again_its_bars_kept(app, monkeypatch):
     doc = Document(m)
     assert frame_mode(m, m.frames["B0"]) == "Check" and frame_mode(m, m.frames["C6"]) == "Design"
     d = rd.BeamScheduleDialog(doc)
-    assert d.lock.isChecked() and d.lock.text() == "Locked" and d.panels["end"].isEnabled()
-    d.lock.setChecked(False)
-    assert d.lock.text() == "Unlocked" and "designed anew" in d.lock_note.text()
+    # two exclusive choices, one always selected
+    assert d.lock.isChecked() and not d.unlock.isChecked() and d.panels["end"].isEnabled()
+    assert d.lock.text() == "Locked" and d.unlock.text() == "Unlocked"
+    d.unlock.setChecked(True)
+    assert not d.lock.isChecked() and "designed anew" in d.lock_note.text()
     assert not d.panels["end"].isEnabled() and d.marks.list.item(0).text().endswith("(unlocked)")
     d.accept()
     b1 = doc.model.design.beam_reinforcement["B1"]
     assert not b1.locked and b1.zones["end"].top == BarLayer(3, "DB20")  # (bars kept)
     assert doc.model.frames["B0"].reinforcement == "B1" and frame_mode(doc.model, doc.model.frames["B0"]) == "Design"
     c = rd.ColumnScheduleDialog(doc)
-    c.lock.setChecked(False)
+    c.unlock.setChecked(True)
     assert not c.bar_size.isEnabled() and not c.tie_spacing.isEnabled()
     c.lock.setChecked(True)
     assert c.bar_size.isEnabled()

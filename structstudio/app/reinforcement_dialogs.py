@@ -199,16 +199,28 @@ class _ScheduleDialog(QtWidgets.QDialog):
         head.setColumnStretch(4, 1)
         right.addLayout(head)
         # locked: the bars are checked; unlocked: the program designs anew (the bars kept aside)
-        mode = QtWidgets.QHBoxLayout()
-        self.lock = QtWidgets.QCheckBox("Locked")
+        # one of two, so the state is always plain to see
+        mode_box = QtWidgets.QGroupBox("Tag status")
+        mode = QtWidgets.QHBoxLayout(mode_box)
+        self.lock = QtWidgets.QRadioButton("Locked")
+        self.unlock = QtWidgets.QRadioButton("Unlocked")
+        self.lock.setToolTip(f"The {self.kind.lower()}s with this tag are checked with these bars")
+        self.unlock.setToolTip(f"The {self.kind.lower()}s with this tag are designed anew; the bars are kept "
+                               "for when the tag is locked again")
+        self.lock_group = QtWidgets.QButtonGroup(self)
+        self.lock_group.setExclusive(True)
+        for b in (self.lock, self.unlock):
+            f2 = b.font()
+            f2.setBold(True)
+            b.setFont(f2)
+            self.lock_group.addButton(b)
+            mode.addWidget(b)
         self.lock.setChecked(True)
-        f2 = self.lock.font()
-        f2.setBold(True)
-        self.lock.setFont(f2)
         self.lock_note = QtWidgets.QLabel("")
-        mode.addWidget(self.lock)
+        self.lock_note.setWordWrap(True)
+        mode.addSpacing(12)
         mode.addWidget(self.lock_note, 1)
-        right.addLayout(mode)
+        right.addWidget(mode_box)
         self.body = QtWidgets.QVBoxLayout()
         right.addLayout(self.body, 1)
         self.usage = QtWidgets.QLabel("")
@@ -271,7 +283,6 @@ class _ScheduleDialog(QtWidgets.QDialog):
 
     def _mode_changed(self, *_):
         locked = self.lock.isChecked()
-        self.lock.setText("Locked" if locked else "Unlocked")
         self.lock_note.setText(f"- the {self.kind.lower()}s with this tag are checked with these bars" if locked else
                                f"- the {self.kind.lower()}s with this tag are designed anew; these bars are kept "
                                "for when it is locked again")
@@ -332,7 +343,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         has_mats = bool(rebar_materials(self.model))
         for w in (self.long_mat, self.tie_mat):
             w.setEnabled(on and has_mats)
-        for w in (self.cover, self.section_box, self.lock):
+        for w in (self.cover, self.section_box, self.lock, self.unlock):
             w.setEnabled(on)
 
     def _commit_form(self) -> bool:
@@ -368,7 +379,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
             self.cover.set_model_value(r.cover)
             self._fill_sections(name)
             self.show_mark(r)
-            self.lock.setChecked(r.locked)
+            (self.lock if r.locked else self.unlock).setChecked(True)
         finally:
             self._loading = False
         self._mode_changed()
