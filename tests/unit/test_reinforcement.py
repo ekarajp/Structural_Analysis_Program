@@ -1029,3 +1029,48 @@ def test_column_rebar_sets_show_the_whole_stack_and_edit_each_storey(app):
     d.accept()
     sets = [doc.model.frames[n].reinforcement for n in ("KC0", "KC1", "KC2")]
     assert sets[0] == "CS1" and len(set(sets)) == 3  # (CS1's run cut in two: the upper part a copy)
+
+
+def test_rebar_sets_table_export_laps_and_labels_in_the_windows(app, tmp_path):
+    """(2026-12-08) The rebar sets table (beam sections 1-5, column bars, lap of the largest bar)
+    and its export (.xlsx / .csv); development / lap lengths by ACI 318-19 (simplified); the
+    sets written on the members in the windows, locked and unlocked apart."""
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.app.scene import build_rebar_set_labels
+    from structstudio.model.reinforcement import (ColumnReinforcement, development_length, lap_length,
+                                                  rebar_set_rows)
+    # ACI 318-19 25.4.2.3: #7 and larger fy / (1.7 sqrt f'c) db, #6 and smaller / 2.1; top x 1.3
+    assert development_length(0.020, 420, 28) == pytest.approx(420 / (1.7 * 28 ** 0.5) * 0.020)
+    assert development_length(0.016, 420, 28, top=True) == pytest.approx(1.3 * 420 / (2.1 * 28 ** 0.5) * 0.016)
+    assert development_length(0.010, 240, 28) == pytest.approx(0.300)  # (at least 300 mm)
+    assert lap_length(0.020, 420, 28) == pytest.approx(1.3 * development_length(0.020, 420, 28))
+    assert development_length(0.02, 420, 0) == 0.0
+    m = _frame_model()
+    z = BeamZone(top=BarLayer(3, "DB20"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
+    m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03,
+                                                           {p: copy.deepcopy(z) for p in rd.BEAM_POSITIONS},
+                                                           label="B1")
+    for n in ("B0", "B3", "B6"):
+        m.frames[n].reinforcement = "BS1"
+    m.design.column_reinforcement["CS1"] = ColumnReinforcement("CS1", "SD40", "SR24", 0.04, "DB20", 3, 3, 8, "RB9",
+                                                               2, 2, 0.15, locked=False)
+    rows = rebar_set_rows(m)
+    assert [(r["kind"], r["set"], r["tag"]) for r in rows] == [("Beam", "BS1", "B1"), ("Column", "CS1", "")]
+    b = rows[0]
+    assert b["s1"].startswith("T 3-DB20; B 2-DB16; 2L-RB9@150") and b["s5"] and b["s3"] and b["s4"] == "" and b["members"] == 3
+    assert rows[1]["bars"].startswith("8-DB20; ties RB9@150") and rows[1]["members"] == 0
+    assert b["lap"].startswith("DB20: ")
+    trows = rd.rebar_table_rows(m)
+    assert trows[1][3] == "unlocked (designed)" and trows[1][5] == "no place"
+    import importlib.util
+    for ext in (".csv", ".xlsx") if importlib.util.find_spec("openpyxl") else (".csv",):
+        p = str(tmp_path / f"t{ext}")
+        assert rd.export_rebar_table(m, p) == 2 and os.path.getsize(p) > 0
+    with open(str(tmp_path / "t.csv"), encoding="utf-8-sig") as fh:
+        assert fh.readline().startswith("Kind,Rebar set,Tag,Status")
+    # on the members: the locked set's beams in one label actor, none for the unlocked set (no place)
+    acts = build_rebar_set_labels(m)
+    assert set(acts) == {"rebar_locked"}
+    m.frames["C0"].reinforcement = "CS1" if "C0" in m.frames else None
+    m.design.beam_reinforcement["BS1"].locked = False
+    assert "rebar_unlocked" in build_rebar_set_labels(m)

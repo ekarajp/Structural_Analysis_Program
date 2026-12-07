@@ -51,6 +51,9 @@ class DisplayOptions:
     frame_labels: bool = False
     area_labels: bool = False
     section_names: bool = False
+    # concrete beams / columns: their rebar set (and its tag) - locked sets in one colour,
+    # unlocked ones (designed) in another, frames with none not labelled
+    rebar_sets: bool = False
     # ---- other
     extrude: bool = False
     fill_areas: bool = True
@@ -135,7 +138,8 @@ GROUPS: List[Tuple[str, List[Tuple[str, str]]]] = [
                      ("frame_ends", "Frame ends i / j (direction)"),
                      ("frame_end_letters", "Frame ends: letters i / j (off: arrows only)")]),
     ("Labels", [("joint_labels", "Joint labels"), ("frame_labels", "Frame labels"), ("area_labels", "Area labels"),
-                ("section_names", "Frame section names")]),
+                ("section_names", "Frame section names"),
+                ("rebar_sets", "Rebar sets (tag) of concrete beams / columns: locked / unlocked")]),
     ("Other", [("extrude", "Extrude frames and areas (real sections)"), ("fill_areas", "Fill areas"),
                ("edges", "Show edges"), ("grid_lines", "Grid lines"), ("grid_bubbles", "Grid bubbles (A, B, 1, 2)"),
                ("grid_dimensions", "Grid dimensions (spacings, in plans)"),

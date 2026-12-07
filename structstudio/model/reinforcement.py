@@ -1040,3 +1040,111 @@ def keep_sets_apart(model, before: dict) -> List[tuple]:
         if after.get(n) != st:
             touched |= {("Beam", st[0]), ("Column", st[0])}
     return split_shared_sets(model, touched, keep=keep, label_old=False)
+
+
+# ------------------------------------------------------------- development and lap lengths
+def development_length(db: float, fy: float, fc: float, top: bool = False, lam: float = 1.0) -> float:
+    """The development length of a straight bar in tension (m), ACI 318-19 25.4.2.3 (the
+    simplified expressions, SI): clear spacing >= db, clear cover >= db and stirrups at least
+    the code minimum - the usual beams and columns; uncoated bars (psi_e = 1), psi_t = 1.3 for
+    top bars (more than 300 mm of fresh concrete below), psi_g by the grade; sqrt(f'c) at most
+    8.3 MPa (25.4.1.4); at least 300 mm.  ``db`` m, ``fy`` / ``fc`` MPa.  0 when not known."""
+    import math
+    if db <= 0 or fy <= 0 or fc <= 0:
+        return 0.0
+    psi_t = 1.3 if top else 1.0
+    psi_g = 1.0 if fy <= 420 + 1e-9 else 1.15 if fy <= 550 + 1e-9 else 1.3
+    k = 2.1 if db <= 0.0195 else 1.7  # (#6 and smaller / #7 and larger)
+    ld = fy * psi_t * psi_g / (k * lam * min(math.sqrt(fc), 8.3)) * db
+    return max(ld, 0.300)
+
+
+def lap_length(db: float, fy: float, fc: float, top: bool = False) -> float:
+    """A tension lap splice, class B (ACI 318-19 25.5.2: 1.3 ld, at least 300 mm) - m."""
+    ld = development_length(db, fy, fc, top)
+    return max(1.3 * ld, 0.300) if ld else 0.0
+
+
+def _strengths(model, r, section: str = None):
+    """(fy, f'c) in MPa of a set's longitudinal bars and its frames' concrete (0 when unknown)."""
+    k = model.units.factor("stress") / 1e6  # model stress -> MPa
+    mat = model.materials.get(r.long_material)
+    fy = (mat.fy or 0.0) * k if mat is not None and mat.fy else 0.0
+    fc = 0.0
+    sec = model.frame_sections.get(section) if section else None
+    cm = model.materials.get(sec.material) if sec is not None else None
+    if cm is not None and cm.fc:
+        fc = cm.fc * k
+    return fy, fc
+
+
+def set_lengths(model, kind: str, r, section: str = None) -> dict:
+    """The development and class B lap lengths (m) of a set's bars: {bar size: (ld bottom /
+    column, ld top, lap bottom / column, lap top)} - 0 where fy or f'c is not known."""
+    L = model.units.factor("length")
+    fy, fc = _strengths(model, r, section)
+    sizes = model.rebar_sizes
+    if kind == "Column":
+        names = [r.bar_size]
+    else:
+        names = sorted({s for z in r.zones.values() for s in z.sizes()} |
+                       {s for s in (r.corner_top, r.corner_bottom) if s})
+    out = {}
+    for n in names:
+        if n not in sizes:
+            continue
+        db = sizes[n].diameter * L
+        out[n] = (development_length(db, fy, fc), development_length(db, fy, fc, top=True),
+                  lap_length(db, fy, fc), lap_length(db, fy, fc, top=True))
+    return out
+
+
+# ------------------------------------------------------------------- the rebar sets table
+def rebar_set_rows(model) -> List[dict]:
+    """A row for each rebar set, beams then columns, by name: kind, set, tag, locked, place
+    (stories and members), sections (frame sizes) and the bars - for a beam set its sections
+    1-5 (top / bottom, stirrups), for a column set its bars and ties; the lap length of the
+    largest bar (class B, ACI 318-19) when fy and f'c are known.  Lengths in model units."""
+    import re as _re
+
+    def nat(x):
+        return [int(t) if t.isdigit() else t.lower() for t in _re.split(r"(\d+)", x or "")]
+    design = model.design
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    rows = []
+    for kind, table in (("Beam", design.beam_reinforcement), ("Column", design.column_reinforcement)):
+        for name in sorted(table, key=nat):
+            r = table[name]
+            users = [n for n in mark_users(model.frames, name) if (model.frames[n].type == "Column") == (kind == "Column")]
+            stories = sorted({str(model.frames[n].story) for n in users if model.frames[n].story}, key=nat)
+            secs = sorted({model.frames[n].section for n in users}, key=nat)
+            row = {"kind": kind, "set": name, "tag": r.label, "locked": bool(r.locked),
+                   "stories": (stories[0] if len(stories) == 1 else f"{stories[0]} - {stories[-1]}") if stories else "",
+                   "members": len(users), "frames": users, "sections": ", ".join(secs)}
+            if kind == "Beam":
+                from .beam_lines import beam_lines
+                have = tag_positions(model.frames, beam_lines(model, users), name) if users else list(BEAM_POSITIONS)
+                for i, p in enumerate(BEAM_POSITIONS):
+                    z = zone_for(r, p) if p in have else None
+                    if z is None:
+                        row[f"s{i + 1}"] = ""
+                        continue
+                    sp = z.stirrup_spacing * L * 1000.0
+                    row[f"s{i + 1}"] = (f"T {z.top_text() or '-'}; B {z.bottom_text() or '-'}; "
+                                        f"{z.stirrup_legs}L-{z.stirrup_size}@{sp:.0f}")
+                row["bars"] = ""
+            else:
+                circ = any(getattr(model.frame_sections.get(s), "shape", "") == "Circular" for s in secs)
+                n = r.bars_total if circ else r.bar_count()
+                sp = r.tie_spacing * L * 1000.0
+                row["bars"] = (f"{n}-{r.bar_size}; ties {r.tie_size}@{sp:.0f}" +
+                               (f" (ends @{r.tie_spacing_end * L * 1000.0:.0f})" if r.tie_spacing_end else ""))
+                for i in range(len(BEAM_POSITIONS)):
+                    row[f"s{i + 1}"] = ""
+            lens = set_lengths(model, kind, r, secs[0] if secs else None)
+            big = max(lens, key=lambda s: sizes[s].diameter) if lens else None
+            row["lap"] = (f"{big}: {lens[big][3 if kind == 'Beam' else 2] * 1000.0:.0f} mm"
+                          if big and lens[big][2] else "")
+            rows.append(row)
+    return rows

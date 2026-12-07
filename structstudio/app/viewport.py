@@ -904,7 +904,7 @@ class ModelViewport(QtWidgets.QWidget):
         return DisplayOptions.from_dict(self.config.display)
 
     # options whose change only touches the text labels / also the results drawn
-    LABEL_OPTIONS = frozenset({"frame_labels", "joint_labels", "area_labels", "section_names"})
+    LABEL_OPTIONS = frozenset({"frame_labels", "joint_labels", "area_labels", "section_names", "rebar_sets"})
     OVERLAY_OPTIONS = frozenset({"extrude", "releases", "analysis_mesh"})
 
     def set_display_options(self, options: DisplayOptions):
@@ -1836,6 +1836,8 @@ class ModelViewport(QtWidgets.QWidget):
             self.invalidate("overlays")
         elif what == "design":  # design strips / design data: the strips drawn again
             self.invalidate("selection")
+            if DisplayOptions.from_dict(self.config.display).rebar_sets:  # (the rebar sets named again)
+                self.invalidate("labels")
         elif what == "references":  # a CAD reference placed / moved / restyled: only its lines again
             self.invalidate("references")
         elif what == "labels":  # Auto Relabel: the names on screen again

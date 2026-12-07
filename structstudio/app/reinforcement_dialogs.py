@@ -444,6 +444,13 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.show_btn.clicked.connect(self.show_in_model)
         place_row.addWidget(self.show_btn)
         right.addLayout(place_row)
+        self.laps = QtWidgets.QLabel("")
+        self.laps.setWordWrap(True)
+        self.laps.setToolTip("ACI 318-19 25.4.2.3 (simplified: clear spacing and cover at least db, the code's "
+                             "minimum stirrups), uncoated bars; top bars x 1.3; lap class B = 1.3 ld (25.5.2), "
+                             "at least 300 mm. From fy of the longitudinal bars' material and f'c of the members' "
+                             "concrete - a guide for detailing, not a check")
+        right.addWidget(self.laps)
         self.error = QtWidgets.QLabel("")
         self.error.setStyleSheet("color: #c0392b")
         self.error.setWordWrap(True)
@@ -679,6 +686,36 @@ class _ScheduleDialog(QtWidgets.QDialog):
                                f"{' ...' if len(places) > 3 else ''}) - a rebar set is one place: assign it again "
                                f"to give each place a set of its own.{dn}")
             self.usage.setStyleSheet("color: #b9770e")
+
+    def _show_laps(self):
+        """The development and lap lengths of the current set's bars (as edited)."""
+        if not hasattr(self, "laps"):
+            return
+        if self._current is None or self._current not in self.table:
+            self.laps.setText("")
+            return
+        from ..model.reinforcement import set_lengths
+        r = copy.deepcopy(self.table[self._current])
+        try:
+            self.read_mark(r)
+        except ValueError:
+            pass
+        secs = sorted({self.model.frames[n].section for n in self._users(self._current)}, key=_natural)
+        sec = secs[0] if secs else (self.section_box.currentText() or None)
+        lens = set_lengths(self.model, self.kind, r, sec)
+        k = self.k / self.model.units.factor("length")  # m -> shown
+        parts = []
+        for size, (ld, ld_top, lap, lap_top) in lens.items():
+            if not ld:
+                continue
+            if self.kind == "Column":
+                parts.append(f"{size}: ld {_num(round(ld * k, 3))}, lap {_num(round(lap * k, 3))}")
+            else:
+                parts.append(f"{size}: ld {_num(round(ld * k, 3))} (top {_num(round(ld_top * k, 3))}), "
+                             f"lap {_num(round(lap * k, 3))} (top {_num(round(lap_top * k, 3))})")
+        self.laps.setText(("Development / lap lengths, class B (ACI 318-19, " + self.ulen + "): " + "; ".join(parts))
+                          if parts else "Development / lap lengths: give fy of the bars' material and f'c of the "
+                                        "concrete to see them")
 
     def _tag_edited(self, text):
         """A tag typed: locked (Auto Tag keeps it); the list shows it at once."""
@@ -1282,6 +1319,7 @@ class BeamScheduleDialog(_ScheduleDialog):
                 bl = [max(b.diameters(dmap)) for b in z.bottom_layers() if b.total()]
                 pn.top_stack.set_limit(max_layers(shp["h"], cover, td, tl[0] if tl else 0.02, bl))
                 pn.bottom_stack.set_limit(max_layers(shp["h"], cover, td, bl[0] if bl else 0.02, tl))
+        self._show_laps()
 
     def _show_fit(self):
         """Where the bars do not fit, in every section the beams of the tag have (not only the
@@ -1589,6 +1627,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
         self.view.set_data(shape, self.bars_2.value(), self.bars_3.value(), self.bars_total.value(), db, td,
                            self.cover.model_value() * L, self.legs_2.value(), self.legs_3.value(), self.k / L, self.ulen)
         self._draw_stack()
+        self._show_laps()
 
     # --- the column stack ------------------------------------------------------------
     def _stack(self) -> List[str]:
@@ -1964,3 +2003,124 @@ def assign_marks(doc, names: List[str], kind: str, mark: Optional[str], whole_li
                  bars_from: Optional[str] = None) -> int:
     """As :func:`assign_sets`; the number of frames."""
     return assign_sets(doc, names, kind, mark, whole_line, bars_from)[0]
+
+
+# ------------------------------------------------------------------------ the sets table
+TABLE_COLUMNS = [("kind", "Kind"), ("set", "Rebar set"), ("tag", "Tag"), ("status", "Status"),
+                 ("stories", "Stories"), ("members", "Members"), ("sections", "Sections")] + \
+                [(f"s{i + 1}", f"{i + 1} {POSITION_TITLES[p]}") for i, p in enumerate(BEAM_POSITIONS)] + \
+                [("bars", "Column bars / ties"), ("lap", "Lap, largest bar (class B)")]
+
+
+def rebar_table_rows(model) -> List[List[str]]:
+    """The rebar sets table as text rows (the columns of :data:`TABLE_COLUMNS`)."""
+    from ..model.reinforcement import rebar_set_rows
+    out = []
+    for r in rebar_set_rows(model):
+        r = dict(r)
+        r["status"] = "locked" if r["locked"] else "unlocked (designed)"
+        r["members"] = str(r["members"]) if r["members"] else "no place"
+        out.append([str(r.get(k, "")) for k, _t in TABLE_COLUMNS])
+    return out
+
+
+def export_rebar_table(model, path: str) -> int:
+    """The rebar sets table to ``path``: .xlsx (when openpyxl is there) or .csv; rows written."""
+    rows = rebar_table_rows(model)
+    head = [t for _k, t in TABLE_COLUMNS]
+    if path.lower().endswith(".xlsx"):
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Rebar sets"
+        ws.append(head)
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        for row in rows:
+            ws.append([int(v) if v.isdigit() else v for v in row])
+        for i, _ in enumerate(head):
+            letter = ws.cell(row=1, column=i + 1).column_letter
+            ws.column_dimensions[letter].width = min(60, max(10, max(len(str(r[i])) for r in [head] + rows) + 2))
+        ws.freeze_panes = "C2"
+        wb.save(path)
+    else:
+        import csv
+        with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh)
+            w.writerow(head)
+            w.writerows(rows)
+    return len(rows)
+
+
+class RebarSetsTableDialog(QtWidgets.QDialog):
+    """Design > Concrete Frame Design > Rebar Sets Table: every rebar set in one table - its
+    tag, status, place, sizes and bars (beam sections 1-5, column bars and ties) and the lap
+    of its largest bar; double-click opens the set; Export to Excel / CSV."""
+
+    def __init__(self, window, parent=None):
+        super().__init__(parent or window)
+        self.window_ = window
+        self.model = window.doc.model
+        self.setWindowTitle("Rebar Sets Table")
+        _fit_to_screen(self, 1320, 600)
+        lay = QtWidgets.QVBoxLayout(self)
+        self.table = QtWidgets.QTableWidget(0, len(TABLE_COLUMNS))
+        self.table.setHorizontalHeaderLabels([t for _k, t in TABLE_COLUMNS])
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSortingEnabled(False)
+        self.rows = rebar_table_rows(self.model)
+        self.table.setRowCount(len(self.rows))
+        unlocked = QtGui.QColor("#d35400")
+        for i, row in enumerate(self.rows):
+            for j, v in enumerate(row):
+                it = QtWidgets.QTableWidgetItem(v)
+                if TABLE_COLUMNS[j][0] == "status" and not v.startswith("locked"):
+                    it.setForeground(QtGui.QBrush(unlocked))
+                self.table.setItem(i, j, it)
+        self.table.resizeColumnsToContents()
+        for j in range(self.table.columnCount()):
+            self.table.setColumnWidth(j, min(self.table.columnWidth(j), 320))
+        lay.addWidget(self.table, 1)
+        note = QtWidgets.QLabel(f"{len(self.rows)} rebar set(s). Bars: T top, B bottom (layers / , groups +), "
+                                "stirrups legs-size@spacing (mm). Double-click a row to open the set.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        self.export_btn = bb.addButton("Export...", QtWidgets.QDialogButtonBox.ActionRole)
+        self.export_btn.setEnabled(bool(self.rows))
+        self.export_btn.clicked.connect(self.export)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.table.cellDoubleClicked.connect(self._open)
+
+    def export(self):
+        import os
+        try:
+            import openpyxl  # noqa: F401
+            filt = "Excel workbook (*.xlsx);;CSV (*.csv)"
+        except ImportError:
+            filt = "CSV (*.csv)"
+        base = os.path.splitext(getattr(self.window_.doc, "path", None) or "rebar sets")[0]
+        path, chosen = QtWidgets.QFileDialog.getSaveFileName(self, "Export Rebar Sets Table",
+                                                             base + " - rebar sets" + (".xlsx" if "xlsx" in filt else ".csv"),
+                                                             filt)
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += ".xlsx" if "xlsx" in chosen else ".csv"
+        try:
+            n = export_rebar_table(self.model, path)
+        except Exception as exc:  # (a file open elsewhere ...)
+            QtWidgets.QMessageBox.warning(self, "Export", f"Could not write {path}: {exc}")
+            return
+        QtWidgets.QMessageBox.information(self, "Export", f"{n} rebar set(s) written to {path}")
+
+    def _open(self, row, _col):
+        kind, name = self.rows[row][0], self.rows[row][1]
+        hook = getattr(self.window_, "beam_reinforcement_schedule" if kind == "Beam" else
+                       "column_reinforcement_schedule", None)
+        if hook is not None:
+            self.accept()
+            hook(select=name)

@@ -467,7 +467,7 @@ def model_layer_of(key: str) -> str:
     """The layer an actor key of :func:`build_model_actors` belongs to."""
     if key.endswith(SELECTION_KEYS_END) or key in ("joints", "areas_sel", "points_sel"):
         return "selection"
-    if key in ("labels", "joint_labels", "area_labels"):
+    if key in ("labels", "joint_labels", "area_labels", "rebar_locked", "rebar_unlocked"):
         return "labels"
     return "base"
 
@@ -946,6 +946,8 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
     if labels_on and (opts.frame_labels or opts.section_names):
         out.actors["labels"] = build_label_actor(model, {f.name for f in vis_frames}, opts.frame_labels,
                                                  opts.section_names, clip=clip)
+    if labels_on and getattr(opts, "rebar_sets", False):
+        out.actors.update(build_rebar_set_labels(model, {f.name for f in vis_frames}, clip=clip))
     if labels_on and opts.joint_labels and shown_pts:
         out.actors["joint_labels"] = _text_labels(_points_of([p.xyz for p in shown_pts]),
                                                   _strings([p.label or p.name for p in shown_pts]),
@@ -2159,6 +2161,39 @@ def build_label_actor(model: Model, frames: Optional[set] = None, labels_on: boo
     actor = vtk.vtkActor2D()
     actor.SetMapper(mapper)
     return actor
+
+
+REBAR_LOCKED_COLOR = (0.12, 0.47, 0.71)  # locked: checked with its bars
+REBAR_UNLOCKED_COLOR = (0.85, 0.37, 0.01)  # unlocked: designed anew
+
+
+def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None) -> Dict[str, vtk.vtkProp]:
+    """The rebar set of each concrete beam / column with one (its tag after it), at a third
+    of the member (clear of the frame labels at the middle): locked sets blue, unlocked ones
+    (designed) orange.  {"rebar_locked": actor, "rebar_unlocked": actor} - those with labels."""
+    design = model.design
+    out = {}
+    pos = {True: [], False: []}
+    txt = {True: [], False: []}
+    for f in model.frames.values():
+        if not f.reinforcement or (frames is not None and f.name not in frames):
+            continue
+        table = design.column_reinforcement if f.type == "Column" else design.beam_reinforcement
+        r = table.get(f.reinforcement)
+        if r is None:
+            continue
+        a, b = model.points[f.point_i].xyz, model.points[f.point_j].xyz
+        if clip is not None:
+            seen = clip.seg(a, b)
+            if seen is None:
+                continue
+            a, b = seen
+        pos[bool(r.locked)].append(tuple(a[k] + (b[k] - a[k]) / 3.0 for k in range(3)))
+        txt[bool(r.locked)].append(f.reinforcement + (f" ({r.label})" if r.label else "") + ("" if r.locked else " [u]"))
+    for locked, key, col in ((True, "rebar_locked", REBAR_LOCKED_COLOR), (False, "rebar_unlocked", REBAR_UNLOCKED_COLOR)):
+        if pos[locked]:
+            out[key] = _text_labels(_points_of(pos[locked]), _strings(txt[locked]), col, _text_pt(0), bold=True)
+    return out
 
 
 # ----------------------------------------------------------------------------

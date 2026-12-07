@@ -190,6 +190,8 @@ class MenuCommandsMixin:
             "design.concrete.assign_beam": lambda: self.assign_reinforcement("Beam"),
             "design.concrete.assign_column": lambda: self.assign_reinforcement("Column"),
             "design.concrete.beam_lines": self.show_beam_lines,
+            "design.concrete.sets_table": self.rebar_sets_table,
+            "design.concrete.sets_show": self.toggle_rebar_set_labels,
             "design.concrete.tags_lock": lambda: self.lock_all_tags(True),
             "design.concrete.tags_unlock": lambda: self.lock_all_tags(False),
             "design.concrete.sets_lock_sel": lambda: self.lock_all_tags(True, selected=True),
@@ -575,6 +577,24 @@ class MenuCommandsMixin:
     def show_beam_lines(self):
         from .reinforcement_dialogs import BeamLinesDialog
         BeamLinesDialog(self).exec()
+
+    def rebar_sets_table(self):
+        """Design > Concrete Frame Design > Rebar Sets Table (and its export)."""
+        from .reinforcement_dialogs import RebarSetsTableDialog
+        d = self.doc.model.design
+        if not (d.beam_reinforcement or d.column_reinforcement):
+            self.state.status.emit("There are no rebar sets yet (Assign Beam / Column Rebar Set)")
+            return
+        RebarSetsTableDialog(self).exec()
+
+    def toggle_rebar_set_labels(self):
+        """Design > Concrete Frame Design > Show Rebar Sets in Windows: the set (tag) of each
+        concrete beam / column written on it in every window, locked / unlocked in two colours."""
+        on = not any(v.display_options.rebar_sets for v in self.views.viewports)
+        self.views.set_option_all("rebar_sets", on)
+        self.state.status.emit("Rebar sets shown on the members: blue locked (checked with the bars), "
+                               "orange unlocked (designed) - Display Options > Labels" if on else
+                               "Rebar sets no longer shown on the members")
 
     # --------------------------------------------------------------- File
     def close_model(self):
