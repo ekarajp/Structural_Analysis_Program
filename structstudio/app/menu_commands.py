@@ -377,14 +377,14 @@ class MenuCommandsMixin:
         if not marks:
             QtWidgets.QMessageBox.information(
                 self, f"Assign {kind} Reinforcement",
-                f"There is no {kind.lower()} mark yet: add the marks first (Design > Concrete Frame Design > "
+                f"There is no {kind.lower()} tag yet: add the tags first (Design > Concrete Frame Design > "
                 f"{kind} Reinforcement Schedule)")
             return
         choices = [NONE_MARK] + marks
 
         def fields(f):
             cur = getattr(f, "reinforcement", None) or NONE_MARK
-            out = [("mark", "Reinforcement mark", cur if cur in choices else NONE_MARK, {"choices": choices})]
+            out = [("mark", "Reinforcement tag", cur if cur in choices else NONE_MARK, {"choices": choices})]
             if kind == "Beam":
                 out.append(("line", "Whole beam line (every piece and span of the continuous beam)", True))
             return out
@@ -398,7 +398,7 @@ class MenuCommandsMixin:
             return f"{n} {what}(s): {'designed' if mark is None else 'checked with ' + mark}"
         self.assign_form(f"frame.reinforcement.{kind}", f"Assign {kind} Reinforcement", ("frame",), apply,
                          fields=fields,
-                         note="A beam line or column with a mark is checked with the bars of the schedule; "
+                         note="A beam line or column with a tag is checked with the bars of the schedule; "
                               "with none it is designed.")
 
     def show_beam_lines(self):

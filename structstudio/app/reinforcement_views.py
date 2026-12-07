@@ -71,6 +71,14 @@ class BeamSectionView(_View):
         self.k, self.unit = 1000.0, "mm"
         self.color = "#c0392b"
         self.problem = ""
+        self.group: List["BeamSectionView"] = []  # views drawn at one scale (the columns of a schedule)
+
+    def _fit_scale(self) -> float:
+        if not self.shape:
+            return float("inf")
+        r = self.rect().adjusted(4, 4, -4, -4)
+        W = max(self.shape["b"], self.shape.get("bf") or 0.0)
+        return min((r.width() - 50) / W, (r.height() - 34 - 26) / self.shape["h"])
 
     def set_data(self, shape, layers, cover, tie_d, k, unit, color):
         self.shape, self.layers, self.cover, self.tie_d = shape, layers, cover, tie_d
@@ -107,7 +115,7 @@ class BeamSectionView(_View):
         bf, tf = self.shape.get("bf") or b, self.shape.get("tf") or 0.0
         W = max(b, bf)
         text_h = 34
-        s = min((r.width() - 50) / W, (r.height() - text_h - 26) / h)
+        s = min([v._fit_scale() for v in self.group if v.shape] + [self._fit_scale()])
         cx = r.center().x() + 10
         top = r.top() + 8
 
@@ -323,112 +331,232 @@ def typical_line() -> BeamLine:
 
 
 class BeamElevationView(_View):
-    """The elevation of a beam line: the beam, its supports (columns / walls below, girders as
-    circles), span lengths, and for each position the length its bars cover - top bands for
-    the support positions, a bottom band for midspan, numbered as the schedule columns."""
+    """The elevation of a beam line drawn to scale, as on the beam details of the drawings:
+    the beam at its real depth, the columns at their real width (with break lines), girders
+    cut, the top and bottom bars of each part of the line with their hooks at the end
+    supports, the stirrups at their spacing, a numbered cut mark in each part (the schedule
+    columns), a chain of dimensions above for the parts and one below for the spans.
+
+    ``geom``: ``depth`` (m), ``supports`` {station: (kind, width m, girder depth m)},
+    ``zones`` {position: BeamZone}, ``diam`` {bar size: diameter m}, ``cover`` (m); the line's
+    stations times ``to_m`` are metres."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(190)
+        self.setMinimumHeight(260)
+        self.setMaximumHeight(320)
         self.line: Optional[BeamLine] = None
         self.end_zone, self.support_zone = 0.25, 1.0 / 3.0
-        self.kl, self.ul = 1.0, "m"  # model length -> shown
-        self.L = 1.0  # model length -> m
+        self.kl, self.ul = 1.0, "m"  # line stations -> shown
+        self.to_m = 1.0
+        self.geom: dict = {}
         self.caption = ""
 
-    def set_data(self, line, end_zone, support_zone, kl, ul, caption=""):
+    def set_data(self, line, end_zone, support_zone, kl, ul, caption="", geom=None, to_m=1.0):
         self.line, self.end_zone, self.support_zone = line, end_zone, support_zone
         self.kl, self.ul, self.caption = kl, ul, caption
+        self.geom, self.to_m = geom or {}, to_m
         self.update()
+
+    @staticmethod
+    def _chain(p, X, y, stations, texts, color, above=True):
+        """A chain of dimensions at height ``y``: ticks at ``stations``, a text over each part."""
+        p.setPen(_pen(color, 0.8))
+        p.drawLine(QtCore.QPointF(X(stations[0]) - 6, y), QtCore.QPointF(X(stations[-1]) + 6, y))
+        for st in stations:
+            x = X(st)
+            p.drawLine(QtCore.QPointF(x - 3.5, y + 3.5), QtCore.QPointF(x + 3.5, y - 3.5))
+            p.drawLine(QtCore.QPointF(x, y - 6), QtCore.QPointF(x, y + 6))
+        fm = p.fontMetrics()
+        for (a, b), t in zip(zip(stations, stations[1:]), texts):
+            w = X(b) - X(a)
+            if fm.horizontalAdvance(t) + 4 > w:
+                continue  # (no room: the ticks still show the part)
+            p.drawText(QtCore.QRectF(X(a), y - 17 if above else y + 3, w, 14), QtCore.Qt.AlignCenter, t)
 
     def paintEvent(self, _):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         fg, bg, concrete = self._colors()
-        r = self.rect().adjusted(4, 4, -4, -4)
+        dark = bg.lightness() < 128
+        dim = QtGui.QColor(fg)
+        dim.setAlpha(185)
+        r = self.rect().adjusted(2, 2, -2, -2)
         p.fillRect(r, bg)
-        ln = self.line
         f = p.font()
         f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
         p.setFont(f)
+        fm = p.fontMetrics()
+        ln = self.line
         if ln is None or ln.length <= 0:
             p.setPen(fg)
             p.drawText(r, QtCore.Qt.AlignCenter, "No beam line to draw")
             return
+        g = self.geom
+        tm = self.to_m
+        Lm = ln.length * tm
+        h = g.get("depth") or 0.5
+        cover = g.get("cover", 0.03)
+        diam = g.get("diam", {})
+        zinfo = g.get("zones", {})
+        sups = g.get("supports", {})
+        stub = max(0.25, 0.4 * h)  # column length drawn above and below the beam
+        top = r.top() + 2
         if self.caption:
-            p.setPen(fg)
-            p.drawText(QtCore.QRectF(r.left() + 6, r.top(), r.width() - 12, 16), QtCore.Qt.AlignLeft, self.caption)
-        x0, x1 = r.left() + 30, r.right() - 30
-        s = (x1 - x0) / ln.length
+            p.setPen(dim)
+            p.drawText(QtCore.QRectF(r.left() + 6, top, r.width() - 12, 14), QtCore.Qt.AlignLeft, self.caption)
+            top += 14
+        # rows: part dimensions, cut marks, top labels | drawing | bottom labels, span dimensions, legend
+        y_dim1, y_mark = top + 18, top + 40
+        geo_top = top + 64
+        geo_bottom_room = 92
+        avail_h = r.bottom() - geo_bottom_room - geo_top
+        half_w = max((w for _, w, _ in sups.values()), default=0.0) / 2
+        s = min((r.width() - 70) / (Lm + 2 * half_w), avail_h / (h + 2 * stub))
+        draw_w = (Lm + 2 * half_w) * s
+        x0 = r.left() + (r.width() - draw_w) / 2 + half_w * s
+        # the whole drawing centred in the height left over
+        spare = avail_h - (h + 2 * stub) * s
+        if spare > 0:
+            shift = spare / 2
+            y_dim1, y_mark, geo_top = y_dim1 + shift, y_mark + shift, geo_top + shift
 
-        def X(st):
-            return x0 + st * s
-        yb = r.top() + 70  # beam top
-        bh = 14
-        # zones: top bars of the support positions above, midspan / cantilever bands below
+        def X(st):  # station (line units) -> x
+            return x0 + st * tm * s
+        yb0 = geo_top + stub * s  # beam top
+        yb1 = yb0 + h * s
         zones = ln.zones(self.end_zone, self.support_zone)
-        for pos, a, b in zones:
-            col = QtGui.QColor(POSITION_COLORS[pos])
-            band = QtGui.QColor(col)
-            band.setAlpha(60)
-            if pos == "mid":
-                y = yb + bh + 6
-            else:
-                y = yb - 14
-            p.fillRect(QtCore.QRectF(X(a), y, (b - a) * s, 8), band)
-            p.setPen(_pen(col, 2.0))
-            p.drawLine(QtCore.QPointF(X(a), y + 4), QtCore.QPointF(X(b), y + 4))
-            # the number of the position (as the schedule columns) and the length it covers
-            cxp = X((a + b) / 2)
-            cyp = y - 13 if pos != "mid" else y + 22
-            p.setBrush(QtGui.QColor(bg))
-            p.drawEllipse(QtCore.QPointF(cxp, cyp), 8, 8)
-            p.setPen(col)
-            p.drawText(QtCore.QRectF(cxp - 8, cyp - 8, 16, 16), QtCore.Qt.AlignCenter, str(POSITION_NUMBER[pos]))
-            p.setBrush(QtCore.Qt.NoBrush)
-            if (b - a) * s > 46:
-                ty = cyp - 24 if pos != "mid" else cyp + 10
-                txt = _fmt((b - a) * self.kl)
-                if (b - a) * s > 70:
-                    txt += f" {self.ul}"
-                p.drawText(QtCore.QRectF(X(a), ty, (b - a) * s, 14), QtCore.Qt.AlignCenter, txt)
-        # the beam
-        p.setPen(_pen(fg, 1.2))
+        # concrete: the beam and the columns as one outline; girders cut
+        body = QtGui.QPainterPath()
+        body.addRect(QtCore.QRectF(X(0), yb0, Lm * s, h * s))
+        breaks = []
+        for st, (kind, w, gd) in sups.items():
+            x = X(st)
+            if kind in ("column", "wall"):
+                col = QtGui.QPainterPath()
+                col.addRect(QtCore.QRectF(x - w * s / 2, yb0 - stub * s, w * s, (h + 2 * stub) * s))
+                body = body.united(col)
+                breaks.append((x, w * s))
+        p.setPen(QtCore.Qt.NoPen)
         p.setBrush(concrete)
-        p.drawRect(QtCore.QRectF(X(0), yb, ln.length * s, bh))
+        p.drawPath(body)
         p.setBrush(QtCore.Qt.NoBrush)
-        # supports
-        for sp in ln.supports:
-            x = X(sp.station)
-            if sp.kind in ("column", "wall", "restraint"):
-                p.setPen(_pen(fg, 1.0))
-                p.setBrush(QtGui.QColor(fg.red(), fg.green(), fg.blue(), 60))
-                p.drawRect(QtCore.QRectF(x - 6, yb + bh, 12, 36))
-                p.drawRect(QtCore.QRectF(x - 6, yb - 30, 12, 30)) if sp.kind == "column" else None
-            else:  # a girder carrying the line
-                p.setBrush(QtGui.QColor(bg))
+        p.setPen(_pen(fg, 1.3))
+        p.drawPath(body)
+        # break lines across the column ends (the column goes on)
+        p.setPen(_pen(bg, 3.0))
+        for x, w in breaks:
+            for y in (yb0 - stub * s, yb1 + stub * s):
+                p.drawLine(QtCore.QPointF(x - w / 2 + 1, y), QtCore.QPointF(x + w / 2 - 1, y))
+        p.setPen(_pen(fg, 1.0))
+        for x, w in breaks:
+            for y in (yb0 - stub * s, yb1 + stub * s):
+                z = QtGui.QPolygonF([QtCore.QPointF(x - w / 2 - 5, y), QtCore.QPointF(x - 3, y),
+                                     QtCore.QPointF(x - 1, y - 4), QtCore.QPointF(x + 1, y + 4),
+                                     QtCore.QPointF(x + 3, y), QtCore.QPointF(x + w / 2 + 5, y)])
+                p.drawPolyline(z)
+        for st, (kind, w, gd) in sups.items():
+            x = X(st)
+            if kind == "beam":  # a girder carrying the line, cut: hatched
+                rc = QtCore.QRectF(x - w * s / 2, yb0, w * s, max(gd, h) * s)
+                p.setBrush(QtGui.QBrush(dim, QtCore.Qt.BDiagPattern))
                 p.setPen(_pen(fg, 1.2))
-                p.drawEllipse(QtCore.QPointF(x, yb + bh / 2), 9, 9)
-            p.setBrush(QtCore.Qt.NoBrush)
-        # span lengths
-        ydim = yb + bh + 62
-        p.setPen(_pen(fg, 0.8))
-        for g in ln.segments:
-            a, b = X(g.start), X(g.end)
-            p.drawLine(QtCore.QPointF(a, ydim), QtCore.QPointF(b, ydim))
-            for xx in (a, b):
-                p.drawLine(QtCore.QPointF(xx, ydim - 4), QtCore.QPointF(xx, ydim + 4))
-            label = ("cantilever " if g.kind == "cantilever" else "L = ") + f"{_fmt(g.length * self.kl)} {self.ul}"
-            p.drawText(QtCore.QRectF(a, ydim + 2, b - a, 14), QtCore.Qt.AlignCenter, label)
-        # legend
-        lx = r.left() + 6
-        ly = r.bottom() - 16
-        for pos in BEAM_POSITIONS:
-            if pos not in ln.positions():
+                p.drawRect(rc)
+                p.setBrush(QtCore.Qt.NoBrush)
+            elif kind == "restraint":
+                yy = yb1
+                p.setPen(_pen(fg, 1.2))
+                p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, yy), QtCore.QPointF(x - 9, yy + 14),
+                                               QtCore.QPointF(x + 9, yy + 14)]))
+        # stirrups at their spacing in each part (not inside the supports)
+        sup_spans = [(X(st) - w * s / 2, X(st) + w * s / 2) for st, (k, w, _) in sups.items() if k != "restraint"]
+        tie_col = QtGui.QColor("#9aa3ab" if dark else "#7f8790")
+        for pos, a, b in zones:
+            z = zinfo.get(pos)
+            if z is None or not z.stirrup_size or z.stirrup_spacing <= 0:
+                continue
+            sp = z.stirrup_spacing * tm * s
+            if sp < 2.5:
+                continue  # (closer than the screen can show)
+            dt = diam.get(z.stirrup_size, 0.009)
+            ya, yb = yb0 + (cover + dt / 2) * s, yb1 - (cover + dt / 2) * s
+            p.setPen(_pen(tie_col, max(0.7, dt * s)))
+            xx = X(a) + sp / 2
+            while xx <= X(b) + 1e-6:
+                if not any(lo - 1 <= xx <= hi + 1 for lo, hi in sup_spans) and X(0) + cover * s < xx < X(ln.length) - cover * s:
+                    p.drawLine(QtCore.QPointF(xx, ya), QtCore.QPointF(xx, yb))
+                xx += sp
+        # bars: top and bottom of each part (1st layers), hooked down / up at the end supports
+        bar_col = QtGui.QColor("#e74c3c" if dark else "#c0392b")
+        end_sup = {round(sp.station, 9) for sp in ln.supports if sp.position == "end"}
+        for pos, a, b in zones:
+            z = zinfo.get(pos)
+            if z is None:
+                continue
+            for layer, top_side in ((z.top, True), (z.bottom, False)):
+                if not layer.count:
+                    continue
+                db = diam.get(layer.size, 0.016)
+                dt = diam.get(z.stirrup_size, 0.009)
+                off = (cover + dt + db / 2) * s
+                y = yb0 + off if top_side else yb1 - off
+                xa, xb = X(a), X(b)
+                p.setPen(_pen(bar_col, max(1.4, db * s)))
+                for st, sign in ((a, -1), (b, 1)):
+                    at_end = abs(st) < 1e-9 or abs(st - ln.length) < 1e-9  # (an end support at a line end)
+                    if round(st, 9) in end_sup and at_end:
+                        kind, w, _ = sups.get(round(st, 9), ("column", 0.3, 0.0))
+                        if kind in ("column", "wall"):
+                            xe = X(st) + sign * (w / 2 - cover) * s
+                            hook = 12 * db * s
+                            p.drawLine(QtCore.QPointF(xe, y), QtCore.QPointF(xe, y + (hook if top_side else -hook)))
+                            if sign < 0:
+                                xa = xe
+                            else:
+                                xb = xe
+                p.drawLine(QtCore.QPointF(xa, y), QtCore.QPointF(xb, y))
+        # labels of each part: top bars above the beam, bottom bars and stirrups below
+        for pos, a, b in zones:
+            z = zinfo.get(pos)
+            w = X(b) - X(a)
+            if z is None:
                 continue
             col = QtGui.QColor(POSITION_COLORS[pos])
             p.setPen(col)
-            t = f"{POSITION_NUMBER[pos]} {POSITION_TITLES[pos]}"
-            w = p.fontMetrics().horizontalAdvance(t) + 16
-            p.drawText(QtCore.QRectF(lx, ly, w, 14), QtCore.Qt.AlignLeft, t)
-            lx += w
+            t = z.top_text() or "-"
+            if fm.horizontalAdvance(t) + 4 < w:
+                p.drawText(QtCore.QRectF(X(a), y_mark + 11, w, 13), QtCore.Qt.AlignCenter, t)
+            lines = [z.bottom_text() or "-"]
+            if z.stirrup_size:
+                lines.append(f"{z.stirrup_size}@{_fmt(z.stirrup_spacing * tm * 1000)}")
+            for k, t in enumerate(lines):
+                if fm.horizontalAdvance(t) + 4 < w:
+                    p.drawText(QtCore.QRectF(X(a), yb1 + stub * s + 4 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
+        # cut marks: a numbered diamond over a dashed cut line
+        for pos, a, b in zones:
+            xm = X((a + b) / 2)
+            col = QtGui.QColor(POSITION_COLORS[pos])
+            p.setPen(_pen(col, 0.9, QtCore.Qt.DashLine))
+            p.drawLine(QtCore.QPointF(xm, y_mark + 25), QtCore.QPointF(xm, yb1 + 4))
+            p.setPen(_pen(col, 1.3))
+            p.setBrush(QtGui.QColor(bg))
+            p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(xm, y_mark - 9), QtCore.QPointF(xm + 9, y_mark),
+                                           QtCore.QPointF(xm, y_mark + 9), QtCore.QPointF(xm - 9, y_mark)]))
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawText(QtCore.QRectF(xm - 9, y_mark - 9, 18, 18), QtCore.Qt.AlignCenter, str(POSITION_NUMBER[pos]))
+        # dimensions: the parts above, the spans (centre to centre of supports) below
+        bounds = sorted({round(a, 9) for _, a, _ in zones} | {round(b, 9) for _, _, b in zones})
+        self._chain(p, X, y_dim1, bounds, [_fmt((b - a) * self.kl) for a, b in zip(bounds, bounds[1:])], dim)
+        y_dim2 = yb1 + stub * s + 34
+        sb = sorted({round(g_.start, 9) for g_ in ln.segments} | {round(g_.end, 9) for g_ in ln.segments})
+        texts = []
+        for a, b in zip(sb, sb[1:]):
+            seg = next((g_ for g_ in ln.segments if abs(g_.start - a) < 1e-9), None)
+            texts.append(("cantilever " if seg is not None and seg.kind == "cantilever" else "L = ")
+                         + _fmt((b - a) * self.kl))
+        self._chain(p, X, y_dim2, sb, texts, dim, above=False)
+        p.setPen(dim)
+        p.drawText(QtCore.QRectF(r.left() + 6, min(r.bottom() - 14, y_dim2 + 22), r.width() - 12, 14),
+                   QtCore.Qt.AlignLeft,
+                   f"Lengths in {self.ul}; bar sizes and stirrup spacings (mm) of each part above and below; "
+                   f"drawn to scale")

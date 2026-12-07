@@ -242,13 +242,13 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
             if len(marks) > 1:
                 out.append(GeometryIssue(
                     "warning", "MIXED_REBAR_MARKS",
-                    f"the beam line {ln.frames[0]} ... {ln.frames[-1]} has more than one reinforcement mark "
-                    f"({', '.join(marks)}): one line takes one mark of the beam schedule "
+                    f"the beam line {ln.frames[0]} ... {ln.frames[-1]} has more than one reinforcement tag "
+                    f"({', '.join(marks)}): one line takes one tag of the beam schedule "
                     f"(Design > Concrete Frame Design > Assign Beam Reinforcement, whole line)", frames=list(ln.frames)))
             if not ln.supports:
                 out.append(GeometryIssue(
                     "warning", "REBAR_LINE_UNSUPPORTED",
-                    f"the beam line {ln.frames[0]} ... {ln.frames[-1]} has a reinforcement mark but no support "
+                    f"the beam line {ln.frames[0]} ... {ln.frames[-1]} has a reinforcement tag but no support "
                     f"(no column, wall, restraint or deeper beam): its schedule positions cannot be placed",
                     frames=list(ln.frames)))
     return out

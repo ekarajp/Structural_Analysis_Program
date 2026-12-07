@@ -155,9 +155,9 @@ def check_marks(design, rebar_sizes, materials, frames) -> List[tuple]:
             continue
         if f.type == "Column":
             if mark not in design.column_reinforcement:
-                out.append(("UNKNOWN_REBAR_MARK", f"Column {fname}: reinforcement {mark} is not a column mark"))
+                out.append(("UNKNOWN_REBAR_MARK", f"Column {fname}: reinforcement {mark} is not a column tag"))
         elif mark not in design.beam_reinforcement:
-            out.append(("UNKNOWN_REBAR_MARK", f"{f.type} {fname}: reinforcement {mark} is not a beam mark"))
+            out.append(("UNKNOWN_REBAR_MARK", f"{f.type} {fname}: reinforcement {mark} is not a beam tag"))
     return out
 
 

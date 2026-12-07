@@ -135,7 +135,7 @@ class _MarkList(QtWidgets.QWidget):
         super().__init__(parent)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(QtWidgets.QLabel("Marks"))
+        lay.addWidget(QtWidgets.QLabel("Tags"))
         self.list = QtWidgets.QListWidget()
         lay.addWidget(self.list, 1)
         row = QtWidgets.QGridLayout()
@@ -208,8 +208,8 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.error.setWordWrap(True)
         right.addWidget(self.error)
         note = QtWidgets.QLabel(
-            f"A {self.kind.lower()} with a mark is checked with these bars; one without is designed. Assign the "
-            f"marks with Design > Concrete Frame Design > Assign {self.kind} Reinforcement. Changing the "
+            f"A {self.kind.lower()} with a tag is checked with these bars; one without is designed. Assign the "
+            f"tags with Design > Concrete Frame Design > Assign {self.kind} Reinforcement. Changing the "
             "schedule keeps the analysis results.")
         note.setWordWrap(True)
         dim = QtGui.QColor(self.palette().color(QtGui.QPalette.WindowText))
@@ -284,7 +284,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
             self._select(pick)
         else:
             self._current = None
-            self.name_label.setText("Add a mark")
+            self.name_label.setText("Add a tag")
             self.usage.setText("")
             self.redraw()
 
@@ -352,7 +352,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
 
     def _ask_name(self, title: str, default: str) -> Optional[str]:
         while True:
-            name, ok = QtWidgets.QInputDialog.getText(self, title, "Mark (as in the schedule of the drawings)",
+            name, ok = QtWidgets.QInputDialog.getText(self, title, "Tag (as in the schedule of the drawings)",
                                                       text=default)
             if not ok:
                 return None
@@ -360,7 +360,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
             if not name:
                 continue
             if name in self.table:
-                QtWidgets.QMessageBox.information(self, title, f"There is already a mark {name}: type another")
+                QtWidgets.QMessageBox.information(self, title, f"There is already a tag {name}: type another")
                 default = name
                 continue
             return name
@@ -368,7 +368,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
     def add(self):
         if not self._commit_form():
             return
-        name = self._ask_name(f"Add {self.kind} Mark", free_mark(self.table, self.prefix))
+        name = self._ask_name(f"Add {self.kind} Tag", free_mark(self.table, self.prefix))
         if name:
             self.table[name] = self.new_mark(name)
             self._current = None
@@ -405,7 +405,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
             return
         name = self._current
         n = len(self._users(name))
-        text = f"Delete mark {name}?"
+        text = f"Delete tag {name}?"
         if n:
             text += f"\n\nIt is assigned to {n} {self.kind.lower()}(s): they will be designed instead."
         if QtWidgets.QMessageBox.question(self, "Delete", text) != QtWidgets.QMessageBox.Yes:
@@ -478,7 +478,8 @@ class PositionPanel(QtWidgets.QGroupBox):
         self.setStyleSheet(f"QGroupBox::title {{ color: {col}; font-weight: bold; }}")
         lay = QtWidgets.QVBoxLayout(self)
         self.view = BeamSectionView()
-        lay.addWidget(self.view, 1)
+        self.view.setFixedHeight(210)  # (the same size in every column: the sections compare at one scale)
+        lay.addWidget(self.view)
         form = QtWidgets.QFormLayout()
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         self.top, self.top2 = BarRow(m, k, u), BarRow(m, k, u)
@@ -499,12 +500,11 @@ class PositionPanel(QtWidgets.QGroupBox):
         sp.addWidget(self.spacing, 1)
         form.addRow("", sp)
         lay.addLayout(form)
-        self.copy_left = QtWidgets.QPushButton("◀ Same as the left column")
-        self.copy_left.setVisible(position != BEAM_POSITIONS[0])
-        lay.addWidget(self.copy_left)
-        self.na = QtWidgets.QLabel("")
-        self.na.setWordWrap(True)
-        lay.addWidget(self.na)
+        # copy every value of another section of the schedule
+        self.copy_from = QtWidgets.QComboBox()
+        self.copy_from.setToolTip("Take all the bars and stirrups of another section of this tag")
+        lay.addWidget(self.copy_from)
+        lay.addStretch(1)
         for w in (self.top, self.top2, self.bottom, self.bottom2):
             w.changed.connect(self.changed.emit)
         self.stirrup.currentIndexChanged.connect(lambda *_: self.changed.emit())
@@ -587,10 +587,16 @@ class BeamScheduleDialog(_ScheduleDialog):
         for p in BEAM_POSITIONS:
             pn = PositionPanel(p, self)
             pn.changed.connect(self.redraw)
-            pn.copy_left.clicked.connect(lambda _=False, pp=p: self.copy_from_left(pp))
+            pn.copy_from.activated.connect(lambda i, pp=p: self._copy_chosen(pp, i))
             self.panels[p] = pn
             row.addWidget(pn, 1)
         self.body.addLayout(row, 1)
+        self.absent = QtWidgets.QLabel("")
+        self.absent.setWordWrap(True)
+        self.body.addWidget(self.absent)
+        self.shown = list(BEAM_POSITIONS)
+        for pn in self.panels.values():
+            pn.view.group = [q.view for q in self.panels.values()]
         for cb in (self.end_zone, self.support_zone, self.line_box):
             cb.currentIndexChanged.connect(self.redraw)
         self.tie_mat.currentIndexChanged.connect(self.redraw)
@@ -612,31 +618,49 @@ class BeamScheduleDialog(_ScheduleDialog):
         self.line_box.clear()
         for ln in lines:
             t = ln.frames[0] if len(ln.frames) == 1 else f"{ln.frames[0]} ... {ln.frames[-1]}"
-            self.line_box.addItem(f"{t}  ({ln.story or ''}, {len(ln.segments)} parts)", ln.frames[0])
+            ns = sum(1 for g in ln.segments if g.kind == "span")
+            nc = len(ln.segments) - ns
+            what = f"{ns} span{'s' if ns != 1 else ''}" + (f" + {nc} cantilever{'s' if nc > 1 else ''}" if nc else "")
+            self.line_box.addItem(f"{t}  ({ln.story or ''}, {what})", ln.frames[0])
         if not lines:
-            self.line_box.addItem("a typical line (the mark is not assigned yet)", "")
+            self.line_box.addItem("a typical line (the tag is not assigned yet)", "")
         self.line_box.blockSignals(False)
         used = set()
         for ln in lines:
             used |= set(ln.positions())
+        # only the sections the beams of the tag have (all five while it is not assigned)
+        self.shown = [p for p in BEAM_POSITIONS if not used or p in used]
         mats_default = _first(self.model, "DB16", "#5", "H16", "D16")
         tie_default = _first(self.model, "RB9", "DB10", "#3", "H10")
         sp_default = 0.15 / self.model.units.factor("length")
         for p, pn in self.panels.items():
             pn.set_value(r.zones.get(p) or BeamZone(), mats_default, tie_default, sp_default)
-            off = bool(used) and p not in used
-            for w in (pn.top, pn.top2, pn.bottom, pn.bottom2, pn.stirrup, pn.legs, pn.spacing, pn.view):
-                w.setEnabled(not off)
-            pn.na.setText("The beams of this mark have no such position." if off else "")
+            pn.setVisible(p in self.shown)
+            pn.copy_from.blockSignals(True)
+            pn.copy_from.clear()
+            pn.copy_from.addItem("Same as section ...", "")
+            for q in self.shown:
+                if q != p:
+                    pn.copy_from.addItem(f"Same as section {POSITION_NUMBER[q]}  ({POSITION_TITLES[q]})", q)
+            pn.copy_from.setEnabled(pn.copy_from.count() > 1)
+            pn.copy_from.blockSignals(False)
+        missing = [POSITION_TITLES[p] for p in BEAM_POSITIONS if p not in self.shown]
+        self.absent.setText("The beams of this tag have no " + ", ".join(m.lower() for m in missing) +
+                            ": those sections are not asked." if missing else "")
         for box, v in ((self.end_zone, r.end_zone), (self.support_zone, r.support_zone)):
             i = min(range(box.count()), key=lambda j: abs(box.itemData(j) - v))
             box.setCurrentIndex(i)
 
-    def copy_from_left(self, p):
-        i = BEAM_POSITIONS.index(p)
-        if i == 0:
-            return
-        z = self.panels[BEAM_POSITIONS[i - 1]].value()
+    def _copy_chosen(self, p, index):
+        pn = self.panels[p]
+        src = pn.copy_from.itemData(index)
+        pn.copy_from.setCurrentIndex(0)
+        if src:
+            self.copy_section(p, src)
+
+    def copy_section(self, p, src):
+        """Section ``p`` takes every value of section ``src``."""
+        z = self.panels[src].value()
         self.panels[p].set_value(z, "", "", z.stirrup_spacing)
 
     def _shape(self):
@@ -655,14 +679,15 @@ class BeamScheduleDialog(_ScheduleDialog):
         kl, ul = self.du.factor(None, "length"), self.du.label(None, "length")
         key = self.line_box.currentData()
         line = next((ln for ln in self.lines() if ln.frames[0] == key), None) if key else None
-        cap = "" if line is not None else "A typical line - the mark is not assigned yet; the reaches are those chosen"
-        if line is None:
-            line, kl_draw = typical_line(), 1.0 / L * kl  # (drawn in metres)
-        else:
-            kl_draw = kl
-        self.elev.set_data(line, self.end_zone.currentData() or 0.25, self.support_zone.currentData() or 1 / 3,
-                           kl_draw, ul, cap)
+        cap = "" if line is not None else "A typical line - the tag is not assigned yet; the reaches are those chosen"
         shape = self._shape()
+        if line is None:
+            line, kl_draw, to_m = typical_line(), 1.0 / L * kl, 1.0  # (drawn in metres)
+        else:
+            kl_draw, to_m = kl, L
+        geom = self._geometry(line, shape, to_m)
+        self.elev.set_data(line, self.end_zone.currentData() or 0.25, self.support_zone.currentData() or 1 / 3,
+                           kl_draw, ul, cap, geom, to_m)
         cover = self.cover.model_value() * L
         sizes = self.model.rebar_sizes
         km = self.k / L  # m -> shown
@@ -674,10 +699,62 @@ class BeamScheduleDialog(_ScheduleDialog):
             pn.view.set_data(shape, layers, cover, tie.diameter * L if tie else 0.0, km, self.ulen,
                              POSITION_COLORS[p])
 
+    def _geometry(self, line, shape, to_m) -> dict:
+        """What the elevation draws to scale: the depth of the beam, the width of each support
+        along the line, the bars of each part (metres)."""
+        import math
+        m = self.model
+        L = m.units.factor("length")
+        depth = (shape or {}).get("h", 0.6)
+        if line.frames and line.frames[0] in m.frames:
+            sec = m.frame_sections.get(m.frames[line.frames[0]].section)
+            if sec is not None and sec.t3:
+                depth = sec.t3 * L
+        ux = uy = 0.0
+        if len(line.points) > 1 and line.points[0] in m.points and line.points[-1] in m.points:
+            a, b = m.points[line.points[0]], m.points[line.points[-1]]
+            n = math.hypot(b.x - a.x, b.y - a.y) or 1.0
+            ux, uy = (b.x - a.x) / n, (b.y - a.y) / n
+        sups = {}
+        for sp in line.supports:
+            w, gd = 0.30, 0.0
+            if sp.point in m.points:
+                for fr in m.frames.values():
+                    if sp.point not in (fr.point_i, fr.point_j):
+                        continue
+                    sec = m.frame_sections.get(fr.section)
+                    if sec is None or not sec.t3:
+                        continue
+                    if fr.type == "Column" and sp.kind == "column":
+                        if sec.shape == "Circular":
+                            w = sec.t3 * L
+                        else:  # vertical column: local 2 is X turned by the angle
+                            ang = math.radians(fr.angle or 0.0)
+                            c = abs(math.cos(ang) * ux + math.sin(ang) * uy)
+                            w = (sec.t3 * c + (sec.t2 or sec.t3) * math.sqrt(max(0.0, 1 - c * c))) * L
+                        break
+                    if fr.type == "Beam" and sp.kind == "beam" and fr.name not in line.frames:
+                        w, gd = (sec.t2 or 0.3) * L, sec.t3 * L
+                        break
+            elif sp.kind == "column":
+                w = 0.40
+            if sp.kind == "wall":
+                w = 0.25
+            sups[round(sp.station, 9)] = (sp.kind, w, gd)
+        zones = {p: self.panels[p].value() for p in self.shown}
+        diam = {n: rs.diameter * L for n, rs in m.rebar_sizes.items()}
+        # (the zone spacings are in model units: the view multiplies by to_m)
+        if to_m != L:
+            for z in zones.values():
+                z.stirrup_spacing = z.stirrup_spacing * L / to_m
+        return {"depth": depth, "supports": sups, "zones": zones, "diam": diam, "cover": self.cover.model_value() * L}
+
     def read_mark(self, r: BeamReinforcement):
         self._read_common(r)
-        zones: Dict[str, BeamZone] = {}
+        zones = {p: z for p, z in r.zones.items() if p not in self.shown}  # (kept for other beams)
         for p, pn in self.panels.items():
+            if p not in self.shown:
+                continue
             z = pn.value()
             if (z.top2.count and not z.top.count) or (z.bottom2.count and not z.bottom.count):
                 raise ValueError(f"{POSITION_TITLES[p]}: a 2nd layer without a 1st layer")
@@ -860,7 +937,7 @@ class BeamLinesDialog(QtWidgets.QDialog):
         self.du = DisplayUnits.of(self.model)
         kl, ul = self.du.factor(None, "length"), self.du.label(None, "length")
         self.lines = sorted(beam_lines(self.model), key=lambda ln: (str(ln.story or ""), _natural(ln.frames[0])))
-        cols = ["Story", "Beams", f"Length [{ul}]", "Supports", f"Spans / cantilevers [{ul}]", "Positions", "Mark"]
+        cols = ["Story", "Beams", f"Length [{ul}]", "Supports", f"Spans / cantilevers [{ul}]", "Positions", "Tag"]
         self.table = QtWidgets.QTableWidget(len(self.lines), len(cols))
         self.table.setHorizontalHeaderLabels(cols)
         self.table.verticalHeader().setVisible(False)

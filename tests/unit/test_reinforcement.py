@@ -183,7 +183,10 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     end.top.size.set_size("DB20")
     mid.bottom.count.setValue(3)
     mid.spacing.set_model_value(0.2)
-    d.panels["interior"].copy_left.click()  # (same as the midspan column)
+    cf = d.panels["interior"].copy_from  # "Same as section ...": the other sections, not itself
+    assert [cf.itemData(i) for i in range(1, cf.count())] == ["end", "mid", "cant_supp", "cantilever"]
+    cf.activated.emit(2)  # (section 2, midspan)
+    assert cf.currentIndex() == 0
     assert d.panels["interior"].value() == mid.value()
     assert d.cover.model_value() == pytest.approx(0.03)
     # the line drawn: the beams assigned are none yet - a typical line; the section from the model
@@ -210,16 +213,23 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     assert doc.results is not None
     assert rd.assign_marks(doc, ["B6"], "Column", "B1") == 0  # (no column picked)
     d = rd.BeamScheduleDialog(doc)
-    assert d.line_box.currentData() == "B0" and all(p.top.isEnabled() for p in d.panels.values())
+    assert d.line_box.currentData() == "B0" and all(not p.isHidden() for p in d.panels.values())
     d.reject()
     # a simple beam elsewhere with the mark: positions it does not have are disabled
     doc2 = Document(_frame_model(xs=(0, 6), columns=(0, 6), split_at=()))
     doc2.model.design.beam_reinforcement["B1"] = copy.deepcopy(doc.model.design.beam_reinforcement["B1"])
     doc2.model.frames["B0"].reinforcement = "B1"
     d2 = rd.BeamScheduleDialog(doc2)
-    assert d2.panels["end"].top.isEnabled() and not d2.panels["interior"].top.isEnabled()
-    assert "no such position" in d2.panels["cantilever"].na.text()
-    d2.reject()
+    # a simple beam has an end support and a midspan: the other sections are not asked
+    assert d2.shown == ["end", "mid"] and not d2.panels["end"].isHidden() and d2.panels["interior"].isHidden()
+    assert "interior support" in d2.absent.text()
+    cf = d2.panels["mid"].copy_from
+    assert [cf.itemData(i) for i in range(1, cf.count())] == ["end"]
+    d2.panels["mid"].top.count.setValue(3)
+    d2.accept()
+    kept = doc2.model.design.beam_reinforcement["B1"]
+    assert kept.zones["mid"].top.count == 3  # (and the hidden sections kept as they were)
+    assert kept.zones["interior"] == doc.model.design.beam_reinforcement["B1"].zones["interior"]
     # rename and delete in the schedule follow on the frames
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("B2", True))
     d = rd.BeamScheduleDialog(doc)
