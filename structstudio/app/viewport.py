@@ -3342,6 +3342,33 @@ class ModelViewport(QtWidgets.QWidget):
         pl = self.plane()
         return all(pl.contains(tuple(x), tol) for x in X)
 
+    def go_to_objects(self, X, story: Optional[str] = None) -> bool:
+        """Turn this window to where the points ``X`` are: a plan to ``story`` (their story),
+        an elevation to the plane that holds them all - on a grid line when one is there, else
+        at their ordinate (the window's own direction first; a beam along the other direction
+        turns it); a 3-D window stays.  Whether it shows them now."""
+        kind = self.config.kind
+        X = np.atleast_2d(np.asarray(X, float))
+        if kind == "plan":
+            if story and self.config.story != story and not self.shows_points(X):
+                self.set_story(story)
+        elif kind in ("xz", "yz") and not self.shows_points(X):
+            m = self.doc.model
+            tol = max(m.options.merge_tolerance, 1e-6) * 10
+            fits = []
+            if np.ptp(X[:, 1]) <= tol:
+                fits.append(("xz", float(X[:, 1].mean())))
+            if np.ptp(X[:, 0]) <= tol:
+                fits.append(("yz", float(X[:, 0].mean())))
+            if fits:
+                new_kind, value = next((f for f in fits if f[0] == kind), fits[0])
+                old = self.config.kind
+                self.config.kind = new_kind  # (the grid lines of that direction)
+                grid = next((n for n, _lab, v in self._elevation_lines() if abs(v - value) <= tol), None)
+                self.config.kind = old
+                self.set_view(new_kind, grid=grid, ordinate=None if grid else value)
+        return self.shows_points(X)
+
     def zoom_to(self, X, margin: float = 0.6):
         """Zoom this window onto the coordinates (keeps the view direction)."""
         X = np.atleast_2d(np.asarray(X, float))

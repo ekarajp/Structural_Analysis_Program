@@ -1625,6 +1625,38 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             text += "   (not in the open windows - open a 3-D view or its elevation)"
         self.statusBar().showMessage(text, 15000)
 
+    def show_frames(self, names, what: str = ""):
+        """Select ``names`` (a rebar set's beams / columns) and show them: plan windows go to
+        their story, elevation windows to the elevation that holds them (a grid line when one
+        is there), 3-D windows keep their view; they flash where shown."""
+        import numpy as np
+        m = self.doc.model
+        names = [n for n in names if n in m.frames]
+        if not names:
+            return 0
+        self.state.set_selection(names)
+        pts = []
+        for n in names:
+            f = m.frames[n]
+            for p in (f.point_i, f.point_j):
+                if p in m.points:
+                    pt = m.points[p]
+                    pts.append((pt.x, pt.y, pt.z))
+        X = np.array(pts, float)
+        stories = [m.frames[n].story for n in names if m.frames[n].story]
+        story = None
+        if stories:  # (the highest story of a column stack: its plan shows the top column)
+            story = max(set(stories), key=lambda s_: m.stories[s_].elevation if s_ in m.stories else 0.0)
+        shown = 0
+        for vp in self.views.visible_viewports():
+            if vp.go_to_objects(X, story):
+                vp.flash(X)
+                shown += 1
+        self.statusBar().showMessage(
+            f"{what + ': ' if what else ''}{len(names)} member(s) selected"
+            + ("" if shown else "   (not in the open windows - open a 3-D view or its elevation)"), 15000)
+        return shown
+
     def _locate_issue(self, attr: str, name: str, zoom: bool = True):
         """From the problems list: select the object (so it can be fixed right
         away) and show where it is."""

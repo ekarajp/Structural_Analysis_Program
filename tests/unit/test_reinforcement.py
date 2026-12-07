@@ -789,3 +789,36 @@ def test_a_layer_takes_any_mix_of_sizes_and_the_elevation_draws_every_layer(app)
     d.accept()
     z = doc.model.design.beam_reinforcement["BS1"].zones["end"]
     assert z.top.text() == "2-DB20 + 1-DB16" and len(z.top_layers()) == 2
+
+
+def test_show_a_rebar_set_in_the_model(app, request):
+    """(2026-12-08) Rebar sets > Show in Model: the set's members are selected; a plan window
+    goes to their story, an elevation window to the elevation holding them (on its grid line,
+    turned to the other direction for a beam along it), a 3-D window keeps its view."""
+    from structstudio.app.document import Document
+    from structstudio.app.mainwindow import MainWindow
+    from structstudio.app import reinforcement_dialogs as rd
+    w = MainWindow(Document(_building()))
+
+    def _close():
+        w.doc.dirty = False
+        w.close()
+        w.deleteLater()
+    request.addfinalizer(_close)
+    m = w.doc.model
+    ln = next(ln for ln in beam_lines(m) if len(ln.frames) == 3 and ln.story == "Story2")
+    rd.assign_sets(w.doc, [ln.frames[0]], "Beam", rd.NEW_SET, "line")
+    vps = w.views.visible_viewports()
+    assert vps
+    plan, elev = vps[0], (vps[1] if len(vps) > 1 else vps[0])
+    plan.set_view("plan", story="Story1")
+    p0 = m.points[m.frames[ln.frames[0]].point_i]
+    elev.set_view("yz", ordinate=p0.x + 100.0) if elev is not plan else None
+    d = rd.BeamScheduleDialog(w.doc, w, "BS1")
+    assert d.show_btn.isEnabled()
+    d.show_in_model()
+    d.reject()
+    assert sorted(w.state.frames) == sorted(ln.frames)
+    assert plan.config.story == "Story2"
+    if elev is not plan:  # (the beam runs along X: an X-Z elevation at its y, on its grid line)
+        assert elev.config.kind == "xz" and elev.shows_points([(p0.x, p0.y, p0.z)])

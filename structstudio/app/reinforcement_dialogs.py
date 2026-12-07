@@ -411,7 +411,14 @@ class _ScheduleDialog(QtWidgets.QDialog):
         right.addLayout(self.body, 1)
         self.usage = QtWidgets.QLabel("")
         self.usage.setWordWrap(True)
-        right.addWidget(self.usage)
+        place_row = QtWidgets.QHBoxLayout()
+        place_row.addWidget(self.usage, 1)
+        self.show_btn = QtWidgets.QPushButton("Show in Model")
+        self.show_btn.setToolTip("Select this set's members in the model: plans go to their story, elevations to "
+                                 "the elevation that holds them, 3-D views keep their view")
+        self.show_btn.clicked.connect(self.show_in_model)
+        place_row.addWidget(self.show_btn)
+        right.addLayout(place_row)
         self.error = QtWidgets.QLabel("")
         self.error.setStyleSheet("color: #c0392b")
         self.error.setWordWrap(True)
@@ -601,6 +608,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         places = set_places(self.model, self.kind, self.original(name))
         r = self.table.get(name)
         dn = f" Tag: {r.label}." if r is not None and r.label else ""
+        self.show_btn.setEnabled(bool(places) and hasattr(self.parent(), "show_frames"))
         if not places:
             self.usage.setText(f"No place yet (Assign {self.kind} Rebar Set).{dn}")
             self.usage.setStyleSheet("")
@@ -626,6 +634,16 @@ class _ScheduleDialog(QtWidgets.QDialog):
         if self._current is not None and self._current in self.table:
             self.table[self._current].label = text.strip()
             self._label_item(self._current)
+
+    def show_in_model(self):
+        """Select the current set's members in the model and turn the windows to them."""
+        if self._current is None:
+            return
+        names = self._users(self._current)
+        win = self.parent()
+        hook = getattr(win, "show_frames", None)
+        if names and hook is not None:
+            hook(names, f"rebar set {self._current}")
 
     def copy_bars_from(self):
         """Take the bars of another set (a copy: the sets stay separate); the name, lock and
