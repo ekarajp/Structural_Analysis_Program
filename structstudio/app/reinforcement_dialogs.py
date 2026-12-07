@@ -1068,7 +1068,7 @@ class BeamScheduleDialog(_ScheduleDialog):
         self.panel_scroll.setWidget(panel_host)
         self.panels: Dict[str, PositionPanel] = {}
         self.keyinfo: Dict[str, tuple] = {}  # key -> (position, section or None, number)
-        self._make_panels([(p, p, None) for p in BEAM_POSITIONS])
+        self._make_panels([])  # (made for the set shown)
         self.body.addWidget(self.panel_scroll, 1)
         self.absent = QtWidgets.QLabel("")
         self.absent.setWordWrap(True)
@@ -1077,7 +1077,7 @@ class BeamScheduleDialog(_ScheduleDialog):
         self.fit_note.setWordWrap(True)
         self.fit_note.setStyleSheet("color: #c0392b")
         self.body.addWidget(self.fit_note)
-        self.shown = list(BEAM_POSITIONS)
+        self.shown = []
         for cb in (self.end_zone, self.support_zone, self.line_box):
             cb.currentIndexChanged.connect(self.redraw)
         self.tie_mat.currentIndexChanged.connect(self.redraw)
@@ -1095,25 +1095,31 @@ class BeamScheduleDialog(_ScheduleDialog):
 
     def _make_panels(self, keys, groups=None):
         """The sections: ``keys`` [(key, position, None)] - one per position the set's beams
-        have, numbered as the typical beam details (1-5), never more."""
+        have, numbered as the typical beam details (1-5), never more.  The cards of the
+        sections kept are reused (a set switched to opens at once)."""
         info = {k: (p_, s_, POSITION_NUMBER[p_]) for k, p_, s_ in keys}
         groups = [[k] for k, _p, _s in keys]
         if groups == getattr(self, "groups", None) and info == self.keyinfo:
             return
-        for pn in list(getattr(self, "cards", {}).values()):
+        old = dict(getattr(self, "cards", {}))
+        for k, pn in old.items():
             self.panel_row.removeWidget(pn)
-            pn.setParent(None)
-            pn.deleteLater()
+            if k not in info:
+                pn.setParent(None)
+                pn.deleteLater()
         self.panels, self.cards, self.keyinfo, self.groups = {}, {}, info, groups
         self.lead_of = {k: k for k in info}
         for k, pos, _sec in keys:
-            pn = PositionPanel(pos, self, key=k)
-            pn.setMinimumWidth(300)
-            pn.changed.connect(self.redraw)
-            pn.copy_from.activated.connect(lambda idx, kk=k: self._copy_chosen(kk, idx))
+            pn = old.get(k)
+            if pn is None:
+                pn = PositionPanel(pos, self, key=k)
+                pn.setMinimumWidth(300)
+                pn.changed.connect(self.redraw)
+                pn.copy_from.activated.connect(lambda idx, kk=k: self._copy_chosen(kk, idx))
             self.cards[k] = pn
             self.panels[k] = pn
             self.panel_row.addWidget(pn, 1)
+            pn.show()
         for pn in self.cards.values():
             pn.view.group = [q.view for q in self.cards.values()]
 
