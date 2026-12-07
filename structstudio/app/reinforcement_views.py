@@ -584,32 +584,52 @@ class BeamElevationView(_View):
         bar_other = QtGui.QColor(bar_col)  # (the bars of another tag: faded)
         bar_other.setAlpha(80)
         end_sup = {round(sp.station, 9) for sp in ln.supports if sp.position == "end"}
+        # as drawn in beam details: each layer at its own depth (the 1st at the cover, the next a
+        # clear gap max(db, 25 mm) further in); the 1st layer's first group (the corner bars, the
+        # same along the set) on the line, its further groups as a second line just inside it
+        # over their part; every line hooked at an end support
+        def bar_line(a_, b_, depth_off, top_side, db, col, inset_px=0.0):
+            for pa, pb, d in (pieces(a_, b_) if not top_side else [(a_, b_, None)]):
+                y = (yb0 + depth_off * s + inset_px) if top_side else (yb0 + d * s - depth_off * s - inset_px)
+                xa, xb = X(pa), X(pb)
+                p.setPen(_pen(col, max(1.4, db * s)))
+                for st, sign in ((pa, -1), (pb, 1)):
+                    at_end = abs(st) < 1e-9 or abs(st - ln.length) < 1e-9  # (an end support at a line end)
+                    if round(st, 9) in end_sup and at_end:
+                        kind, w, _ = sups.get(round(st, 9), ("column", 0.3, 0.0))
+                        if kind in ("column", "wall"):
+                            xe = X(st) + sign * (w / 2 - cover) * s - sign * inset_px
+                            hook = 12 * db * s
+                            p.drawLine(QtCore.QPointF(xe, y), QtCore.QPointF(xe, y + (hook if top_side else -hook)))
+                            if sign < 0:
+                                xa = xe
+                            else:
+                                xb = xe
+                p.drawLine(QtCore.QPointF(xa, y), QtCore.QPointF(xb, y))
+                if inset_px:  # (the ends of bars that stop in the span: short ticks)
+                    for xx in (xa, xb):
+                        p.drawLine(QtCore.QPointF(xx, y - 2.5), QtCore.QPointF(xx, y + 2.5))
         for pos, a, b, z, _tag, mine, *num in parts:
             if z is None:
                 continue
-            for layer, top_side in ((z.top, True), (z.bottom, False)):
-                if not layer.count:
-                    continue
-                db = diam.get(layer.size, 0.016)
-                dt = diam.get(z.stirrup_size, 0.009)
-                off = (cover + dt + db / 2) * s
-                p.setPen(_pen(bar_col if mine else bar_other, max(1.4, db * s)))
-                for pa, pb, d in (pieces(a, b) if not top_side else [(a, b, None)]):
-                    y = yb0 + off if top_side else yb0 + d * s - off
-                    xa, xb = X(pa), X(pb)
-                    for st, sign in ((pa, -1), (pb, 1)):
-                        at_end = abs(st) < 1e-9 or abs(st - ln.length) < 1e-9  # (an end support at a line end)
-                        if round(st, 9) in end_sup and at_end:
-                            kind, w, _ = sups.get(round(st, 9), ("column", 0.3, 0.0))
-                            if kind in ("column", "wall"):
-                                xe = X(st) + sign * (w / 2 - cover) * s
-                                hook = 12 * db * s
-                                p.drawLine(QtCore.QPointF(xe, y), QtCore.QPointF(xe, y + (hook if top_side else -hook)))
-                                if sign < 0:
-                                    xa = xe
-                                else:
-                                    xb = xe
-                    p.drawLine(QtCore.QPointF(xa, y), QtCore.QPointF(xb, y))
+            col = bar_col if mine else bar_other
+            dt = diam.get(z.stirrup_size, 0.009)
+            for layers, top_side in ((z.top_layers(), True), (z.bottom_layers(), False)):
+                reach = cover + dt
+                for li, layer in enumerate(layers):
+                    gs = layer.groups()
+                    if not gs:
+                        continue
+                    dmax = max(diam.get(sz, 0.016) for _n, sz in gs)
+                    off = reach + dmax / 2
+                    reach += dmax + max(0.025, dmax)
+                    if li == 0:
+                        bar_line(a, b, off, top_side, diam.get(gs[0][1], 0.016), col)
+                        if len(gs) > 1:  # (the bars beside the corners: a line just inside)
+                            bar_line(a, b, off, top_side, max(diam.get(sz, 0.016) for _n, sz in gs[1:]), col,
+                                     inset_px=max(3.0, 0.5 * dmax * s + 2))
+                    else:
+                        bar_line(a, b, off, top_side, dmax, col)
         # labels of each part of this tag: top bars above the beam, bottom bars and stirrups below
         for pos, a, b, z, _tag, mine, *num in parts:
             w = X(b) - X(a)

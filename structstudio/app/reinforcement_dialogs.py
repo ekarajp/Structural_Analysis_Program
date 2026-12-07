@@ -99,51 +99,104 @@ class SizeBox(QtWidgets.QComboBox):
 
 
 class BarRow(QtWidgets.QWidget):
-    """A layer of bars: how many (none ... 20) of which size, half at each side, and extra bars
-    of another size between them ("+ 1 x DB12": 2-DB16 + 1-DB12).  The 1st layer's main bars
-    are the set's 2 corner bars (fixed here: ``lock_main``)."""
+    """A layer of bars in groups, each a count (none ... 20) of one size - any mix, as 4-DB20 +
+    1-DB16.  The first group: in the 1st layer of a beam the set's 2 corner bars (fixed here:
+    ``lock_main``); "+" adds a group (up to 4), "x" takes one away."""
 
     changed = QtCore.Signal()
+    MAX_GROUPS = 4
 
     def __init__(self, model, k, unit, parent=None):
         super().__init__(parent)
-        lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(3)
-        self.count = QtWidgets.QSpinBox()
-        self.count.setRange(0, 20)
-        self.count.setSpecialValueText("none")
-        self.count.setSuffix(" ×")
-        self.size = SizeBox(model, k, unit)
-        self.extra = QtWidgets.QSpinBox()
-        self.extra.setRange(0, 20)
-        self.extra.setPrefix("+ ")
-        self.extra.setSpecialValueText("+ 0")
-        self.extra.setSuffix(" ×")
-        self.extra.setToolTip("Extra bars between the side bars, of another size if wanted (2-DB16 + 1-DB12)")
-        self.extra_size = SizeBox(model, k, unit)
-        for sb in (self.size, self.extra_size):
-            sb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            sb.setMinimumContentsLength(5)
-        lay.addWidget(self.count)
-        lay.addWidget(self.size, 1)
-        lay.addWidget(self.extra)
-        lay.addWidget(self.extra_size, 1)
+        v = QtWidgets.QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
+        self._spins: List[QtWidgets.QSpinBox] = []
+        self._sizes: List[SizeBox] = []
+        self._lines: List[QtWidgets.QWidget] = []
+        for i in range(self.MAX_GROUPS):
+            line = QtWidgets.QWidget()
+            h = QtWidgets.QHBoxLayout(line)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(3)
+            sp = QtWidgets.QSpinBox()
+            sp.setRange(0, 20)
+            sp.setSuffix(" ×")
+            sp.setSpecialValueText("none" if i == 0 else "0 ×")
+            if i:
+                sp.setPrefix("+ ")
+                sp.setSpecialValueText("+ 0 ×")
+            sz = SizeBox(model, k, unit)
+            sz.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            sz.setMinimumContentsLength(6)
+            h.addWidget(sp)
+            h.addWidget(sz, 1)
+            if i == 0:
+                self.add_btn = QtWidgets.QToolButton()
+                self.add_btn.setText("+")
+                self.add_btn.setToolTip("Add a group of bars of another size to this layer (as 4-DB20 + 1-DB16)")
+                self.add_btn.clicked.connect(self.add_group)
+                h.addWidget(self.add_btn)
+            else:
+                rm = QtWidgets.QToolButton()
+                rm.setText("×")
+                rm.setToolTip("Take this group away")
+                rm.clicked.connect(lambda _=False, j=i: self.remove_group(j))
+                h.addWidget(rm)
+            v.addWidget(line)
+            sp.valueChanged.connect(lambda val, j=i: self._count_changed(j, val))
+            sz.currentIndexChanged.connect(lambda *_: self.changed.emit())
+            self._spins.append(sp)
+            self._sizes.append(sz)
+            self._lines.append(line)
+        # (the first two groups by name: count / size, extra / extra_size)
+        self.count, self.size = self._spins[0], self._sizes[0]
+        self.extra, self.extra_size = self._spins[1], self._sizes[1]
         self._main_locked = False
-        self.count.valueChanged.connect(self._sync)
-        self.extra.valueChanged.connect(self._sync)
-        self.size.currentIndexChanged.connect(lambda *_: self.changed.emit())
-        self.extra_size.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        self._shown = 1
+        self._sync()
+
+    def _count_changed(self, j, val):
+        if j and val and j >= self._shown:
+            self._shown = j + 1  # (a count given: its group shows)
         self._sync()
 
     def _sync(self, *_):
-        self.size.setEnabled(self.count.value() > 0 and not self._main_locked)
+        for i, (line, sp, sz) in enumerate(zip(self._lines, self._spins, self._sizes)):
+            line.setVisible(i < self._shown)
+            sz.setEnabled(sp.value() > 0 and not (i == 0 and self._main_locked))
         self.count.setEnabled(not self._main_locked)
-        self.extra_size.setEnabled(self.extra.value() > 0)
+        self.add_btn.setEnabled(self._shown < self.MAX_GROUPS)
         self.changed.emit()
 
+    def add_group(self):
+        if self._shown < self.MAX_GROUPS:
+            j = self._shown
+            self._shown += 1
+            self._spins[j].blockSignals(True)
+            self._spins[j].setValue(1)
+            self._spins[j].blockSignals(False)
+            self._sync()
+
+    def remove_group(self, j: int):
+        """Group ``j`` taken away: the ones after it move up."""
+        vals = [(sp.value(), sz.size()) for sp, sz in zip(self._spins, self._sizes)][:self._shown]
+        del vals[j]
+        self._fill(vals)
+
+    def _fill(self, vals):
+        self._shown = max(1, len(vals))
+        for i, (sp, sz) in enumerate(zip(self._spins, self._sizes)):
+            n, size = vals[i] if i < len(vals) else (0, "")
+            sp.blockSignals(True)
+            sp.setValue(n)
+            sp.blockSignals(False)
+            if size:
+                sz.set_size(size)
+        self._sync()
+
     def lock_main(self, size: Optional[str]):
-        """The main bars fixed as the 2 corner bars of ``size`` (None: free again)."""
+        """The first group fixed as the 2 corner bars of ``size`` (None: free again)."""
         self._main_locked = size is not None
         if size is not None:
             self.count.blockSignals(True)
@@ -154,16 +207,15 @@ class BarRow(QtWidgets.QWidget):
         self._sync()
 
     def value(self) -> BarLayer:
-        n, e = self.count.value(), self.extra.value()
-        size, esize = self.size.size(), self.extra_size.size()
-        return BarLayer(n if n and size else 0, size if n and size else "",
-                        e if e and esize else 0, esize if e and esize else "")
+        groups = [(sp.value(), sz.size()) for sp, sz in zip(self._spins, self._sizes)
+                  if sp.value() and sz.size()]
+        return BarLayer.of(*groups)
 
     def set_value(self, b: BarLayer, default_size: str):
-        self.count.setValue(b.count)
-        self.size.set_size(b.size or default_size)
-        self.extra.setValue(b.extra if b.extra_size else 0)
-        self.extra_size.set_size(b.extra_size or b.size or default_size)
+        gs = [(b.count, b.size or default_size)] + [g for g in b.groups()[1 if b.count and b.size else 0:]]
+        if not (b.count and b.size):
+            gs = [(0, default_size)] + b.groups()
+        self._fill(gs[:self.MAX_GROUPS])
 
 
 class LayerStack(QtWidgets.QWidget):

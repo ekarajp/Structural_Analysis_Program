@@ -102,7 +102,7 @@ def test_every_number_in_the_model_has_a_unit_rule():
             if any(k in t for k in ("List[PointLoad]", "List[FrameLoad]", "List[AreaLoad]", "List[TendonPoint]",
                                     "List[TendonLoad]", "List[PanelLoadCase]", "List[GroundDisplacement]",
                                     "List[SpectrumLoad]", "List[ComboItem]", "List[TimeHistoryLoad]",
-                                    "List[LinkDOF]", "List[BarLayer]", "Modifiers", "list")) \
+                                    "List[LinkDOF]", "List[BarLayer]", "List[BarGroup]", "Modifiers", "list")) \
                     and f.name not in ("points",):
                 continue  # nested objects: converted on their own
             missing.append(f"{name}.{f.name}: {t}")

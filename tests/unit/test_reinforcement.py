@@ -624,7 +624,8 @@ def test_any_number_of_layers_up_to_what_the_depth_holds(app):
     m = _frame_model(xs=(0, 6), columns=(0, 6), split_at=())
     z = BeamZone(stirrup_size="RB9", stirrup_spacing=0.15)
     z.set_layers([BarLayer(3, "DB20"), BarLayer(2, "DB20"), BarLayer(2, "DB16")], [BarLayer(2, "DB16")])
-    assert z.top_text() == "3-DB20 + 2-DB20 + 2-DB16" and z.top_more == [BarLayer(2, "DB16")]
+    # (layers joined by " / ", the groups of one layer by " + ")
+    assert z.top_text() == "3-DB20 / 2-DB20 / 2-DB16" and z.top_more == [BarLayer(2, "DB16")]
     m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03, {"mid": z, "end": BeamZone(
         top=BarLayer(2, "DB16"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)})
     m.frames["B0"].reinforcement = "BS1"
@@ -751,3 +752,40 @@ def test_mixed_bars_corner_bars_and_one_depth_per_set(app):
     n, made = rd.assign_sets(doc, ["B0"], "Beam", "BS1", "line")
     assert n == 3 and len(made) == 2
     assert doc.model.frames["B0"].reinforcement == "BS1" and doc.model.frames["B6"].reinforcement in made
+
+
+
+def test_a_layer_takes_any_mix_of_sizes_and_the_elevation_draws_every_layer(app):
+    """(2026-12-08) A layer is groups of bars of any sizes (4-DB20 + 1-DB16: the 2 corners, 2
+    DB20 and 1 DB16 between); the schedule adds / removes groups; the elevation draws each layer
+    at its depth and the bars beside the corners as a line of their own, at once."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    b = BarLayer.of((2, "DB20"), (2, "DB20"), (1, "DB16"))
+    assert b.text() == "4-DB20 + 1-DB16" and b.total() == 5
+    assert b.diameters({"DB20": 20, "DB16": 16}.get) == [20, 20, 16, 20, 20]
+    m = _frame_model(xs=(0, 6), columns=(0, 6), split_at=())
+    m.design.beam_reinforcement["BS1"] = rd.default_set(m, "Beam", "BS1")
+    m.frames["B0"].reinforcement = "BS1"
+    doc = Document(m)
+    d = rd.BeamScheduleDialog(doc)
+    row = d.panels["end"].top
+    row.add_group()
+    row.add_group()
+    row._spins[1].setValue(2)
+    row._sizes[1].set_size("DB20")
+    row._spins[2].setValue(1)
+    row._sizes[2].set_size("DB16")
+    d.corner_top.set_size("DB20")
+    assert row.value().text() == "4-DB20 + 1-DB16" and row.value().count == 2
+    calls = []
+    orig = d.elev.update
+    d.elev.update = lambda *a: (calls.append(1), orig())
+    d.panels["end"].top_stack.n.setValue(2)  # (a 2nd layer: the elevation is drawn again at once)
+    d.panels["end"].top2.count.setValue(2)
+    assert calls and len(d.elev.geom["parts"][0][3].top_layers()) == 2
+    row.remove_group(1)
+    assert row.value().text() == "2-DB20 + 1-DB16"
+    d.accept()
+    z = doc.model.design.beam_reinforcement["BS1"].zones["end"]
+    assert z.top.text() == "2-DB20 + 1-DB16" and len(z.top_layers()) == 2

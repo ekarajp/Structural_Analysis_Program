@@ -32,40 +32,74 @@ POSITION_TITLES = {"end": "End support", "mid": "Midspan", "interior": "Interior
 
 
 @dataclass
+class BarGroup:
+    """``count`` bars of size ``size``: one group of a layer beyond the first two."""
+
+    count: int = 0
+    size: str = ""
+
+
+@dataclass
 class BarLayer:
-    """``count`` bars of size ``size`` (a name of Define > Reinforcing Bar Sizes), half at each
-    side, and ``extra`` bars of ``extra_size`` between them in the middle (2-DB16 + 1-DB12: a
-    DB16 at each side, a DB12 between)."""
+    """One layer of bars in groups, each a count of one size (a name of Define > Reinforcing
+    Bar Sizes): ``count`` x ``size`` first (in the 1st layer of a beam the 2 corner bars), then
+    ``extra`` x ``extra_size``, then the groups of ``more`` - any mix, as 4-DB20 + 1-DB16 (2 DB20
+    corners + 2 DB20 + 1 DB16).  Each group is laid half at each side, inward in turn; an odd one
+    in the middle."""
 
     count: int = 0
     size: str = ""
     extra: int = 0
     extra_size: str = ""
+    more: List[BarGroup] = field(default_factory=list)
+
+    def groups(self) -> List[tuple]:
+        """[(count, size)] of the groups with bars, in turn."""
+        out = [(self.count, self.size), (self.extra, self.extra_size)] + [(g.count, g.size) for g in self.more]
+        return [(n, sz) for n, sz in out if n and sz]
+
+    def set_groups(self, groups) -> "BarLayer":
+        gs = [(int(n), sz) for n, sz in groups if n and sz]
+        first = gs[0] if gs else (0, "")
+        second = gs[1] if len(gs) > 1 else (0, "")
+        self.count, self.size = first
+        self.extra, self.extra_size = second
+        self.more = [BarGroup(n, sz) for n, sz in gs[2:]]
+        return self
+
+    @classmethod
+    def of(cls, *groups) -> "BarLayer":
+        """A layer of the groups (count, size) given."""
+        return cls().set_groups(groups)
 
     def total(self) -> int:
-        return (self.count if self.size else 0) + (self.extra if self.extra_size else 0)
+        return sum(n for n, _ in self.groups())
 
     def text(self) -> str:
-        main = f"{self.count}-{self.size}" if self.count and self.size else ""
-        if self.extra and self.extra_size:
-            if main and self.extra_size == self.size:
-                return f"{self.count + self.extra}-{self.size}"
-            return f"{main} + {self.extra}-{self.extra_size}" if main else f"{self.extra}-{self.extra_size}"
-        return main
+        """As in the drawings: the counts of each size summed, the sizes in turn (4-DB20 + 1-DB16)."""
+        by: Dict[str, int] = {}
+        for n, sz in self.groups():
+            by[sz] = by.get(sz, 0) + n
+        return " + ".join(f"{n}-{sz}" for sz, n in by.items())
 
     def area(self, sizes) -> float:
-        def a(size, n):
-            rs = sizes.get(size) if size else None
-            return n * rs.area if (rs is not None and n) else 0.0
-        return a(self.size, self.count) + a(self.extra_size, self.extra)
+        total = 0.0
+        for n, sz in self.groups():
+            rs = sizes.get(sz)
+            total += n * rs.area if rs is not None else 0.0
+        return total
 
     def diameters(self, dia) -> List[float]:
-        """The diameters of the bars from one side to the other (``dia``: size -> diameter):
-        the main bars split between the sides, the extra ones in the middle."""
-        main = [dia(self.size)] * (self.count if self.size else 0)
-        mid = [dia(self.extra_size)] * (self.extra if self.extra_size else 0)
-        left = (len(main) + 1) // 2
-        return main[:left] + mid + main[left:]
+        """The diameters of the bars from one side to the other (``dia``: size -> diameter)."""
+        left, right, mid = [], [], []
+        for n, sz in self.groups():
+            d = dia(sz)
+            half = n // 2
+            left += [d] * half
+            right += [d] * half
+            if n % 2:
+                mid.append(d)
+        return left + mid + right[::-1]
 
 
 @dataclass
@@ -102,10 +136,12 @@ class BeamZone:
                     or self.stirrup_size)
 
     def top_text(self) -> str:
-        return " + ".join(t for t in (b.text() for b in self.top_layers()) if t)
+        """The top layers as in the drawings: groups of a layer joined by +, layers by /
+        (4-DB20 + 1-DB16 / 2-DB16: the 1st layer, then the 2nd)."""
+        return " / ".join(t for t in (b.text() for b in self.top_layers()) if t)
 
     def bottom_text(self) -> str:
-        return " + ".join(t for t in (b.text() for b in self.bottom_layers()) if t)
+        return " / ".join(t for t in (b.text() for b in self.bottom_layers()) if t)
 
 
 def _trim(layers: List[BarLayer]) -> List[BarLayer]:
@@ -223,7 +259,7 @@ class ColumnReinforcement:
         return 2 * self.bars_2 + 2 * self.bars_3 - 4
 
 
-REINFORCEMENT_TYPES = (BarLayer, BeamZone, BeamReinforcement, ColumnReinforcement)
+REINFORCEMENT_TYPES = (BarGroup, BarLayer, BeamZone, BeamReinforcement, ColumnReinforcement)
 
 
 # A beam set over spans of one size keys its zones by position ("mid"); over spans of several
@@ -837,23 +873,18 @@ def corner_sizes(r) -> tuple:
 
 
 def with_corners(layer: BarLayer, corner: str) -> BarLayer:
-    """A 1st layer as the 2 corner bars ``corner`` and the rest between: the outer 2 of its main
-    bars become the corners (n bars -> 2 corners + n - 2 extra, the count kept); its extra bars
-    stay extra."""
+    """A 1st layer as the 2 corner bars ``corner`` and its other groups: the outer 2 of its
+    first group become the corners (the count kept: 4-DB20 -> 2 DB20 corners + 2 DB20)."""
     if not corner:
         return layer
-    out = BarLayer(2, corner)
+    gs = layer.groups()
     rest = []
-    if layer.size and layer.count:
-        n = layer.count - 2
-        if n > 0:
-            rest.append((layer.size, n))
-    if layer.extra_size and layer.extra:
-        rest.append((layer.extra_size, layer.extra))
-    if rest:  # (one size between the corners: the commoner one; the count kept)
-        size = max(rest, key=lambda sn: sn[1])[0]
-        out.extra, out.extra_size = sum(n for _s, n in rest), size
-    return out
+    if gs:
+        n, sz = gs[0]
+        if n > 2:
+            rest.append((n - 2, sz))
+        rest += gs[1:]
+    return BarLayer.of((2, corner), *rest)
 
 
 def apply_corners(r) -> bool:
