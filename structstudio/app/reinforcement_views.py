@@ -611,14 +611,23 @@ class BeamElevationView(_View):
                 continue  # (closer than the screen can show)
             dt = diam.get(z.stirrup_size, 0.009)
             p.setPen(_pen(tie_col if mine else grey, max(0.7, dt * s)))
-            xx = X(a) + sp / 2
-            while xx <= X(b) + 1e-6:
+            # (as the typical details: the first stirrup 50 mm from the face of a support)
+            sa, sb = sups.get(round(a, 9)), sups.get(round(b, 9))
+            x_lo = X(a) + (sa[1] / 2 + 0.05) * s if sa is not None and sa[0] != "restraint" else X(a) + sp / 2
+            x_hi = X(b) - (sb[1] / 2 + 0.05) * s if sb is not None and sb[0] != "restraint" else X(b)
+            xs_ = []
+            xx = x_lo
+            while xx <= x_hi + 1e-6:
+                xs_.append(xx)
+                xx += sp
+            if sb is not None and sb[0] != "restraint" and xs_ and x_hi - xs_[-1] > 0.3 * sp:
+                xs_.append(x_hi)  # (the last one 50 mm from the face too)
+            for xx in xs_:
                 st = a + (xx - X(a)) / (tm * s)
                 if not any(lo - 1 <= xx <= hi + 1 for lo, hi in sup_spans) and \
                         X(0) + cover * s < xx < X(ln.length) - cover * s:
                     p.drawLine(QtCore.QPointF(xx, yb0 + (cover + dt / 2) * s),
                                QtCore.QPointF(xx, Y1(st) - (cover + dt / 2) * s))
-                xx += sp
         # bars: top and bottom of each part (1st layers), hooked down / up at the end supports
         bar_col = QtGui.QColor("#e74c3c" if dark else "#c0392b")
         bar_other = QtGui.QColor(bar_col)  # (the bars of another tag: faded)
