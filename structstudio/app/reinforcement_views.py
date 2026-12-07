@@ -348,7 +348,8 @@ class BeamElevationView(_View):
 
     ``geom``: ``depths`` [(start, end, depth m)] along the line (or ``depth`` one depth),
     ``supports`` {station: (kind, width m, girder depth m)}, ``parts`` [(position, start, end,
-    BeamZone or None, tag, this tag?[, section number])] (or ``zones`` {position: BeamZone}
+    BeamZone or None, tag, this tag?[, section number, the position its section is drawn as])]
+    (or ``zones`` {position: BeamZone}
     for one tag),
     ``span_tags`` [(start, end, tag, this tag?)], ``diam`` {bar size: diameter m}, ``cover``
     (m); the line's stations times ``to_m`` are metres.
@@ -391,20 +392,58 @@ class BeamElevationView(_View):
         zinfo = g.get("zones", {})
         return [(pos, a, b, zinfo.get(pos), "", True) for pos, a, b in self.line.zones(self.end_zone, self.support_zone)]
 
-    def _frame(self, height: float):
-        """(rows top, beam-geometry top, room below, available height) for a widget ``height``."""
+    def _frame(self, height: float, rows=(1, 2)):
+        """(rows top, beam-geometry top, room below, available height) for a widget ``height``
+        with ``rows`` (label lines above the beam, below it)."""
         top = 2 + (14 if self.caption else 0)
-        geo_top = top + 64
-        return top, geo_top, 92, (height - 2) - 92 - geo_top
+        geo_top = top + 64 + 13 * (rows[0] - 1)
+        below = 92 + 13 * (rows[1] - 2)
+        return top, geo_top, below, (height - 2) - below - geo_top
 
-    def _scales(self, width: float, height: float):
+    def _label_font(self):
+        f = QtGui.QFont(self.font())
+        f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
+        return f
+
+    @staticmethod
+    def _label_lines(fm, single: str, layers: List[str], w: float, limit: int) -> List[str]:
+        """The label of a part ``w`` wide: on one line when it fits, else a line for each layer
+        (at most ``limit``; a line still too long is cut with an ellipsis) - never left out."""
+        if fm.horizontalAdvance(single) + 4 < w or len(layers) <= 1 and limit <= 1:
+            lines = [single]
+        else:
+            lines = list(layers) or [single]
+            if len(lines) > limit:
+                lines = lines[:limit - 1] + [" / ".join(lines[limit - 1:])]
+        return [fm.elidedText(t, QtCore.Qt.ElideRight, max(8, int(w - 2))) for t in lines]
+
+    def _rows(self, width: float, height: float):
+        """(label lines above the beam, below it) the parts need: 1 and 2 (bars, stirrups), more
+        when a part is too narrow for its layers on one line."""
+        if self.line is None or self.line.length <= 0:
+            return (1, 2)
+        s = min(self._scales(width, height))
+        fm = QtGui.QFontMetrics(self._label_font())
+        top, bot = 1, 2
+        for part in self._parts():
+            a, b, z, mine = part[1], part[2], part[3], part[5]
+            if z is None or not mine:
+                continue
+            w = (b - a) * self.to_m * s
+            if fm.horizontalAdvance(z.top_text() or "-") + 4 >= w:
+                top = max(top, len(z.top_layers()) or 1)
+            if fm.horizontalAdvance(z.bottom_text() or "-") + 4 >= w:
+                bot = max(bot, (len(z.bottom_layers()) or 1) + 1)
+        return (min(top, 4), min(bot, 5))
+
+    def _scales(self, width: float, height: float, rows=(1, 2)):
         """(scale fitting the width, scale fitting the height) in px per metre."""
         ln = self.line
         Lm = ln.length * self.to_m
         hmax = max(d for _, _, d in self._depths())
         stub = max(0.25, 0.4 * hmax)
         half_w = max((w for _, w, _ in self.geom.get("supports", {}).values()), default=0.0) / 2
-        _, _, _, avail_h = self._frame(height)
+        _, _, _, avail_h = self._frame(height, rows)
         return (width - 4 - 70) / (Lm + 2 * half_w), avail_h / (hmax + 2 * stub)
 
     def content_width(self, viewport_w: int, height: int) -> int:
@@ -492,7 +531,8 @@ class BeamElevationView(_View):
                     out.append((lo, hi, d))
             return out or [(a, b, hmax)]
         stub = max(0.25, 0.4 * hmax)  # column length drawn above and below the beam
-        top, geo_top, geo_bottom_room, avail_h = self._frame(self.height())
+        rows = self._rows(self.width(), self.height())
+        top, geo_top, geo_bottom_room, avail_h = self._frame(self.height(), rows)
         top += r.top() - 2
         geo_top += r.top() - 2
         if self.caption:
@@ -500,7 +540,7 @@ class BeamElevationView(_View):
             p.drawText(QtCore.QRectF(r.left() + 6, top - 14, r.width() - 12, 14), QtCore.Qt.AlignLeft, self.caption)
         y_dim1, y_mark = top + 18, top + 40
         half_w = max((w for _, w, _ in sups.values()), default=0.0) / 2
-        s_w, s_h = self._scales(self.width(), self.height())
+        s_w, s_h = self._scales(self.width(), self.height(), rows)
         s = min(s_w, s_h)
         draw_w = (Lm + 2 * half_w) * s
         x0 = r.left() + (r.width() - draw_w) / 2 + half_w * s
@@ -635,25 +675,26 @@ class BeamElevationView(_View):
             w = X(b) - X(a)
             if z is None or not mine:
                 continue
-            col = QtGui.QColor(POSITION_COLORS[pos])
+            col = QtGui.QColor(POSITION_COLORS[num[1] if len(num) > 1 else pos])  # (its section's colour)
             p.setPen(col)
-            t = z.top_text() or "-"
-            if fm.horizontalAdvance(t) + 4 < w:
-                p.drawText(QtCore.QRectF(X(a), y_mark + 11, w, 13), QtCore.Qt.AlignCenter, t)
-            lines = [z.bottom_text() or "-"]
+            # (a part too narrow for its layers on one line: a line each; never left out)
+            tops = self._label_lines(fm, z.top_text() or "-", [b_.text() for b_ in z.top_layers()], w, rows[0])
+            for k, t in enumerate(tops):
+                p.drawText(QtCore.QRectF(X(a), y_mark + 11 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
+            lines = self._label_lines(fm, z.bottom_text() or "-", [b_.text() for b_ in z.bottom_layers()], w,
+                                      rows[1] - 1)
             if z.stirrup_size:
-                lines.append(f"{z.stirrup_size}@{_fmt(z.stirrup_spacing * tm * 1000)}")
+                lines += self._label_lines(fm, f"{z.stirrup_size}@{_fmt(z.stirrup_spacing * tm * 1000)}", [], w, 1)
             for k, t in enumerate(lines):
-                if fm.horizontalAdvance(t) + 4 < w:
-                    p.drawText(QtCore.QRectF(X(a), yB + stub * s + 4 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
+                p.drawText(QtCore.QRectF(X(a), yB + stub * s + 4 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
         # cut marks of this tag: a numbered diamond over a dashed cut line
         for pos, a, b, z, _tag, mine, *num in parts:
             if not mine:
                 continue
             xm = X((a + b) / 2)
-            col = QtGui.QColor(POSITION_COLORS[pos])
+            col = QtGui.QColor(POSITION_COLORS[num[1] if len(num) > 1 else pos])  # (its section's colour)
             p.setPen(_pen(col, 0.9, QtCore.Qt.DashLine))
-            p.drawLine(QtCore.QPointF(xm, y_mark + 25), QtCore.QPointF(xm, Y1((a + b) / 2) + 4))
+            p.drawLine(QtCore.QPointF(xm, y_mark + 25 + 13 * (rows[0] - 1)), QtCore.QPointF(xm, Y1((a + b) / 2) + 4))
             p.setPen(_pen(col, 1.3))
             p.setBrush(QtGui.QColor(bg))
             p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(xm, y_mark - 9), QtCore.QPointF(xm + 9, y_mark),
@@ -681,7 +722,7 @@ class BeamElevationView(_View):
         bounds = sorted({round(a, 9) for _, a, *_ in parts} | {round(b, 9) for _, _, b, *_ in parts})
         if len(bounds) > 1:
             self._chain(p, X, y_dim1, bounds, [_fmt((b - a) * self.kl) for a, b in zip(bounds, bounds[1:])], dim)
-        y_dim2 = yB + stub * s + 34
+        y_dim2 = yB + stub * s + 34 + 13 * (rows[1] - 2)
         sb = sorted({round(g_.start, 9) for g_ in ln.segments} | {round(g_.end, 9) for g_ in ln.segments})
         texts = []
         for a, b in zip(sb, sb[1:]):

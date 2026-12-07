@@ -412,11 +412,14 @@ class MenuCommandsMixin:
                 continue
             what = f"{len(names)} {kind.lower()}{'s' if len(names) > 1 else ''}"
 
-            def new(kind=kind, names=names):
+            def new(kind=kind, names=names, edit=True):
                 n, made = assign_sets(self.doc, names, kind, NEW_SET, "span" if kind == "Beam" else "column")
                 self.state.status.emit(f"{n} {kind.lower()}(s): new rebar set{'s' if len(made) > 1 else ''} "
                                        f"{', '.join(made)}" + (" (their whole spans)" if kind == "Beam" else ""))
-            out[sub.addAction(f"New rebar set for the {what}" + (" (their whole spans)" if kind == "Beam" else ""))] = new
+                if made and edit:  # (a new set has the usual bars: its bars are what comes next)
+                    (self.beam_reinforcement_schedule if kind == "Beam" else self.column_reinforcement_schedule)(made[0])
+            out[sub.addAction(f"New rebar set for the {what}" + (" (their whole spans)" if kind == "Beam" else "")
+                              + " and edit its bars...")] = new
 
             def assign(kind=kind, names=names):
                 self.state.set_selection(names)

@@ -268,6 +268,11 @@ def test_compact_file_keeps_the_defaults_it_was_saved_with(tmp_path, monkeypatch
 def test_full_files_of_earlier_versions_still_open(tmp_path):
     m = _tower(2)
     p = tmp_path / "old.ssj.json"
-    p.write_text(m.to_json(compact=False).replace('"schema_version": "2.4"', '"schema_version": "2.3"'),
-                 encoding="utf-8")
+    # (2026-12-08: the version written is the program's own - "2.4" here no longer matched after
+    # the schema went on, and the file was read as a current one)
+    from structstudio.model import model as mm
+    text = m.to_json(compact=False)
+    cur = f'"schema_version": "{mm.SCHEMA_VERSION}"'
+    assert cur in text
+    p.write_text(text.replace(cur, '"schema_version": "2.3"'), encoding="utf-8")
     assert Model.from_json(str(p)).hash() == m.hash()

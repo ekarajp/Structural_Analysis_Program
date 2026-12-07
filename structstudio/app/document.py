@@ -456,6 +456,11 @@ class Document:
             # several towers: new objects go to the tower of the window drawn in
             self.model.active_tower = getattr(self, "active_tower", None)
             before = {t: set(getattr(self.model, t)) for t in ("points", "frames", "areas")}
+            design = self.model.design
+            sets_before = None
+            if design.beam_reinforcement or design.column_reinforcement:
+                from ..model.reinforcement import tagged_state
+                sets_before = tagged_state(self.model)
             try:
                 func(self.model)
             finally:
@@ -463,6 +468,13 @@ class Document:
             # what the command made gets the next labels (a model that uses labels)
             from .commands import label_new_objects
             label_new_objects(self.model, before)
+            if sets_before is not None:  # a rebar set is one place: copies of its frames get copies of it
+                from ..model.reinforcement import keep_sets_apart
+                made = keep_sets_apart(self.model, sets_before)
+                if made:
+                    olds = sorted({o for _k, o, _n, _f in made})
+                    self.note(f"Rebar sets: {', '.join(olds)} would be at more than one place - each further "
+                              f"place got a copy with the same bars ({', '.join(n for _k, _o, n, _f in made)})", "info")
             bad = nonfinite_points(self.model)
             if bad:  # never commit a model with inf / NaN coordinates (refused, never clamped)
                 p = self.model.points[bad[0]]

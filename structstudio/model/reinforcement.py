@@ -1,13 +1,15 @@
 """Reinforcement of concrete beams and columns (Design > Concrete Frame Design).
 
 The reinforcement is not a property of the frame section: one section size serves beams with
-different bars.  A *mark* (B1, B2 ... / C1, C2 ...) holds the bars of a beam line or a column,
-as in the beam and column schedules of the drawings, and is assigned to the frames
-(``Frame.reinforcement``).  A frame with a mark is *checked* with those bars; a frame without
-one, or with an unlocked mark, is *designed* (the program chooses the bars - an unlocked mark
-keeps its bars for when it is locked again).  In the program a mark is called a *tag*.
+different bars.  A *rebar set* (code: mark; BS1, BS2 ... / CS1 ...) holds the bars of one place -
+a run of whole spans of one depth along a beam line, or a run of columns in a column stack - and
+is assigned to its frames (``Frame.reinforcement``).  A frame with a locked set is *checked*
+with those bars; a frame without one, or with an unlocked set, is *designed* (an unlocked set
+keeps its bars for when it is locked again).  The *tag* of a set (``label``) is its name in the
+drawings and reports, shared by the sets with the same details; it is not used by the analysis
+or design.
 
-Beam marks give the bars at up to five positions of a beam line - which of them a line has
+Beam sets give the bars at up to five positions of their spans - which of them a place has
 follows from its supports (:mod:`structstudio.model.beam_lines`):
 
     end         end support (no cantilever beyond it)
@@ -89,6 +91,14 @@ class BarLayer:
             total += n * rs.area if rs is not None else 0.0
         return total
 
+    def signature(self) -> tuple:
+        """The bars side to side by size name: equal for layers with the same bars however
+        their groups are split (2 + 2 DB20 = 4 DB20)."""
+        return tuple(self.diameters(lambda sz: sz))
+
+    def sizes(self) -> List[str]:
+        return [sz for _n, sz in self.groups()]
+
     def diameters(self, dia) -> List[float]:
         """The diameters of the bars from one side to the other (``dia``: size -> diameter)."""
         left, right, mid = [], [], []
@@ -134,6 +144,17 @@ class BeamZone:
     def is_empty(self) -> bool:
         return not (any(b.total() for b in self.top_layers()) or any(b.total() for b in self.bottom_layers())
                     or self.stirrup_size)
+
+    def signature(self) -> tuple:
+        """What the bars are, however they are stored (for comparing details)."""
+        return (tuple(b.signature() for b in self.top_layers()), tuple(b.signature() for b in self.bottom_layers()),
+                self.stirrup_size, self.stirrup_legs if self.stirrup_size else 0,
+                round(self.stirrup_spacing, 9) if self.stirrup_size else 0.0)
+
+    def sizes(self) -> List[str]:
+        """Every bar size named (all layers, all groups, the stirrups)."""
+        out = [sz for b in self.top_layers() + self.bottom_layers() for sz in b.sizes()]
+        return out + ([self.stirrup_size] if self.stirrup_size else [])
 
     def top_text(self) -> str:
         """The top layers as in the drawings: groups of a layer joined by +, layers by /
@@ -275,13 +296,16 @@ def split_key(key: str):
 
 
 def zone_for(r, position: str, section: str = None):
-    """The bars of beam set ``r`` at ``position`` in a beam of ``section`` (its own section of
-    that size, else the position's)."""
+    """The bars of beam set ``r`` at ``position`` in a beam of ``section``: its own section of
+    that size, else the position's, else (kept by size only) the first size's."""
     if section:
         z = r.zones.get(zone_key(position, section))
         if z is not None:
             return z
-    return r.zones.get(position)
+    z = r.zones.get(position)
+    if z is None:  # (kept by size only - the spans were of several sizes: the first size's)
+        z = next((r.zones[k] for k in sorted(r.zones) if split_key(k)[0] == position and "|" in k), None)
+    return z
 
 
 def section_at(model, line, station: float):
@@ -325,16 +349,18 @@ def check_marks(design, rebar_sizes, materials, frames) -> List[tuple]:
             for mat_field in ("long_material", "tie_material"):
                 m = getattr(r, mat_field)
                 if m and m not in materials:
-                    out.append(("REBAR_MARK_MATERIAL", f"{kind} reinforcement {name}: material {m} is not defined"))
+                    out.append(("REBAR_MARK_MATERIAL", f"{kind} rebar set {name}: material {m} is not defined "
+                                                       f"(Define > Materials)"))
             sizes = []
-            if isinstance(r, BeamReinforcement):
+            if isinstance(r, BeamReinforcement):  # (every layer, every group, the corner bars)
                 for z in r.zones.values():
-                    sizes += [b.size for b in (z.top, z.top2, z.bottom, z.bottom2) if b.count] + [z.stirrup_size]
+                    sizes += z.sizes()
+                sizes += [r.corner_top, r.corner_bottom]
             else:
                 sizes += [r.bar_size, r.tie_size]
             for s in sorted({s for s in sizes if s}):
                 if s not in rebar_sizes:
-                    out.append(("REBAR_MARK_SIZE", f"{kind} reinforcement {name}: bar size {s} is not defined "
+                    out.append(("REBAR_MARK_SIZE", f"{kind} rebar set {name}: bar size {s} is not defined "
                                                    f"(Define > Reinforcing Bar Sizes)"))
     for fname, f in frames.items():
         mark = getattr(f, "reinforcement", None)
@@ -348,8 +374,11 @@ def check_marks(design, rebar_sizes, materials, frames) -> List[tuple]:
     return out
 
 
-def mark_users(frames, mark: str) -> List[str]:
-    return [n for n, f in frames.items() if getattr(f, "reinforcement", None) == mark]
+def mark_users(frames, mark: str, kind: str = None) -> List[str]:
+    """The frames carrying rebar set ``mark`` (``kind`` Beam / Column: only those - a beam set
+    and a column set may have one name)."""
+    return [n for n, f in frames.items() if getattr(f, "reinforcement", None) == mark
+            and (kind is None or (f.type == "Column") == (kind == "Column"))]
 
 
 def free_mark(table: dict, prefix: str) -> str:
@@ -472,16 +501,14 @@ def fit_problems(model, r, sections, positions=None) -> List[str]:
                                          [max(b.diameters(d)) for b in tl if b.total()],
                                          [max(b.diameters(d)) for b in bl if b.total()])
                 if not ok_h:
-                    num = f"section {BEAM_POSITIONS.index(p) + 1} " if not ksec and p in BEAM_POSITIONS else ""
-                    out.append(f"{sec}: {num}({title}) {len(tl)} top + {len(bl)} bottom layers do not fit in "
+                    out.append(f"{sec}: {title} - {len(tl)} top + {len(bl)} bottom layers do not fit in "
                                f"the depth - {_mm(-room)} mm too many (clear gaps of max(db, 25 mm))")
                 for where, layer in rows:
                     if not layer.total():
                         continue
                     ok, gap, need = layer_fit(shape["b"], cover, d(z.stirrup_size), layer.diameters(d))
-                    if not ok:
-                        num = f"section {BEAM_POSITIONS.index(p) + 1} " if not ksec and p in BEAM_POSITIONS else ""
-                        out.append(f"{sec}: {num}({title}) {where} "
+                    if not ok:  # (by the position's name: the section numbers are the schedule's)
+                        out.append(f"{sec}: {title} {where} "
                                    f"{layer.text()} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
         return out
     for sec in sections:
@@ -550,9 +577,12 @@ BEAM_SET_PREFIX, COLUMN_SET_PREFIX = "BS", "CS"
 _BAR_FIELDS_SKIP = ("name", "locked", "notes", "label", "tag_locked", "auto_name")
 
 
-def same_bars(a, b) -> bool:
-    """Whether two rebar sets of a kind have the same bars (materials, cover, reaches, every
-    position / face) - all but their name, lock, notes and drawing name."""
+def same_bars(a, b, keys_a=None, keys_b=None) -> bool:
+    """Whether two rebar sets of a kind have the same bars (materials, cover, reaches, corner
+    bars, every position / face) - all but their name, lock, notes and tag; layers compare by
+    their bars, however split in groups.  ``keys_a`` / ``keys_b``: the sections each set's
+    place has (only those compare; the places must have the same ones) - without them every
+    section with bars compares."""
     if type(a) is not type(b):
         return False
     import dataclasses
@@ -561,15 +591,43 @@ def same_bars(a, b) -> bool:
             continue
         va, vb = getattr(a, f.name), getattr(b, f.name)
         if f.name == "zones":
-            keys = {k for k, z in va.items() if not z.is_empty()} | {k for k, z in vb.items() if not z.is_empty()}
-            if any(va.get(k) != vb.get(k) for k in keys):
-                return False
+            if keys_a is not None and keys_b is not None:
+                if set(keys_a) != set(keys_b):
+                    return False
+                keys = set(keys_a)
+            else:
+                keys = {k for k, z in va.items() if not z.is_empty()} | {k for k, z in vb.items() if not z.is_empty()}
+            empty = BeamZone().signature()
+            for k in keys:
+                za, zb = va.get(k), vb.get(k)
+                if (za.signature() if za is not None else empty) != (zb.signature() if zb is not None else empty):
+                    return False
         elif isinstance(va, float) or isinstance(vb, float):
             if abs((va or 0.0) - (vb or 0.0)) > 1e-9 * max(1.0, abs(va or 0.0), abs(vb or 0.0)):
                 return False
         elif va != vb:
             return False
     return True
+
+
+def rename_section_in_sets(design, old: str, new: str) -> int:
+    """A frame section was renamed: the beam sets' sections of that size follow (zone keys
+    position|section); the number of keys renamed."""
+    n = 0
+    for r in design.beam_reinforcement.values():
+        for key in [k for k in r.zones if split_key(k)[1] == old]:
+            r.zones[zone_key(split_key(key)[0], new)] = r.zones.pop(key)
+            n += 1
+    return n
+
+
+def unused_sets(model) -> List[tuple]:
+    """The rebar sets no frame carries: [(kind, name)]."""
+    used = {(f.type == "Column", f.reinforcement) for f in model.frames.values() if f.reinforcement}
+    out = []
+    for kind, table in (("Beam", model.design.beam_reinforcement), ("Column", model.design.column_reinforcement)):
+        out += [(kind, n) for n in table if ((kind == "Column"), n) not in used]
+    return out
 
 
 def column_stacks(model, frames=None) -> List[List[str]]:
@@ -723,18 +781,40 @@ def split_shared_sets(model, names=None, keep=None, label_old: bool = True) -> L
     return out
 
 
-def label_conflicts(design) -> List[tuple]:
+def used_zone_keys(model, kind: str = "Beam") -> Dict[str, List[str]]:
+    """{beam set: the zone keys its place has} (the sections its schedule shows) - for the
+    sets with a place."""
+    if kind != "Beam":
+        return {}
+    from .beam_lines import beam_lines
+    marked = [n for n, f in model.frames.items() if f.type == "Beam" and f.reinforcement]
+    lines = beam_lines(model, marked) if marked else []
+    by: Dict[str, list] = {}
+    for ln in lines:
+        for t in {model.frames[n].reinforcement for n in ln.frames if model.frames[n].reinforcement}:
+            by.setdefault(t, []).append(ln)
+    return {t: [k for k, _p, _s in set_zone_keys(model, lns, t)] for t, lns in by.items()
+            if t in model.design.beam_reinforcement}
+
+
+def label_conflicts(design, model=None) -> List[tuple]:
     """Tags (names in the drawings) shared by rebar sets whose bars differ: [(kind, tag, [set
-    names])] - told when the drawings and reports are made, not by Check Model."""
+    names])] - told when the drawings and reports are made, not by Check Model.  With
+    ``model`` only the sections each set's place has compare."""
     out = []
+    keys = used_zone_keys(model) if model is not None else {}
     for kind, table in (("Beam", design.beam_reinforcement), ("Column", design.column_reinforcement)):
         by = {}
         for n, r in table.items():
             if r.label:
                 by.setdefault(r.label, []).append(n)
+
+        def same(a, b):
+            ka, kb = (keys.get(a), keys.get(b)) if kind == "Beam" else (None, None)
+            return same_bars(table[a], table[b], ka, kb)
         for lab, ns in sorted(by.items()):
             ns = sorted(ns)
-            if len(ns) > 1 and not all(same_bars(table[ns[0]], table[x]) for x in ns[1:]):
+            if len(ns) > 1 and not all(same(ns[0], x) for x in ns[1:]):
                 out.append((kind, lab, ns))
     return out
 
@@ -755,8 +835,7 @@ def _place_key(model, frames):
 
 
 def _set_frames(model, kind, name):
-    return [n for n in mark_users(model.frames, name)
-            if (model.frames[n].type == "Column") == (kind == "Column")]
+    return mark_users(model.frames, name, kind)
 
 
 def renumber_sets(model) -> List[tuple]:
@@ -791,11 +870,16 @@ def renumber_sets(model) -> List[tuple]:
     return out
 
 
-def _steel_area(r, sizes) -> float:
+def _steel_area(r, sizes, keys=None) -> float:
     if isinstance(r, BeamReinforcement):
-        return sum(b.area(sizes) for z in r.zones.values() for b in z.top_layers() + z.bottom_layers())
+        return sum(b.area(sizes) for k, z in r.zones.items() if keys is None or k in keys
+                   for b in z.top_layers() + z.bottom_layers())
     return (r.bars_total if not (r.bars_2 and r.bars_3) else r.bar_count()) * \
         (sizes[r.bar_size].area if r.bar_size in sizes else 0.0)
+
+
+def other_table(design, kind: str) -> dict:
+    return design.column_reinforcement if kind == "Beam" else design.beam_reinforcement
 
 
 def auto_tags(model, kinds=("Beam", "Column"), prefixes=None, by_floor: bool = False,
@@ -818,26 +902,35 @@ def auto_tags(model, kinds=("Beam", "Column"), prefixes=None, by_floor: bool = F
         table = design.beam_reinforcement if kind == "Beam" else design.column_reinforcement
         pre = prefixes[kind]
         info = {}
+        zkeys = used_zone_keys(model, kind)
+        placed = {n: _set_frames(model, kind, n) for n in table}
         for n, r in table.items():
-            fr = _set_frames(model, kind, n)
+            if not placed[n]:  # (a set without a place is not in the drawings: no tag, unless locked)
+                if r.label and not r.tag_locked:
+                    r.label = ""
+                    changed += 1
+                continue
+            fr = placed[n]
             secs = tuple(sorted({model.frames[f].section for f in fr}))
             area = min([(model.frame_sections[s_].t2 or 0) * (model.frame_sections[s_].t3 or 0)
                         for s_ in secs if s_ in model.frame_sections] or [0.0])
             depth = min([model.frame_sections[s_].t3 or 0 for s_ in secs if s_ in model.frame_sections] or [0.0])
             st = next((model.frames[f].story for f in fr if model.frames[f].story), None)
             floor = floor_of.get(st) if by_floor else None
-            info[n] = (secs, area, depth, _steel_area(r, sizes), _place_key(model, fr) if fr else (9e9,) * 3, floor)
+            info[n] = (secs, area, depth, _steel_area(r, sizes, zkeys.get(n)), _place_key(model, fr), floor)
         # groups of the same details (per floor when by floor)
         groups: List[List[str]] = []
-        for n in sorted(table, key=lambda n: (info[n][5] or 0, info[n][1], info[n][2], info[n][3], info[n][4], n)):
+        for n in sorted(info, key=lambda n: (info[n][5] or 0, info[n][1], info[n][2], info[n][3], info[n][4], n)):
             for g in groups:
                 h = g[0]
-                if info[h][0] == info[n][0] and info[h][5] == info[n][5] and same_bars(table[h], table[n]):
+                if info[h][0] == info[n][0] and info[h][5] == info[n][5] and \
+                        same_bars(table[h], table[n], zkeys.get(h), zkeys.get(n)):
                     g.append(n)
                     break
             else:
                 groups.append([n])
         used = {table[n].label for n in table if table[n].tag_locked and table[n].label}
+        used |= {r.label for r in other_table(design, kind).values() if r.label}  # (not a column's tag)
         counters = {}
         for g in groups:
             locked = [table[n].label for n in g if table[n].tag_locked and table[n].label]
@@ -915,3 +1008,34 @@ def corner_problems(r) -> List[str]:
             if c and (layer.count != 2 or layer.size != c):
                 out.append(f"{key} {side}: {layer.text() or 'none'} (corner bars 2-{c})")
     return out
+
+
+# ------------------------------------------------- the sets kept one place each through edits
+def tagged_state(model) -> dict:
+    """{frame: (set, section, joints)} of the frames with a rebar set (to see what an edit did)."""
+    return {n: (f.reinforcement, f.section, f.point_i, f.point_j)
+            for n, f in model.frames.items() if f.reinforcement}
+
+
+def keep_sets_apart(model, before: dict) -> List[tuple]:
+    """After an edit of the model (``before``: :func:`tagged_state` taken before it): the sets
+    the edit put at more than one place - frames copied, pasted or replicated with their set, a
+    span between deleted, a beam given another depth - get a set for each place (copies of the
+    bars; the place the set had keeps it).  [(kind, old, new, frames)]."""
+    design = model.design
+    if not (design.beam_reinforcement or design.column_reinforcement):
+        return []
+    after = tagged_state(model)
+    if after == before:
+        return []
+    touched, keep = set(), {}
+    for n, st in after.items():
+        if before.get(n) == st:
+            keep.setdefault(st[0], []).append(n)
+        else:
+            kind = "Column" if model.frames[n].type == "Column" else "Beam"
+            touched.add((kind, st[0]))
+    for n, st in before.items():
+        if after.get(n) != st:
+            touched |= {("Beam", st[0]), ("Column", st[0])}
+    return split_shared_sets(model, touched, keep=keep, label_old=False)

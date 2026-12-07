@@ -181,7 +181,15 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     d.add()
     assert d._current == "B1" and d.long_mat.currentText() == "SD40" and d.tie_mat.currentText() == "SR24"
     # a new mark starts from 2 bars top and bottom and stirrups at every position (edited, not typed)
+    # (2026-12-08: the positions with the same size and bars are one section, as a detail is cut
+    # once in the drawings - a new set starts as one section; "Different bars at" parts one)
+    assert len(d.cards) == 1 and d.panels["end"] is d.panels["mid"] is d.panels["cantilever"]
+    assert "Interior support" in d.cards["end"].members.text() and d.cards["end"].title().startswith("1  End support + 4")
+    d.separate("mid")
+    d.separate("interior")
     end, mid = d.panels["end"], d.panels["mid"]
+    assert len(d.cards) == 3 and end is not mid and d.panels["cant_supp"] is end
+    assert [d.keyinfo[k][2] for k in ("end", "mid", "interior", "cant_supp")] == [1, 2, 3, 1]
     assert end.top.value() == BarLayer(2, "DB16") and end.stirrup.size() == "RB9"
     # (2026-12-07: the 1st layers are the set's 2 corner bars + bars between)
     d.corner_top.set_size("DB20")
@@ -191,11 +199,13 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     mid.bottom.extra.setValue(1)
     mid.bottom.extra_size.set_size("DB16")
     mid.spacing.set_model_value(0.2)
-    cf = d.panels["interior"].copy_from  # "Same as section ...": the other sections, not itself
-    assert [cf.itemData(i) for i in range(1, cf.count())] == ["end", "mid", "cant_supp", "cantilever"]
-    cf.activated.emit(2)  # (section 2, midspan)
-    assert cf.currentIndex() == 0
-    assert d.panels["interior"].value() == mid.value()
+    cf = d.panels["interior"].copy_from  # "Same as section ...": the other sections - it joins the one chosen
+    assert [tuple(cf.itemData(i)) for i in range(1, cf.count())] == [("merge", "end"), ("merge", "mid")]
+    want = mid.value()
+    d.merge("interior", "mid")
+    end, mid = d.panels["end"], d.panels["mid"]  # (the cards are made again)
+    assert d.panels["interior"] is mid and len(d.cards) == 2 and mid.value() == want
+    assert mid.title().startswith("2  Midspan + 1 more")
     assert d.cover.model_value() == pytest.approx(0.03)
     # the line drawn: the beams assigned are none yet - a typical line; the section from the model
     assert d.line_box.currentData() == "" and d.section_box.currentText() == "B30x60"
@@ -210,6 +220,8 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     assert (b1.corner_top, b1.corner_bottom) == ("DB20", "DB16") and b1.zones["mid"].top.text() == "2-DB20"
     # a 2nd layer without a 1st: refused, said with its position, nothing stored
     d = rd.BeamScheduleDialog(doc)
+    assert d.panels["interior"] is d.panels["mid"]  # (the same bars: one section again)
+    d.separate("interior")
     d.panels["interior"].top_stack.n.setValue(2)  # (2026-12-07: the rows shown are the layers asked)
     d.panels["interior"].top.count.setValue(0)
     d.panels["interior"].top2.count.setValue(2)
@@ -235,7 +247,7 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     assert d2.shown == ["end", "mid"] and list(d2.panels) == ["end", "mid"]
     assert "interior support" in d2.absent.text()
     cf = d2.panels["mid"].copy_from
-    assert [cf.itemData(i) for i in range(1, cf.count())] == ["end"]
+    assert [tuple(cf.itemData(i)) for i in range(1, cf.count())] == [("merge", "end")]
     d2.panels["mid"].top.extra.setValue(1)  # (2 corners + 1)
     d2.accept()
     kept = doc2.model.design.beam_reinforcement["B1"]
@@ -541,12 +553,18 @@ def test_each_size_of_a_beam_set_has_its_own_sections(app):
     assert keys == ["end|B30x60", "mid|B30x60", "mid|B40x60", "interior|B30x60", "interior|B40x60"]
     doc = Document(m)
     d = rd.BeamScheduleDialog(doc)
-    assert list(d.panels) == keys and d.keyed and not d.section_box.isEnabled()
-    assert d.panels["mid|B40x60"].title().startswith("3  Midspan") and "B40x60" in d.panels["mid|B40x60"].title()
+    assert set(d.panels) == set(keys) and d.keyed and not d.section_box.isEnabled()
+    # (2026-12-08: the positions of one size with the same bars are one section - two here, not five)
+    assert d.groups == [["end|B30x60", "mid|B30x60", "interior|B30x60"], ["mid|B40x60", "interior|B40x60"]]
+    assert d.panels["mid|B40x60"].title().startswith("2  Midspan + 1 more")
+    assert "B40x60" in d.panels["mid|B40x60"].title()
     assert d.panels["mid|B40x60"].view.shape["b"] == pytest.approx(0.4)
     assert d.panels["mid|B30x60"].view.shape["b"] == pytest.approx(0.3)
     nums = {(p[0], p[6]) for p in d.elev.geom["parts"]}
-    assert ("mid", 3) in nums and ("mid", 2) in nums and ("interior", 5) in nums
+    assert nums == {("end", 1), ("mid", 1), ("interior", 1), ("mid", 2), ("interior", 2)}
+    d.separate("mid|B40x60")
+    assert len(d.cards) == 3 and d.panels["mid|B40x60"].title().startswith("2  Midspan  ")
+    assert d.panels["interior|B40x60"].title().startswith("3  Interior support")
     d.panels["mid|B40x60"].top.extra.setValue(5)  # (2 corners + 5 between)
     d.accept()
     r = doc.model.design.beam_reinforcement["BS1"]
@@ -555,10 +573,11 @@ def test_each_size_of_a_beam_set_has_its_own_sections(app):
     # 6-DB20 fit 400 wide, not 300 wide: found in the 300 sections only
     probs = fit_problems(doc.model, r, ["B30x60", "B40x60"], keys)
     assert probs and all(p.startswith("B30x60") for p in probs)
-    # one size again: one section per position
+    # one size again: the positions take that size's bars (kept by size) - the same: one section
     doc.model.frames["B6"].section = "B30x60"
     d = rd.BeamScheduleDialog(doc)
-    assert list(d.panels) == ["end", "mid", "interior"] and not d.keyed
+    assert set(d.panels) == {"end", "mid", "interior"} and not d.keyed and len(d.cards) == 1
+    assert d.panels["mid"].value().top.total() == 6
     d.reject()
 
 
@@ -584,9 +603,14 @@ def test_rebar_sets_from_the_selection_by_right_click(app, request):
     menu = QtWidgets.QMenu()
     acts = w.rebar_set_actions(menu, ln.frames[0])
     texts = [a.text() for a in acts]
-    assert "New rebar set for the 2 beams (their whole spans)" in texts
-    assert "New rebar set for the 1 column" in texts and not any(t.startswith("Edit") for t in texts)
+    # (2026-12-08: a new set opens for its bars at once)
+    assert "New rebar set for the 2 beams (their whole spans) and edit its bars..." in texts
+    assert "New rebar set for the 1 column and edit its bars..." in texts
+    assert not any(t.startswith("Edit") for t in texts)
+    opened = []
+    w.beam_reinforcement_schedule = lambda select=None: opened.append(select)
     next(f for a, f in acts.items() if a.text().startswith("New rebar set for the 2 beams"))()
+    assert opened == ["BS1"]
     fr = w.doc.model.frames
     assert fr[ln.frames[0]].reinforcement == fr[ln.frames[1]].reinforcement == "BS1"
     assert fr[ln.frames[2]].reinforcement is None
@@ -822,3 +846,138 @@ def test_show_a_rebar_set_in_the_model(app, request):
     assert plan.config.story == "Story2"
     if elev is not plan:  # (the beam runs along X: an X-Z elevation at its y, on its grid line)
         assert elev.config.kind == "xz" and elev.shows_points([(p0.x, p0.y, p0.z)])
+
+
+def test_audit_bar_sizes_names_sections_and_details():
+    """(2026-12-08 audit) Undefined bar sizes are found in every layer, group and the corner
+    bars; a renamed frame section keeps a set's sections of that size; two sets compare by
+    their bars however the groups are split, and only in the sections their places have; Auto
+    Tag leaves sets without a place out of the numbering; unused sets are noted."""
+    from structstudio.model.reinforcement import (BarGroup, auto_tags, check_marks, label_conflicts, same_bars,
+                                                  zone_for)
+    m = _frame_model(xs=(0, 6, 12), columns=(0, 6, 12), split_at=())
+    z = BeamZone(stirrup_size="RB9", stirrup_spacing=0.15)
+    z.set_layers([BarLayer.of((2, "DB20"), (2, "DB20"))], [BarLayer.of((2, "DB16"))])
+    r = BeamReinforcement("BS1", "SD40", "SR24", 0.03, {"mid": copy.deepcopy(z), "end|B30x60": copy.deepcopy(z)})
+    m.design.beam_reinforcement["BS1"] = r
+    r.zones["mid"].top_more = [BarLayer.of((2, "DB99"))]
+    r.zones["mid"].bottom.more = [BarGroup(1, "DB98")]
+    r.zones["mid"].top.extra_size = "DB97"
+    r.corner_bottom = "DB96"
+    found = " ".join(msg for code, msg in check_marks(m.design, m.rebar_sizes, m.materials, m.frames)
+                     if code == "REBAR_MARK_SIZE")
+    assert all(s in found for s in ("DB99", "DB98", "DB97", "DB96")) and "rebar set BS1" in found
+    # a section renamed: the set's sections of that size follow
+    m.rename_frame_section("B30x60", "GB30x60")
+    assert "end|GB30x60" in r.zones and "end|B30x60" not in r.zones
+    assert zone_for(r, "end", "GB30x60") is r.zones["end|GB30x60"]
+    # the same bars however split: 2 + 2 DB20 = 4 DB20; a section the places do not have does not count
+    a = BeamReinforcement("A", "SD40", "SR24", 0.03, {"mid": BeamZone(top=BarLayer.of((2, "DB20"), (2, "DB20")))})
+    b = BeamReinforcement("B", "SD40", "SR24", 0.03, {"mid": BeamZone(top=BarLayer(4, "DB20")),
+                                                      "cantilever": BeamZone(top=BarLayer(9, "DB20"))})
+    assert not same_bars(a, b) and same_bars(a, b, ["mid"], ["mid"]) and not same_bars(a, b, ["mid"], ["mid", "end"])
+    # Auto Tag: a set without a place takes no number; unused sets are noted by Check Model
+    m2 = _frame_model(xs=(0, 6, 12), columns=(0, 6, 12), split_at=())
+    for n in ("BS1", "BS2"):
+        m2.design.beam_reinforcement[n] = BeamReinforcement(n, "SD40", "SR24", 0.03, {"mid": copy.deepcopy(z)})
+    m2.frames["B0"].reinforcement = m2.frames["B6"].reinforcement = "BS2"
+    m2.design.beam_reinforcement["BS1"].label = "B5"  # (a tag from before, the set has no place now)
+    auto_tags(m2, ("Beam",))
+    assert m2.design.beam_reinforcement["BS2"].label == "B1" and m2.design.beam_reinforcement["BS1"].label == ""
+    idle = [i for i in geometry_issues(m2) if i.code == "REBAR_SET_UNUSED"]
+    assert idle and idle[0].severity == "info" and "BS1" in idle[0].message
+    assert label_conflicts(m2.design, m2) == []
+
+
+def test_audit_sets_stay_one_place_through_edits_and_assigning(app):
+    """(2026-12-08 audit) Beams and columns pasted with their sets get copies of them; a span
+    deleted from the middle of a set leaves two sets; a set that loses its place to another
+    assignment is removed (said, undoable); a beam set and a column set of one name are apart
+    in the schedules."""
+    from structstudio.app import commands as C
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.reinforcement import column_stacks, same_bars, set_places
+    doc = Document(_building())
+    ln = next(ln for ln in beam_lines(doc.model) if len(ln.frames) == 3)
+    stack = column_stacks(doc.model)[0]
+    rd.assign_sets(doc, [ln.frames[0]], "Beam", rd.NEW_SET, "line")
+    rd.assign_sets(doc, [stack[0]], "Column", rd.NEW_SET, "stack")
+    doc.model.design.beam_reinforcement["BS1"].zones["mid"].top = BarLayer.of((2, "DB16"), (2, "DB20"))
+    clip = C.copy_objects(doc.model, list(ln.frames) + stack, [], [])
+    new = C.paste_objects(doc, clip, 0.0, 30.0, 0.0)
+    bt, ct = doc.model.design.beam_reinforcement, doc.model.design.column_reinforcement
+    assert sorted(bt) == ["BS1", "BS2"] and sorted(ct) == ["CS1", "CS2"] and same_bars(bt["BS1"], bt["BS2"])
+    assert {doc.model.frames[n].reinforcement for n in ln.frames} == {"BS1"}  # (the place it had keeps it)
+    assert all(len(set_places(doc.model, "Beam", s)) == 1 for s in bt)
+    assert any("more than one place" in t for _lvl, t in doc.notes) and new is not None
+    doc.undo()
+    assert sorted(doc.model.design.beam_reinforcement) == ["BS1"]
+    # the middle span deleted: the far span gets a set of its own
+    d2 = Document(_frame_model(xs=(0, 6, 12, 18), columns=(0, 6, 12, 18), split_at=()))
+    rd.assign_sets(d2, ["B0"], "Beam", rd.NEW_SET, "line")
+    d2.edit(lambda mm: mm.frames.pop("B6"))
+    assert (d2.model.frames["B0"].reinforcement, d2.model.frames["B12"].reinforcement) == ("BS1", "BS2")
+    # a set that loses its place is removed with a note; Undo brings it back
+    d2.notes.clear()
+    n, made = rd.assign_sets(d2, ["B0"], "Beam", rd.NEW_SET, "span")
+    assert made == ["BS3"] and sorted(d2.model.design.beam_reinforcement) == ["BS2", "BS3"]
+    assert any("BS1" in t and "removed" in t for _lvl, t in d2.notes)
+    d2.undo()
+    assert sorted(d2.model.design.beam_reinforcement) == ["BS1", "BS2"]
+    rd.assign_sets(d2, ["B0"], "Beam", None, "span")
+    assert sorted(d2.model.design.beam_reinforcement) == ["BS2"]
+    # one name for a beam set and a column set: deleting the beam set leaves the column's
+    mm = d2.model
+    mm.design.column_reinforcement["BS2"] = rd.default_set(mm, "Column", "BS2")
+    mm.frames["C0"].reinforcement = "BS2"
+    d = rd.BeamScheduleDialog(d2)
+    assert "1 beam" in d.usage.text()
+    d.table.pop("BS2")
+    d.deleted.append("BS2")
+    d._current = None
+    d.accept()
+    assert d2.model.frames["C0"].reinforcement == "BS2" and d2.model.frames["B12"].reinforcement is None
+
+
+def test_audit_schedule_window_fits_the_screen_and_labels_are_never_left_out(app):
+    """(2026-12-08 audit) The rebar sets window is no larger than the screen however many
+    sections and layers (they scroll); a new group of a layer starts at the size before it; the
+    layer limit said is the one the box keeps; the elevation writes every part's bars - on
+    lines of their own, cut with an ellipsis when a part is too narrow, never left out."""
+    from PySide6 import QtGui, QtWidgets
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.app.reinforcement_views import BeamElevationView
+    m = _frame_model(xs=(0, 6, 12, 18, 20), columns=(0, 6, 12, 18), split_at=())
+    m.add_frame_section(FrameSection("B40x60", material="C28", shape="Rectangular", t3=0.6, t2=0.4))
+    m.frame_sections["B40x60"].update_properties()
+    m.frames["B6"].section = "B40x60"
+    z = BeamZone(stirrup_size="RB9", stirrup_spacing=0.1)
+    z.set_layers([BarLayer.of((2, "DB20"), (2, "DB20"), (1, "DB16")), BarLayer.of((2, "DB16")), BarLayer.of((2, "DB16"))],
+                 [BarLayer.of((2, "DB16")), BarLayer.of((2, "DB16"))])
+    m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03,
+                                                           {p: copy.deepcopy(z) for p in rd.BEAM_POSITIONS},
+                                                           corner_top="DB20", corner_bottom="DB16")
+    for n in ("B0", "B6", "B12", "B18"):
+        m.frames[n].reinforcement = "BS1"
+    d = rd.BeamScheduleDialog(Document(m))
+    d.show()
+    QtWidgets.QApplication.processEvents()
+    scr = d.screen().availableGeometry()
+    assert len(d.panels) == 7 and d.width() <= scr.width() and d.height() <= scr.height()
+    assert d.panel_scroll.widget() is not None and all(p.minimumWidth() >= 300 for p in d.panels.values())
+    row = next(iter(d.panels.values())).top_stack.rows[1]
+    row.size.set_size("DB20")
+    row.count.setValue(2)
+    row.add_group()
+    assert row._sizes[1].size() == "DB20"  # (not the smallest size of the project)
+    st = next(iter(d.panels.values())).top_stack
+    assert st.limit_note.text() == f"up to {st.n.maximum()}"
+    # the labels: a narrow part gets a line for each layer, cut when still too long
+    fm = QtGui.QFontMetrics(d.elev._label_font())
+    lines = BeamElevationView._label_lines(fm, z.top_text(), [b.text() for b in z.top_layers()], 60, 3)
+    assert len(lines) == 3 and lines[0].endswith("…") and lines[1] == "2-DB16"
+    assert BeamElevationView._label_lines(fm, z.top_text(), [b.text() for b in z.top_layers()], 900, 3) == [z.top_text()]
+    assert d.elev._rows(400, 280)[0] == 3  # (rows kept for them above the beam)
+    d.reject()

@@ -229,7 +229,7 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
     different lengths.  (The tags - the names in the drawings - are not checked here: a tag
     shared by sets whose bars differ is told when the drawings and reports are made.)"""
     from .reinforcement import (SPAN_RATIO_NOTE, check_marks, corner_problems, fit_problems, mark_users,
-                                set_places, tag_positions, tag_spans)
+                                set_places, tag_positions, tag_spans, unused_sets)
     out: List[GeometryIssue] = []
     design = model.design
     if not (design.beam_reinforcement or design.column_reinforcement
@@ -306,6 +306,13 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
                         f"Beam rebar set {name} is on {len(spans)} spans, the longest "
                         f"{max(spans) / min(spans):.2g} times the shortest: the same bars in each "
                         f"(another set for the short or the long spans may suit them better)", frames=users))
+    idle = unused_sets(model)
+    if idle:
+        names = ", ".join(n for _k, n in idle[:8]) + (" ..." if len(idle) > 8 else "")
+        out.append(GeometryIssue(
+            "info", "REBAR_SET_UNUSED",
+            f"{len(idle)} rebar set(s) have no place - no beam or column carries them ({names}): give them a place "
+            f"(Assign Beam / Column Rebar Set) or delete them (Beam / Column Rebar Sets)"))
     return out
 
 

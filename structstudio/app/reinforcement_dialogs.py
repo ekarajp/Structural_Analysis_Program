@@ -176,6 +176,7 @@ class BarRow(QtWidgets.QWidget):
             self._spins[j].blockSignals(True)
             self._spins[j].setValue(1)
             self._spins[j].blockSignals(False)
+            self._sizes[j].set_size(self._sizes[j - 1].size())  # (the size before it, to change - not the smallest)
             self._sync()
 
     def remove_group(self, j: int):
@@ -267,8 +268,8 @@ class LayerStack(QtWidgets.QWidget):
         if n > most:
             self.limit_note.setText(f"at most {most} fit{depth_text}")
             self.limit_note.setStyleSheet("color: #c0392b")
-        else:
-            self.limit_note.setText(f"up to {most}{depth_text}")
+        else:  # (what the box lets in: the depth's, at most its rows)
+            self.limit_note.setText(f"up to {min(most, self.MAX_ROWS)}{depth_text}")
             self.limit_note.setStyleSheet("")
 
     def set_corner(self, size: Optional[str]):
@@ -313,6 +314,15 @@ class _MarkList(QtWidgets.QWidget):
         lay.addLayout(row)
 
 
+def _fit_to_screen(dialog, w: int, h: int):
+    """Size a window ``w`` x ``h``, or what the screen has room for."""
+    scr = dialog.screen() or QtWidgets.QApplication.primaryScreen()
+    if scr is not None:
+        g = scr.availableGeometry()
+        w, h = min(w, g.width() - 24), min(h, g.height() - 48)
+    dialog.resize(max(640, w), max(480, h))
+
+
 class _ScheduleDialog(QtWidgets.QDialog):
     """What the beam and column schedules share: the marks, their materials and cover, a
     section to draw, OK (one undo step, the analysis results kept) / Cancel."""
@@ -330,6 +340,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.table: Dict[str, object] = copy.deepcopy(self._source())
         self.renamed: Dict[str, str] = {}  # original name -> new name (frames follow on OK)
         self.deleted: List[str] = []
+        self.added: set = set()  # the sets made in this window (they are no set of the model yet)
         self._current: Optional[str] = None
         self._loading = False
         lay = QtWidgets.QHBoxLayout(self)
@@ -407,8 +418,16 @@ class _ScheduleDialog(QtWidgets.QDialog):
         mode.addSpacing(12)
         mode.addWidget(self.lock_note, 1)
         right.addWidget(mode_box)
-        self.body = QtWidgets.QVBoxLayout()
-        right.addLayout(self.body, 1)
+        # (the body scrolls when the window is smaller than it needs: the window always fits the
+        # screen, with OK / Cancel in reach)
+        body_host = QtWidgets.QWidget()
+        self.body = QtWidgets.QVBoxLayout(body_host)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body_scroll = QtWidgets.QScrollArea()
+        self.body_scroll.setWidgetResizable(True)
+        self.body_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.body_scroll.setWidget(body_host)
+        right.addWidget(self.body_scroll, 1)
         self.usage = QtWidgets.QLabel("")
         self.usage.setWordWrap(True)
         place_row = QtWidgets.QHBoxLayout()
@@ -424,10 +443,12 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.error.setWordWrap(True)
         right.addWidget(self.error)
         note = QtWidgets.QLabel(
-            f"A rebar set is the bars of one place ({'a run of whole spans along a beam line' if self.kind == 'Beam' else 'a run of columns in a column stack'}): "
-            f"locked, its {self.kind.lower()}s are checked with them; unlocked or with none, designed. Make and place "
-            f"the sets with Design > Concrete Frame Design > Assign {self.kind} Rebar Set (bars like another "
-            "set's are copied, not shared). Changing them keeps the analysis results.")
+            f"Locked: its {self.kind.lower()}s are checked with these bars; unlocked or with no set: designed. "
+            "Changing a set keeps the analysis results.")
+        note.setToolTip(
+            f"A rebar set is the bars of one place ({'a run of whole spans of one depth along a beam line' if self.kind == 'Beam' else 'a run of columns in a column stack'}). "
+            f"Make and place the sets with Design > Concrete Frame Design > Assign {self.kind} Rebar Set, or "
+            "right-click on the selected members > Rebar Set. Bars like another set's are copied, not shared.")
         note.setWordWrap(True)
         dim = QtGui.QColor(self.palette().color(QtGui.QPalette.WindowText))
         dim.setAlpha(170)
@@ -491,7 +512,10 @@ class _ScheduleDialog(QtWidgets.QDialog):
             it = lst.item(i)
             if it.data(QtCore.Qt.UserRole) == name:
                 r = self.table[name]
-                it.setText(name + (f"  \u00b7  {r.label}" if r.label else "") + ("" if r.locked else "   (unlocked)"))
+                placed = bool(self._users(name))
+                it.setText(name + (f"  \u00b7  {r.label}" if r.label else "") + ("" if r.locked else "   (unlocked)")
+                           + ("" if placed else "   (no place)"))
+                it.setForeground(QtGui.QBrush() if placed else QtGui.QBrush(QtGui.QColor("#8a8a8a")))
                 it.setToolTip(f"{name}: " + (f"tag {r.label} (the name in the drawings and reports)" if r.label else
                                              "no tag yet (the name in the drawings and reports)"))
 
@@ -573,7 +597,10 @@ class _ScheduleDialog(QtWidgets.QDialog):
             self.tag_edit.setText(r.label or "")
             self.tag_lock.setChecked(bool(r.tag_locked))
             self.copy_src.clear()
-            self.copy_src.addItems([n for n in sorted(self.table, key=_natural) if n != name])
+            for n in sorted(self.table, key=_natural):
+                if n != name:
+                    lab = self.table[n].label
+                    self.copy_src.addItem(n + (f"  \u00b7  {lab}" if lab else ""), n)
             self.copy_btn.setEnabled(self.copy_src.count() > 0)
             for cb, v in ((self.long_mat, r.long_material), (self.tie_mat, r.tie_material)):
                 i = cb.findText(v) if v else 0
@@ -598,14 +625,19 @@ class _ScheduleDialog(QtWidgets.QDialog):
         r.tag_locked = self.tag_lock.isChecked() and bool(r.label)
 
     def original(self, name: str) -> str:
+        """The name the set has in the model (a set made in this window has none: its own)."""
+        if name in self.added:
+            return name
         return {v: k for k, v in self.renamed.items()}.get(name, name)
 
     def _users(self, name: str) -> List[str]:
-        return mark_users(self.model.frames, self.original(name))
+        if name in self.added:  # (made here: not the frames of a set of the model that had the name)
+            return []
+        return mark_users(self.model.frames, self.original(name), self.kind)
 
     def _show_usage(self, name: str):
         """Where the set is: its place (a run of spans / columns), or that it has none or several."""
-        places = set_places(self.model, self.kind, self.original(name))
+        places = [] if name in self.added else set_places(self.model, self.kind, self.original(name))
         r = self.table.get(name)
         dn = f" Tag: {r.label}." if r is not None and r.label else ""
         self.show_btn.setEnabled(bool(places) and hasattr(self.parent(), "show_frames"))
@@ -648,7 +680,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
     def copy_bars_from(self):
         """Take the bars of another set (a copy: the sets stay separate); the name, lock and
         tag stay this set's."""
-        src = self.copy_src.currentText()
+        src = self.copy_src.currentData()
         if self._current is None or src not in self.table or not self._commit_form():
             return
         cur = self.table[self._current]
@@ -682,6 +714,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         if name:
             self.table[name] = self.new_mark(name)
             self.table[name].auto_name = name == auto
+            self.added.add(name)
             self._current = None
             self._fill_list(name)
 
@@ -693,6 +726,8 @@ class _ScheduleDialog(QtWidgets.QDialog):
         if name:
             r = copy.deepcopy(self.table[self._current])
             r.name, r.auto_name = name, name == auto
+            r.label, r.tag_locked = "", False  # (its tag is its own: Auto Tag names it)
+            self.added.add(name)
             self.table[name] = r
             self._current = None
             self._fill_list(name)
@@ -708,8 +743,11 @@ class _ScheduleDialog(QtWidgets.QDialog):
         r.name = name
         r.auto_name = False  # (a name the user gave: Renumber keeps it)
         self.table[name] = r
-        orig = self.original(old)
-        self.renamed[orig] = name
+        if old in self.added:  # (made here: no frames follow)
+            self.added.discard(old)
+            self.added.add(name)
+        else:
+            self.renamed[self.original(old)] = name
         self._current = None
         self._fill_list(name)
 
@@ -723,9 +761,12 @@ class _ScheduleDialog(QtWidgets.QDialog):
             text += f"\n\nIt is assigned to {n} {self.kind.lower()}(s): they will be designed instead."
         if QtWidgets.QMessageBox.question(self, "Delete", text) != QtWidgets.QMessageBox.Yes:
             return
-        orig = self.original(name)
-        self.renamed.pop(orig, None)
-        self.deleted.append(orig)
+        if name in self.added:
+            self.added.discard(name)
+        else:
+            orig = self.original(name)
+            self.renamed.pop(orig, None)
+            self.deleted.append(orig)
         self.table.pop(name)
         self._current = None
         self.error.setText("")
@@ -739,7 +780,10 @@ class _ScheduleDialog(QtWidgets.QDialog):
 
         def change(model):
             setattr(model.design, attr, copy.deepcopy(table))
+            is_col = self.kind == "Column"
             for f in model.frames.values():
+                if (f.type == "Column") != is_col:
+                    continue  # (a set of the other kind may have the same name)
                 if f.reinforcement in deleted:
                     f.reinforcement = None
                 elif f.reinforcement in renamed:
@@ -817,6 +861,11 @@ class PositionPanel(QtWidgets.QGroupBox):
         self.setTitle(title or f"{POSITION_NUMBER[position]}  {POSITION_TITLES[position]}")
         self.setStyleSheet(f"QGroupBox::title {{ color: {col}; font-weight: bold; }}")
         lay = QtWidgets.QVBoxLayout(self)
+        # one section for the positions with the same bars (as a detail is cut once in the drawings)
+        self.members = QtWidgets.QLabel("")
+        self.members.setWordWrap(True)
+        self.members.setVisible(False)
+        lay.addWidget(self.members)
         self.view = BeamSectionView()
         self.view.setFixedHeight(210)  # (the same size in every column: the sections compare at one scale)
         lay.addWidget(self.view)
@@ -843,14 +892,33 @@ class PositionPanel(QtWidgets.QGroupBox):
         lay.addLayout(form)
         # copy every value of another section of the schedule
         self.copy_from = QtWidgets.QComboBox()
-        self.copy_from.setToolTip("Take all the bars and stirrups of another section of this rebar set")
+        self.copy_from.setToolTip("The same bars as another section: the two become one section (of one size), "
+                                  "or its bars are copied (another size)")
         lay.addWidget(self.copy_from)
+        self.separate = QtWidgets.QComboBox()
+        self.separate.setToolTip("Give one of this section's positions bars of its own: it becomes a section "
+                                 "by itself, starting from these bars")
+        self.separate.setVisible(False)
+        lay.addWidget(self.separate)
         lay.addStretch(1)
         for w in (self.top_stack, self.bottom_stack):
             w.changed.connect(self.changed.emit)
         self.stirrup.currentIndexChanged.connect(lambda *_: self.changed.emit())
         self.legs.valueChanged.connect(lambda *_: self.changed.emit())
         self.spacing.valueChanged.connect(lambda *_: self.changed.emit())
+
+    def set_members(self, titles: List[str], keys: List[str]):
+        """The positions this section is for (more than one: said, with a way to part one)."""
+        many = len(keys) > 1
+        self.members.setVisible(many)
+        self.members.setText("At: " + ", ".join(titles) if many else "")
+        self.separate.blockSignals(True)
+        self.separate.clear()
+        self.separate.addItem("Different bars at ...", "")
+        for t, k in zip(titles, keys):
+            self.separate.addItem(f"Different bars at: {t}", k)
+        self.separate.blockSignals(False)
+        self.separate.setVisible(many)
 
     def value(self) -> BeamZone:
         z = BeamZone()
@@ -878,7 +946,7 @@ class BeamScheduleDialog(_ScheduleDialog):
     def __init__(self, doc, parent=None, select: Optional[str] = None):
         super().__init__(doc, parent, select)
         self.setWindowTitle("Beam Rebar Sets")
-        self.resize(1360, 860)
+        _fit_to_screen(self, 1360, 940)
 
     def _source(self):
         return self.model.design.beam_reinforcement
@@ -937,11 +1005,20 @@ class BeamScheduleDialog(_ScheduleDialog):
         self.elev_scroll = _ElevationScroll(self.elev)
         self.body.addWidget(self.elev_scroll)
         self.fit_line.toggled.connect(self._fit_toggled)
-        self.panel_row = QtWidgets.QHBoxLayout()
+        # the sections side by side, scrolling when they are many (sizes with sections of their
+        # own) or tall (many layers): each keeps a readable width
+        panel_host = QtWidgets.QWidget()
+        self.panel_row = QtWidgets.QHBoxLayout(panel_host)
+        self.panel_row.setContentsMargins(0, 0, 0, 0)
+        self.panel_scroll = QtWidgets.QScrollArea()
+        self.panel_scroll.setWidgetResizable(True)
+        self.panel_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.panel_scroll.setMinimumHeight(220)
+        self.panel_scroll.setWidget(panel_host)
         self.panels: Dict[str, PositionPanel] = {}
         self.keyinfo: Dict[str, tuple] = {}  # key -> (position, section or None, number)
         self._make_panels([(p, p, None) for p in BEAM_POSITIONS])
-        self.body.addLayout(self.panel_row, 1)
+        self.body.addWidget(self.panel_scroll, 1)
         self.absent = QtWidgets.QLabel("")
         self.absent.setWordWrap(True)
         self.body.addWidget(self.absent)
@@ -965,30 +1042,129 @@ class BeamScheduleDialog(_ScheduleDialog):
         for w in [self.end_zone, self.support_zone, self.corner_top, self.corner_bottom] + list(self.panels.values()):
             w.setEnabled(on)
 
-    def _make_panels(self, keys):
-        """The section columns: one per (position) or, over spans of several sizes, per
-        (position, size) - ``keys`` [(key, position, section or None)]; numbered as on the
-        elevation."""
-        keyed = any(sec for _k, _p, sec in keys)
+    def _make_panels(self, keys, groups=None):
+        """The sections: ``keys`` [(key, position, section or None)] - a key per position or,
+        over spans of several sizes, per (position, size).  ``groups``: the keys that share a
+        section (the same size and bars: one section, as a detail is cut once in the drawings;
+        each key alone when None).  Numbered in turn, as on the elevation."""
+        groups = [list(g) for g in (groups or [[k] for k, _p, _s in keys])]
+        meta = {k: (p_, s_) for k, p_, s_ in keys}
         info = {}
-        for i, (key, pos, sec) in enumerate(keys):
-            info[key] = (pos, sec, i + 1 if keyed else POSITION_NUMBER[pos])
-        if list(info) == list(self.keyinfo) and info == self.keyinfo:
+        for i, g in enumerate(groups):
+            for k in g:
+                info[k] = (meta[k][0], meta[k][1], i + 1)
+        if groups == getattr(self, "groups", None) and info == self.keyinfo:
             return
-        for pn in self.panels.values():
+        for pn in list(getattr(self, "cards", {}).values()):
             self.panel_row.removeWidget(pn)
             pn.setParent(None)
             pn.deleteLater()
-        self.panels, self.keyinfo = {}, info
-        for key, (pos, sec, num) in info.items():
-            title = f"{num}  {POSITION_TITLES[pos]}" + (f"  \u00b7  {sec}" if sec else "")
-            pn = PositionPanel(pos, self, title=title, key=key)
+        self.panels, self.cards, self.keyinfo, self.groups = {}, {}, info, groups
+        self.lead_of = {k: g[0] for g in groups for k in g}
+        for i, g in enumerate(groups):
+            lead = g[0]
+            pos, sec = meta[lead]
+            title = f"{i + 1}  {POSITION_TITLES[pos]}" + (f" + {len(g) - 1} more" if len(g) > 1 else "") + \
+                (f"  \u00b7  {sec}" if sec else "")
+            pn = PositionPanel(pos, self, title=title, key=lead)
+            pn.set_members([POSITION_TITLES[meta[k][0]] for k in g], g)
+            pn.setMinimumWidth(300)
             pn.changed.connect(self.redraw)
-            pn.copy_from.activated.connect(lambda i, kk=key: self._copy_chosen(kk, i))
-            self.panels[key] = pn
+            pn.copy_from.activated.connect(lambda idx, kk=lead: self._copy_chosen(kk, idx))
+            pn.separate.activated.connect(lambda idx, kk=lead: self._separate_chosen(kk, idx))
+            self.cards[lead] = pn
+            for k in g:
+                self.panels[k] = pn  # (every position of the section: the one card)
             self.panel_row.addWidget(pn, 1)
-        for pn in self.panels.values():
-            pn.view.group = [q.view for q in self.panels.values()]
+        for pn in self.cards.values():
+            pn.view.group = [q.view for q in self.cards.values()]
+
+    def _fill_cards(self, values: dict):
+        """The cards' bars from ``values`` {key: BeamZone} and their "same as" choices."""
+        for lead, pn in self.cards.items():
+            pos, sec, num = self.keyinfo[lead]
+            z = values.get(lead) or BeamZone()
+            pn.set_value(z, self._long_default, self._tie_default, self._sp_default)
+            pn.top_stack.set_corner(self.corner_top.size())
+            pn.bottom_stack.set_corner(self.corner_bottom.size())
+            pn.copy_from.blockSignals(True)
+            pn.copy_from.clear()
+            pn.copy_from.addItem("Same as section ...", None)
+            for other in self.cards:
+                if other == lead:
+                    continue
+                qp, qs, qn = self.keyinfo[other]
+                if qs == sec:  # one size: the two become one section
+                    pn.copy_from.addItem(f"Same as section {qn}  ({POSITION_TITLES[qp]})", ("merge", other))
+                else:  # another size: its bars, the sections stay two
+                    pn.copy_from.addItem(f"Copy the bars of section {qn}  ({POSITION_TITLES[qp]}, {qs})",
+                                         ("copy", other))
+            pn.copy_from.setEnabled(pn.copy_from.count() > 1)
+            pn.copy_from.blockSignals(False)
+
+    def _same_groups(self, keys, values: dict) -> List[List[str]]:
+        """The keys in groups of the same size and bars, in turn."""
+        groups, seen = [], {}
+        for k, _pos, sec in keys:
+            sig = (sec, (values.get(k) or BeamZone()).signature())
+            if sig in seen:
+                seen[sig].append(k)
+            else:
+                seen[sig] = [k]
+                groups.append(seen[sig])
+        return groups
+
+    def _values(self) -> dict:
+        return {k: self.panels[k].value() for k in self.shown}
+
+    def _regroup(self, groups, values):
+        order = {k: i for i, k in enumerate(self.shown)}
+        groups = sorted((sorted(g, key=order.get) for g in groups if g), key=lambda g: order[g[0]])
+        self._loading = True
+        try:
+            self._make_panels(self._keys, groups)
+            self._fill_cards(values)
+        finally:
+            self._loading = False
+        self._mode_changed()
+        self.redraw()
+
+    def merge(self, key: str, into: str):
+        """The section of ``key`` takes the bars of the section of ``into`` and becomes one with
+        it (the same size), or only takes its bars (another size)."""
+        a, b = self.lead_of[key], self.lead_of[into]
+        if a == b:
+            return
+        values = self._values()
+        src = values[b]
+        ga = next(g for g in self.groups if g[0] == a)
+        for k in ga:
+            values[k] = copy.deepcopy(src)
+        if self.keyinfo[a][1] != self.keyinfo[b][1]:  # (another size: its bars only)
+            self._regroup(self.groups, values)
+            return
+        groups = [list(g) for g in self.groups if g[0] != a]
+        next(g for g in groups if g[0] == b).extend(ga)
+        self._regroup(groups, values)
+
+    def separate(self, key: str):
+        """``key`` (a position of a section for several) becomes a section of its own, with the
+        same bars to start from."""
+        g = next(g for g in self.groups if key in g)
+        if len(g) < 2:
+            return
+        values = self._values()
+        groups = [[k for k in gg if k != key] for gg in self.groups] + [[key]]
+        self._regroup(groups, values)
+
+    def _separate_chosen(self, lead, index):
+        pn = self.cards.get(lead)
+        if pn is None:
+            return
+        key = pn.separate.itemData(index)
+        pn.separate.setCurrentIndex(0)
+        if key:
+            QtCore.QTimer.singleShot(0, lambda: self.separate(key))  # (the card is rebuilt: after the click)
 
     def _corners_changed(self, *_):
         """Every section's 1st layers take the set's corner bars."""
@@ -1062,36 +1238,26 @@ class BeamScheduleDialog(_ScheduleDialog):
         keys = set_zone_keys(self.model, lines, orig) if lines else []
         if not keys:
             keys = [(p, p, None) for p in BEAM_POSITIONS]
-        self._make_panels(keys)
+        self._keys = keys
         self.keyed = any(sec for _k, _p, sec in keys)
         self.section_box.setEnabled(not self.keyed)
         self.section_box.setToolTip("Each size has its own sections (their sizes in their titles)" if self.keyed
                                     else "The section the columns below are drawn in")
         self.shown = [k for k, _p, _s in keys]
-        mats_default = _first(self.model, "DB16", "#5", "H16", "D16")
-        tie_default = _first(self.model, "RB9", "DB10", "#3", "H10")
-        sp_default = 0.15 / self.model.units.factor("length")
+        self._long_default = _first(self.model, "DB16", "#5", "H16", "D16")
+        self._tie_default = _first(self.model, "RB9", "DB10", "#3", "H10")
+        self._sp_default = 0.15 / self.model.units.factor("length")
         rc = copy.deepcopy(r)  # (the 1st layers as the set's corner bars - kept when OK)
         apply_corners(rc)
-        for box, size in ((self.corner_top, rc.corner_top or mats_default),
-                          (self.corner_bottom, rc.corner_bottom or mats_default)):
+        for box, size in ((self.corner_top, rc.corner_top or self._long_default),
+                          (self.corner_bottom, rc.corner_bottom or self._long_default)):
             box.blockSignals(True)
             box.set_size(size)
             box.blockSignals(False)
-        for key, pn in self.panels.items():
-            pos, sec, _num = self.keyinfo[key]
-            pn.set_value(zone_for(rc, pos, sec) or BeamZone(), mats_default, tie_default, sp_default)
-            pn.top_stack.set_corner(self.corner_top.size())
-            pn.bottom_stack.set_corner(self.corner_bottom.size())
-            pn.copy_from.blockSignals(True)
-            pn.copy_from.clear()
-            pn.copy_from.addItem("Same as section ...", "")
-            for q in self.shown:
-                if q != key:
-                    qp, qs, qn = self.keyinfo[q]
-                    pn.copy_from.addItem(f"Same as section {qn}  ({POSITION_TITLES[qp]}{', ' + qs if qs else ''})", q)
-            pn.copy_from.setEnabled(pn.copy_from.count() > 1)
-            pn.copy_from.blockSignals(False)
+        # the positions with the same size and bars are one section (cut once, as in the drawings)
+        values = {k: zone_for(rc, pos, sec) or BeamZone() for k, pos, sec in keys}
+        self._make_panels(keys, self._same_groups(keys, values))
+        self._fill_cards(values)
         have = {self.keyinfo[k][0] for k in self.shown}
         missing = [POSITION_TITLES[p] for p in BEAM_POSITIONS if p not in have]
         self.absent.setText("The beams of this rebar set have no " + ", ".join(m.lower() for m in missing) +
@@ -1100,17 +1266,18 @@ class BeamScheduleDialog(_ScheduleDialog):
             i = min(range(box.count()), key=lambda j: abs(box.itemData(j) - v))
             box.setCurrentIndex(i)
 
-    def _copy_chosen(self, p, index):
-        pn = self.panels[p]
-        src = pn.copy_from.itemData(index)
+    def _copy_chosen(self, lead, index):
+        pn = self.cards.get(lead)
+        if pn is None:
+            return
+        what = pn.copy_from.itemData(index)
         pn.copy_from.setCurrentIndex(0)
-        if src:
-            self.copy_section(p, src)
+        if what:
+            QtCore.QTimer.singleShot(0, lambda: self.merge(lead, what[1]))  # (cards are rebuilt: after the click)
 
     def copy_section(self, p, src):
-        """Section ``p`` takes every value of section ``src``."""
-        z = self.panels[src].value()
-        self.panels[p].set_value(z, "", "", z.stirrup_spacing)
+        """Section ``p`` takes every value of section ``src`` (one size: they become one)."""
+        self.merge(p, src)
 
     def _shape(self, section: str = None):
         s = self.model.frame_sections.get(section or self.section_box.currentText())
@@ -1142,7 +1309,7 @@ class BeamScheduleDialog(_ScheduleDialog):
         cover = self.cover.model_value() * L
         sizes = self.model.rebar_sizes
         km = self.k / L  # m -> shown
-        for key, pn in self.panels.items():
+        for key, pn in self.cards.items():
             pos, sec, _num = self.keyinfo[key]
             z = pn.value()
             tie = sizes.get(z.stirrup_size)
@@ -1172,12 +1339,12 @@ class BeamScheduleDialog(_ScheduleDialog):
             return
         r = copy.deepcopy(self.table[self._current])
         r.cover = self.cover.model_value()
-        r.zones = {p: self.panels[p].value() for p in self.shown}
+        r.zones = {p: pn.value() for p, pn in self.cards.items()}  # (a section once, whatever positions share it)
         secs = list(getattr(self, "_tag_sections", []) or [])
         shown = self.section_box.currentText()
         if shown in self.model.frame_sections and shown not in secs:
             secs.append(shown)
-        probs = fit_problems(self.model, r, secs, self.shown)
+        probs = fit_problems(self.model, r, secs, list(self.cards))
         self.fit_note.setText(("The bars do not fit in " + "; ".join(probs[:4]) +
                                (f"; and {len(probs) - 4} more" if len(probs) > 4 else "")) if probs else "")
 
@@ -1252,12 +1419,13 @@ class BeamScheduleDialog(_ScheduleDialog):
                 key = zone_key(pos, sec) if keyed else pos
                 z = copy.deepcopy(zones.get(key) or zones.get(pos))
                 num = self.keyinfo.get(key, (pos, None, POSITION_NUMBER[pos]))[2]
+                lead_pos = self.keyinfo.get(self.lead_of.get(key, key), (pos,))[0]
             else:
                 o = self._other_tag(st[i])
                 zz = zone_for(o, pos, sec) if o is not None else None
                 z = copy.deepcopy(zz) if zz is not None else None
-                num = POSITION_NUMBER[pos]
-            parts.append((pos, a, b, z, st[i], st[i] == orig, num))
+                num, lead_pos = POSITION_NUMBER[pos], pos
+            parts.append((pos, a, b, z, st[i], st[i] == orig, num, lead_pos))
         span_tags = [(g.start, g.end, self.renamed.get(st[i], st[i]) if st[i] else None, st[i] == orig)
                      for i, g in enumerate(line.segments)]
         # (the zone spacings are in model units: the view multiplies by to_m)
@@ -1284,9 +1452,8 @@ class BeamScheduleDialog(_ScheduleDialog):
             if placed and not getattr(self, "keyed", False) and sec_ is not None:
                 continue
             zones[k_] = z
-        for p, pn in self.panels.items():
-            if p not in self.shown:
-                continue
+        for p in self.shown:
+            pn = self.panels[p]
             z = pn.value()
             for side, lst in (("top", pn.top_stack.value()), ("bottom", pn.bottom_stack.value())):
                 for i in range(1, len(lst)):
@@ -1313,7 +1480,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
     def __init__(self, doc, parent=None, select: Optional[str] = None):
         super().__init__(doc, parent, select)
         self.setWindowTitle("Column Rebar Sets")
-        self.resize(1000, 680)
+        _fit_to_screen(self, 1000, 790)
 
     def _source(self):
         return self.model.design.column_reinforcement
@@ -1462,13 +1629,13 @@ class BeamLinesDialog(QtWidgets.QDialog):
         self.window_ = window
         self.model = window.doc.model
         self.setWindowTitle("Beam Lines and Positions")
-        self.resize(1000, 520)
+        _fit_to_screen(self, 1180, 560)
         lay = QtWidgets.QVBoxLayout(self)
         intro = QtWidgets.QLabel(
             "A beam line is a straight chain of beams joined end to end. Its supports are columns, walls, "
             "restrained joints, the beams it frames into at its ends, and deeper beams crossing it; between "
-            "them are spans, beyond the last support a cantilever. The positions decide which columns of "
-            "the beam schedule apply. Click a row to select its beams.")
+            "them are spans, beyond the last support a cantilever. The positions decide which sections a "
+            "beam rebar set has. Click a row to select its beams.")
         intro.setWordWrap(True)
         lay.addWidget(intro)
         self.du = DisplayUnits.of(self.model)
@@ -1623,7 +1790,16 @@ def assign_sets(doc, names: List[str], kind: str, mark: Optional[str], whole_lin
                 keep.setdefault(f.reinforcement, []).append(n)
         for k, old, new, _fr in split_shared_sets(model, touched, keep=keep, label_old=False):
             made.append(new)
+        # a set that lost its place to this is gone with it (a set is the bars of a place)
+        for old in sorted({b for b in before.values() if b and b != name}):
+            if old in table and not mark_users(model.frames, old, kind):
+                del table[old]
+                removed.append(old)
+    removed: List[str] = []
     doc.edit_design(change, "design")
+    if removed:
+        doc.note(f"Rebar set{'s' if len(removed) > 1 else ''} {', '.join(removed)}: no place left - removed "
+                 f"(Undo brings {'them' if len(removed) > 1 else 'it'} back)", "info")
     return len(targets), made
 
 
