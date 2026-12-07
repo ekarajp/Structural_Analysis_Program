@@ -18,8 +18,9 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..display_units import DisplayUnits
 from ..model.beam_lines import beam_lines
-from ..model.reinforcement import (BEAM_POSITIONS, POSITION_TITLES, BarLayer, BeamReinforcement, BeamZone,
-                                   ColumnReinforcement, free_mark, mark_users)
+from ..model.reinforcement import (BEAM_POSITIONS, POSITION_TITLES, SPAN_RATIO_NOTE, BarLayer, BeamReinforcement,
+                                   BeamZone, ColumnReinforcement, fit_problems, free_mark, mark_users,
+                                   segment_tags)
 from .reinforcement_views import (POSITION_COLORS, POSITION_NUMBER, BeamElevationView, BeamSectionView,
                                   ColumnSectionView, typical_line)
 
@@ -514,10 +515,36 @@ def _users_first(model, users: List[str], candidates: List[str], kind: str) -> L
         return sorted(counts, key=lambda s: (-counts[s], _natural(s)))
     out = counted(users)
     out += [s for s in counted([n for n, f in model.frames.items() if f.type == kind]) if s not in out]
-    return out + [s for s in sorted(candidates, key=_natural) if s not in out]
+    # (not the sections only frames of the other kind use: a column size in the beam schedule)
+    other = {f.section for f in model.frames.values() if (f.type == "Column") != (kind == "Column")}
+    return out + [s for s in sorted(candidates, key=_natural) if s not in out and s not in other]
 
 
 # ------------------------------------------------------------------------------- beams
+class _ElevationScroll(QtWidgets.QScrollArea):
+    """The beam elevation in a sideways scroll: a long line keeps a readable scale."""
+
+    def __init__(self, view, parent=None):
+        super().__init__(parent)
+        self.view = view
+        self.setWidget(view)
+        self.setWidgetResizable(True)
+        self.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.setFixedHeight(300)
+
+    def update_width(self):
+        vw = self.viewport().width()
+        vh = self.height() - (self.horizontalScrollBar().sizeHint().height() + 2)
+        self.view.setMinimumWidth(max(0, self.view.content_width(vw, vh) if vw > 50 else 0))
+        if self.view.minimumWidth() <= vw:
+            self.view.setMinimumWidth(0)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.update_width()
+
+
 class PositionPanel(QtWidgets.QGroupBox):
     """One column of the beam schedule: the section drawing and the bars at the position."""
 
@@ -634,8 +661,19 @@ class BeamScheduleDialog(_ScheduleDialog):
             self.support_zone.addItem(t + " (longer span)", v)
         top.addWidget(self.support_zone)
         self.body.addLayout(top)
+        info = QtWidgets.QHBoxLayout()
+        self.summary = QtWidgets.QLabel("")
+        self.summary.setWordWrap(True)
+        info.addWidget(self.summary, 1)
+        self.fit_line = QtWidgets.QCheckBox("Fit whole line")
+        self.fit_line.setToolTip("Draw the whole beam line in the width of the window (a long line gets small); "
+                                 "off: a long line keeps a readable scale and scrolls sideways")
+        info.addWidget(self.fit_line)
+        self.body.addLayout(info)
         self.elev = BeamElevationView()
-        self.body.addWidget(self.elev)
+        self.elev_scroll = _ElevationScroll(self.elev)
+        self.body.addWidget(self.elev_scroll)
+        self.fit_line.toggled.connect(self._fit_toggled)
         row = QtWidgets.QHBoxLayout()
         self.panels: Dict[str, PositionPanel] = {}
         for p in BEAM_POSITIONS:
@@ -648,6 +686,10 @@ class BeamScheduleDialog(_ScheduleDialog):
         self.absent = QtWidgets.QLabel("")
         self.absent.setWordWrap(True)
         self.body.addWidget(self.absent)
+        self.fit_note = QtWidgets.QLabel("")
+        self.fit_note.setWordWrap(True)
+        self.fit_note.setStyleSheet("color: #c0392b")
+        self.body.addWidget(self.fit_note)
         self.shown = list(BEAM_POSITIONS)
         for pn in self.panels.values():
             pn.view.group = [q.view for q in self.panels.values()]
@@ -666,26 +708,71 @@ class BeamScheduleDialog(_ScheduleDialog):
         for w in [self.end_zone, self.support_zone] + list(self.panels.values()):
             w.setEnabled(on)
 
+    def _fit_toggled(self, on):
+        self.elev.fit = bool(on)
+        self.elev_scroll.update_width()
+
     def _mark_lines(self, name):
         users = set(self._users(name))
         return [ln for ln in self.lines() if users & set(ln.frames)] if users else []
 
+    def _len_text(self, v: float) -> str:
+        """A length of the model shown in the display units."""
+        return f"{float(f'{v * self.du.factor(None, 'length'):.3g}'):g}"
+
     def show_mark(self, r: BeamReinforcement):
         lines = self._mark_lines(r.name)
+        orig = self.original(r.name)
+        frames = self.model.frames
+        ul = self.du.label(None, "length")
         self.line_box.blockSignals(True)
         self.line_box.clear()
+        all_spans, all_secs = [], set()
         for ln in lines:
             t = ln.frames[0] if len(ln.frames) == 1 else f"{ln.frames[0]} ... {ln.frames[-1]}"
-            ns = sum(1 for g in ln.segments if g.kind == "span")
-            nc = len(ln.segments) - ns
-            what = f"{ns} span{'s' if ns != 1 else ''}" + (f" + {nc} cantilever{'s' if nc > 1 else ''}" if nc else "")
-            self.line_box.addItem(f"{t}  ({ln.story or ''}, {what})", ln.frames[0])
+            st = segment_tags(frames, ln)
+            mine = [i for i in range(len(ln.segments)) if st[i] == orig]
+            spans = [ln.segments[i].length for i in mine if ln.segments[i].kind == "span"]
+            ns_all = sum(1 for g in ln.segments if g.kind == "span")
+            nc = sum(1 for i in mine if ln.segments[i].kind == "cantilever")
+            what = f"{len(spans)} span{'s' if len(spans) != 1 else ''}"
+            if len(mine) < len(ln.segments):
+                what = f"{len(spans)} of {ns_all} spans"
+            if nc:
+                what += f" + {nc} cantilever{'s' if nc > 1 else ''}"
+            if spans:
+                lo, hi = min(spans), max(spans)
+                what += f", L {self._len_text(lo)}" + (f"-{self._len_text(hi)}" if hi - lo > 1e-9 else "") + f" {ul}"
+            secs = sorted({frames[f].section for i in mine for f in ln.segment_frames(i)}, key=_natural)
+            what += (", " + ", ".join(secs)) if secs else ""
+            self.line_box.addItem(f"{t}  ({ln.story or ''}: {what})", ln.frames[0])
+            all_spans += spans
+            all_secs |= set(secs)
         if not lines:
             self.line_box.addItem("a typical line (the tag is not assigned yet)", "")
         self.line_box.blockSignals(False)
+        notes, warn = [], False
+        if lines:
+            txt = f"{len(lines)} beam line{'s' if len(lines) != 1 else ''}, {len(all_spans)} span" + \
+                  ("s" if len(all_spans) != 1 else "")
+            if all_spans:
+                lo, hi = min(all_spans), max(all_spans)
+                txt += f" of {self._len_text(lo)}" + (f" to {self._len_text(hi)}" if hi - lo > 1e-9 else "") + f" {ul}"
+                if lo > 0 and hi / lo > SPAN_RATIO_NOTE + 1e-9:
+                    txt += f" - the longest is {hi / lo:.2g} times the shortest: the same bars in each"
+                    warn = True
+            notes.append(txt)
+            if len(all_secs) > 1:
+                notes.append(f"{len(all_secs)} section sizes ({', '.join(sorted(all_secs, key=_natural))}): "
+                             f"the bars must fit the narrowest")
+                warn = True
+        self.summary.setText("This tag: " + "; ".join(notes) + "." if notes else "")
+        self.summary.setStyleSheet("color: #b9770e" if warn else "")
+        self._tag_sections = sorted(all_secs, key=_natural)
         used = set()
         for ln in lines:
-            used |= set(ln.positions())
+            st = segment_tags(frames, ln)
+            used |= {pz for pz, _a, _b, i in ln.zones_of(lambda _i: (0.25, 1 / 3)) if st[i] == orig}
         # only the sections the beams of the tag have (all five while it is not assigned)
         self.shown = [p for p in BEAM_POSITIONS if not used or p in used]
         mats_default = _first(self.model, "DB16", "#5", "H16", "D16")
@@ -743,9 +830,11 @@ class BeamScheduleDialog(_ScheduleDialog):
             line, kl_draw, to_m = typical_line(), 1.0 / L * kl, 1.0  # (drawn in metres)
         else:
             kl_draw, to_m = kl, L
-        geom = self._geometry(line, shape, to_m)
+        geom = self._geometry(line, shape, to_m, typical=key == "" or key is None)
         self.elev.set_data(line, self.end_zone.currentData() or 0.25, self.support_zone.currentData() or 1 / 3,
                            kl_draw, ul, cap, geom, to_m)
+        self.elev_scroll.update_width()
+        self._show_fit()
         cover = self.cover.model_value() * L
         sizes = self.model.rebar_sizes
         km = self.k / L  # m -> shown
@@ -757,17 +846,43 @@ class BeamScheduleDialog(_ScheduleDialog):
             pn.view.set_data(shape, layers, cover, tie.diameter * L if tie else 0.0, km, self.ulen,
                              POSITION_COLORS[p])
 
-    def _geometry(self, line, shape, to_m) -> dict:
-        """What the elevation draws to scale: the depth of the beam, the width of each support
-        along the line, the bars of each part (metres)."""
+    def _show_fit(self):
+        """Where the bars do not fit, in every section the beams of the tag have (not only the
+        one shown)."""
+        if self._current is None:
+            self.fit_note.setText("")
+            return
+        r = copy.deepcopy(self.table[self._current])
+        r.cover = self.cover.model_value()
+        r.zones = {p: self.panels[p].value() for p in self.shown}
+        secs = list(getattr(self, "_tag_sections", []) or [])
+        shown = self.section_box.currentText()
+        if shown in self.model.frame_sections and shown not in secs:
+            secs.append(shown)
+        probs = fit_problems(self.model, r, secs, self.shown)
+        self.fit_note.setText(("The bars do not fit in " + "; ".join(probs[:4]) +
+                               (f"; and {len(probs) - 4} more" if len(probs) > 4 else "")) if probs else "")
+
+    def _other_tag(self, tag):
+        """The schedule entry of a tag of the model (by its name in the model) as edited here."""
+        if not tag:
+            return None
+        return self.table.get(self.renamed.get(tag, tag))
+
+    def _geometry(self, line, shape, to_m, typical=False) -> dict:
+        """What the elevation draws to scale: the depth of each span, the width of each support
+        along the line, the bars of each part with the tag of its span (metres)."""
         import math
         m = self.model
         L = m.units.factor("length")
         depth = (shape or {}).get("h", 0.6)
-        if line.frames and line.frames[0] in m.frames:
-            sec = m.frame_sections.get(m.frames[line.frames[0]].section)
-            if sec is not None and sec.t3:
-                depth = sec.t3 * L
+        depths = []
+        if not typical:
+            for f in line.frames:
+                sec = m.frame_sections.get(m.frames[f].section) if f in m.frames else None
+                d = sec.t3 * L if sec is not None and sec.t3 else depth
+                a, b = line.frame_stations(f)
+                depths.append((a, b, d))
         ux = uy = 0.0
         if len(line.points) > 1 and line.points[0] in m.points and line.points[-1] in m.points:
             a, b = m.points[line.points[0]], m.points[line.points[-1]]
@@ -801,11 +916,33 @@ class BeamScheduleDialog(_ScheduleDialog):
             sups[round(sp.station, 9)] = (sp.kind, w, gd)
         zones = {p: self.panels[p].value() for p in self.shown}
         diam = {n: rs.diameter * L for n, rs in m.rebar_sizes.items()}
+        # the tag of each span: this tag (as edited), another one (as kept) or none
+        orig = self.original(self._current) if self._current else None
+        st = [orig] * len(line.segments) if typical else segment_tags(m.frames, line)
+        cur = (self.end_zone.currentData() or 0.25, self.support_zone.currentData() or 1 / 3)
+
+        def ratios(i):
+            if st[i] == orig:
+                return cur
+            o = self._other_tag(st[i])
+            return (o.end_zone, o.support_zone) if o is not None else (0.25, 1 / 3)
+        parts = []
+        for pos, a, b, i in line.zones_of(ratios):
+            if st[i] == orig:
+                z = copy.deepcopy(zones.get(pos))
+            else:
+                o = self._other_tag(st[i])
+                z = copy.deepcopy(o.zones.get(pos)) if o is not None and o.zones.get(pos) is not None else None
+            parts.append((pos, a, b, z, st[i], st[i] == orig))
+        span_tags = [(g.start, g.end, self.renamed.get(st[i], st[i]) if st[i] else None, st[i] == orig)
+                     for i, g in enumerate(line.segments)]
         # (the zone spacings are in model units: the view multiplies by to_m)
         if to_m != L:
-            for z in zones.values():
-                z.stirrup_spacing = z.stirrup_spacing * L / to_m
-        return {"depth": depth, "supports": sups, "zones": zones, "diam": diam, "cover": self.cover.model_value() * L}
+            for part in parts:
+                if part[3] is not None:
+                    part[3].stirrup_spacing = part[3].stirrup_spacing * L / to_m
+        return {"depth": depth, "depths": depths, "supports": sups, "parts": parts, "span_tags": span_tags,
+                "diam": diam, "cover": self.cover.model_value() * L}
 
     def read_mark(self, r: BeamReinforcement):
         self._read_common(r)
@@ -1002,25 +1139,33 @@ class BeamLinesDialog(QtWidgets.QDialog):
         self.du = DisplayUnits.of(self.model)
         kl, ul = self.du.factor(None, "length"), self.du.label(None, "length")
         self.lines = sorted(beam_lines(self.model), key=lambda ln: (str(ln.story or ""), _natural(ln.frames[0])))
-        cols = ["Story", "Beams", f"Length [{ul}]", "Supports", f"Spans / cantilevers [{ul}]", "Positions", "Tag"]
+        cols = ["Story", "Beams", f"Length [{ul}]", "Supports", f"Spans / cantilevers [{ul}]", "Positions", "Tag of each span"]
         self.table = QtWidgets.QTableWidget(len(self.lines), len(cols))
         self.table.setHorizontalHeaderLabels(cols)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         for r, ln in enumerate(self.lines):
-            marks = sorted({self.model.frames[n].reinforcement or "-" for n in ln.frames})
             bt = self.model.design.beam_reinforcement
-            marks = [mk + (" (unlocked)" if mk in bt and not bt[mk].locked else "") for mk in marks]
+
+            def word(mk):
+                return (mk or "-") + (" (unlocked)" if mk in bt and not bt[mk].locked else "")
+            fr = self.model.frames
+            st = segment_tags(fr, ln)
+            inside = [i for i in range(len(ln.segments))
+                      if len({fr[n].reinforcement for n in ln.segment_frames(i)}) > 1]
+            if ln.segments:
+                marks = " | ".join(word(t) + (" (mixed)" if i in inside else "") for i, t in enumerate(st))
+            else:
+                marks = ", ".join(sorted({word(fr[n].reinforcement) for n in ln.frames}))
             beams = ln.frames[0] if len(ln.frames) == 1 else f"{ln.frames[0]} ... {ln.frames[-1]} ({len(ln.frames)})"
             sups = ", ".join(f"{_KIND_WORD.get(s.kind, s.kind)} {s.point}" for s in ln.supports) or "NONE"
             segs = " | ".join(("cant. " if g.kind == "cantilever" else "") + _num(g.length * kl) for g in ln.segments)
             pos = ", ".join(POSITION_TITLES[p] for p in ln.positions())
-            vals = [str(ln.story or ""), beams, _num(ln.length * kl), sups, segs or "-", pos or "-",
-                    ", ".join(marks) + (" (mixed)" if len(marks) > 1 else "")]
+            vals = [str(ln.story or ""), beams, _num(ln.length * kl), sups, segs or "-", pos or "-", marks]
             for c, v in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(v)
-                if (c == 3 and not ln.supports) or (c == 6 and len(marks) > 1):
+                if (c == 3 and not ln.supports) or (c == 6 and inside):
                     it.setForeground(QtGui.QColor("#c0392b"))
                 self.table.setItem(r, c, it)
         self.table.resizeColumnsToContents()
@@ -1042,21 +1187,37 @@ class BeamLinesDialog(QtWidgets.QDialog):
 
 
 # ------------------------------------------------------------------------------ assign
-def expand_to_lines(model, names: List[str]) -> List[str]:
-    """The beams picked and every beam of their beam lines."""
+SPREAD_CHOICES = {"line": "The whole beam line (every span and cantilever)",
+                  "span": "The whole spans of the picked beams (the tag changes at the supports)",
+                  "beam": "Only the picked beams"}
+
+
+def expand_to_lines(model, names: List[str], spread: str = "line") -> List[str]:
+    """The beams picked and every beam of their beam lines (``spread`` "line") or of their
+    spans and cantilevers ("span": a tag changes only at a support)."""
     beams = [n for n in names if n in model.frames and model.frames[n].type == "Beam"]
     out = set(beams)
     for ln in beam_lines(model, beams):
-        out |= set(ln.frames)
+        if spread == "span":
+            for n in beams:
+                if n in ln.frames:
+                    i = ln.segment_index(n)
+                    if i >= 0:
+                        out |= set(ln.segment_frames(i))
+        else:
+            out |= set(ln.frames)
     return sorted(out, key=_natural)
 
 
-def assign_marks(doc, names: List[str], kind: str, mark: Optional[str], whole_line: bool = True) -> int:
-    """Give the beams (``kind`` Beam, with their whole lines) or columns of ``names`` the
-    reinforcement ``mark`` (None: designed).  Design data: the analysis results are kept."""
+def assign_marks(doc, names: List[str], kind: str, mark: Optional[str], whole_line=True) -> int:
+    """Give the beams (``kind`` Beam) or columns of ``names`` the reinforcement ``mark``
+    (None: designed).  ``whole_line``: True or "line" - with their whole beam lines; "span" -
+    with their whole spans / cantilevers; False or "beam" - only those beams.  Design data:
+    the analysis results are kept."""
     m = doc.model
+    spread = {True: "line", False: "beam"}.get(whole_line, whole_line) if isinstance(whole_line, bool) else whole_line
     if kind == "Beam":
-        targets = expand_to_lines(m, names) if whole_line else \
+        targets = expand_to_lines(m, names, spread) if spread in ("line", "span") else \
             [n for n in names if n in m.frames and m.frames[n].type == "Beam"]
     else:
         targets = [n for n in names if n in m.frames and m.frames[n].type == "Column"]

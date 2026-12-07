@@ -66,18 +66,44 @@ class BeamLine:
         i = self.frames.index(frame)
         return self.stations[i], self.stations[i + 1]
 
+    def segment_frames(self, i: int) -> List[str]:
+        """The frames of segment ``i`` (a span or cantilever: between two supports, or a
+        support and a free end)."""
+        g = self.segments[i]
+        out = []
+        for k, f in enumerate(self.frames):
+            a, b = self.stations[k], self.stations[k + 1]
+            if a >= g.start - 1e-9 and b <= g.end + 1e-9:
+                out.append(f)
+        return out
+
+    def segment_index(self, frame: str) -> int:
+        """The segment holding ``frame`` (-1: none, a line without supports)."""
+        a, b = self.frame_stations(frame)
+        for i, g in enumerate(self.segments):
+            if a >= g.start - 1e-9 and b <= g.end + 1e-9:
+                return i
+        return -1
+
     def zones(self, end_zone: float = 0.25, support_zone: float = 1.0 / 3.0) -> List[Tuple[str, float, float]]:
         """(position, start station, end station) along the line: the support bars reach
         ``end_zone`` x span from an end support and ``support_zone`` x the longer adjacent
         span from an interior support (or a support next to a cantilever, on its span side);
         the rest of a span is midspan; a cantilever is all cantilever."""
-        out: List[Tuple[str, float, float]] = []
+        return [(p, a, b) for p, a, b, _ in self.zones_of(lambda _i: (end_zone, support_zone))]
+
+    def zones_of(self, ratios) -> List[Tuple[str, float, float, int]]:
+        """As ``zones`` with the reaches of each segment from ``ratios(segment index)`` ->
+        (end_zone, support_zone) - the segments of a line may carry different tags - and the
+        segment index of each part."""
+        out: List[Tuple[str, float, float, int]] = []
         sup = {round(s.station, 9): s for s in self.supports}
         spans = [g for g in self.segments if g.kind == "span"]
         for k, g in enumerate(self.segments):
             if g.kind == "cantilever":
-                out.append(("cantilever", g.start, g.end))
+                out.append(("cantilever", g.start, g.end, k))
                 continue
+            end_zone, support_zone = ratios(k)
             a, b = sup.get(round(g.start, 9)), sup.get(round(g.end, 9))
             j = spans.index(g)
 
@@ -94,11 +120,11 @@ class BeamLine:
             if ra + rb > g.length:
                 ra = rb = 0.5 * g.length
             if ra > 0:
-                out.append((a.position, g.start, g.start + ra))
+                out.append((a.position, g.start, g.start + ra, k))
             if g.length - ra - rb > 1e-9:
-                out.append(("mid", g.start + ra, g.end - rb))
+                out.append(("mid", g.start + ra, g.end - rb, k))
             if rb > 0:
-                out.append((b.position, g.end - rb, g.end))
+                out.append((b.position, g.end - rb, g.end, k))
         return out
 
 

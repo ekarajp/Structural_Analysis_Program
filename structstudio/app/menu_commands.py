@@ -373,7 +373,7 @@ class MenuCommandsMixin:
     def assign_reinforcement(self, kind: str):
         """Assign Beam / Column Reinforcement: a mark of the schedule (or none: designed) for
         the picked beams - with their whole beam lines by default - or columns."""
-        from .reinforcement_dialogs import NONE_MARK, assign_marks
+        from .reinforcement_dialogs import NONE_MARK, SPREAD_CHOICES, assign_marks
         attr = "beam_reinforcement" if kind == "Beam" else "column_reinforcement"
         marks = sorted(getattr(self.doc.model.design, attr))
         if not marks:
@@ -388,12 +388,14 @@ class MenuCommandsMixin:
             cur = getattr(f, "reinforcement", None) or NONE_MARK
             out = [("mark", "Reinforcement tag", cur if cur in choices else NONE_MARK, {"choices": choices})]
             if kind == "Beam":
-                out.append(("line", "Whole beam line (every piece and span of the continuous beam)", True))
+                out.append(("spread", "Assign to", SPREAD_CHOICES["line"],
+                            {"choices": list(SPREAD_CHOICES.values())}))
             return out
 
         def apply(names, v):
             mark = None if v["mark"] == NONE_MARK else v["mark"]
-            n = assign_marks(self.doc, list(names), kind, mark, bool(v.get("line", True)))
+            spread = next((k for k, t in SPREAD_CHOICES.items() if t == v.get("spread")), "line")
+            n = assign_marks(self.doc, list(names), kind, mark, spread)
             what = "beam" if kind == "Beam" else "column"
             if not n:
                 return f"None of the picked frames is a {what}: nothing changed"
@@ -404,8 +406,9 @@ class MenuCommandsMixin:
             return f"{n} {what}(s): {how} {mark}"
         self.assign_form(f"frame.reinforcement.{kind}", f"Assign {kind} Reinforcement", ("frame",), apply,
                          fields=fields,
-                         note="A beam line or column with a tag is checked with the bars of the schedule; "
-                              "with none it is designed.")
+                         note="A beam or column with a locked tag is checked with the bars of the schedule; "
+                              "with an unlocked tag or none it is designed. One beam line may take several "
+                              "tags, changing at the supports.")
 
     def lock_all_tags(self, locked: bool):
         """Lock every beam and column tag (checked with their bars) or unlock them (designed

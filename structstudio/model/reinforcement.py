@@ -199,3 +199,128 @@ def set_all_locked(design, locked: bool) -> int:
                 r.locked = locked
                 n += 1
     return n
+
+
+# --------------------------------------------------------------------------- fit of the bars
+MIN_CLEAR = 0.025  # m: least clear gap between bars (ACI 318 25.2.1: max(db, 25 mm))
+
+
+def bar_fit(width: float, cover: float, tie_d: float, n: int, db: float):
+    """(fits, clear gap, least gap) of ``n`` bars of diameter ``db`` in one layer across
+    ``width`` (all in metres)."""
+    if n <= 1:
+        return True, 0.0, max(db, MIN_CLEAR)
+    gap = (width - 2 * (cover + tie_d) - n * db) / (n - 1)
+    need = max(db, MIN_CLEAR)
+    return gap >= need - 1e-9, gap, need
+
+
+def ring_fit(d: float, cover: float, tie_d: float, n: int, db: float):
+    """(fits, clear gap, least gap) of ``n`` bars around a circular section of diameter ``d`` (m)."""
+    import math
+    ring = math.pi * (d - 2 * (cover + tie_d) - db)
+    gap = ring / max(n, 1) - db
+    need = max(db, MIN_CLEAR)
+    return gap >= need - 1e-9, gap, need
+
+
+def section_shape(model, section: str):
+    """The size of a concrete section in metres for the fit of the bars: {"b", "h"} (b the web
+    width of a T) or {"d"} for a circle; None when it has no size."""
+    s = model.frame_sections.get(section)
+    if s is None or not s.t3:
+        return None
+    L = model.units.factor("length")
+    if s.shape == "Circular":
+        return {"d": s.t3 * L}
+    if s.shape == "Concrete Tee" and s.tw:
+        return {"b": s.tw * L, "h": s.t3 * L}
+    return {"b": (s.t2 or 0.0) * L, "h": s.t3 * L}
+
+
+def _mm(v: float) -> str:
+    return f"{float(f'{v * 1000:.3g}'):g}"
+
+
+def fit_problems(model, r, sections, positions=None) -> List[str]:
+    """Where the bars of tag ``r`` do not fit (clear gap < max(db, 25 mm)) in each of
+    ``sections`` - the sizes of the frames that carry it; for a beam tag only at
+    ``positions`` (all when None).  One line per section and place."""
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    out: List[str] = []
+
+    def d(size):
+        return sizes[size].diameter * L if size in sizes else 0.0
+    cover = r.cover * L
+    for sec in sections:
+        shape = section_shape(model, sec)
+        if shape is None:
+            continue
+        if isinstance(r, BeamReinforcement):
+            if "b" not in shape:
+                continue
+            for k, p in enumerate(BEAM_POSITIONS):
+                z = r.zones.get(p)
+                if z is None or (positions is not None and p not in positions):
+                    continue
+                for where, layer in (("top", z.top), ("top 2nd layer", z.top2), ("bottom", z.bottom),
+                                     ("bottom 2nd layer", z.bottom2)):
+                    if not layer.count or not d(layer.size):
+                        continue
+                    ok, gap, need = bar_fit(shape["b"], cover, d(z.stirrup_size), layer.count, d(layer.size))
+                    if not ok:
+                        out.append(f"{sec}: section {k + 1} ({POSITION_TITLES[p].lower()}) {where} "
+                                   f"{layer.text()} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
+        else:
+            db, td = d(r.bar_size), d(r.tie_size)
+            if not db:
+                continue
+            if "d" in shape:
+                n = r.bars_total
+                ok, gap, need = ring_fit(shape["d"], cover, td, n, db)
+                if not ok:
+                    out.append(f"{sec}: {n}-{r.bar_size} around - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
+                continue
+            for n, w, face in ((r.bars_2, shape["h"], "local 2 faces"), (r.bars_3, shape["b"], "local 3 faces")):
+                ok, gap, need = bar_fit(w, cover, td, n, db)
+                if not ok:
+                    out.append(f"{sec}: {face} {n}-{r.bar_size} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
+    return out
+
+
+# ---------------------------------------------------------------- tags along the beam lines
+def segment_tags(frames, line) -> List[object]:
+    """The tag of each segment (span / cantilever) of a beam line: the tag of its frames, the
+    most common when they differ (None: no tag, designed)."""
+    out = []
+    for i in range(len(line.segments)):
+        tags = [getattr(frames[f], "reinforcement", None) for f in line.segment_frames(i) if f in frames]
+        if not tags:
+            out.append(None)
+            continue
+        out.append(max(dict.fromkeys(tags), key=tags.count))
+    return out
+
+
+def tag_positions(frames, lines, tag: str) -> List[str]:
+    """The schedule positions the parts of the beam lines with ``tag`` have."""
+    have = set()
+    for ln in lines:
+        st = segment_tags(frames, ln)
+        for p, _a, _b, i in ln.zones_of(lambda _i: (0.25, 1 / 3)):
+            if st[i] == tag:
+                have.add(p)
+    return [p for p in BEAM_POSITIONS if p in have]
+
+
+def tag_spans(frames, lines, tag: str) -> List[float]:
+    """The lengths of the spans (not cantilevers) carrying ``tag``."""
+    out = []
+    for ln in lines:
+        st = segment_tags(frames, ln)
+        out += [g.length for i, g in enumerate(ln.segments) if g.kind == "span" and st[i] == tag]
+    return out
+
+
+SPAN_RATIO_NOTE = 1.5  # longest / shortest span of one beam tag above which Check Model notes it

@@ -124,7 +124,11 @@ def test_marks_are_design_data_saved_converted_and_checked():
     codes = {i.code: i for i in geometry_issues(m)}
     assert "REBAR_MARK_SIZE" in codes and "DB25" in codes["REBAR_MARK_SIZE"].message
     assert codes["UNKNOWN_REBAR_MARK"].frames == ["C6"]
-    assert "MIXED_REBAR_MARKS" in codes and "B6" in codes["MIXED_REBAR_MARKS"].frames
+    # a tag may change at a support (B6 is a span of its own) but not inside a span (B0 + B3)
+    assert not [c for c in codes if c in ("REBAR_TAG_IN_SPAN", "MIXED_REBAR_MARKS")]
+    m.frames["B3"].reinforcement = None
+    codes = {i.code: i for i in geometry_issues(m)}
+    assert codes["REBAR_TAG_IN_SPAN"].frames == ["B0", "B3"]
 
 
 # ------------------------------------------------------------------------------------ UI
@@ -326,3 +330,79 @@ def test_a_tag_can_be_unlocked_and_locked_again_its_bars_kept(app, monkeypatch):
     from structstudio.model import Model
     m2 = Model.from_json(doc.model.to_json())
     assert not m2.design.column_reinforcement["C1"].locked
+
+
+def test_tags_change_at_supports_and_the_bars_are_checked_in_every_size():
+    """(2026-12-07) A beam line may take several tags, one for each span: the parts of a line,
+    the tag of each span, the positions and spans of a tag; the bars are checked against every
+    section size the tag is on; notes for several sizes and very different spans."""
+    from structstudio.model.reinforcement import fit_problems, segment_tags, tag_positions, tag_spans
+    m = _frame_model(xs=(0, 6, 12, 15, 20), columns=(0, 6, 12, 15, 20), split_at=())
+    m.add_frame_section(FrameSection("B20x50", material="C28", shape="Rectangular", t3=0.5, t2=0.2))
+    m.frame_sections["B20x50"].update_properties()
+    ln = beam_lines(m)[0]
+    assert [ln.segment_frames(i) for i in range(len(ln.segments))] == [["B0"], ["B6"], ["B12"], ["B15"]]
+    assert ln.segment_index("B12") == 2
+    # the reaches of each segment from its own tag
+    z = ln.zones_of(lambda i: (0.2, 0.25) if i == 0 else (0.25, 1 / 3))
+    assert z[0] == ("end", 0.0, pytest.approx(1.2), 0)
+    wide = BeamZone(top=BarLayer(4, "DB20"), bottom=BarLayer(3, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
+    m.design.beam_reinforcement["B1"] = BeamReinforcement("B1", "SD40", "SR24", 0.03,
+                                                          {p: copy.deepcopy(wide) for p in ("end", "mid", "interior")})
+    m.design.beam_reinforcement["B2"] = BeamReinforcement("B2", "SD40", "SR24", 0.03, {"mid": copy.deepcopy(wide)})
+    for n in ("B0", "B6", "B12"):
+        m.frames[n].reinforcement = "B1"
+    m.frames["B15"].reinforcement = "B2"
+    assert segment_tags(m.frames, ln) == ["B1", "B1", "B1", "B2"]
+    assert tag_positions(m.frames, [ln], "B1") == ["end", "mid", "interior"]
+    assert tag_spans(m.frames, [ln], "B1") == [6, 6, 3]
+    codes = {i.code: i for i in geometry_issues(m)}
+    assert "REBAR_TAG_IN_SPAN" not in codes and "REBAR_BARS_DONT_FIT" not in codes
+    assert "REBAR_TAG_SPANS" in codes and codes["REBAR_TAG_SPANS"].severity == "info"  # (6 / 3 = 2 > 1.5)
+    # 4-DB20 fit a 300 wide beam, not a 200 wide one: found though most of the tag is 300 wide
+    m.frames["B12"].section = "B20x50"
+    probs = fit_problems(m, m.design.beam_reinforcement["B1"], ["B30x60", "B20x50"], ["end", "mid", "interior"])
+    assert probs and all(p.startswith("B20x50") for p in probs) and "4-DB20" in probs[0]
+    codes = {i.code: i for i in geometry_issues(m)}
+    assert codes["REBAR_BARS_DONT_FIT"].frames == ["B12"]
+    assert codes["REBAR_TAG_SIZES"].severity == "info" and "B20x50" in codes["REBAR_TAG_SIZES"].message
+
+
+def test_schedule_with_several_tags_sizes_and_a_long_line(app):
+    """(2026-12-07) The beam schedule: the line's parts with another tag are drawn faded with
+    their tag, each span at its own depth; the line list and summary give the spans and sizes
+    of the tag; the bars are checked in every size; column sizes are not offered; a long line
+    keeps a readable scale (scrolls) unless Fit whole line; assigning by span."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    m = _frame_model(xs=(0, 6, 12, 15, 20), columns=(0, 6, 12, 15, 20), split_at=())
+    m.add_frame_section(FrameSection("B20x50", material="C28", shape="Rectangular", t3=0.5, t2=0.2))
+    m.frame_sections["B20x50"].update_properties()
+    m.frames["B12"].section = "B20x50"
+    z = BeamZone(top=BarLayer(4, "DB20"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
+    for t in ("B1", "B2"):
+        m.design.beam_reinforcement[t] = BeamReinforcement(t, "SD40", "SR24", 0.03,
+                                                           {p: copy.deepcopy(z) for p in rd.BEAM_POSITIONS})
+    doc = Document(m)
+    assert rd.assign_marks(doc, ["B0"], "Beam", "B1") == 4  # (the whole line)
+    assert rd.assign_marks(doc, ["B15"], "Beam", "B2", "span") == 1
+    assert [doc.model.frames[n].reinforcement for n in ("B0", "B6", "B12", "B15")] == ["B1", "B1", "B1", "B2"]
+    d = rd.BeamScheduleDialog(doc)
+    names = [d.marks.list.item(i).data(256) for i in range(d.marks.list.count())]
+    d.marks.list.setCurrentRow(names.index("B1"))
+    assert "3 of 4 spans" in d.line_box.currentText() and "B20x50" in d.line_box.currentText()
+    assert "2 section sizes" in d.summary.text() and "times the shortest" in d.summary.text()  # (6 / 3)
+    assert d.fit_note.text().startswith("The bars do not fit in B20x50")  # (4-DB20 in 200 wide)
+    assert "C40" not in [d.section_box.itemText(i) for i in range(d.section_box.count())]
+    g = d.elev.geom
+    assert [p[4] for p in g["parts"]][-1] == "B2" and not g["parts"][-1][5] and g["parts"][0][5]
+    assert g["span_tags"][-1][2:] == ("B2", False)
+    assert (12.0, 15.0, pytest.approx(0.5)) in [(a, b, dd) for a, b, dd in g["depths"]]
+    d.marks.list.setCurrentRow(names.index("B2"))
+    assert d.line_box.currentText().count("1 of 4 spans") == 1 and not d.panels["mid"].isHidden()
+    d.reject()
+    # a long line keeps at least MIN_PX_PER_M (wider than the window: scrolls) unless fitted
+    v = d.elev
+    assert v.content_width(300, 280) > 300
+    v.fit = True
+    assert v.content_width(300, 280) == 300

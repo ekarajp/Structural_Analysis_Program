@@ -221,11 +221,13 @@ def drawing_issues(model, frames: Iterable[str] = (), areas: Iterable[str] = ())
 
 
 def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
-    """The reinforcement marks of the beam / column schedules (Design > Concrete Frame Design):
-    marks naming undefined bar sizes or materials, frames naming a mark that is not there (or
-    one of the other kind), a beam line with more than one mark (its positions would mix two
-    schedules), and a line with a mark but no support."""
-    from .reinforcement import check_marks
+    """The reinforcement tags of the beam / column schedules (Design > Concrete Frame Design):
+    tags naming undefined bar sizes or materials, frames naming a tag that is not there (or
+    one of the other kind), a tag changing inside a span (it changes only at a support), a
+    line with a tag but no support, bars that do not fit a section the tag is used on; and,
+    as notes, a tag used on several section sizes or on spans of much different lengths."""
+    from .reinforcement import (SPAN_RATIO_NOTE, check_marks, fit_problems, mark_users, tag_positions,
+                                tag_spans)
     out: List[GeometryIssue] = []
     design = model.design
     if not (design.beam_reinforcement or design.column_reinforcement
@@ -236,21 +238,54 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
         out.append(GeometryIssue("warning", code, msg, frames=frames))
     from .beam_lines import beam_lines
     marked = [n for n, f in model.frames.items() if f.type == "Beam" and f.reinforcement]
-    if marked:
-        for ln in beam_lines(model, marked):
-            marks = sorted({model.frames[n].reinforcement or "(none)" for n in ln.frames})
-            if len(marks) > 1:
+    lines = beam_lines(model, marked) if marked else []
+    for ln in lines:
+        for i, g in enumerate(ln.segments):
+            fr = ln.segment_frames(i)
+            tags = sorted({model.frames[n].reinforcement or "(none)" for n in fr})
+            if len(tags) > 1:
+                what = "cantilever" if g.kind == "cantilever" else "span"
                 out.append(GeometryIssue(
-                    "warning", "MIXED_REBAR_MARKS",
-                    f"the beam line {ln.frames[0]} ... {ln.frames[-1]} has more than one reinforcement tag "
-                    f"({', '.join(marks)}): one line takes one tag of the beam schedule "
-                    f"(Design > Concrete Frame Design > Assign Beam Reinforcement, whole line)", frames=list(ln.frames)))
-            if not ln.supports:
+                    "warning", "REBAR_TAG_IN_SPAN",
+                    f"the {what} {fr[0]} ... {fr[-1]} of a beam line has more than one reinforcement tag "
+                    f"({', '.join(tags)}): a tag changes only at a support (Design > Concrete Frame Design > "
+                    f"Assign Beam Reinforcement, whole spans)", frames=list(fr)))
+        if not ln.supports:
+            out.append(GeometryIssue(
+                "warning", "REBAR_LINE_UNSUPPORTED",
+                f"the beam line {ln.frames[0]} ... {ln.frames[-1]} has a reinforcement tag but no support "
+                f"(no column, wall, restraint or deeper beam): its schedule positions cannot be placed",
+                frames=list(ln.frames)))
+    for kind, table in (("Beam", design.beam_reinforcement), ("Column", design.column_reinforcement)):
+        for name, r in sorted(table.items()):
+            users = [n for n in mark_users(model.frames, name)
+                     if (model.frames[n].type == "Column") == (kind == "Column")]
+            if not users:
+                continue
+            sections = sorted({model.frames[n].section for n in users})
+            positions = None
+            if kind == "Beam":
+                mine = [ln for ln in lines if set(users) & set(ln.frames)]
+                if any(ln.supports for ln in mine):
+                    positions = tag_positions(model.frames, mine, name)
+            for msg in fit_problems(model, r, sections, positions):
                 out.append(GeometryIssue(
-                    "warning", "REBAR_LINE_UNSUPPORTED",
-                    f"the beam line {ln.frames[0]} ... {ln.frames[-1]} has a reinforcement tag but no support "
-                    f"(no column, wall, restraint or deeper beam): its schedule positions cannot be placed",
-                    frames=list(ln.frames)))
+                    "warning", "REBAR_BARS_DONT_FIT",
+                    f"{kind} reinforcement {name}: the bars do not fit in {msg}",
+                    frames=[n for n in users if model.frames[n].section == msg.split(":")[0]]))
+            if len(sections) > 1:
+                out.append(GeometryIssue(
+                    "info", "REBAR_TAG_SIZES",
+                    f"{kind} reinforcement {name} is used on {len(sections)} section sizes "
+                    f"({', '.join(sections)}): the same bars in each", frames=users))
+            if kind == "Beam":
+                spans = tag_spans(model.frames, [ln for ln in lines if set(users) & set(ln.frames)], name)
+                if len(spans) > 1 and min(spans) > 0 and max(spans) / min(spans) > SPAN_RATIO_NOTE + 1e-9:
+                    out.append(GeometryIssue(
+                        "info", "REBAR_TAG_SPANS",
+                        f"Beam reinforcement {name} is used on {len(spans)} spans, the longest "
+                        f"{max(spans) / min(spans):.2g} times the shortest: the same bars in each "
+                        f"(another tag for the short or the long spans may suit them better)", frames=users))
     return out
 
 

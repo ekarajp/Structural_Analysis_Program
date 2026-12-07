@@ -10,13 +10,12 @@ from typing import List, Optional, Tuple
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.beam_lines import BeamLine, Segment, Support
-from ..model.reinforcement import BEAM_POSITIONS, POSITION_TITLES
+from ..model.reinforcement import BEAM_POSITIONS, MIN_CLEAR, POSITION_TITLES, bar_fit  # noqa: F401 (re-exported)
 
 # a colour for each schedule position (the same in the elevation and the section titles)
 POSITION_COLORS = {"end": "#d35400", "mid": "#2471a3", "interior": "#c0392b", "cant_supp": "#7d3c98",
                    "cantilever": "#1e8449"}
 POSITION_NUMBER = {p: i + 1 for i, p in enumerate(BEAM_POSITIONS)}
-MIN_CLEAR = 0.025  # m: least clear gap between bars (ACI 318 25.2.1: max(db, 25 mm))
 
 
 def _fmt(v: float) -> str:
@@ -29,16 +28,6 @@ def _pen(color, w=1.0, style=QtCore.Qt.SolidLine):
     p.setWidthF(w)
     p.setStyle(style)
     return p
-
-
-def bar_fit(width: float, cover: float, tie_d: float, n: int, db: float) -> Tuple[bool, float, float]:
-    """(fits, clear gap, least gap) of ``n`` bars of diameter ``db`` in one layer across
-    ``width`` (all in metres)."""
-    if n <= 1:
-        return True, 0.0, max(db, MIN_CLEAR)
-    gap = (width - 2 * (cover + tie_d) - n * db) / (n - 1)
-    need = max(db, MIN_CLEAR)
-    return gap >= need - 1e-9, gap, need
 
 
 class _View(QtWidgets.QWidget):
@@ -332,14 +321,23 @@ def typical_line() -> BeamLine:
 
 class BeamElevationView(_View):
     """The elevation of a beam line drawn to scale, as on the beam details of the drawings:
-    the beam at its real depth, the columns at their real width (with break lines), girders
-    cut, the top and bottom bars of each part of the line with their hooks at the end
-    supports, the stirrups at their spacing, a numbered cut mark in each part (the schedule
-    columns), a chain of dimensions above for the parts and one below for the spans.
+    each span at its real depth (tops level), the columns at their real width (with break
+    lines), girders cut, the top and bottom bars of each part of the line with their hooks at
+    the end supports, the stirrups at their spacing, a numbered cut mark in each part (the
+    schedule columns), a chain of dimensions above for the parts and one below for the spans,
+    and a scale bar.  The spans of the line with another tag (or none) are drawn grey with
+    their tag.
 
-    ``geom``: ``depth`` (m), ``supports`` {station: (kind, width m, girder depth m)},
-    ``zones`` {position: BeamZone}, ``diam`` {bar size: diameter m}, ``cover`` (m); the line's
-    stations times ``to_m`` are metres."""
+    ``geom``: ``depths`` [(start, end, depth m)] along the line (or ``depth`` one depth),
+    ``supports`` {station: (kind, width m, girder depth m)}, ``parts`` [(position, start, end,
+    BeamZone or None, tag, this tag?)] (or ``zones`` {position: BeamZone} for one tag),
+    ``span_tags`` [(start, end, tag, this tag?)], ``diam`` {bar size: diameter m}, ``cover``
+    (m); the line's stations times ``to_m`` are metres.
+
+    A long line keeps at least ``MIN_PX_PER_M`` (its width grows: shown in a scroll area)
+    unless ``fit`` draws it whole in the width there is."""
+
+    MIN_PX_PER_M = 55.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -351,12 +349,57 @@ class BeamElevationView(_View):
         self.to_m = 1.0
         self.geom: dict = {}
         self.caption = ""
+        self.fit = False
 
     def set_data(self, line, end_zone, support_zone, kl, ul, caption="", geom=None, to_m=1.0):
         self.line, self.end_zone, self.support_zone = line, end_zone, support_zone
         self.kl, self.ul, self.caption = kl, ul, caption
         self.geom, self.to_m = geom or {}, to_m
         self.update()
+
+    # --- geometry ----------------------------------------------------------------------
+    def _depths(self):
+        g = self.geom
+        if g.get("depths"):
+            return list(g["depths"])
+        L = self.line.length if self.line is not None else 0.0
+        return [(0.0, L, g.get("depth") or 0.5)]
+
+    def _parts(self):
+        g = self.geom
+        if "parts" in g:
+            return list(g["parts"])
+        zinfo = g.get("zones", {})
+        return [(pos, a, b, zinfo.get(pos), "", True) for pos, a, b in self.line.zones(self.end_zone, self.support_zone)]
+
+    def _frame(self, height: float):
+        """(rows top, beam-geometry top, room below, available height) for a widget ``height``."""
+        top = 2 + (14 if self.caption else 0)
+        geo_top = top + 64
+        return top, geo_top, 92, (height - 2) - 92 - geo_top
+
+    def _scales(self, width: float, height: float):
+        """(scale fitting the width, scale fitting the height) in px per metre."""
+        ln = self.line
+        Lm = ln.length * self.to_m
+        hmax = max(d for _, _, d in self._depths())
+        stub = max(0.25, 0.4 * hmax)
+        half_w = max((w for _, w, _ in self.geom.get("supports", {}).values()), default=0.0) / 2
+        _, _, _, avail_h = self._frame(height)
+        return (width - 4 - 70) / (Lm + 2 * half_w), avail_h / (hmax + 2 * stub)
+
+    def content_width(self, viewport_w: int, height: int) -> int:
+        """The width to draw at in a viewport ``viewport_w`` wide: the viewport, or more for a
+        long line (at least MIN_PX_PER_M) unless ``fit``."""
+        if self.fit or self.line is None or self.line.length <= 0:
+            return viewport_w
+        s_w, s_h = self._scales(viewport_w, height)
+        want = min(s_h, self.MIN_PX_PER_M)
+        if s_w >= 0.85 * want:  # (nearly fits: no scrolling for a little)
+            return viewport_w
+        ln = self.line
+        half_w = max((w for _, w, _ in self.geom.get("supports", {}).values()), default=0.0) / 2
+        return int((ln.length * self.to_m + 2 * half_w) * want + 70 + 4 + 1)
 
     @staticmethod
     def _chain(p, X, y, stations, texts, color, above=True):
@@ -374,6 +417,17 @@ class BeamElevationView(_View):
                 continue  # (no room: the ticks still show the part)
             p.drawText(QtCore.QRectF(X(a), y - 17 if above else y + 3, w, 14), QtCore.Qt.AlignCenter, t)
 
+    @staticmethod
+    def _nice(v: float) -> float:
+        """A round length (1, 2, 5 x 10^n) not above ``v``."""
+        if v <= 0:
+            return 0.0
+        e = 10 ** math.floor(math.log10(v))
+        for k in (5, 2, 1):
+            if k * e <= v:
+                return k * e
+        return e
+
     def paintEvent(self, _):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
@@ -381,6 +435,8 @@ class BeamElevationView(_View):
         dark = bg.lightness() < 128
         dim = QtGui.QColor(fg)
         dim.setAlpha(185)
+        grey = QtGui.QColor(fg)
+        grey.setAlpha(95)
         r = self.rect().adjusted(2, 2, -2, -2)
         p.fillRect(r, bg)
         f = p.font()
@@ -395,46 +451,64 @@ class BeamElevationView(_View):
         g = self.geom
         tm = self.to_m
         Lm = ln.length * tm
-        h = g.get("depth") or 0.5
+        depths = self._depths()
+        hmax = max(d for _, _, d in depths)
         cover = g.get("cover", 0.03)
         diam = g.get("diam", {})
-        zinfo = g.get("zones", {})
         sups = g.get("supports", {})
-        stub = max(0.25, 0.4 * h)  # column length drawn above and below the beam
-        top = r.top() + 2
+        parts = self._parts()
+        span_tags = g.get("span_tags", [])
+
+        def depth_at(st):
+            for a, b, d in depths:
+                if a - 1e-9 <= st <= b + 1e-9:
+                    return d
+            return hmax
+
+        def pieces(a, b):  # the depth pieces of the stretch a..b
+            out = []
+            for da, db_, d in depths:
+                lo, hi = max(a, da), min(b, db_)
+                if hi > lo + 1e-12:
+                    out.append((lo, hi, d))
+            return out or [(a, b, hmax)]
+        stub = max(0.25, 0.4 * hmax)  # column length drawn above and below the beam
+        top, geo_top, geo_bottom_room, avail_h = self._frame(self.height())
+        top += r.top() - 2
+        geo_top += r.top() - 2
         if self.caption:
             p.setPen(dim)
-            p.drawText(QtCore.QRectF(r.left() + 6, top, r.width() - 12, 14), QtCore.Qt.AlignLeft, self.caption)
-            top += 14
-        # rows: part dimensions, cut marks, top labels | drawing | bottom labels, span dimensions, legend
+            p.drawText(QtCore.QRectF(r.left() + 6, top - 14, r.width() - 12, 14), QtCore.Qt.AlignLeft, self.caption)
         y_dim1, y_mark = top + 18, top + 40
-        geo_top = top + 64
-        geo_bottom_room = 92
-        avail_h = r.bottom() - geo_bottom_room - geo_top
         half_w = max((w for _, w, _ in sups.values()), default=0.0) / 2
-        s = min((r.width() - 70) / (Lm + 2 * half_w), avail_h / (h + 2 * stub))
+        s_w, s_h = self._scales(self.width(), self.height())
+        s = min(s_w, s_h)
         draw_w = (Lm + 2 * half_w) * s
         x0 = r.left() + (r.width() - draw_w) / 2 + half_w * s
-        # the whole drawing centred in the height left over
-        spare = avail_h - (h + 2 * stub) * s
-        if spare > 0:
+        spare = avail_h - (hmax + 2 * stub) * s
+        if spare > 0:  # the whole drawing centred in the height left over
             shift = spare / 2
             y_dim1, y_mark, geo_top = y_dim1 + shift, y_mark + shift, geo_top + shift
 
         def X(st):  # station (line units) -> x
             return x0 + st * tm * s
-        yb0 = geo_top + stub * s  # beam top
-        yb1 = yb0 + h * s
-        zones = ln.zones(self.end_zone, self.support_zone)
-        # concrete: the beam and the columns as one outline; girders cut
+        yb0 = geo_top + stub * s  # beam top (level for every span)
+        yB = yb0 + hmax * s  # under the deepest span
+
+        def Y1(st):  # beam bottom at a station
+            return yb0 + depth_at(st) * s
+        # concrete: the beam (each piece at its depth) and the columns as one outline; girders cut
         body = QtGui.QPainterPath()
-        body.addRect(QtCore.QRectF(X(0), yb0, Lm * s, h * s))
+        for a, b, d in depths:
+            piece = QtGui.QPainterPath()
+            piece.addRect(QtCore.QRectF(X(a), yb0, (b - a) * tm * s, d * s))
+            body = body.united(piece)
         breaks = []
         for st, (kind, w, gd) in sups.items():
             x = X(st)
             if kind in ("column", "wall"):
                 col = QtGui.QPainterPath()
-                col.addRect(QtCore.QRectF(x - w * s / 2, yb0 - stub * s, w * s, (h + 2 * stub) * s))
+                col.addRect(QtCore.QRectF(x - w * s / 2, yb0 - stub * s, w * s, (hmax + 2 * stub) * s))
                 body = body.united(col)
                 breaks.append((x, w * s))
         p.setPen(QtCore.Qt.NoPen)
@@ -443,14 +517,13 @@ class BeamElevationView(_View):
         p.setBrush(QtCore.Qt.NoBrush)
         p.setPen(_pen(fg, 1.3))
         p.drawPath(body)
-        # break lines across the column ends (the column goes on)
         p.setPen(_pen(bg, 3.0))
-        for x, w in breaks:
-            for y in (yb0 - stub * s, yb1 + stub * s):
+        for x, w in breaks:  # break lines across the column ends (the column goes on)
+            for y in (yb0 - stub * s, yB + stub * s):
                 p.drawLine(QtCore.QPointF(x - w / 2 + 1, y), QtCore.QPointF(x + w / 2 - 1, y))
         p.setPen(_pen(fg, 1.0))
         for x, w in breaks:
-            for y in (yb0 - stub * s, yb1 + stub * s):
+            for y in (yb0 - stub * s, yB + stub * s):
                 z = QtGui.QPolygonF([QtCore.QPointF(x - w / 2 - 5, y), QtCore.QPointF(x - 3, y),
                                      QtCore.QPointF(x - 1, y - 4), QtCore.QPointF(x + 1, y + 4),
                                      QtCore.QPointF(x + 3, y), QtCore.QPointF(x + w / 2 + 5, y)])
@@ -458,39 +531,41 @@ class BeamElevationView(_View):
         for st, (kind, w, gd) in sups.items():
             x = X(st)
             if kind == "beam":  # a girder carrying the line, cut: hatched
-                rc = QtCore.QRectF(x - w * s / 2, yb0, w * s, max(gd, h) * s)
+                rc = QtCore.QRectF(x - w * s / 2, yb0, w * s, max(gd, depth_at(st)) * s)
                 p.setBrush(QtGui.QBrush(dim, QtCore.Qt.BDiagPattern))
                 p.setPen(_pen(fg, 1.2))
                 p.drawRect(rc)
                 p.setBrush(QtCore.Qt.NoBrush)
             elif kind == "restraint":
-                yy = yb1
+                yy = Y1(st)
                 p.setPen(_pen(fg, 1.2))
                 p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, yy), QtCore.QPointF(x - 9, yy + 14),
                                                QtCore.QPointF(x + 9, yy + 14)]))
         # stirrups at their spacing in each part (not inside the supports)
         sup_spans = [(X(st) - w * s / 2, X(st) + w * s / 2) for st, (k, w, _) in sups.items() if k != "restraint"]
         tie_col = QtGui.QColor("#9aa3ab" if dark else "#7f8790")
-        for pos, a, b in zones:
-            z = zinfo.get(pos)
+        for pos, a, b, z, _tag, mine in parts:
             if z is None or not z.stirrup_size or z.stirrup_spacing <= 0:
                 continue
             sp = z.stirrup_spacing * tm * s
             if sp < 2.5:
                 continue  # (closer than the screen can show)
             dt = diam.get(z.stirrup_size, 0.009)
-            ya, yb = yb0 + (cover + dt / 2) * s, yb1 - (cover + dt / 2) * s
-            p.setPen(_pen(tie_col, max(0.7, dt * s)))
+            p.setPen(_pen(tie_col if mine else grey, max(0.7, dt * s)))
             xx = X(a) + sp / 2
             while xx <= X(b) + 1e-6:
-                if not any(lo - 1 <= xx <= hi + 1 for lo, hi in sup_spans) and X(0) + cover * s < xx < X(ln.length) - cover * s:
-                    p.drawLine(QtCore.QPointF(xx, ya), QtCore.QPointF(xx, yb))
+                st = a + (xx - X(a)) / (tm * s)
+                if not any(lo - 1 <= xx <= hi + 1 for lo, hi in sup_spans) and \
+                        X(0) + cover * s < xx < X(ln.length) - cover * s:
+                    p.drawLine(QtCore.QPointF(xx, yb0 + (cover + dt / 2) * s),
+                               QtCore.QPointF(xx, Y1(st) - (cover + dt / 2) * s))
                 xx += sp
         # bars: top and bottom of each part (1st layers), hooked down / up at the end supports
         bar_col = QtGui.QColor("#e74c3c" if dark else "#c0392b")
+        bar_other = QtGui.QColor(bar_col)  # (the bars of another tag: faded)
+        bar_other.setAlpha(80)
         end_sup = {round(sp.station, 9) for sp in ln.supports if sp.position == "end"}
-        for pos, a, b in zones:
-            z = zinfo.get(pos)
+        for pos, a, b, z, _tag, mine in parts:
             if z is None:
                 continue
             for layer, top_side in ((z.top, True), (z.bottom, False)):
@@ -499,27 +574,27 @@ class BeamElevationView(_View):
                 db = diam.get(layer.size, 0.016)
                 dt = diam.get(z.stirrup_size, 0.009)
                 off = (cover + dt + db / 2) * s
-                y = yb0 + off if top_side else yb1 - off
-                xa, xb = X(a), X(b)
-                p.setPen(_pen(bar_col, max(1.4, db * s)))
-                for st, sign in ((a, -1), (b, 1)):
-                    at_end = abs(st) < 1e-9 or abs(st - ln.length) < 1e-9  # (an end support at a line end)
-                    if round(st, 9) in end_sup and at_end:
-                        kind, w, _ = sups.get(round(st, 9), ("column", 0.3, 0.0))
-                        if kind in ("column", "wall"):
-                            xe = X(st) + sign * (w / 2 - cover) * s
-                            hook = 12 * db * s
-                            p.drawLine(QtCore.QPointF(xe, y), QtCore.QPointF(xe, y + (hook if top_side else -hook)))
-                            if sign < 0:
-                                xa = xe
-                            else:
-                                xb = xe
-                p.drawLine(QtCore.QPointF(xa, y), QtCore.QPointF(xb, y))
-        # labels of each part: top bars above the beam, bottom bars and stirrups below
-        for pos, a, b in zones:
-            z = zinfo.get(pos)
+                p.setPen(_pen(bar_col if mine else bar_other, max(1.4, db * s)))
+                for pa, pb, d in (pieces(a, b) if not top_side else [(a, b, None)]):
+                    y = yb0 + off if top_side else yb0 + d * s - off
+                    xa, xb = X(pa), X(pb)
+                    for st, sign in ((pa, -1), (pb, 1)):
+                        at_end = abs(st) < 1e-9 or abs(st - ln.length) < 1e-9  # (an end support at a line end)
+                        if round(st, 9) in end_sup and at_end:
+                            kind, w, _ = sups.get(round(st, 9), ("column", 0.3, 0.0))
+                            if kind in ("column", "wall"):
+                                xe = X(st) + sign * (w / 2 - cover) * s
+                                hook = 12 * db * s
+                                p.drawLine(QtCore.QPointF(xe, y), QtCore.QPointF(xe, y + (hook if top_side else -hook)))
+                                if sign < 0:
+                                    xa = xe
+                                else:
+                                    xb = xe
+                    p.drawLine(QtCore.QPointF(xa, y), QtCore.QPointF(xb, y))
+        # labels of each part of this tag: top bars above the beam, bottom bars and stirrups below
+        for pos, a, b, z, _tag, mine in parts:
             w = X(b) - X(a)
-            if z is None:
+            if z is None or not mine:
                 continue
             col = QtGui.QColor(POSITION_COLORS[pos])
             p.setPen(col)
@@ -531,32 +606,66 @@ class BeamElevationView(_View):
                 lines.append(f"{z.stirrup_size}@{_fmt(z.stirrup_spacing * tm * 1000)}")
             for k, t in enumerate(lines):
                 if fm.horizontalAdvance(t) + 4 < w:
-                    p.drawText(QtCore.QRectF(X(a), yb1 + stub * s + 4 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
-        # cut marks: a numbered diamond over a dashed cut line
-        for pos, a, b in zones:
+                    p.drawText(QtCore.QRectF(X(a), yB + stub * s + 4 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
+        # cut marks of this tag: a numbered diamond over a dashed cut line
+        for pos, a, b, z, _tag, mine in parts:
+            if not mine:
+                continue
             xm = X((a + b) / 2)
             col = QtGui.QColor(POSITION_COLORS[pos])
             p.setPen(_pen(col, 0.9, QtCore.Qt.DashLine))
-            p.drawLine(QtCore.QPointF(xm, y_mark + 25), QtCore.QPointF(xm, yb1 + 4))
+            p.drawLine(QtCore.QPointF(xm, y_mark + 25), QtCore.QPointF(xm, Y1((a + b) / 2) + 4))
             p.setPen(_pen(col, 1.3))
             p.setBrush(QtGui.QColor(bg))
             p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(xm, y_mark - 9), QtCore.QPointF(xm + 9, y_mark),
                                            QtCore.QPointF(xm, y_mark + 9), QtCore.QPointF(xm - 9, y_mark)]))
             p.setBrush(QtCore.Qt.NoBrush)
             p.drawText(QtCore.QRectF(xm - 9, y_mark - 9, 18, 18), QtCore.Qt.AlignCenter, str(POSITION_NUMBER[pos]))
+        # the spans with another tag (or none): their tag in a box over them
+        for a, b, tag, mine in span_tags:
+            if mine:
+                continue
+            w = X(b) - X(a)
+            t = f"tag {tag}" if tag else "no tag (designed)"
+            if fm.horizontalAdvance(t) + 14 > w:
+                t = tag or "-"
+            bw = min(w - 4, fm.horizontalAdvance(t) + 12)
+            if bw <= 8:
+                continue
+            rc = QtCore.QRectF(X((a + b) / 2) - bw / 2, y_mark - 9, bw, 18)
+            p.setPen(_pen(dim, 1.0, QtCore.Qt.DashLine))
+            p.drawRoundedRect(rc, 4, 4)
+            p.setPen(dim)
+            p.drawText(rc, QtCore.Qt.AlignCenter, t)
         # dimensions: the parts above, the spans (centre to centre of supports) below
-        bounds = sorted({round(a, 9) for _, a, _ in zones} | {round(b, 9) for _, _, b in zones})
-        self._chain(p, X, y_dim1, bounds, [_fmt((b - a) * self.kl) for a, b in zip(bounds, bounds[1:])], dim)
-        y_dim2 = yb1 + stub * s + 34
+        bounds = sorted({round(a, 9) for _, a, *_ in parts} | {round(b, 9) for _, _, b, *_ in parts})
+        if len(bounds) > 1:
+            self._chain(p, X, y_dim1, bounds, [_fmt((b - a) * self.kl) for a, b in zip(bounds, bounds[1:])], dim)
+        y_dim2 = yB + stub * s + 34
         sb = sorted({round(g_.start, 9) for g_ in ln.segments} | {round(g_.end, 9) for g_ in ln.segments})
         texts = []
         for a, b in zip(sb, sb[1:]):
             seg = next((g_ for g_ in ln.segments if abs(g_.start - a) < 1e-9), None)
             texts.append(("cantilever " if seg is not None and seg.kind == "cantilever" else "L = ")
                          + _fmt((b - a) * self.kl))
-        self._chain(p, X, y_dim2, sb, texts, dim, above=False)
+        if len(sb) > 1:
+            self._chain(p, X, y_dim2, sb, texts, dim, above=False)
+        # legend and a scale bar (the drawing is to scale in both directions)
+        y_leg = min(r.bottom() - 14, y_dim2 + 22)
+        legend = (f"Lengths in {self.ul}; bar sizes and stirrup spacings (mm) of each part above and below; "
+                  f"drawn to scale")
         p.setPen(dim)
-        p.drawText(QtCore.QRectF(r.left() + 6, min(r.bottom() - 14, y_dim2 + 22), r.width() - 12, 14),
-                   QtCore.Qt.AlignLeft,
-                   f"Lengths in {self.ul}; bar sizes and stirrup spacings (mm) of each part above and below; "
-                   f"drawn to scale")
+        p.drawText(QtCore.QRectF(r.left() + 6, y_leg, r.width() - 12, 14), QtCore.Qt.AlignLeft, legend)
+        px_per_unit = tm * s / self.kl if self.kl else 0.0  # px per shown length unit
+        bar_m = self._nice(110.0 / px_per_unit) if px_per_unit > 0 else 0.0
+        if bar_m > 0:
+            xs = r.left() + 6 + fm.horizontalAdvance(legend) + 24
+            L_px = bar_m * px_per_unit
+            if xs + L_px + 60 < r.right():
+                yy = y_leg + 7
+                p.setPen(_pen(dim, 1.0))
+                half = L_px / 2
+                p.fillRect(QtCore.QRectF(xs, yy - 2, half, 4), dim)
+                p.drawRect(QtCore.QRectF(xs, yy - 2, L_px, 4))
+                lab = f"{_fmt(bar_m)} {self.ul}"
+                p.drawText(QtCore.QRectF(xs + L_px + 6, y_leg, 60, 14), QtCore.Qt.AlignLeft, lab)
