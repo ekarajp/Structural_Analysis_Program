@@ -33,17 +33,39 @@ POSITION_TITLES = {"end": "End support", "mid": "Midspan", "interior": "Interior
 
 @dataclass
 class BarLayer:
-    """``count`` bars of size ``size`` (a name of Define > Reinforcing Bar Sizes)."""
+    """``count`` bars of size ``size`` (a name of Define > Reinforcing Bar Sizes), half at each
+    side, and ``extra`` bars of ``extra_size`` between them in the middle (2-DB16 + 1-DB12: a
+    DB16 at each side, a DB12 between)."""
 
     count: int = 0
     size: str = ""
+    extra: int = 0
+    extra_size: str = ""
+
+    def total(self) -> int:
+        return (self.count if self.size else 0) + (self.extra if self.extra_size else 0)
 
     def text(self) -> str:
-        return f"{self.count}-{self.size}" if self.count and self.size else ""
+        main = f"{self.count}-{self.size}" if self.count and self.size else ""
+        if self.extra and self.extra_size:
+            if main and self.extra_size == self.size:
+                return f"{self.count + self.extra}-{self.size}"
+            return f"{main} + {self.extra}-{self.extra_size}" if main else f"{self.extra}-{self.extra_size}"
+        return main
 
     def area(self, sizes) -> float:
-        rs = sizes.get(self.size) if self.size else None
-        return self.count * rs.area if (rs is not None and self.count) else 0.0
+        def a(size, n):
+            rs = sizes.get(size) if size else None
+            return n * rs.area if (rs is not None and n) else 0.0
+        return a(self.size, self.count) + a(self.extra_size, self.extra)
+
+    def diameters(self, dia) -> List[float]:
+        """The diameters of the bars from one side to the other (``dia``: size -> diameter):
+        the main bars split between the sides, the extra ones in the middle."""
+        main = [dia(self.size)] * (self.count if self.size else 0)
+        mid = [dia(self.extra_size)] * (self.extra if self.extra_size else 0)
+        left = (len(main) + 1) // 2
+        return main[:left] + mid + main[left:]
 
 
 @dataclass
@@ -76,7 +98,7 @@ class BeamZone:
         self.bottom, self.bottom2, self.bottom_more = bottom[0], bottom[1], _trim(bottom[2:])
 
     def is_empty(self) -> bool:
-        return not (any(b.count for b in self.top_layers()) or any(b.count for b in self.bottom_layers())
+        return not (any(b.total() for b in self.top_layers()) or any(b.total() for b in self.bottom_layers())
                     or self.stirrup_size)
 
     def top_text(self) -> str:
@@ -88,7 +110,7 @@ class BeamZone:
 
 def _trim(layers: List[BarLayer]) -> List[BarLayer]:
     out = list(layers)
-    while out and not out[-1].count:
+    while out and not out[-1].total():
         out.pop()
     return out
 
@@ -140,6 +162,10 @@ class BeamReinforcement:
     zones: Dict[str, BeamZone] = field(default_factory=dict)
     end_zone: float = 0.25
     support_zone: float = 1.0 / 3.0
+    # the corner bars, the same along the whole set: 2 at the top, 2 at the bottom (they hold the
+    # stirrups); the 1st layer of every section is these 2 and its extra bars ("" = not set)
+    corner_top: str = ""
+    corner_bottom: str = ""
     # locked: the frames of this rebar set are checked with its bars; unlocked: they are
     # designed anew - the bars are kept (for when it is locked again) but not used
     locked: bool = True
@@ -333,6 +359,18 @@ def bar_fit(width: float, cover: float, tie_d: float, n: int, db: float):
     return gap >= need - 1e-9, gap, need
 
 
+def layer_fit(width: float, cover: float, tie_d: float, dbs: List[float]):
+    """(fits, clear gap, least gap) of one layer of bars of diameters ``dbs`` (side to side)
+    across ``width`` (m): the gap is the even one between them; the least is 25 mm or the
+    largest bar."""
+    dbs = [d for d in dbs if d > 0]
+    if len(dbs) <= 1:
+        return True, 0.0, max(dbs[0] if dbs else 0.0, MIN_CLEAR)
+    gap = (width - 2 * (cover + tie_d) - sum(dbs)) / (len(dbs) - 1)
+    need = max(max(dbs), MIN_CLEAR)
+    return gap >= need - 1e-9, gap, need
+
+
 def ring_fit(d: float, cover: float, tie_d: float, n: int, db: float):
     """(fits, clear gap, least gap) of ``n`` bars around a circular section of diameter ``d`` (m)."""
     import math
@@ -395,15 +433,16 @@ def fit_problems(model, r, sections, positions=None) -> List[str]:
                        [(("bottom" if i == 0 else "bottom 2nd layer" if i == 1 else f"bottom layer {i + 1}"), b)
                         for i, b in enumerate(bl)]
                 ok_h, room = layers_room(shape["h"], cover, d(z.stirrup_size),
-                                         [d(b.size) for b in tl if b.count], [d(b.size) for b in bl if b.count])
+                                         [max(b.diameters(d)) for b in tl if b.total()],
+                                         [max(b.diameters(d)) for b in bl if b.total()])
                 if not ok_h:
                     num = f"section {BEAM_POSITIONS.index(p) + 1} " if not ksec and p in BEAM_POSITIONS else ""
                     out.append(f"{sec}: {num}({title}) {len(tl)} top + {len(bl)} bottom layers do not fit in "
                                f"the depth - {_mm(-room)} mm too many (clear gaps of max(db, 25 mm))")
                 for where, layer in rows:
-                    if not layer.count or not d(layer.size):
+                    if not layer.total():
                         continue
-                    ok, gap, need = bar_fit(shape["b"], cover, d(z.stirrup_size), layer.count, d(layer.size))
+                    ok, gap, need = layer_fit(shape["b"], cover, d(z.stirrup_size), layer.diameters(d))
                     if not ok:
                         num = f"section {BEAM_POSITIONS.index(p) + 1} " if not ksec and p in BEAM_POSITIONS else ""
                         out.append(f"{sec}: {num}({title}) {where} "
@@ -544,11 +583,19 @@ def column_stacks(model, frames=None) -> List[List[str]]:
     return sorted(out, key=lambda g: g[0])
 
 
+def _depth(model, frames):
+    """The depth of the sections of ``frames`` (the deepest; None: none known)."""
+    ds = [model.frame_sections[model.frames[n].section].t3 for n in frames
+          if model.frames[n].section in model.frame_sections and model.frame_sections[model.frames[n].section].t3]
+    return max(ds) if ds else None
+
+
 def set_places(model, kind: str, name: str, lines=None, stacks=None) -> List[List[str]]:
     """The places of rebar set ``name`` (``kind`` Beam / Column): runs of its frames - whole
-    spans one after the other along a beam line (frames in a line without supports: the
-    line), or columns one above the other in a stack.  One place is right; more mean the
-    set was given to separate places."""
+    spans one after the other along a beam line, all of one depth (a span of another depth
+    starts another place; frames in a line without supports: the line), or columns one above
+    the other in a stack.  One place is right; more mean the set was given to separate places
+    (or over different depths)."""
     users = mark_users(model.frames, name)
     users = [n for n in users if (model.frames[n].type == "Column") == (kind == "Column")]
     if not users:
@@ -581,14 +628,19 @@ def set_places(model, kind: str, name: str, lines=None, stacks=None) -> List[Lis
         if not ln.segments:
             out.append([n for n in ln.frames if n in mine])
             continue
-        run = []
+        run, run_depth = [], None
         for i in range(len(ln.segments)):
             here = [n for n in ln.segment_frames(i) if n in mine]
             if here:
+                dep = _depth(model, here)
+                if run and dep is not None and run_depth is not None and abs(dep - run_depth) > 1e-9:
+                    out.append(run)  # (a set is of one depth: a deeper / shallower span starts another)
+                    run = []
                 run += here
+                run_depth = dep if dep is not None else run_depth
             elif run:
                 out.append(run)
-                run = []
+                run, run_depth = [], None
         if run:
             out.append(run)
     out += [[n] for n in users if n not in seen]
@@ -772,3 +824,63 @@ def auto_tags(model, kinds=("Beam", "Column"), prefixes=None, by_floor: bool = F
                     r.label = tag
                     changed += 1
     return changed
+
+
+# ------------------------------------------------------------------------ corner bars
+def corner_sizes(r) -> tuple:
+    """(top, bottom) corner bar sizes of beam set ``r``: its own, else the most common size of
+    the 1st layers."""
+    def common(attr):
+        sizes = [getattr(z, attr).size for z in r.zones.values() if getattr(z, attr).size]
+        return max(dict.fromkeys(sizes), key=sizes.count) if sizes else ""
+    return (r.corner_top or common("top"), r.corner_bottom or common("bottom"))
+
+
+def with_corners(layer: BarLayer, corner: str) -> BarLayer:
+    """A 1st layer as the 2 corner bars ``corner`` and the rest between: the outer 2 of its main
+    bars become the corners (n bars -> 2 corners + n - 2 extra, the count kept); its extra bars
+    stay extra."""
+    if not corner:
+        return layer
+    out = BarLayer(2, corner)
+    rest = []
+    if layer.size and layer.count:
+        n = layer.count - 2
+        if n > 0:
+            rest.append((layer.size, n))
+    if layer.extra_size and layer.extra:
+        rest.append((layer.extra_size, layer.extra))
+    if rest:  # (one size between the corners: the commoner one; the count kept)
+        size = max(rest, key=lambda sn: sn[1])[0]
+        out.extra, out.extra_size = sum(n for _s, n in rest), size
+    return out
+
+
+def apply_corners(r) -> bool:
+    """Make the 1st layers of every section of beam set ``r`` its corner bars (set from the most
+    common 1st-layer sizes when not set); whether anything changed."""
+    top, bottom = corner_sizes(r)
+    changed = (top, bottom) != (r.corner_top, r.corner_bottom)
+    r.corner_top, r.corner_bottom = top, bottom
+    for z in r.zones.values():
+        if z.is_empty():
+            continue
+        for attr, c in (("top", top), ("bottom", bottom)):
+            new = with_corners(getattr(z, attr), c)
+            if new != getattr(z, attr):
+                setattr(z, attr, new)
+                changed = True
+    return changed
+
+
+def corner_problems(r) -> List[str]:
+    """The sections of beam set ``r`` whose 1st layer is not its 2 corner bars."""
+    out = []
+    top, bottom = r.corner_top, r.corner_bottom
+    for key, z in sorted(r.zones.items()):
+        if z.is_empty():
+            continue
+        for side, layer, c in (("top", z.top, top), ("bottom", z.bottom, bottom)):
+            if c and (layer.count != 2 or layer.size != c):
+                out.append(f"{key} {side}: {layer.text() or 'none'} (corner bars 2-{c})")
+    return out

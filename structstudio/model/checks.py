@@ -228,7 +228,7 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
     section the set is on; and, as notes, a set on several section sizes or on spans of much
     different lengths.  (The tags - the names in the drawings - are not checked here: a tag
     shared by sets whose bars differ is told when the drawings and reports are made.)"""
-    from .reinforcement import (SPAN_RATIO_NOTE, check_marks, fit_problems, mark_users,
+    from .reinforcement import (SPAN_RATIO_NOTE, check_marks, corner_problems, fit_problems, mark_users,
                                 set_places, tag_positions, tag_spans)
     out: List[GeometryIssue] = []
     design = model.design
@@ -269,9 +269,17 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
                 out.append(GeometryIssue(
                     "warning", "REBAR_SET_SHARED",
                     f"{kind} rebar set {name} is at {len(places)} places: a rebar set is the bars of one place "
-                    f"(a run of {'whole spans along a beam line' if kind == 'Beam' else 'columns in a stack'}) - "
-                    f"Assign {kind} Rebar Set again gives each place a set of its own (with the same bars)",
+                    f"(a run of {'whole spans of one depth along a beam line' if kind == 'Beam' else 'columns in a stack'})"
+                    f" - Assign {kind} Rebar Set again gives each place a set of its own (with the same bars)",
                     frames=users))
+            if kind == "Beam":
+                bad = corner_problems(r)
+                if bad:
+                    out.append(GeometryIssue(
+                        "warning", "REBAR_CORNER_BARS",
+                        f"Beam rebar set {name}: the 1st layer of a section is not its 2 corner bars "
+                        f"({'; '.join(bad[:3])}{' ...' if len(bad) > 3 else ''}) - open the set (Beam Rebar Sets): "
+                        f"the corner bars are the same along the whole set", frames=users))
             sections = sorted({model.frames[n].section for n in users})
             positions = None
             if kind == "Beam":

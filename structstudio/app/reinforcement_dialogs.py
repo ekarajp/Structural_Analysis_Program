@@ -21,8 +21,8 @@ from ..model.beam_lines import beam_lines
 from ..model.reinforcement import (BEAM_POSITIONS, BEAM_SET_PREFIX, COLUMN_SET_PREFIX, POSITION_TITLES,
                                    SPAN_RATIO_NOTE, BarLayer, BeamReinforcement, BeamZone, ColumnReinforcement,
                                    column_stacks, fit_problems, free_mark, mark_users, section_at,
-                                   max_layers, segment_tags, set_places, set_zone_keys, split_key,
-                                   split_shared_sets, zone_for, zone_key)
+                                   apply_corners, max_layers, segment_tags, set_places, set_zone_keys,
+                                   split_key, split_shared_sets, zone_for, zone_key)
 from .reinforcement_views import (POSITION_COLORS, POSITION_NUMBER, BeamElevationView, BeamSectionView,
                                   ColumnSectionView, typical_line)
 
@@ -99,7 +99,9 @@ class SizeBox(QtWidgets.QComboBox):
 
 
 class BarRow(QtWidgets.QWidget):
-    """A layer of bars: how many (none ... 20) of which size."""
+    """A layer of bars: how many (none ... 20) of which size, half at each side, and extra bars
+    of another size between them ("+ 1 x DB12": 2-DB16 + 1-DB12).  The 1st layer's main bars
+    are the set's 2 corner bars (fixed here: ``lock_main``)."""
 
     changed = QtCore.Signal()
 
@@ -107,28 +109,61 @@ class BarRow(QtWidgets.QWidget):
         super().__init__(parent)
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3)
         self.count = QtWidgets.QSpinBox()
         self.count.setRange(0, 20)
         self.count.setSpecialValueText("none")
         self.count.setSuffix(" ×")
         self.size = SizeBox(model, k, unit)
+        self.extra = QtWidgets.QSpinBox()
+        self.extra.setRange(0, 20)
+        self.extra.setPrefix("+ ")
+        self.extra.setSpecialValueText("+ 0")
+        self.extra.setSuffix(" ×")
+        self.extra.setToolTip("Extra bars between the side bars, of another size if wanted (2-DB16 + 1-DB12)")
+        self.extra_size = SizeBox(model, k, unit)
+        for sb in (self.size, self.extra_size):
+            sb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            sb.setMinimumContentsLength(5)
         lay.addWidget(self.count)
         lay.addWidget(self.size, 1)
+        lay.addWidget(self.extra)
+        lay.addWidget(self.extra_size, 1)
+        self._main_locked = False
         self.count.valueChanged.connect(self._sync)
+        self.extra.valueChanged.connect(self._sync)
         self.size.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        self.extra_size.currentIndexChanged.connect(lambda *_: self.changed.emit())
         self._sync()
 
     def _sync(self, *_):
-        self.size.setEnabled(self.count.value() > 0)
+        self.size.setEnabled(self.count.value() > 0 and not self._main_locked)
+        self.count.setEnabled(not self._main_locked)
+        self.extra_size.setEnabled(self.extra.value() > 0)
         self.changed.emit()
 
+    def lock_main(self, size: Optional[str]):
+        """The main bars fixed as the 2 corner bars of ``size`` (None: free again)."""
+        self._main_locked = size is not None
+        if size is not None:
+            self.count.blockSignals(True)
+            self.count.setValue(2)
+            self.count.blockSignals(False)
+            self.size.set_size(size)
+            self.count.setToolTip("The 2 corner bars of the set (Corner bars above)")
+        self._sync()
+
     def value(self) -> BarLayer:
-        n = self.count.value()
-        return BarLayer(n, self.size.size()) if n and self.size.size() else BarLayer()
+        n, e = self.count.value(), self.extra.value()
+        size, esize = self.size.size(), self.extra_size.size()
+        return BarLayer(n if n and size else 0, size if n and size else "",
+                        e if e and esize else 0, esize if e and esize else "")
 
     def set_value(self, b: BarLayer, default_size: str):
         self.count.setValue(b.count)
         self.size.set_size(b.size or default_size)
+        self.extra.setValue(b.extra if b.extra_size else 0)
+        self.extra_size.set_size(b.extra_size or b.size or default_size)
 
 
 class LayerStack(QtWidgets.QWidget):
@@ -183,6 +218,10 @@ class LayerStack(QtWidgets.QWidget):
         else:
             self.limit_note.setText(f"up to {most}{depth_text}")
             self.limit_note.setStyleSheet("")
+
+    def set_corner(self, size: Optional[str]):
+        """The 1st layer's main bars: the set's 2 corner bars of ``size``."""
+        self.rows[0].lock_main(size)
 
     def value(self) -> List[BarLayer]:
         return [row.value() for row in self.rows[:self.n.value()]]
@@ -812,6 +851,18 @@ class BeamScheduleDialog(_ScheduleDialog):
                                  "off: a long line keeps a readable scale and scrolls sideways")
         info.addWidget(self.fit_line)
         self.body.addLayout(info)
+        corners = QtWidgets.QHBoxLayout()
+        corners.addWidget(QtWidgets.QLabel("Corner bars, the same along the whole set (they hold the stirrups):"
+                                           "   top 2 ×"))
+        self.corner_top = SizeBox(self.model, self.k, self.ulen)
+        self.corner_bottom = SizeBox(self.model, self.k, self.ulen)
+        corners.addWidget(self.corner_top)
+        corners.addWidget(QtWidgets.QLabel("   bottom 2 ×"))
+        corners.addWidget(self.corner_bottom)
+        corners.addStretch(1)
+        self.body.addLayout(corners)
+        self.corner_top.currentIndexChanged.connect(self._corners_changed)
+        self.corner_bottom.currentIndexChanged.connect(self._corners_changed)
         self.elev = BeamElevationView()
         self.elev_scroll = _ElevationScroll(self.elev)
         self.body.addWidget(self.elev_scroll)
@@ -841,7 +892,7 @@ class BeamScheduleDialog(_ScheduleDialog):
                 w.setEnabled(on)
 
     def enable_bars(self, on):
-        for w in [self.end_zone, self.support_zone] + list(self.panels.values()):
+        for w in [self.end_zone, self.support_zone, self.corner_top, self.corner_bottom] + list(self.panels.values()):
             w.setEnabled(on)
 
     def _make_panels(self, keys):
@@ -868,6 +919,13 @@ class BeamScheduleDialog(_ScheduleDialog):
             self.panel_row.addWidget(pn, 1)
         for pn in self.panels.values():
             pn.view.group = [q.view for q in self.panels.values()]
+
+    def _corners_changed(self, *_):
+        """Every section's 1st layers take the set's corner bars."""
+        for pn in self.panels.values():
+            pn.top_stack.set_corner(self.corner_top.size())
+            pn.bottom_stack.set_corner(self.corner_bottom.size())
+        self.redraw()
 
     def _fit_toggled(self, on):
         self.elev.fit = bool(on)
@@ -943,9 +1001,18 @@ class BeamScheduleDialog(_ScheduleDialog):
         mats_default = _first(self.model, "DB16", "#5", "H16", "D16")
         tie_default = _first(self.model, "RB9", "DB10", "#3", "H10")
         sp_default = 0.15 / self.model.units.factor("length")
+        rc = copy.deepcopy(r)  # (the 1st layers as the set's corner bars - kept when OK)
+        apply_corners(rc)
+        for box, size in ((self.corner_top, rc.corner_top or mats_default),
+                          (self.corner_bottom, rc.corner_bottom or mats_default)):
+            box.blockSignals(True)
+            box.set_size(size)
+            box.blockSignals(False)
         for key, pn in self.panels.items():
             pos, sec, _num = self.keyinfo[key]
-            pn.set_value(zone_for(r, pos, sec) or BeamZone(), mats_default, tie_default, sp_default)
+            pn.set_value(zone_for(rc, pos, sec) or BeamZone(), mats_default, tie_default, sp_default)
+            pn.top_stack.set_corner(self.corner_top.size())
+            pn.bottom_stack.set_corner(self.corner_bottom.size())
             pn.copy_from.blockSignals(True)
             pn.copy_from.clear()
             pn.copy_from.addItem("Same as section ...", "")
@@ -1012,15 +1079,18 @@ class BeamScheduleDialog(_ScheduleDialog):
 
             def dia(b):
                 return sizes[b.size].diameter * L if b.size in sizes else 0.0
-            layers = [((side if i == 0 else f"{side}{i + 1}"), b.count, dia(b))
+            def dmap(size):
+                return sizes[size].diameter * L if size in sizes else 0.0
+            layers = [((side if i == 0 else f"{side}{i + 1}"), b.total(), max(b.diameters(dmap) or [0.0]),
+                       b.diameters(dmap))
                       for side, lst in (("top", z.top_layers()), ("bottom", z.bottom_layers()))
                       for i, b in enumerate(lst)]
             shp = self._shape(sec) if sec else shape
             td = tie.diameter * L if tie else 0.0
             pn.view.set_data(shp, layers, cover, td, km, self.ulen, POSITION_COLORS[pos])
             if shp:  # how many layers fit this depth, each side with the other side's layers
-                tl = [dia(b) for b in z.top_layers() if b.count]
-                bl = [dia(b) for b in z.bottom_layers() if b.count]
+                tl = [max(b.diameters(dmap)) for b in z.top_layers() if b.total()]
+                bl = [max(b.diameters(dmap)) for b in z.bottom_layers() if b.total()]
                 pn.top_stack.set_limit(max_layers(shp["h"], cover, td, tl[0] if tl else 0.02, bl))
                 pn.bottom_stack.set_limit(max_layers(shp["h"], cover, td, bl[0] if bl else 0.02, tl))
 
@@ -1150,7 +1220,7 @@ class BeamScheduleDialog(_ScheduleDialog):
             z = pn.value()
             for side, lst in (("top", pn.top_stack.value()), ("bottom", pn.bottom_stack.value())):
                 for i in range(1, len(lst)):
-                    if lst[i].count and not lst[i - 1].count:
+                    if lst[i].total() and not lst[i - 1].total():
                         raise ValueError(f"{POSITION_TITLES[self.keyinfo[p][0]]}: a {_ordinal(i + 1)} layer of {side} "
                                          f"bars without a {_ordinal(i)} layer")
             if not z.stirrup_size:
@@ -1159,6 +1229,8 @@ class BeamScheduleDialog(_ScheduleDialog):
         r.zones = zones
         r.end_zone = float(self.end_zone.currentData())
         r.support_zone = float(self.support_zone.currentData())
+        r.corner_top, r.corner_bottom = self.corner_top.size(), self.corner_bottom.size()
+        apply_corners(r)  # (the sections not shown too)
 
 
 # ----------------------------------------------------------------------------- columns
@@ -1422,7 +1494,7 @@ def default_set(model, kind: str, name: str):
     zones = {p: BeamZone(top=BarLayer(2, long_), bottom=BarLayer(2, long_), stirrup_size=tie, stirrup_legs=2,
                          stirrup_spacing=0.15 / L) for p in BEAM_POSITIONS}
     return BeamReinforcement(name, long_material=mats[0] if mats else "", tie_material=tie_mat,
-                             cover=0.03 / L, zones=zones)
+                             cover=0.03 / L, zones=zones, corner_top=long_, corner_bottom=long_)
 
 
 def column_targets(model, names: List[str], spread: str = "stack") -> List[str]:

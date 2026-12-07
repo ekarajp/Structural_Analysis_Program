@@ -10,7 +10,7 @@ from typing import List, Optional, Tuple
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.beam_lines import BeamLine, Segment, Support
-from ..model.reinforcement import BEAM_POSITIONS, MIN_CLEAR, POSITION_TITLES, bar_fit, layers_room  # noqa: F401
+from ..model.reinforcement import BEAM_POSITIONS, MIN_CLEAR, POSITION_TITLES, bar_fit, layer_fit, layers_room  # noqa: F401
 
 # a colour for each schedule position (the same in the elevation and the section titles)
 POSITION_COLORS = {"end": "#d35400", "mid": "#2471a3", "interior": "#c0392b", "cant_supp": "#7d3c98",
@@ -86,16 +86,18 @@ class BeamSectionView(_View):
         if not self.shape:
             return ""
         b = self.shape["b"]
-        for name, n, db in self.layers:
+        for entry in self.layers:
+            name, n, db = entry[:3]
             if n and db:
-                ok, gap, need = bar_fit(b, self.cover, self.tie_d, n, db)
+                dias = entry[3] if len(entry) > 3 else [db] * n
+                ok, gap, need = layer_fit(b, self.cover, self.tie_d, dias)
                 if not ok:
                     side, row = _layer_of(name)
                     where = side if row == 0 else f"{side} {'2nd' if row == 1 else str(row + 1) + 'th'} layer"
                     return (f"{where}: {n} bars do not fit - clear gap {_fmt(max(gap, 0) * 1000)} mm < "
                             f"{_fmt(need * 1000)} mm")
-        tops = [db for name, n, db in self.layers if n and db and _layer_of(name)[0] == "top"]
-        bots = [db for name, n, db in self.layers if n and db and _layer_of(name)[0] == "bottom"]
+        tops = [e[2] for e in self.layers if e[1] and e[2] and _layer_of(e[0])[0] == "top"]
+        bots = [e[2] for e in self.layers if e[1] and e[2] and _layer_of(e[0])[0] == "bottom"]
         ok, room = layers_room(self.shape["h"], self.cover, self.tie_d, tops, bots)
         if not ok:
             return (f"{len(tops)} top + {len(bots)} bottom layers do not fit in the depth "
@@ -149,19 +151,22 @@ class BeamSectionView(_View):
         p.setPen(_pen(fg, 0.8))
         p.setBrush(QtGui.QColor(self.color))
         reach = {"top": c + td, "bottom": c + td}  # (each side's layers from the face, in turn)
-        for name, n, db in self.layers:
+        for entry in self.layers:
+            name, n, db = entry[:3]
             if not n or not db:
                 continue
+            dias = entry[3] if len(entry) > 3 else [db] * n
             side, row = _layer_of(name)
-            y = reach[side] + db / 2
+            y = reach[side] + db / 2  # (the layer's largest bar sets its row)
             reach[side] += db + max(MIN_CLEAR, db)
             if side == "bottom":
                 y = h - y
-            x0, x1 = -b / 2 + c + td + db / 2, b / 2 - c - td - db / 2
-            xs = [0.0] if n == 1 else [x0 + (x1 - x0) * i / (n - 1) for i in range(n)]
-            rad = max(2.0, db * s / 2)
-            for x in xs:
-                p.drawEllipse(QtCore.QPointF(X(x), Y(y)), rad, rad)
+            x0, x1 = -b / 2 + c + td + dias[0] / 2, b / 2 - c - td - dias[-1] / 2
+            xs = [0.0] if len(dias) == 1 else [x0 + (x1 - x0) * i / (len(dias) - 1) for i in range(len(dias))]
+            for x, dd in zip(xs, dias):
+                rad = max(2.0, dd * s / 2)
+                yy = y + ((db - dd) / 2 if side == "top" else -(db - dd) / 2)  # (a smaller bar sits on the stirrup side)
+                p.drawEllipse(QtCore.QPointF(X(x), Y(yy)), rad, rad)
         p.setBrush(QtCore.Qt.NoBrush)
         # dimensions
         f = p.font()

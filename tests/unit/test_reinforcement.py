@@ -183,9 +183,13 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     # a new mark starts from 2 bars top and bottom and stirrups at every position (edited, not typed)
     end, mid = d.panels["end"], d.panels["mid"]
     assert end.top.value() == BarLayer(2, "DB16") and end.stirrup.size() == "RB9"
-    end.top.count.setValue(4)
-    end.top.size.set_size("DB20")
-    mid.bottom.count.setValue(3)
+    # (2026-12-07: the 1st layers are the set's 2 corner bars + bars between)
+    d.corner_top.set_size("DB20")
+    assert end.top.value() == BarLayer(2, "DB20") and not end.top.count.isEnabled()
+    end.top.extra.setValue(2)
+    end.top.extra_size.set_size("DB20")
+    mid.bottom.extra.setValue(1)
+    mid.bottom.extra_size.set_size("DB16")
     mid.spacing.set_model_value(0.2)
     cf = d.panels["interior"].copy_from  # "Same as section ...": the other sections, not itself
     assert [cf.itemData(i) for i in range(1, cf.count())] == ["end", "mid", "cant_supp", "cantilever"]
@@ -196,13 +200,14 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     # the line drawn: the beams assigned are none yet - a typical line; the section from the model
     assert d.line_box.currentData() == "" and d.section_box.currentText() == "B30x60"
     assert end.view.problem == ""
-    end.top.count.setValue(12)  # too many bars for 300 mm: said under its section
+    end.top.extra.setValue(10)  # too many bars for 300 mm: said under its section
     assert "do not fit" in end.view.problem
-    end.top.count.setValue(4)
+    end.top.extra.setValue(2)
     d.accept()
     b1 = doc.model.design.beam_reinforcement["B1"]
-    assert b1.zones["end"].top == BarLayer(4, "DB20") and b1.zones["mid"].stirrup_spacing == pytest.approx(0.2)
-    assert b1.zones["mid"].bottom == BarLayer(3, "DB16") and set(b1.zones) == set(rd.BEAM_POSITIONS)
+    assert b1.zones["end"].top.text() == "4-DB20" and b1.zones["mid"].stirrup_spacing == pytest.approx(0.2)
+    assert b1.zones["mid"].bottom.text() == "3-DB16" and set(b1.zones) == set(rd.BEAM_POSITIONS)
+    assert (b1.corner_top, b1.corner_bottom) == ("DB20", "DB16") and b1.zones["mid"].top.text() == "2-DB20"
     # a 2nd layer without a 1st: refused, said with its position, nothing stored
     d = rd.BeamScheduleDialog(doc)
     d.panels["interior"].top_stack.n.setValue(2)  # (2026-12-07: the rows shown are the layers asked)
@@ -231,10 +236,10 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     assert "interior support" in d2.absent.text()
     cf = d2.panels["mid"].copy_from
     assert [cf.itemData(i) for i in range(1, cf.count())] == ["end"]
-    d2.panels["mid"].top.count.setValue(3)
+    d2.panels["mid"].top.extra.setValue(1)  # (2 corners + 1)
     d2.accept()
     kept = doc2.model.design.beam_reinforcement["B1"]
-    assert kept.zones["mid"].top.count == 3  # (and the hidden sections kept as they were)
+    assert kept.zones["mid"].top.total() == 3  # (and the hidden sections kept as they were)
     assert kept.zones["interior"] == doc.model.design.beam_reinforcement["B1"].zones["interior"]
     # rename and delete in the schedule follow on the frames
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("B2", True))
@@ -314,7 +319,7 @@ def test_a_tag_can_be_unlocked_and_locked_again_its_bars_kept(app, monkeypatch):
     assert not d.panels["end"].isEnabled() and d.marks.list.item(0).text().endswith("(unlocked)")
     d.accept()
     b1 = doc.model.design.beam_reinforcement["B1"]
-    assert not b1.locked and b1.zones["end"].top == BarLayer(3, "DB20")  # (bars kept)
+    assert not b1.locked and b1.zones["end"].top.text() == "3-DB20"  # (bars kept)
     assert doc.model.frames["B0"].reinforcement == "B1" and frame_mode(doc.model, doc.model.frames["B0"]) == "Design"
     c = rd.ColumnScheduleDialog(doc)
     c.unlock.setChecked(True)
@@ -340,8 +345,8 @@ def test_tags_change_at_supports_and_the_bars_are_checked_in_every_size():
     section size the tag is on; notes for several sizes and very different spans."""
     from structstudio.model.reinforcement import fit_problems, segment_tags, tag_positions, tag_spans
     m = _frame_model(xs=(0, 6, 12, 15, 20), columns=(0, 6, 12, 15, 20), split_at=())
-    m.add_frame_section(FrameSection("B20x50", material="C28", shape="Rectangular", t3=0.5, t2=0.2))
-    m.frame_sections["B20x50"].update_properties()
+    m.add_frame_section(FrameSection("B20x60", material="C28", shape="Rectangular", t3=0.6, t2=0.2))
+    m.frame_sections["B20x60"].update_properties()
     ln = beam_lines(m)[0]
     assert [ln.segment_frames(i) for i in range(len(ln.segments))] == [["B0"], ["B6"], ["B12"], ["B15"]]
     assert ln.segment_index("B12") == 2
@@ -362,12 +367,12 @@ def test_tags_change_at_supports_and_the_bars_are_checked_in_every_size():
     assert "REBAR_TAG_IN_SPAN" not in codes and "REBAR_BARS_DONT_FIT" not in codes
     assert "REBAR_TAG_SPANS" in codes and codes["REBAR_TAG_SPANS"].severity == "info"  # (6 / 3 = 2 > 1.5)
     # 4-DB20 fit a 300 wide beam, not a 200 wide one: found though most of the tag is 300 wide
-    m.frames["B12"].section = "B20x50"
-    probs = fit_problems(m, m.design.beam_reinforcement["B1"], ["B30x60", "B20x50"], ["end", "mid", "interior"])
-    assert probs and all(p.startswith("B20x50") for p in probs) and "4-DB20" in probs[0]
+    m.frames["B12"].section = "B20x60"
+    probs = fit_problems(m, m.design.beam_reinforcement["B1"], ["B30x60", "B20x60"], ["end", "mid", "interior"])
+    assert probs and all(p.startswith("B20x60") for p in probs) and "4-DB20" in probs[0]
     codes = {i.code: i for i in geometry_issues(m)}
     assert codes["REBAR_BARS_DONT_FIT"].frames == ["B12"]
-    assert codes["REBAR_TAG_SIZES"].severity == "info" and "B20x50" in codes["REBAR_TAG_SIZES"].message
+    assert codes["REBAR_TAG_SIZES"].severity == "info" and "B20x60" in codes["REBAR_TAG_SIZES"].message
 
 
 def test_schedule_with_several_tags_sizes_and_a_long_line(app):
@@ -378,9 +383,9 @@ def test_schedule_with_several_tags_sizes_and_a_long_line(app):
     from structstudio.app.document import Document
     from structstudio.app import reinforcement_dialogs as rd
     m = _frame_model(xs=(0, 6, 12, 15, 20), columns=(0, 6, 12, 15, 20), split_at=())
-    m.add_frame_section(FrameSection("B20x50", material="C28", shape="Rectangular", t3=0.5, t2=0.2))
-    m.frame_sections["B20x50"].update_properties()
-    m.frames["B12"].section = "B20x50"
+    m.add_frame_section(FrameSection("B20x60", material="C28", shape="Rectangular", t3=0.6, t2=0.2))
+    m.frame_sections["B20x60"].update_properties()
+    m.frames["B12"].section = "B20x60"
     z = BeamZone(top=BarLayer(4, "DB20"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
     for t in ("B1", "B2"):
         m.design.beam_reinforcement[t] = BeamReinforcement(t, "SD40", "SR24", 0.03,
@@ -392,14 +397,14 @@ def test_schedule_with_several_tags_sizes_and_a_long_line(app):
     d = rd.BeamScheduleDialog(doc)
     names = [d.marks.list.item(i).data(256) for i in range(d.marks.list.count())]
     d.marks.list.setCurrentRow(names.index("B1"))
-    assert "3 of 4 spans" in d.line_box.currentText() and "B20x50" in d.line_box.currentText()
+    assert "3 of 4 spans" in d.line_box.currentText() and "B20x60" in d.line_box.currentText()
     assert "2 section sizes" in d.summary.text() and "times the shortest" in d.summary.text()  # (6 / 3)
-    assert d.fit_note.text().startswith("The bars do not fit in B20x50")  # (4-DB20 in 200 wide)
+    assert d.fit_note.text().startswith("The bars do not fit in B20x60")  # (4-DB20 in 200 wide)
     assert "C40" not in [d.section_box.itemText(i) for i in range(d.section_box.count())]
     g = d.elev.geom
     assert [p[4] for p in g["parts"]][-1] == "B2" and not g["parts"][-1][5] and g["parts"][0][5]
     assert g["span_tags"][-1][2:] == ("B2", False)
-    assert (12.0, 15.0, pytest.approx(0.5)) in [(a, b, dd) for a, b, dd in g["depths"]]
+    assert (12.0, 15.0, pytest.approx(0.6)) in [(a, b, dd) for a, b, dd in g["depths"]]
     d.marks.list.setCurrentRow(names.index("B2"))
     assert d.line_box.currentText().count("1 of 4 spans") == 1 and not d.panels["mid"].isHidden()
     d.reject()
@@ -523,31 +528,32 @@ def test_each_size_of_a_beam_set_has_its_own_sections(app):
     from structstudio.app import reinforcement_dialogs as rd
     from structstudio.model.reinforcement import fit_problems, set_zone_keys, zone_for
     m = _frame_model(xs=(0, 6, 12, 18), columns=(0, 6, 12, 18), split_at=())
-    m.add_frame_section(FrameSection("B40x80", material="C28", shape="Rectangular", t3=0.8, t2=0.4))
-    m.frame_sections["B40x80"].update_properties()
-    m.frames["B6"].section = "B40x80"  # (the middle span deeper and wider)
+    # (2026-12-07: a set is of one depth - the middle span wider, the same depth)
+    m.add_frame_section(FrameSection("B40x60", material="C28", shape="Rectangular", t3=0.6, t2=0.4))
+    m.frame_sections["B40x60"].update_properties()
+    m.frames["B6"].section = "B40x60"
     z = BeamZone(top=BarLayer(6, "DB20"), bottom=BarLayer(3, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
     m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03,
                                                            {p: copy.deepcopy(z) for p in rd.BEAM_POSITIONS})
     for n in ("B0", "B6", "B12"):
         m.frames[n].reinforcement = "BS1"
     keys = [k for k, _p, _s in set_zone_keys(m, beam_lines(m), "BS1")]
-    assert keys == ["end|B30x60", "mid|B30x60", "mid|B40x80", "interior|B30x60", "interior|B40x80"]
+    assert keys == ["end|B30x60", "mid|B30x60", "mid|B40x60", "interior|B30x60", "interior|B40x60"]
     doc = Document(m)
     d = rd.BeamScheduleDialog(doc)
     assert list(d.panels) == keys and d.keyed and not d.section_box.isEnabled()
-    assert d.panels["mid|B40x80"].title().startswith("3  Midspan") and "B40x80" in d.panels["mid|B40x80"].title()
-    assert d.panels["mid|B40x80"].view.shape["h"] == pytest.approx(0.8)
-    assert d.panels["mid|B30x60"].view.shape["h"] == pytest.approx(0.6)
+    assert d.panels["mid|B40x60"].title().startswith("3  Midspan") and "B40x60" in d.panels["mid|B40x60"].title()
+    assert d.panels["mid|B40x60"].view.shape["b"] == pytest.approx(0.4)
+    assert d.panels["mid|B30x60"].view.shape["b"] == pytest.approx(0.3)
     nums = {(p[0], p[6]) for p in d.elev.geom["parts"]}
     assert ("mid", 3) in nums and ("mid", 2) in nums and ("interior", 5) in nums
-    d.panels["mid|B40x80"].top.count.setValue(7)
+    d.panels["mid|B40x60"].top.extra.setValue(5)  # (2 corners + 5 between)
     d.accept()
     r = doc.model.design.beam_reinforcement["BS1"]
     assert set(r.zones) == set(keys) | {"cantilever", "cant_supp"}  # (the absent positions kept)
-    assert zone_for(r, "mid", "B40x80").top.count == 7 and zone_for(r, "mid", "B30x60").top.count == 6
+    assert zone_for(r, "mid", "B40x60").top.total() == 7 and zone_for(r, "mid", "B30x60").top.total() == 6
     # 6-DB20 fit 400 wide, not 300 wide: found in the 300 sections only
-    probs = fit_problems(doc.model, r, ["B30x60", "B40x80"], keys)
+    probs = fit_problems(doc.model, r, ["B30x60", "B40x60"], keys)
     assert probs and all(p.startswith("B30x60") for p in probs)
     # one size again: one section per position
     doc.model.frames["B6"].section = "B30x60"
@@ -690,3 +696,58 @@ def test_renumber_sets_and_auto_tags():
     auto_tags(m, ("Beam",))
     tags = [bt[m.frames[ln.frames[0]].reinforcement].label for ln in lines]
     assert tags[2] == tags[3] == "B9" and tags[0] == tags[1] == "B1"
+
+
+def test_mixed_bars_corner_bars_and_one_depth_per_set(app):
+    """(2026-12-07) A layer may hold bars of two sizes - the main ones at the sides, extra ones
+    between (2-DB16 + 1-DB12); its fit counts each size.  The 2 top and 2 bottom corner bars are
+    the set's, the same at every section (the 1st layers: the corners + bars between; older
+    sets take the commonest 1st-layer size, the count kept; Check Model tells a section that
+    differs).  A set is of one depth: a span of another depth is another place - assigning gives
+    it a set of its own."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.reinforcement import (apply_corners, corner_problems, layer_fit, set_places,
+                                                  with_corners)
+    b = BarLayer(2, "DB16", 1, "DB12")
+    assert b.text() == "2-DB16 + 1-DB12" and b.total() == 3
+    assert b.diameters({"DB16": 0.016, "DB12": 0.012}.get) == [0.016, 0.012, 0.016]
+    assert BarLayer(2, "DB20", 2, "DB20").text() == "4-DB20"
+    assert b.area({"DB16": RebarSize("DB16", 0.016, 2.0e-4), "DB12": RebarSize("DB12", 0.012, 1.1e-4)}) == \
+        pytest.approx(5.1e-4)
+    ok, gap, need = layer_fit(0.3, 0.03, 0.009, [0.016, 0.012, 0.016])
+    assert ok and gap == pytest.approx((0.3 - 0.078 - 0.044) / 2) and need == pytest.approx(0.025)
+    assert with_corners(BarLayer(3, "DB16"), "DB20").text() == "2-DB20 + 1-DB16"  # (the count kept)
+    # an older set: the corners from the commonest 1st layer
+    r = BeamReinforcement("BS1", "SD40", "SR24", 0.03, {
+        "end": BeamZone(top=BarLayer(4, "DB20"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9"),
+        "mid": BeamZone(top=BarLayer(2, "DB20"), bottom=BarLayer(3, "DB16"), stirrup_size="RB9"),
+        "interior": BeamZone(top=BarLayer(3, "DB16"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9")})
+    r.corner_top, r.corner_bottom = "DB20", "DB16"
+    assert corner_problems(r) and apply_corners(r) and not corner_problems(r)
+    assert [r.zones[p].top.text() for p in ("end", "mid", "interior")] == ["4-DB20", "2-DB20", "2-DB20 + 1-DB16"]
+    # the schedule: the corners for the whole set; a layer with extra bars drawn and saved
+    m = _frame_model(xs=(0, 6, 12, 18), columns=(0, 6, 12, 18), split_at=())
+    m.add_frame_section(FrameSection("B30x80", material="C28", shape="Rectangular", t3=0.8, t2=0.3))
+    m.frame_sections["B30x80"].update_properties()
+    m.design.beam_reinforcement["BS1"] = r
+    for n in ("B0", "B6", "B12"):
+        m.frames[n].reinforcement = "BS1"
+    doc = Document(m)
+    d = rd.BeamScheduleDialog(doc)
+    assert d.corner_top.size() == "DB20" and not d.panels["end"].top.count.isEnabled()
+    d.panels["mid"].bottom.extra.setValue(1)
+    d.panels["mid"].bottom.extra_size.set_size("DB12")
+    assert len(d.panels["mid"].view.layers[-1][3]) == 3  # (2 corners + 1 between, drawn)
+    d.corner_bottom.set_size("DB20")  # (every section's bottom corners)
+    assert d.panels["end"].bottom.value().size == "DB20"
+    d.accept()
+    r = doc.model.design.beam_reinforcement["BS1"]
+    assert r.zones["mid"].bottom.text() == "2-DB20 + 1-DB12" and r.corner_bottom == "DB20"
+    assert not corner_problems(r)
+    # one depth per set: the middle span deeper - another place; assigning splits it off
+    doc.model.frames["B6"].section = "B30x80"
+    assert [len(p) for p in set_places(doc.model, "Beam", "BS1")] == [1, 1, 1]
+    n, made = rd.assign_sets(doc, ["B0"], "Beam", "BS1", "line")
+    assert n == 3 and len(made) == 2
+    assert doc.model.frames["B0"].reinforcement == "BS1" and doc.model.frames["B6"].reinforcement in made
