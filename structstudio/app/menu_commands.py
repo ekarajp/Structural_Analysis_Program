@@ -185,6 +185,8 @@ class MenuCommandsMixin:
             "design.concrete.assign_beam": lambda: self.assign_reinforcement("Beam"),
             "design.concrete.assign_column": lambda: self.assign_reinforcement("Column"),
             "design.concrete.beam_lines": self.show_beam_lines,
+            "design.concrete.tags_lock": lambda: self.lock_all_tags(True),
+            "design.concrete.tags_unlock": lambda: self.lock_all_tags(False),
             "edit.template_2d": lambda: self.add_from_template(True),
             "edit.template_3d": lambda: self.add_from_template(False),
             # Options
@@ -395,11 +397,34 @@ class MenuCommandsMixin:
             what = "beam" if kind == "Beam" else "column"
             if not n:
                 return f"None of the picked frames is a {what}: nothing changed"
-            return f"{n} {what}(s): {'designed' if mark is None else 'checked with ' + mark}"
+            if mark is None:
+                return f"{n} {what}(s): designed"
+            r = getattr(self.doc.model.design, attr).get(mark)
+            how = "checked with" if r is None or r.locked else "designed anew (unlocked tag)"
+            return f"{n} {what}(s): {how} {mark}"
         self.assign_form(f"frame.reinforcement.{kind}", f"Assign {kind} Reinforcement", ("frame",), apply,
                          fields=fields,
                          note="A beam line or column with a tag is checked with the bars of the schedule; "
                               "with none it is designed.")
+
+    def lock_all_tags(self, locked: bool):
+        """Lock every beam and column tag (checked with their bars) or unlock them (designed
+        anew; their bars kept).  Design data: the analysis results are kept."""
+        from ..model.reinforcement import set_all_locked
+        d = self.doc.model.design
+        if not (d.beam_reinforcement or d.column_reinforcement):
+            self.state.status.emit("There are no reinforcement tags (Design > Concrete Frame Design > "
+                                   "Beam / Column Reinforcement Schedule)")
+            return
+        n = [0]
+
+        def change(model):
+            n[0] = set_all_locked(model.design, locked)
+        self.doc.edit_design(change, "design")
+        word = "locked" if locked else "unlocked"
+        what = "checked with their bars" if locked else "designed anew (their bars kept)"
+        self.state.status.emit(f"{n[0]} tag(s) {word}: the beams and columns with them are {what}"
+                               if n[0] else f"Every tag is already {word}")
 
     def show_beam_lines(self):
         from .reinforcement_dialogs import BeamLinesDialog

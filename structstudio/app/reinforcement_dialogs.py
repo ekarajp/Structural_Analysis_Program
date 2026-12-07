@@ -198,6 +198,17 @@ class _ScheduleDialog(QtWidgets.QDialog):
         head.setColumnStretch(2, 1)
         head.setColumnStretch(4, 1)
         right.addLayout(head)
+        # locked: the bars are checked; unlocked: the program designs anew (the bars kept aside)
+        mode = QtWidgets.QHBoxLayout()
+        self.lock = QtWidgets.QCheckBox("Locked")
+        self.lock.setChecked(True)
+        f2 = self.lock.font()
+        f2.setBold(True)
+        self.lock.setFont(f2)
+        self.lock_note = QtWidgets.QLabel("")
+        mode.addWidget(self.lock)
+        mode.addWidget(self.lock_note, 1)
+        right.addLayout(mode)
         self.body = QtWidgets.QVBoxLayout()
         right.addLayout(self.body, 1)
         self.usage = QtWidgets.QLabel("")
@@ -208,7 +219,8 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.error.setWordWrap(True)
         right.addWidget(self.error)
         note = QtWidgets.QLabel(
-            f"A {self.kind.lower()} with a tag is checked with these bars; one without is designed. Assign the "
+            f"A {self.kind.lower()} with a locked tag is checked with its bars; with an unlocked tag or none it "
+            f"is designed. Assign the "
             f"tags with Design > Concrete Frame Design > Assign {self.kind} Reinforcement. Changing the "
             "schedule keeps the analysis results.")
         note.setWordWrap(True)
@@ -226,7 +238,9 @@ class _ScheduleDialog(QtWidgets.QDialog):
         for w in (self.cover,):
             w.valueChanged.connect(self.redraw)
         self.section_box.currentIndexChanged.connect(self.redraw)
-        self.marks.list.currentTextChanged.connect(self._select)
+        self.lock.toggled.connect(self._mode_changed)
+        self.marks.list.currentItemChanged.connect(
+            lambda it, _old: self._select(it.data(QtCore.Qt.UserRole) if it is not None else ""))
         self.marks.add.clicked.connect(self.add)
         self.marks.copy.clicked.connect(self.copy_mark)
         self.marks.rename.clicked.connect(self.rename_mark)
@@ -252,6 +266,28 @@ class _ScheduleDialog(QtWidgets.QDialog):
     def redraw(self, *_):
         pass
 
+    def enable_bars(self, on: bool):
+        """The bar inputs usable (Check) or greyed (Design: kept, not used)."""
+
+    def _mode_changed(self, *_):
+        locked = self.lock.isChecked()
+        self.lock.setText("Locked" if locked else "Unlocked")
+        self.lock_note.setText(f"- the {self.kind.lower()}s with this tag are checked with these bars" if locked else
+                               f"- the {self.kind.lower()}s with this tag are designed anew; these bars are kept "
+                               "for when it is locked again")
+        self.enable_bars(locked and self._current is not None)
+        if self._current is not None and not self._loading:
+            self.table[self._current].locked = locked
+            self._label_item(self._current)
+
+    def _label_item(self, name: str):
+        lst = self.marks.list
+        for i in range(lst.count()):
+            it = lst.item(i)
+            if it.data(QtCore.Qt.UserRole) == name:
+                r = self.table[name]
+                it.setText(name + ("" if r.locked else "   (unlocked)"))
+
     def sections_for(self, name: str) -> List[str]:
         """Sections to draw, those of the frames with the mark first."""
         raise NotImplementedError
@@ -271,9 +307,13 @@ class _ScheduleDialog(QtWidgets.QDialog):
         lst = self.marks.list
         lst.blockSignals(True)
         lst.clear()
-        lst.addItems(sorted(self.table, key=_natural))
+        for n in sorted(self.table, key=_natural):
+            it = QtWidgets.QListWidgetItem(n)
+            it.setData(QtCore.Qt.UserRole, n)
+            lst.addItem(it)
+            self._label_item(n)
         lst.blockSignals(False)
-        names = [lst.item(i).text() for i in range(lst.count())]
+        names = [lst.item(i).data(QtCore.Qt.UserRole) for i in range(lst.count())]
         has = bool(names)
         for w in (self.marks.copy, self.marks.rename, self.marks.delete):
             w.setEnabled(has)
@@ -292,7 +332,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         has_mats = bool(rebar_materials(self.model))
         for w in (self.long_mat, self.tie_mat):
             w.setEnabled(on and has_mats)
-        for w in (self.cover, self.section_box):
+        for w in (self.cover, self.section_box, self.lock):
             w.setEnabled(on)
 
     def _commit_form(self) -> bool:
@@ -312,9 +352,9 @@ class _ScheduleDialog(QtWidgets.QDialog):
         if not self._commit_form():
             lst = self.marks.list
             lst.blockSignals(True)
-            items = lst.findItems(self._current, QtCore.Qt.MatchExactly)
-            if items:
-                lst.setCurrentItem(items[0])
+            for i in range(lst.count()):
+                if lst.item(i).data(QtCore.Qt.UserRole) == self._current:
+                    lst.setCurrentRow(i)
             lst.blockSignals(False)
             return
         self._current = name
@@ -328,8 +368,10 @@ class _ScheduleDialog(QtWidgets.QDialog):
             self.cover.set_model_value(r.cover)
             self._fill_sections(name)
             self.show_mark(r)
+            self.lock.setChecked(r.locked)
         finally:
             self._loading = False
+        self._mode_changed()
         self._show_usage(name)
         self.redraw()
 
@@ -338,6 +380,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         r.long_material = self.long_mat.currentText() if mats else ""
         r.tie_material = self.tie_mat.currentText() if mats else ""
         r.cover = self.cover.model_value()
+        r.locked = self.lock.isChecked()
 
     def original(self, name: str) -> str:
         return {v: k for k, v in self.renamed.items()}.get(name, name)
@@ -608,6 +651,10 @@ class BeamScheduleDialog(_ScheduleDialog):
             if w is not None:
                 w.setEnabled(on)
 
+    def enable_bars(self, on):
+        for w in [self.end_zone, self.support_zone] + list(self.panels.values()):
+            w.setEnabled(on)
+
     def _mark_lines(self, name):
         users = set(self._users(name))
         return [ln for ln in self.lines() if users & set(ln.frames)] if users else []
@@ -859,6 +906,13 @@ class ColumnScheduleDialog(_ScheduleDialog):
         if hasattr(self, "closer"):
             self._closer(self.closer.isChecked())
 
+    def enable_bars(self, on):
+        for name in ("bar_size", "tie_size", "bars_2", "bars_3", "bars_total", "legs_2", "legs_3", "tie_spacing",
+                     "closer"):
+            getattr(self, name).setEnabled(on)
+        self._closer(self.closer.isChecked())
+        self.redraw()
+
     def show_mark(self, r: ColumnReinforcement):
         self.bar_size.set_size(r.bar_size)
         self.tie_size.set_size(r.tie_size)
@@ -945,6 +999,8 @@ class BeamLinesDialog(QtWidgets.QDialog):
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         for r, ln in enumerate(self.lines):
             marks = sorted({self.model.frames[n].reinforcement or "-" for n in ln.frames})
+            bt = self.model.design.beam_reinforcement
+            marks = [mk + (" (unlocked)" if mk in bt and not bt[mk].locked else "") for mk in marks]
             beams = ln.frames[0] if len(ln.frames) == 1 else f"{ln.frames[0]} ... {ln.frames[-1]} ({len(ln.frames)})"
             sups = ", ".join(f"{_KIND_WORD.get(s.kind, s.kind)} {s.point}" for s in ln.supports) or "NONE"
             segs = " | ".join(("cant. " if g.kind == "cantilever" else "") + _num(g.length * kl) for g in ln.segments)

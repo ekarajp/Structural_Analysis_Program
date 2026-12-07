@@ -4,7 +4,8 @@ The reinforcement is not a property of the frame section: one section size serve
 different bars.  A *mark* (B1, B2 ... / C1, C2 ...) holds the bars of a beam line or a column,
 as in the beam and column schedules of the drawings, and is assigned to the frames
 (``Frame.reinforcement``).  A frame with a mark is *checked* with those bars; a frame without
-one is *designed* (the program chooses the bars).
+one, or with an unlocked mark, is *designed* (the program chooses the bars - an unlocked mark
+keeps its bars for when it is locked again).  In the program a mark is called a *tag*.
 
 Beam marks give the bars at up to five positions of a beam line - which of them a line has
 follows from its supports (:mod:`structstudio.model.beam_lines`):
@@ -84,6 +85,9 @@ class BeamReinforcement:
     zones: Dict[str, BeamZone] = field(default_factory=dict)
     end_zone: float = 0.25
     support_zone: float = 1.0 / 3.0
+    # locked: the frames with this tag are checked with its bars; unlocked: they are designed
+    # anew - the bars are kept (for when it is locked again) but not used
+    locked: bool = True
     notes: str = ""
 
     def zone(self, position: str) -> BeamZone:
@@ -115,6 +119,9 @@ class ColumnReinforcement:
     tie_spacing: float = q("length", 0.0)
     tie_spacing_end: float = q("length", 0.0)
     end_length: float = q("length", 0.0)
+    # locked: the frames with this tag are checked with its bars; unlocked: they are designed
+    # anew - the bars are kept (for when it is locked again) but not used
+    locked: bool = True
     notes: str = ""
 
     def bar_count(self, circular: bool = False) -> int:
@@ -170,3 +177,25 @@ def free_mark(table: dict, prefix: str) -> str:
     while f"{prefix}{i}" in table:
         i += 1
     return f"{prefix}{i}"
+
+
+def frame_mode(model, frame) -> str:
+    """Check (with the bars of its tag) or Design, for a beam / column."""
+    mark = getattr(frame, "reinforcement", None)
+    if not mark:
+        return "Design"
+    table = model.design.column_reinforcement if frame.type == "Column" else model.design.beam_reinforcement
+    r = table.get(mark)
+    return "Check" if r is not None and r.locked else "Design"
+
+
+def set_all_locked(design, locked: bool) -> int:
+    """Lock (checked with their bars) or unlock (designed anew) every tag of both schedules;
+    the number changed."""
+    n = 0
+    for table in (design.beam_reinforcement, design.column_reinforcement):
+        for r in table.values():
+            if r.locked != locked:
+                r.locked = locked
+                n += 1
+    return n

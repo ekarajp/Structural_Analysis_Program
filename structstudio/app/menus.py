@@ -59,7 +59,9 @@ def _concrete_frame_design():
                         ("Column Reinforcement Schedule...", "design.concrete.column_schedule"),
                         ("Assign Beam Reinforcement...", "design.concrete.assign_beam"),
                         ("Assign Column Reinforcement...", "design.concrete.assign_column"),
-                        ("Show Beam Lines and Positions", "design.concrete.beam_lines"), "-"] + items[2:]
+                        ("Show Beam Lines and Positions", "design.concrete.beam_lines"),
+                        ("Lock All Tags", "design.concrete.tags_lock"),
+                        ("Unlock All Tags", "design.concrete.tags_unlock"), "-"] + items[2:]
 
 
 OBJECT_TYPES = ("Joints", "Columns", "Beams", "Braces", "Floors", "Walls", "Openings", "Null Lines", "Supports")

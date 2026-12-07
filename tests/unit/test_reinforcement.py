@@ -280,3 +280,47 @@ def test_column_schedule_and_beam_lines_dialog(app, monkeypatch):
     assert bl.table.rowCount() == 1 and "Cantilever" in bl.table.item(0, 5).text()
     bl.table.selectRow(0)
     assert picked["f"] == ["B0", "B3", "B6", "B12", "B18"]
+
+
+def test_a_tag_can_be_unlocked_and_locked_again_its_bars_kept(app, monkeypatch):
+    """Unlocked tag: its beams / columns are designed anew, the tag stays assigned and its bars
+    are kept (greyed in the schedule); locked again it is checked with them.  Lock / Unlock All
+    Tags switches every tag in one undo step and keeps the analysis results."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.reinforcement import frame_mode, set_all_locked
+    m = _frame_model()
+    z = BeamZone(top=BarLayer(3, "DB20"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
+    m.design.beam_reinforcement["B1"] = BeamReinforcement("B1", "SD40", "SR24", 0.03, {p: z for p in rd.BEAM_POSITIONS})
+    m.design.column_reinforcement["C1"] = ColumnReinforcement("C1", "SD40", "SR24", 0.04, "DB20", 3, 3, 8, "RB9",
+                                                              tie_spacing=0.15)
+    for n in ("B0", "B3", "B6", "B12", "B18"):
+        m.frames[n].reinforcement = "B1"
+    m.frames["C0"].reinforcement = "C1"
+    doc = Document(m)
+    assert frame_mode(m, m.frames["B0"]) == "Check" and frame_mode(m, m.frames["C6"]) == "Design"
+    d = rd.BeamScheduleDialog(doc)
+    assert d.lock.isChecked() and d.lock.text() == "Locked" and d.panels["end"].isEnabled()
+    d.lock.setChecked(False)
+    assert d.lock.text() == "Unlocked" and "designed anew" in d.lock_note.text()
+    assert not d.panels["end"].isEnabled() and d.marks.list.item(0).text().endswith("(unlocked)")
+    d.accept()
+    b1 = doc.model.design.beam_reinforcement["B1"]
+    assert not b1.locked and b1.zones["end"].top == BarLayer(3, "DB20")  # (bars kept)
+    assert doc.model.frames["B0"].reinforcement == "B1" and frame_mode(doc.model, doc.model.frames["B0"]) == "Design"
+    c = rd.ColumnScheduleDialog(doc)
+    c.lock.setChecked(False)
+    assert not c.bar_size.isEnabled() and not c.tie_spacing.isEnabled()
+    c.lock.setChecked(True)
+    assert c.bar_size.isEnabled()
+    c.reject()
+    doc.results = object()
+    doc.edit_design(lambda mm: set_all_locked(mm.design, True), "design")
+    assert doc.model.design.beam_reinforcement["B1"].locked and doc.model.design.column_reinforcement["C1"].locked
+    assert doc.results is not None
+    doc.undo()
+    assert not doc.model.design.beam_reinforcement["B1"].locked
+    assert set_all_locked(doc.model.design, False) == 1  # (only C1 was still locked)
+    from structstudio.model import Model
+    m2 = Model.from_json(doc.model.to_json())
+    assert not m2.design.column_reinforcement["C1"].locked
