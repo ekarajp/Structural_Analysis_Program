@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List
+from typing import Dict, List
+
+from .reinforcement import BeamReinforcement, ColumnReinforcement
 
 SLAB_COLUMN_CODES = ("ACI 318-19", "ACI 318-14")
 
@@ -39,3 +41,7 @@ class SlabDesignModelPrefs:
 class DesignPreferences:
     slab_column_drift: SlabColumnDriftPrefs = field(default_factory=SlabColumnDriftPrefs)
     slab_model: SlabDesignModelPrefs = field(default_factory=SlabDesignModelPrefs)
+    # reinforcement marks of the beam / column schedules (model.reinforcement); assigned to
+    # the frames by Frame.reinforcement - a frame with a mark is checked with its bars
+    beam_reinforcement: Dict[str, BeamReinforcement] = field(default_factory=dict)
+    column_reinforcement: Dict[str, ColumnReinforcement] = field(default_factory=dict)

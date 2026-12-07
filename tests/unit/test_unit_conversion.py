@@ -37,6 +37,7 @@ DIMENSIONLESS = {
                         "mesh_refine_tolerance", "active_dofs", "fine_mesh_factor",
                         "fine_mesh_size_min", "fine_mesh_size_max"},  # (sizes: Model.convert_units)
     "Area": {"angle", "mesh_divisions", "edge_releases"},
+    "BeamReinforcement": {"end_zone", "support_zone"},  # fractions of the span
     "ComboItem": {"scale"},
     "Frame": {"angle", "rigid_factor", "auto_end_offsets", "display_cardinal",
               "real_axis"},  # (joint names and flags only; its lengths are real_axis_offset_i / _j)
@@ -75,7 +76,8 @@ def _model_dataclasses():
         mod = importlib.import_module("structstudio.model." + mi.name)
         for name, cls in inspect.getmembers(mod, inspect.isclass):
             if dataclasses.is_dataclass(cls) and cls.__module__.startswith("structstudio.model") \
-                    and cls.__module__ != "structstudio.model.section_shapes":  # computed, never stored
+                    and cls.__module__ not in ("structstudio.model.section_shapes",  # computed, never stored
+                                               "structstudio.model.beam_lines"):
                 seen[name] = cls
     return seen
 

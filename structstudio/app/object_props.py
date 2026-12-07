@@ -837,6 +837,10 @@ def selection_summary(model, frames, areas, points):
             else:
                 loads.append(f"{ld.pattern} ({ld.kind})")
         rows.append(("Loads", "; ".join(loads) if loads else "none"))
+        if fr.type in ("Beam", "Column") and sec is not None and \
+                (getattr(model.materials.get(sec.material), "type", "") or "").startswith("Concrete"):
+            rows.append(("Reinforcement", f"{fr.reinforcement} (checked)" if fr.reinforcement
+                         else "none (designed)"))
         return title, rows
     if areas:
         ar = model.areas[areas[0]]

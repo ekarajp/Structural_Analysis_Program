@@ -213,6 +213,9 @@ class Frame:
     # nonlinear analysis: distributed plasticity property and / or concentrated hinges
     nonlinear: Optional[str] = None
     hinges: list = field(default_factory=list)  # FrameHingeAssignment
+    # concrete design: the reinforcement mark of the beam / column schedule (Design > Concrete
+    # Frame Design) - checked with those bars; None = designed
+    reinforcement: Optional[str] = None
 
     def __post_init__(self):
         # keep dataclass annotations light: import here to avoid cycles

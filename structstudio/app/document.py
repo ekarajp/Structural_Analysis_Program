@@ -548,7 +548,8 @@ class Document:
         frames / shells (display names)."""
         d = {k: v for k, v in model.to_dict().items() if k not in self.DESIGN_KEYS}
         for table in ("points", "frames", "areas"):
-            d[table] = {n: {f: v for f, v in o.items() if f != "label"} if isinstance(o, dict) else o
+            d[table] = {n: {f: v for f, v in o.items() if f not in ("label", "reinforcement")}
+                        if isinstance(o, dict) else o
                         for n, o in (d.get(table) or {}).items()}
         return d
 

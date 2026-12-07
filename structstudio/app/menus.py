@@ -50,6 +50,18 @@ def _frame_design(prefix: str, lateral: bool = False, auto_null: bool = True, ch
     return items
 
 
+def _concrete_frame_design():
+    """Concrete Frame Design: the reinforcement schedules (marks with their bars, as in the
+    drawings) and their assignment come after the preferences - a beam line or column with a
+    mark is checked with its bars, the others are designed."""
+    items = _frame_design("design.concrete", auto_null=False)
+    return items[:2] + ["-", ("Beam Reinforcement Schedule...", "design.concrete.beam_schedule"),
+                        ("Column Reinforcement Schedule...", "design.concrete.column_schedule"),
+                        ("Assign Beam Reinforcement...", "design.concrete.assign_beam"),
+                        ("Assign Column Reinforcement...", "design.concrete.assign_column"),
+                        ("Show Beam Lines and Positions", "design.concrete.beam_lines"), "-"] + items[2:]
+
+
 OBJECT_TYPES = ("Joints", "Columns", "Beams", "Braces", "Floors", "Walls", "Openings", "Null Lines", "Supports")
 
 
@@ -424,7 +436,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
     ]),
     ("Desi&gn", [
         ("Steel Frame Design", _frame_design("design.steel", lateral=True)),
-        ("Concrete Frame Design", _frame_design("design.concrete", auto_null=False)),
+        ("Concrete Frame Design", _concrete_frame_design()),
         ("Composite Beam Design", _frame_design("design.composite_beam")),
         ("Composite Column Design", _frame_design("design.composite_column", change=False)),
         ("Steel Joist Design", _frame_design("design.joist", lateral=True)),

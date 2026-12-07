@@ -220,6 +220,40 @@ def drawing_issues(model, frames: Iterable[str] = (), areas: Iterable[str] = ())
     return out
 
 
+def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
+    """The reinforcement marks of the beam / column schedules (Design > Concrete Frame Design):
+    marks naming undefined bar sizes or materials, frames naming a mark that is not there (or
+    one of the other kind), a beam line with more than one mark (its positions would mix two
+    schedules), and a line with a mark but no support."""
+    from .reinforcement import check_marks
+    out: List[GeometryIssue] = []
+    design = model.design
+    if not (design.beam_reinforcement or design.column_reinforcement
+            or any(f.reinforcement for f in model.frames.values())):
+        return out
+    for code, msg in check_marks(design, model.rebar_sizes, model.materials, model.frames):
+        frames = [msg.split(":")[0].split()[-1]] if code == "UNKNOWN_REBAR_MARK" else []
+        out.append(GeometryIssue("warning", code, msg, frames=frames))
+    from .beam_lines import beam_lines
+    marked = [n for n, f in model.frames.items() if f.type == "Beam" and f.reinforcement]
+    if marked:
+        for ln in beam_lines(model, marked):
+            marks = sorted({model.frames[n].reinforcement or "(none)" for n in ln.frames})
+            if len(marks) > 1:
+                out.append(GeometryIssue(
+                    "warning", "MIXED_REBAR_MARKS",
+                    f"the beam line {ln.frames[0]} ... {ln.frames[-1]} has more than one reinforcement mark "
+                    f"({', '.join(marks)}): one line takes one mark of the beam schedule "
+                    f"(Design > Concrete Frame Design > Assign Beam Reinforcement, whole line)", frames=list(ln.frames)))
+            if not ln.supports:
+                out.append(GeometryIssue(
+                    "warning", "REBAR_LINE_UNSUPPORTED",
+                    f"the beam line {ln.frames[0]} ... {ln.frames[-1]} has a reinforcement mark but no support "
+                    f"(no column, wall, restraint or deeper beam): its schedule positions cannot be placed",
+                    frames=list(ln.frames)))
+    return out
+
+
 def geometry_issues(model) -> List[GeometryIssue]:
     """Every geometry problem of the model (Check Model)."""
     tol = max(model.options.merge_tolerance, 1e-9)
@@ -257,7 +291,7 @@ def geometry_issues(model) -> List[GeometryIssue]:
                                  f"({', '.join(lonely[:8])}{'...' if len(lonely) > 8 else ''})", points=lonely))
     for check in (_near_misses, _area_overlaps, _base_without_support, _columns_through_floors, _far_away, _section_sizes,
                   _material_moduli, _self_weight, _upward_gravity_loads, _membrane_cantilevers,
-                  _membrane_without_beams, _one_way_not_carried, _stiffness_sets):
+                  _membrane_without_beams, _one_way_not_carried, _stiffness_sets, _reinforcement_marks):
         try:
             out += check(model, tol)
         except Exception:  # a check must never stop Check Model / the analysis

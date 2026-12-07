@@ -180,6 +180,11 @@ class MenuCommandsMixin:
             # Design
             "design.slab.drift_check": self.slab_column_drift_check,
             "design.slab.model": self.slab_design_model,
+            "design.concrete.beam_schedule": self.beam_reinforcement_schedule,
+            "design.concrete.column_schedule": self.column_reinforcement_schedule,
+            "design.concrete.assign_beam": lambda: self.assign_reinforcement("Beam"),
+            "design.concrete.assign_column": lambda: self.assign_reinforcement("Column"),
+            "design.concrete.beam_lines": self.show_beam_lines,
             "edit.template_2d": lambda: self.add_from_template(True),
             "edit.template_3d": lambda: self.add_from_template(False),
             # Options
@@ -353,6 +358,52 @@ class MenuCommandsMixin:
     def slab_design_model(self):
         from .slab_model_dialog import SlabModelDialog
         SlabModelDialog(self).exec()
+
+    # concrete frames: the reinforcement schedules (marks) and their assignment
+    def beam_reinforcement_schedule(self):
+        from .reinforcement_dialogs import BeamScheduleDialog
+        BeamScheduleDialog(self.doc, self).exec()
+
+    def column_reinforcement_schedule(self):
+        from .reinforcement_dialogs import ColumnScheduleDialog
+        ColumnScheduleDialog(self.doc, self).exec()
+
+    def assign_reinforcement(self, kind: str):
+        """Assign Beam / Column Reinforcement: a mark of the schedule (or none: designed) for
+        the picked beams - with their whole beam lines by default - or columns."""
+        from .reinforcement_dialogs import NONE_MARK, assign_marks
+        attr = "beam_reinforcement" if kind == "Beam" else "column_reinforcement"
+        marks = sorted(getattr(self.doc.model.design, attr))
+        if not marks:
+            QtWidgets.QMessageBox.information(
+                self, f"Assign {kind} Reinforcement",
+                f"There is no {kind.lower()} mark yet: add the marks first (Design > Concrete Frame Design > "
+                f"{kind} Reinforcement Schedule)")
+            return
+        choices = [NONE_MARK] + marks
+
+        def fields(f):
+            cur = getattr(f, "reinforcement", None) or NONE_MARK
+            out = [("mark", "Reinforcement mark", cur if cur in choices else NONE_MARK, {"choices": choices})]
+            if kind == "Beam":
+                out.append(("line", "Whole beam line (every piece and span of the continuous beam)", True))
+            return out
+
+        def apply(names, v):
+            mark = None if v["mark"] == NONE_MARK else v["mark"]
+            n = assign_marks(self.doc, list(names), kind, mark, bool(v.get("line", True)))
+            what = "beam" if kind == "Beam" else "column"
+            if not n:
+                return f"None of the picked frames is a {what}: nothing changed"
+            return f"{n} {what}(s): {'designed' if mark is None else 'checked with ' + mark}"
+        self.assign_form(f"frame.reinforcement.{kind}", f"Assign {kind} Reinforcement", ("frame",), apply,
+                         fields=fields,
+                         note="A beam line or column with a mark is checked with the bars of the schedule; "
+                              "with none it is designed.")
+
+    def show_beam_lines(self):
+        from .reinforcement_dialogs import BeamLinesDialog
+        BeamLinesDialog(self).exec()
 
     # --------------------------------------------------------------- File
     def close_model(self):

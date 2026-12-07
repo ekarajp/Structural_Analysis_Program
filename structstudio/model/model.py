@@ -24,6 +24,7 @@ from .objects import (Area, AreaLoad, DesignStrip, LabelRules, Diaphragm, Frame,
                       TendonPoint, Tower, FREE)
 from .properties import FrameModifiers, FrameSection, Material, RebarSize, ShellModifiers, ShellSection
 from .design import DesignPreferences, SlabColumnDriftPrefs, SlabDesignModelPrefs
+from .reinforcement import REINFORCEMENT_TYPES
 from .references import Blob, CadReference
 from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, FrameNonlinearProperty,
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
@@ -104,7 +105,7 @@ _TYPE_REGISTRY = {
         ResponseSpectrumFunction, TimeHistoryFunction, LinearStaticCase, ModalCase, ResponseSpectrumCase,
         PDeltaCase, LinearBucklingCase, ComboItem, LoadCombination, SpectrumLoad,
         DesignPreferences, SlabColumnDriftPrefs, SlabDesignModelPrefs, CadReference,
-    ) + NONLINEAR_TYPES
+    ) + NONLINEAR_TYPES + REINFORCEMENT_TYPES
 }
 
 
