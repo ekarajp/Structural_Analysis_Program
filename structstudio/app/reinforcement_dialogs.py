@@ -1,7 +1,13 @@
 """Design > Concrete Frame Design: the beam and column reinforcement schedules (the marks
 B1, B2 ... / C1, C2 ... with their bars, as in the schedules of the drawings) and the
 assignment of a mark to beam lines / columns.  A frame with a mark is checked with its bars;
-a frame without one is designed.  See :mod:`structstudio.model.reinforcement`."""
+a frame without one is designed.  See :mod:`structstudio.model.reinforcement`.
+
+Every value is chosen, never typed as free text: a number of bars and a bar size from the
+project's sizes, spacings and covers in boxes with their unit and a sensible range.  The
+schedule shows what it means: the cross-section at each position (bars, stirrup, cover,
+whether the bars fit) and the elevation of a beam line with the length each position's bars
+cover."""
 from __future__ import annotations
 
 import copy
@@ -14,54 +20,13 @@ from ..display_units import DisplayUnits
 from ..model.beam_lines import beam_lines
 from ..model.reinforcement import (BEAM_POSITIONS, POSITION_TITLES, BarLayer, BeamReinforcement, BeamZone,
                                    ColumnReinforcement, free_mark, mark_users)
+from .reinforcement_views import (POSITION_COLORS, POSITION_NUMBER, BeamElevationView, BeamSectionView,
+                                  ColumnSectionView, typical_line)
 
-_BAR_RE = re.compile(r"^\s*(\d+)\s*[-xX×]\s*([A-Za-z0-9._#φΦ]+)\s*$")
-_STIRRUP_RE = re.compile(r"^\s*([A-Za-z0-9._#φΦ]+)\s*@\s*([0-9.,]+)\s*$")
 NONE_MARK = "(none - designed)"
-
-
-def parse_bars(text: str, sizes) -> BarLayer:
-    """'3-DB20' -> 3 bars DB20 ('' = none).  ValueError in words."""
-    t = (text or "").strip()
-    if not t:
-        return BarLayer()
-    m = _BAR_RE.match(t)
-    if not m:
-        raise ValueError(f"'{t}': write the bars as number-size, e.g. 3-DB20")
-    n, size = int(m.group(1)), m.group(2)
-    if n < 1:
-        raise ValueError(f"'{t}': the number of bars must be 1 or more")
-    if size not in sizes:
-        raise ValueError(f"'{t}': bar size {size} is not defined (Define > Reinforcing Bar Sizes)")
-    return BarLayer(n, size)
-
-
-def parse_stirrup(text: str, sizes, k: float):
-    """'RB9@150' -> (size, spacing in model units); '' -> ('', 0).  ``k``: model -> shown."""
-    from .numbers import parse_number
-    t = (text or "").strip()
-    if not t:
-        return "", 0.0
-    m = _STIRRUP_RE.match(t)
-    if not m:
-        raise ValueError(f"'{t}': write the stirrups as size@spacing, e.g. RB9@150")
-    size = m.group(1)
-    if size not in sizes:
-        raise ValueError(f"'{t}': bar size {size} is not defined (Define > Reinforcing Bar Sizes)")
-    s = parse_number(m.group(2))
-    if s <= 0:
-        raise ValueError(f"'{t}': the spacing must be more than zero")
-    return size, s / k
-
-
-def check_length(model, value: float, what: str, low_m: float, high_m: float, unit: str, k: float):
-    """A spacing / cover / length that is out of the range of real members (a unit slip:
-    150 typed in metres) - ValueError in words."""
-    si = value * model.units.factor("length")
-    if not low_m <= si <= high_m:
-        raise ValueError(f"{what} {_num(value * k)} {unit} is out of the usual range "
-                         f"({_num(low_m / model.units.factor('length') * k)} to "
-                         f"{_num(high_m / model.units.factor('length') * k)} {unit}) - check the unit")
+# the reach of the support bars, as on the drawings (fraction of the span)
+END_REACH = [(0.2, "L/5"), (0.25, "L/4"), (0.3, "0.3 L"), (1.0 / 3.0, "L/3")]
+SUPPORT_REACH = [(0.25, "L/4"), (0.3, "0.3 L"), (1.0 / 3.0, "L/3")]
 
 
 def _num(v: float) -> str:
@@ -73,6 +38,96 @@ def rebar_materials(model) -> List[str]:
     return [n for n, m in model.materials.items() if m.type == "Rebar"]
 
 
+def sizes_by_diameter(model) -> List[str]:
+    return sorted(model.rebar_sizes, key=lambda n: (model.rebar_sizes[n].diameter, n))
+
+
+def _first(model, *names) -> str:
+    sizes = model.rebar_sizes
+    return next((n for n in names if n in sizes), next(iter(sizes_by_diameter(model)), ""))
+
+
+def _natural(name: str):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
+
+
+class LengthBox(QtWidgets.QDoubleSpinBox):
+    """A length in the display unit, within ``lo_m`` .. ``hi_m`` metres, stepping by
+    ``step_m`` (value() / setValue() in model units)."""
+
+    def __init__(self, model, k: float, unit: str, lo_m: float, hi_m: float, step_m: float, parent=None):
+        super().__init__(parent)
+        self._L = model.units.factor("length")  # model -> m
+        self._k = k  # model -> shown
+        f = k / self._L  # m -> shown
+        dec = 0 if f >= 1000 else 1 if f >= 100 else 3
+        self.setDecimals(dec)
+        self.setRange(lo_m * f, hi_m * f)
+        self.setSingleStep(step_m * f)
+        self.setSuffix(f" {unit}")
+        self.setKeyboardTracking(False)
+        self.setAccelerated(True)
+
+    def model_value(self) -> float:
+        return self.value() / self._k
+
+    def set_model_value(self, v: float):
+        self.setValue(v * self._k)
+
+
+class SizeBox(QtWidgets.QComboBox):
+    """A bar size of the project (Define > Reinforcing Bar Sizes), smallest first, with its
+    diameter."""
+
+    def __init__(self, model, k: float, unit: str, parent=None):
+        super().__init__(parent)
+        for n in sizes_by_diameter(model):
+            self.addItem(f"{n}  (Ø {_num(model.rebar_sizes[n].diameter * k)} {unit})", n)
+        if not self.count():
+            self.addItem("(no bar sizes - Define > Reinforcing Bar Sizes)", "")
+
+    def size(self) -> str:
+        return self.currentData() or ""
+
+    def set_size(self, name: str):
+        i = self.findData(name)
+        if i >= 0:
+            self.setCurrentIndex(i)
+
+
+class BarRow(QtWidgets.QWidget):
+    """A layer of bars: how many (none ... 20) of which size."""
+
+    changed = QtCore.Signal()
+
+    def __init__(self, model, k, unit, parent=None):
+        super().__init__(parent)
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.count = QtWidgets.QSpinBox()
+        self.count.setRange(0, 20)
+        self.count.setSpecialValueText("none")
+        self.count.setSuffix(" ×")
+        self.size = SizeBox(model, k, unit)
+        lay.addWidget(self.count)
+        lay.addWidget(self.size, 1)
+        self.count.valueChanged.connect(self._sync)
+        self.size.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        self._sync()
+
+    def _sync(self, *_):
+        self.size.setEnabled(self.count.value() > 0)
+        self.changed.emit()
+
+    def value(self) -> BarLayer:
+        n = self.count.value()
+        return BarLayer(n, self.size.size()) if n and self.size.size() else BarLayer()
+
+    def set_value(self, b: BarLayer, default_size: str):
+        self.count.setValue(b.count)
+        self.size.set_size(b.size or default_size)
+
+
 class _MarkList(QtWidgets.QWidget):
     """The marks on the left: list, Add / Copy / Rename / Delete."""
 
@@ -80,6 +135,7 @@ class _MarkList(QtWidgets.QWidget):
         super().__init__(parent)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(QtWidgets.QLabel("Marks"))
         self.list = QtWidgets.QListWidget()
         lay.addWidget(self.list, 1)
         row = QtWidgets.QGridLayout()
@@ -93,11 +149,12 @@ class _MarkList(QtWidgets.QWidget):
 
 
 class _ScheduleDialog(QtWidgets.QDialog):
-    """What the beam and column schedules share: the marks, their materials and cover,
-    OK (one undo step, the analysis results kept) / Cancel."""
+    """What the beam and column schedules share: the marks, their materials and cover, a
+    section to draw, OK (one undo step, the analysis results kept) / Cancel."""
 
     kind = "Beam"
     prefix = "B"
+    _attr = ""
 
     def __init__(self, doc, parent=None):
         super().__init__(parent)
@@ -106,31 +163,40 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.k = self.du.factor("section_dim")
         self.ulen = self.du.label("section_dim")
         self.table: Dict[str, object] = copy.deepcopy(self._source())
-        self.renamed: Dict[str, str] = {}  # old -> new (frames follow on OK)
+        self.renamed: Dict[str, str] = {}  # original name -> new name (frames follow on OK)
         self.deleted: List[str] = []
         self._current: Optional[str] = None
+        self._loading = False
         lay = QtWidgets.QHBoxLayout(self)
         self.marks = _MarkList(self)
-        self.marks.setMaximumWidth(190)
+        self.marks.setMaximumWidth(170)
         lay.addWidget(self.marks)
         right = QtWidgets.QVBoxLayout()
         lay.addLayout(right, 1)
-        head = QtWidgets.QFormLayout()
+        head = QtWidgets.QGridLayout()
         self.name_label = QtWidgets.QLabel("")
         f = self.name_label.font()
         f.setBold(True)
+        f.setPointSizeF(f.pointSizeF() + 2)
         self.name_label.setFont(f)
-        head.addRow("Mark", self.name_label)
+        head.addWidget(self.name_label, 0, 0, 2, 1)
         mats = rebar_materials(self.model)
         self.long_mat = QtWidgets.QComboBox()
         self.tie_mat = QtWidgets.QComboBox()
         for cb in (self.long_mat, self.tie_mat):
             cb.addItems(mats or ["(no Rebar material - Define > Materials)"])
-            cb.setEnabled(bool(mats))
-        head.addRow("Longitudinal bars, material", self.long_mat)
-        head.addRow("Stirrups / ties, material", self.tie_mat)
-        self.cover = QtWidgets.QLineEdit()
-        head.addRow(f"Clear cover to the stirrups [{self.ulen}]", self.cover)
+        self.cover = LengthBox(self.model, self.k, self.ulen, 0.015, 0.10, 0.005)
+        self.section_box = QtWidgets.QComboBox()
+        head.addWidget(QtWidgets.QLabel("Longitudinal bars"), 0, 1)
+        head.addWidget(self.long_mat, 0, 2)
+        head.addWidget(QtWidgets.QLabel("Stirrups / ties"), 1, 1)
+        head.addWidget(self.tie_mat, 1, 2)
+        head.addWidget(QtWidgets.QLabel("Clear cover to the stirrups"), 0, 3)
+        head.addWidget(self.cover, 0, 4)
+        head.addWidget(QtWidgets.QLabel("Section shown"), 1, 3)
+        head.addWidget(self.section_box, 1, 4)
+        head.setColumnStretch(2, 1)
+        head.setColumnStretch(4, 1)
         right.addLayout(head)
         self.body = QtWidgets.QVBoxLayout()
         right.addLayout(self.body, 1)
@@ -142,16 +208,24 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.error.setWordWrap(True)
         right.addWidget(self.error)
         note = QtWidgets.QLabel(
-            "A frame with a mark is checked with these bars; a frame without one is designed. "
-            "Assign the marks with Design > Concrete Frame Design > Assign "
-            f"{self.kind} Reinforcement. Changing the schedule keeps the analysis results.")
+            f"A {self.kind.lower()} with a mark is checked with these bars; one without is designed. Assign the "
+            f"marks with Design > Concrete Frame Design > Assign {self.kind} Reinforcement. Changing the "
+            "schedule keeps the analysis results.")
         note.setWordWrap(True)
+        dim = QtGui.QColor(self.palette().color(QtGui.QPalette.WindowText))
+        dim.setAlpha(170)
+        pal = note.palette()
+        pal.setColor(QtGui.QPalette.WindowText, dim)
+        note.setPalette(pal)
         right.addWidget(note)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         right.addWidget(bb)
         self.build_body()
+        for w in (self.cover,):
+            w.valueChanged.connect(self.redraw)
+        self.section_box.currentIndexChanged.connect(self.redraw)
         self.marks.list.currentTextChanged.connect(self._select)
         self.marks.add.clicked.connect(self.add)
         self.marks.copy.clicked.connect(self.copy_mark)
@@ -173,8 +247,24 @@ class _ScheduleDialog(QtWidgets.QDialog):
         raise NotImplementedError
 
     def read_mark(self, r):
-        """Copy the form into ``r`` (ValueError in words)."""
         raise NotImplementedError
+
+    def redraw(self, *_):
+        pass
+
+    def sections_for(self, name: str) -> List[str]:
+        """Sections to draw, those of the frames with the mark first."""
+        raise NotImplementedError
+
+    # --- sections --------------------------------------------------------------------
+    def _fill_sections(self, name: str):
+        self.section_box.blockSignals(True)
+        self.section_box.clear()
+        for s in self.sections_for(name):
+            self.section_box.addItem(s)
+        if not self.section_box.count():
+            self.section_box.addItem("(none)")
+        self.section_box.blockSignals(False)
 
     # --- marks -----------------------------------------------------------------------
     def _fill_list(self, select: Optional[str] = None):
@@ -187,19 +277,23 @@ class _ScheduleDialog(QtWidgets.QDialog):
         has = bool(names)
         for w in (self.marks.copy, self.marks.rename, self.marks.delete):
             w.setEnabled(has)
-        self._set_editable(has)
+        self.set_editable(has)
         if has:
             pick = select if select in names else names[0]
             lst.setCurrentRow(names.index(pick))
             self._select(pick)
         else:
             self._current = None
-            self.name_label.setText("(add a mark)")
+            self.name_label.setText("Add a mark")
             self.usage.setText("")
+            self.redraw()
 
-    def _set_editable(self, on: bool):
-        for w in (self.long_mat, self.tie_mat, self.cover):
-            w.setEnabled(on and (w is self.cover or bool(rebar_materials(self.model))))
+    def set_editable(self, on: bool):
+        has_mats = bool(rebar_materials(self.model))
+        for w in (self.long_mat, self.tie_mat):
+            w.setEnabled(on and has_mats)
+        for w in (self.cover, self.section_box):
+            w.setEnabled(on)
 
     def _commit_form(self) -> bool:
         if self._current is None or self._current not in self.table:
@@ -225,35 +319,36 @@ class _ScheduleDialog(QtWidgets.QDialog):
             return
         self._current = name
         r = self.table[name]
-        self.name_label.setText(name)
-        for cb, v in ((self.long_mat, r.long_material), (self.tie_mat, r.tie_material)):
-            i = cb.findText(v) if v else 0
-            cb.setCurrentIndex(max(0, i))
-        self.cover.setText(_num(r.cover * self.k) if r.cover else "")
-        self.show_mark(r)
+        self._loading = True
+        try:
+            self.name_label.setText(name)
+            for cb, v in ((self.long_mat, r.long_material), (self.tie_mat, r.tie_material)):
+                i = cb.findText(v) if v else 0
+                cb.setCurrentIndex(max(0, i))
+            self.cover.set_model_value(r.cover)
+            self._fill_sections(name)
+            self.show_mark(r)
+        finally:
+            self._loading = False
         self._show_usage(name)
+        self.redraw()
 
     def _read_common(self, r):
-        from .numbers import parse_number
         mats = rebar_materials(self.model)
         r.long_material = self.long_mat.currentText() if mats else ""
         r.tie_material = self.tie_mat.currentText() if mats else ""
-        t = self.cover.text().strip()
-        if not t:
-            raise ValueError("enter the clear cover to the stirrups")
-        c = parse_number(t)
-        if c <= 0:
-            raise ValueError("the cover must be more than zero")
-        r.cover = c / self.k
-        check_length(self.model, r.cover, "the cover", 0.01, 0.15, self.ulen, self.k)
+        r.cover = self.cover.model_value()
+
+    def original(self, name: str) -> str:
+        return {v: k for k, v in self.renamed.items()}.get(name, name)
 
     def _users(self, name: str) -> List[str]:
-        old = {v: k for k, v in self.renamed.items()}.get(name, name)
-        return mark_users(self.model.frames, old)
+        return mark_users(self.model.frames, self.original(name))
 
     def _show_usage(self, name: str):
         n = len(self._users(name))
-        self.usage.setText(f"Assigned to {n} {self.kind.lower()}(s)." if n else "Not assigned yet.")
+        self.usage.setText(f"Assigned to {n} {self.kind.lower()}(s)." if n else
+                           f"Not assigned yet (Assign {self.kind} Reinforcement).")
 
     def _ask_name(self, title: str, default: str) -> Optional[str]:
         while True:
@@ -300,7 +395,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         r = self.table.pop(old)
         r.name = name
         self.table[name] = r
-        orig = {v: k for k, v in self.renamed.items()}.get(old, old)
+        orig = self.original(old)
         self.renamed[orig] = name
         self._current = None
         self._fill_list(name)
@@ -315,7 +410,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
             text += f"\n\nIt is assigned to {n} {self.kind.lower()}(s): they will be designed instead."
         if QtWidgets.QMessageBox.question(self, "Delete", text) != QtWidgets.QMessageBox.Yes:
             return
-        orig = {v: k for k, v in self.renamed.items()}.get(name, name)
+        orig = self.original(name)
         self.renamed.pop(orig, None)
         self.deleted.append(orig)
         self.table.pop(name)
@@ -344,258 +439,399 @@ class _ScheduleDialog(QtWidgets.QDialog):
         super().accept()
 
 
-def _header(p: str) -> str:
-    return {"cant_supp": "Support next to\ncantilever", "interior": "Interior\nsupport",
-            "end": "End\nsupport"}.get(p, POSITION_TITLES[p])
+def _concrete_sections(model, kinds) -> List[str]:
+    out = []
+    for n, s in model.frame_sections.items():
+        mat = model.materials.get(s.material)
+        if (getattr(mat, "type", "") or "").startswith("Concrete") and s.shape in kinds and s.t3:
+            out.append(n)
+    return out
 
 
-def _natural(name: str):
-    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
+def _users_first(model, users: List[str], candidates: List[str], kind: str) -> List[str]:
+    """The sections of the frames with the mark (most used first), then those the frames of
+    the kind use, then the rest."""
+    def counted(names):
+        counts: Dict[str, int] = {}
+        for u in names:
+            s = model.frames[u].section
+            if s in candidates:
+                counts[s] = counts.get(s, 0) + 1
+        return sorted(counts, key=lambda s: (-counts[s], _natural(s)))
+    out = counted(users)
+    out += [s for s in counted([n for n, f in model.frames.items() if f.type == kind]) if s not in out]
+    return out + [s for s in sorted(candidates, key=_natural) if s not in out]
 
 
 # ------------------------------------------------------------------------------- beams
-_ROWS = [("top", "Top bars"), ("top2", "Top bars, 2nd layer"), ("bottom", "Bottom bars"),
-         ("bottom2", "Bottom bars, 2nd layer"), ("stirrup", "Stirrups size@spacing"), ("legs", "Stirrup legs")]
+class PositionPanel(QtWidgets.QGroupBox):
+    """One column of the beam schedule: the section drawing and the bars at the position."""
+
+    changed = QtCore.Signal()
+
+    def __init__(self, position: str, dialog, parent=None):
+        super().__init__(parent)
+        self.position = position
+        m, k, u = dialog.model, dialog.k, dialog.ulen
+        col = POSITION_COLORS[position]
+        self.setTitle(f"{POSITION_NUMBER[position]}  {POSITION_TITLES[position]}")
+        self.setStyleSheet(f"QGroupBox::title {{ color: {col}; font-weight: bold; }}")
+        lay = QtWidgets.QVBoxLayout(self)
+        self.view = BeamSectionView()
+        lay.addWidget(self.view, 1)
+        form = QtWidgets.QFormLayout()
+        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+        self.top, self.top2 = BarRow(m, k, u), BarRow(m, k, u)
+        self.bottom, self.bottom2 = BarRow(m, k, u), BarRow(m, k, u)
+        form.addRow("Top", self.top)
+        form.addRow("  2nd layer", self.top2)
+        form.addRow("Bottom", self.bottom)
+        form.addRow("  2nd layer", self.bottom2)
+        self.stirrup = SizeBox(m, k, u)
+        self.legs = QtWidgets.QSpinBox()
+        self.legs.setRange(2, 8)
+        self.legs.setSuffix(" legs")
+        self.spacing = LengthBox(m, k, u, 0.05, 0.40, 0.025)
+        form.addRow("Stirrups", self.stirrup)
+        sp = QtWidgets.QHBoxLayout()
+        sp.addWidget(self.legs)
+        sp.addWidget(QtWidgets.QLabel("@"))
+        sp.addWidget(self.spacing, 1)
+        form.addRow("", sp)
+        lay.addLayout(form)
+        self.copy_left = QtWidgets.QPushButton("◀ Same as the left column")
+        self.copy_left.setVisible(position != BEAM_POSITIONS[0])
+        lay.addWidget(self.copy_left)
+        self.na = QtWidgets.QLabel("")
+        self.na.setWordWrap(True)
+        lay.addWidget(self.na)
+        for w in (self.top, self.top2, self.bottom, self.bottom2):
+            w.changed.connect(self.changed.emit)
+        self.stirrup.currentIndexChanged.connect(lambda *_: self.changed.emit())
+        self.legs.valueChanged.connect(lambda *_: self.changed.emit())
+        self.spacing.valueChanged.connect(lambda *_: self.changed.emit())
+
+    def value(self) -> BeamZone:
+        z = BeamZone(top=self.top.value(), top2=self.top2.value(), bottom=self.bottom.value(),
+                     bottom2=self.bottom2.value())
+        z.stirrup_size, z.stirrup_legs, z.stirrup_spacing = self.stirrup.size(), self.legs.value(), \
+            self.spacing.model_value()
+        return z
+
+    def set_value(self, z: BeamZone, long_default: str, tie_default: str, spacing_default: float):
+        self.top.set_value(z.top, long_default)
+        self.top2.set_value(z.top2, long_default)
+        self.bottom.set_value(z.bottom, long_default)
+        self.bottom2.set_value(z.bottom2, long_default)
+        self.stirrup.set_size(z.stirrup_size or tie_default)
+        self.legs.setValue(max(2, z.stirrup_legs))
+        self.spacing.set_model_value(z.stirrup_spacing or spacing_default)
 
 
 class BeamScheduleDialog(_ScheduleDialog):
-    """Design > Concrete Frame Design > Beam Reinforcement Schedule: one column for each
-    position of a beam line (end support, midspan, interior support, support next to a
-    cantilever, cantilever) - the positions the beams of the mark do not have are greyed."""
+    """Design > Concrete Frame Design > Beam Reinforcement Schedule: the elevation of a beam
+    line with the length each position's bars cover, and one column for each position (end
+    support, midspan, interior support, support next to a cantilever, cantilever) with its
+    cross-section - the positions the beams of the mark do not have are disabled."""
 
     kind, prefix, _attr = "Beam", "B", "beam_reinforcement"
 
     def __init__(self, doc, parent=None):
         super().__init__(doc, parent)
         self.setWindowTitle("Beam Reinforcement Schedule")
-        self.resize(1080, 560)
+        self.resize(1360, 860)
 
     def _source(self):
         return self.model.design.beam_reinforcement
 
+    def lines(self):
+        if getattr(self, "_lines", None) is None:
+            self._lines = beam_lines(self.model)
+        return self._lines
+
     def new_mark(self, name):
         mats = rebar_materials(self.model)
-        return BeamReinforcement(name, long_material=mats[0] if mats else "", tie_material=mats[0] if mats else "",
-                                 cover=0.03 / self.model.units.factor("length"))
+        L = self.model.units.factor("length")
+        long_, tie = _first(self.model, "DB16", "#5", "H16", "D16"), _first(self.model, "RB9", "DB10", "#3", "H10")
+        zones = {p: BeamZone(top=BarLayer(2, long_), bottom=BarLayer(2, long_), stirrup_size=tie, stirrup_legs=2,
+                             stirrup_spacing=0.15 / L) for p in BEAM_POSITIONS}
+        return BeamReinforcement(name, long_material=mats[0] if mats else "",
+                                 tie_material=next((m for m in mats if "SR" in m), mats[0] if mats else ""),
+                                 cover=0.03 / L, zones=zones)
+
+    def sections_for(self, name):
+        cands = _concrete_sections(self.model, ("Rectangular", "Concrete Tee"))
+        return _users_first(self.model, self._users(name), cands, self.kind)
 
     def build_body(self):
-        self.grid = QtWidgets.QTableWidget(len(_ROWS), len(BEAM_POSITIONS))
-        self.grid.setHorizontalHeaderLabels([_header(p) for p in BEAM_POSITIONS])
-        self.grid.setVerticalHeaderLabels([t if k != "stirrup" else f"{t} [{self.ulen}]" for k, t in _ROWS])
-        self.grid.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        self.grid.verticalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-        self.grid.horizontalHeader().setMinimumHeight(40)
-        h = self.grid.horizontalHeader().height() + sum(self.grid.rowHeight(i) for i in range(len(_ROWS))) + 30
-        self.grid.setFixedHeight(max(h, 220))
-        self.body.addWidget(self.grid)
-        ex = _num(0.15 / self.model.units.factor("length") * self.k)
-        tips = QtWidgets.QLabel("Bars: number-size, e.g. 3-DB20 (blank = none).  Stirrups: size@spacing, e.g. "
-                                f"RB9@{ex} (spacing in {self.ulen}).  Positions the beams of this mark do not have "
-                                "are grey: they may stay blank.")
-        tips.setWordWrap(True)
-        self.body.addWidget(tips)
-        zl = QtWidgets.QFormLayout()
-        self.end_zone = QtWidgets.QLineEdit()
-        self.support_zone = QtWidgets.QLineEdit()
-        zl.addRow("Support bars at an end support reach  [x span]", self.end_zone)
-        zl.addRow("Support bars at an interior support reach  [x longer span]", self.support_zone)
-        self.body.addLayout(zl)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(QtWidgets.QLabel("Beam line shown"))
+        self.line_box = QtWidgets.QComboBox()
+        top.addWidget(self.line_box, 1)
+        top.addSpacing(16)
+        top.addWidget(QtWidgets.QLabel("Top bars reach from an end support"))
+        self.end_zone = QtWidgets.QComboBox()
+        for v, t in END_REACH:
+            self.end_zone.addItem(t, v)
+        top.addWidget(self.end_zone)
+        top.addWidget(QtWidgets.QLabel("  from an interior support"))
+        self.support_zone = QtWidgets.QComboBox()
+        for v, t in SUPPORT_REACH:
+            self.support_zone.addItem(t + " (longer span)", v)
+        top.addWidget(self.support_zone)
+        self.body.addLayout(top)
+        self.elev = BeamElevationView()
+        self.body.addWidget(self.elev)
+        row = QtWidgets.QHBoxLayout()
+        self.panels: Dict[str, PositionPanel] = {}
+        for p in BEAM_POSITIONS:
+            pn = PositionPanel(p, self)
+            pn.changed.connect(self.redraw)
+            pn.copy_left.clicked.connect(lambda _=False, pp=p: self.copy_from_left(pp))
+            self.panels[p] = pn
+            row.addWidget(pn, 1)
+        self.body.addLayout(row, 1)
+        for cb in (self.end_zone, self.support_zone, self.line_box):
+            cb.currentIndexChanged.connect(self.redraw)
+        self.tie_mat.currentIndexChanged.connect(self.redraw)
 
-    def _set_editable(self, on):
-        super()._set_editable(on)
-        for w in (getattr(self, "grid", None), getattr(self, "end_zone", None), getattr(self, "support_zone", None)):
+    def set_editable(self, on):
+        super().set_editable(on)
+        for w in [getattr(self, n, None) for n in ("line_box", "end_zone", "support_zone")] + \
+                list(getattr(self, "panels", {}).values()):
             if w is not None:
                 w.setEnabled(on)
 
-    def positions_used(self, name: str) -> set:
-        users = self._users(name)
-        if not users:
-            return set()
-        out = set()
-        for ln in beam_lines(self.model, users):
-            out |= set(ln.positions())
-        return out
+    def _mark_lines(self, name):
+        users = set(self._users(name))
+        return [ln for ln in self.lines() if users & set(ln.frames)] if users else []
 
     def show_mark(self, r: BeamReinforcement):
-        used = self.positions_used(r.name)
-        grey = QtGui.QColor(self.palette().color(QtGui.QPalette.Mid))
-        grey.setAlpha(70)
-        for c, p in enumerate(BEAM_POSITIONS):
-            z = r.zones.get(p) or BeamZone()
-            vals = {"top": z.top.text(), "top2": z.top2.text(), "bottom": z.bottom.text(),
-                    "bottom2": z.bottom2.text(),
-                    "stirrup": f"{z.stirrup_size}@{_num(z.stirrup_spacing * self.k)}" if z.stirrup_size else "",
-                    "legs": str(z.stirrup_legs) if z.stirrup_size else ""}
-            for rr, (key, _) in enumerate(_ROWS):
-                it = QtWidgets.QTableWidgetItem(vals[key])
-                if used and p not in used:
-                    it.setBackground(grey)
-                    it.setToolTip("The beams of this mark have no such position")
-                self.grid.setItem(rr, c, it)
-        self.end_zone.setText(_num(r.end_zone))
-        self.support_zone.setText(_num(r.support_zone))
-        hdr = [_header(p) + ("" if not used or p in used else "\n(none)") for p in BEAM_POSITIONS]
-        self.grid.setHorizontalHeaderLabels(hdr)
+        lines = self._mark_lines(r.name)
+        self.line_box.blockSignals(True)
+        self.line_box.clear()
+        for ln in lines:
+            t = ln.frames[0] if len(ln.frames) == 1 else f"{ln.frames[0]} ... {ln.frames[-1]}"
+            self.line_box.addItem(f"{t}  ({ln.story or ''}, {len(ln.segments)} parts)", ln.frames[0])
+        if not lines:
+            self.line_box.addItem("a typical line (the mark is not assigned yet)", "")
+        self.line_box.blockSignals(False)
+        used = set()
+        for ln in lines:
+            used |= set(ln.positions())
+        mats_default = _first(self.model, "DB16", "#5", "H16", "D16")
+        tie_default = _first(self.model, "RB9", "DB10", "#3", "H10")
+        sp_default = 0.15 / self.model.units.factor("length")
+        for p, pn in self.panels.items():
+            pn.set_value(r.zones.get(p) or BeamZone(), mats_default, tie_default, sp_default)
+            off = bool(used) and p not in used
+            for w in (pn.top, pn.top2, pn.bottom, pn.bottom2, pn.stirrup, pn.legs, pn.spacing, pn.view):
+                w.setEnabled(not off)
+            pn.na.setText("The beams of this mark have no such position." if off else "")
+        for box, v in ((self.end_zone, r.end_zone), (self.support_zone, r.support_zone)):
+            i = min(range(box.count()), key=lambda j: abs(box.itemData(j) - v))
+            box.setCurrentIndex(i)
+
+    def copy_from_left(self, p):
+        i = BEAM_POSITIONS.index(p)
+        if i == 0:
+            return
+        z = self.panels[BEAM_POSITIONS[i - 1]].value()
+        self.panels[p].set_value(z, "", "", z.stirrup_spacing)
+
+    def _shape(self):
+        s = self.model.frame_sections.get(self.section_box.currentText())
+        if s is None or not s.t3:
+            return None
+        L = self.model.units.factor("length")
+        if s.shape == "Concrete Tee" and s.tw:
+            return {"b": s.tw * L, "h": s.t3 * L, "bf": (s.t2 or s.tw) * L, "tf": (s.tf or 0) * L}
+        return {"b": (s.t2 or 0) * L, "h": s.t3 * L}
+
+    def redraw(self, *_):
+        if self._loading or not hasattr(self, "panels"):
+            return
+        L = self.model.units.factor("length")
+        kl, ul = self.du.factor(None, "length"), self.du.label(None, "length")
+        key = self.line_box.currentData()
+        line = next((ln for ln in self.lines() if ln.frames[0] == key), None) if key else None
+        cap = "" if line is not None else "A typical line - the mark is not assigned yet; the reaches are those chosen"
+        if line is None:
+            line, kl_draw = typical_line(), 1.0 / L * kl  # (drawn in metres)
+        else:
+            kl_draw = kl
+        self.elev.set_data(line, self.end_zone.currentData() or 0.25, self.support_zone.currentData() or 1 / 3,
+                           kl_draw, ul, cap)
+        shape = self._shape()
+        cover = self.cover.model_value() * L
+        sizes = self.model.rebar_sizes
+        km = self.k / L  # m -> shown
+        for p, pn in self.panels.items():
+            z = pn.value()
+            tie = sizes.get(z.stirrup_size)
+            layers = [(nm, b.count, sizes[b.size].diameter * L if b.size in sizes else 0.0)
+                      for nm, b in (("top", z.top), ("top2", z.top2), ("bottom", z.bottom), ("bottom2", z.bottom2))]
+            pn.view.set_data(shape, layers, cover, tie.diameter * L if tie else 0.0, km, self.ulen,
+                             POSITION_COLORS[p])
 
     def read_mark(self, r: BeamReinforcement):
-        from .numbers import parse_number
         self._read_common(r)
-        sizes = self.model.rebar_sizes
         zones: Dict[str, BeamZone] = {}
-        for c, p in enumerate(BEAM_POSITIONS):
-            def cell(key):
-                it = self.grid.item([k for k, _ in _ROWS].index(key), c)
-                return it.text() if it is not None else ""
-            try:
-                z = BeamZone(top=parse_bars(cell("top"), sizes), top2=parse_bars(cell("top2"), sizes),
-                             bottom=parse_bars(cell("bottom"), sizes), bottom2=parse_bars(cell("bottom2"), sizes))
-                z.stirrup_size, z.stirrup_spacing = parse_stirrup(cell("stirrup"), sizes, self.k)
-                if z.stirrup_size:
-                    check_length(self.model, z.stirrup_spacing, "the stirrup spacing", 0.025, 0.6, self.ulen, self.k)
-                legs = cell("legs").strip()
-                if legs:
-                    n = int(parse_number(legs))
-                    if n < 1:
-                        raise ValueError("stirrup legs: 1 or more")
-                    z.stirrup_legs = n
-                if (z.top2.count and not z.top.count) or (z.bottom2.count and not z.bottom.count):
-                    raise ValueError("a 2nd layer without a 1st layer")
-            except ValueError as exc:
-                raise ValueError(f"{POSITION_TITLES[p]}: {exc}") from None
-            if not z.is_empty():
-                zones[p] = z
+        for p, pn in self.panels.items():
+            z = pn.value()
+            if (z.top2.count and not z.top.count) or (z.bottom2.count and not z.bottom.count):
+                raise ValueError(f"{POSITION_TITLES[p]}: a 2nd layer without a 1st layer")
+            if not z.stirrup_size:
+                raise ValueError("define the bar sizes first (Define > Reinforcing Bar Sizes)")
+            zones[p] = z
         r.zones = zones
-        for box, attr in ((self.end_zone, "end_zone"), (self.support_zone, "support_zone")):
-            v = parse_number(box.text())
-            if not 0.0 < v <= 0.5:
-                raise ValueError("the reach of the support bars is a fraction of the span between 0 and 0.5")
-            setattr(r, attr, v)
+        r.end_zone = float(self.end_zone.currentData())
+        r.support_zone = float(self.support_zone.currentData())
 
 
 # ----------------------------------------------------------------------------- columns
 class ColumnScheduleDialog(_ScheduleDialog):
-    """Design > Concrete Frame Design > Column Reinforcement Schedule."""
+    """Design > Concrete Frame Design > Column Reinforcement Schedule: the bars and ties of
+    each column mark, with its cross-section."""
 
     kind, prefix, _attr = "Column", "C", "column_reinforcement"
 
     def __init__(self, doc, parent=None):
         super().__init__(doc, parent)
         self.setWindowTitle("Column Reinforcement Schedule")
-        self.resize(760, 560)
+        self.resize(1000, 680)
 
     def _source(self):
         return self.model.design.column_reinforcement
 
     def new_mark(self, name):
         mats = rebar_materials(self.model)
-        sizes = self.model.rebar_sizes
-
-        def first(*names):
-            return next((n for n in names if n in sizes), next(iter(sizes), ""))
         L = self.model.units.factor("length")
         return ColumnReinforcement(name, long_material=mats[0] if mats else "",
-                                   tie_material=(mats[1] if len(mats) > 1 and "SR" in mats[1] else
-                                                 mats[0] if mats else ""),
-                                   cover=0.04 / L, bar_size=first("DB20", "#6", "H20", "D19"), bars_2=3, bars_3=3,
-                                   bars_total=8, tie_size=first("RB9", "DB10", "#3", "H10", "D10"),
+                                   tie_material=next((m for m in mats if "SR" in m), mats[0] if mats else ""),
+                                   cover=0.04 / L, bar_size=_first(self.model, "DB20", "#6", "H20", "D19"),
+                                   bars_2=3, bars_3=3, bars_total=8,
+                                   tie_size=_first(self.model, "RB9", "DB10", "#3", "H10", "D10"),
                                    tie_spacing=0.15 / L)
 
+    def sections_for(self, name):
+        cands = _concrete_sections(self.model, ("Rectangular", "Circular"))
+        return _users_first(self.model, self._users(name), cands, self.kind)
+
     def build_body(self):
-        box = QtWidgets.QGroupBox("Bars")
+        m, k, u = self.model, self.k, self.ulen
+        row = QtWidgets.QHBoxLayout()
+        left = QtWidgets.QVBoxLayout()
+        box = QtWidgets.QGroupBox("Longitudinal bars")
         fl = QtWidgets.QFormLayout(box)
-        sizes = list(self.model.rebar_sizes)
-        self.bar_size = QtWidgets.QComboBox()
-        self.tie_size = QtWidgets.QComboBox()
-        for cb in (self.bar_size, self.tie_size):
-            cb.addItems(sizes or ["(no bar sizes - Define > Reinforcing Bar Sizes)"])
+        self.bar_size = SizeBox(m, k, u)
         self.bars_2 = QtWidgets.QSpinBox()
         self.bars_3 = QtWidgets.QSpinBox()
-        self.bars_total = QtWidgets.QSpinBox()
         for sp in (self.bars_2, self.bars_3):
-            sp.setRange(2, 40)
-        self.bars_total.setRange(4, 80)
-        fl.addRow("Longitudinal bar size", self.bar_size)
-        fl.addRow("Rectangular: bars on each face along local 2 (corners included)", self.bars_2)
-        fl.addRow("Rectangular: bars on each face along local 3 (corners included)", self.bars_3)
+            sp.setRange(2, 20)
+        self.bars_total = QtWidgets.QSpinBox()
+        self.bars_total.setRange(4, 60)
+        fl.addRow("Bar size", self.bar_size)
+        fl.addRow("Rectangular: bars on each face along local 2", self.bars_2)
+        fl.addRow("Rectangular: bars on each face along local 3", self.bars_3)
         fl.addRow("Circular: bars around", self.bars_total)
         self.total = QtWidgets.QLabel("")
-        fl.addRow("Bars in a rectangular section", self.total)
-        for sp in (self.bars_2, self.bars_3):
-            sp.valueChanged.connect(self._total)
-        self.body.addWidget(box)
+        fl.addRow("Bars in all (rectangular)", self.total)
+        left.addWidget(box)
         tb = QtWidgets.QGroupBox("Ties")
         tl = QtWidgets.QFormLayout(tb)
+        self.tie_size = SizeBox(m, k, u)
         self.legs_2 = QtWidgets.QSpinBox()
         self.legs_3 = QtWidgets.QSpinBox()
         for sp in (self.legs_2, self.legs_3):
             sp.setRange(2, 12)
-        self.tie_spacing = QtWidgets.QLineEdit()
-        self.tie_spacing_end = QtWidgets.QLineEdit()
-        self.end_length = QtWidgets.QLineEdit()
+        self.tie_spacing = LengthBox(m, k, u, 0.05, 0.40, 0.025)
+        self.closer = QtWidgets.QCheckBox("Closer spacing at the ends")
+        self.tie_spacing_end = LengthBox(m, k, u, 0.05, 0.40, 0.025)
+        self.end_length = LengthBox(m, k, u, 0.10, 3.0, 0.05)
         tl.addRow("Tie size", self.tie_size)
         tl.addRow("Legs along local 2", self.legs_2)
         tl.addRow("Legs along local 3", self.legs_3)
-        tl.addRow(f"Spacing [{self.ulen}]", self.tie_spacing)
-        tl.addRow(f"Closer spacing at the ends [{self.ulen}] (blank = the same)", self.tie_spacing_end)
-        tl.addRow(f"over a length at each end [{self.ulen}]", self.end_length)
-        self.body.addWidget(tb)
-        self.body.addStretch(1)
+        tl.addRow("Spacing", self.tie_spacing)
+        tl.addRow(self.closer)
+        tl.addRow("  spacing at the ends", self.tie_spacing_end)
+        tl.addRow("  over a length at each end", self.end_length)
+        left.addWidget(tb)
+        left.addStretch(1)
+        row.addLayout(left, 1)
+        self.view = ColumnSectionView()
+        row.addWidget(self.view, 1)
+        self.body.addLayout(row, 1)
+        for sp in (self.bars_2, self.bars_3, self.bars_total, self.legs_2, self.legs_3):
+            sp.valueChanged.connect(self.redraw)
+        for cb in (self.bar_size, self.tie_size):
+            cb.currentIndexChanged.connect(self.redraw)
+        self.closer.toggled.connect(self._closer)
 
-    def _total(self, *_):
-        self.total.setText(str(2 * self.bars_2.value() + 2 * self.bars_3.value() - 4))
+    def _closer(self, on):
+        self.tie_spacing_end.setEnabled(on and self.closer.isEnabled())
+        self.end_length.setEnabled(on and self.closer.isEnabled())
 
-    def _set_editable(self, on):
-        super()._set_editable(on)
+    def set_editable(self, on):
+        super().set_editable(on)
         for name in ("bar_size", "tie_size", "bars_2", "bars_3", "bars_total", "legs_2", "legs_3", "tie_spacing",
-                     "tie_spacing_end", "end_length"):
+                     "closer", "view"):
             w = getattr(self, name, None)
             if w is not None:
                 w.setEnabled(on)
+        if hasattr(self, "closer"):
+            self._closer(self.closer.isChecked())
 
     def show_mark(self, r: ColumnReinforcement):
-        for cb, v in ((self.bar_size, r.bar_size), (self.tie_size, r.tie_size)):
-            i = cb.findText(v) if v else -1
-            cb.setCurrentIndex(max(0, i))
+        self.bar_size.set_size(r.bar_size)
+        self.tie_size.set_size(r.tie_size)
         self.bars_2.setValue(max(2, r.bars_2 or 2))
         self.bars_3.setValue(max(2, r.bars_3 or 2))
         self.bars_total.setValue(max(4, r.bars_total or 4))
         self.legs_2.setValue(max(2, r.tie_legs_2))
         self.legs_3.setValue(max(2, r.tie_legs_3))
-        for box, v in ((self.tie_spacing, r.tie_spacing), (self.tie_spacing_end, r.tie_spacing_end),
-                       (self.end_length, r.end_length)):
-            box.setText(_num(v * self.k) if v else "")
-        self._total()
+        L = self.model.units.factor("length")
+        self.tie_spacing.set_model_value(r.tie_spacing or 0.15 / L)
+        self.closer.setChecked(bool(r.tie_spacing_end))
+        self.tie_spacing_end.set_model_value(r.tie_spacing_end or 0.10 / L)
+        self.end_length.set_model_value(r.end_length or 0.5 / L)
+        self._closer(self.closer.isChecked())
+
+    def redraw(self, *_):
+        if self._loading or not hasattr(self, "view"):
+            return
+        self.total.setText(str(2 * self.bars_2.value() + 2 * self.bars_3.value() - 4))
+        L = self.model.units.factor("length")
+        s = self.model.frame_sections.get(self.section_box.currentText())
+        shape = None
+        if s is not None and s.t3:
+            shape = {"d": s.t3 * L} if s.shape == "Circular" else {"b": (s.t2 or 0) * L, "h": s.t3 * L}
+        circular = shape is not None and "d" in shape
+        if self.bars_2.isEnabled() or self.bars_total.isEnabled():  # (only the fields of the shape shown)
+            for w in (self.bars_2, self.bars_3, self.legs_2, self.legs_3):
+                w.setEnabled(not circular)
+            self.bars_total.setEnabled(circular or shape is None)
+        sizes = self.model.rebar_sizes
+        db = sizes[self.bar_size.size()].diameter * L if self.bar_size.size() in sizes else 0.0
+        td = sizes[self.tie_size.size()].diameter * L if self.tie_size.size() in sizes else 0.0
+        self.view.set_data(shape, self.bars_2.value(), self.bars_3.value(), self.bars_total.value(), db, td,
+                           self.cover.model_value() * L, self.legs_2.value(), self.legs_3.value(), self.k / L, self.ulen)
 
     def read_mark(self, r: ColumnReinforcement):
-        from .numbers import parse_number
         self._read_common(r)
-        if not self.model.rebar_sizes:
+        if not self.bar_size.size() or not self.tie_size.size():
             raise ValueError("define the bar sizes first (Define > Reinforcing Bar Sizes)")
-        r.bar_size, r.tie_size = self.bar_size.currentText(), self.tie_size.currentText()
+        r.bar_size, r.tie_size = self.bar_size.size(), self.tie_size.size()
         r.bars_2, r.bars_3, r.bars_total = self.bars_2.value(), self.bars_3.value(), self.bars_total.value()
         r.tie_legs_2, r.tie_legs_3 = self.legs_2.value(), self.legs_3.value()
-        vals = {}
-        for key, box, need in (("tie_spacing", self.tie_spacing, True), ("tie_spacing_end", self.tie_spacing_end, False),
-                               ("end_length", self.end_length, False)):
-            t = box.text().strip()
-            if not t:
-                if need:
-                    raise ValueError("enter the tie spacing")
-                vals[key] = 0.0
-                continue
-            v = parse_number(t)
-            if v <= 0:
-                raise ValueError("spacings and lengths must be more than zero")
-            vals[key] = v / self.k
-            lim = (0.025, 0.6) if key != "end_length" else (0.05, 5.0)
-            check_length(self.model, vals[key], {"tie_spacing": "the tie spacing", "tie_spacing_end":
-                                                 "the spacing at the ends", "end_length": "the end length"}[key],
-                         lim[0], lim[1], self.ulen, self.k)
-        if vals["tie_spacing_end"] and not vals["end_length"]:
-            raise ValueError("give the length at each end over which the closer spacing is")
-        if vals["tie_spacing_end"] and vals["tie_spacing_end"] > vals["tie_spacing"]:
-            raise ValueError("the spacing at the ends should not be wider than the spacing elsewhere")
-        r.tie_spacing, r.tie_spacing_end, r.end_length = vals["tie_spacing"], vals["tie_spacing_end"], vals["end_length"]
+        r.tie_spacing = self.tie_spacing.model_value()
+        if self.closer.isChecked():
+            if self.tie_spacing_end.model_value() > r.tie_spacing + 1e-12:
+                raise ValueError("the spacing at the ends should not be wider than the spacing elsewhere")
+            r.tie_spacing_end, r.end_length = self.tie_spacing_end.model_value(), self.end_length.model_value()
+        else:
+            r.tie_spacing_end = r.end_length = 0.0
+
 
 
 # --------------------------------------------------------------------------- beam lines

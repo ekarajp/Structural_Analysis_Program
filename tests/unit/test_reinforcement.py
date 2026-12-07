@@ -2,6 +2,7 @@
 design data assigned to the frames - a frame with a mark is checked with its bars, the others
 are designed; beam lines give each continuous beam its supports, spans and the schedule
 positions (end support, midspan, interior support, support next to a cantilever, cantilever)."""
+import copy
 import os
 
 import pytest
@@ -137,18 +138,33 @@ def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
-def test_bar_texts_are_read_or_refused_in_words():
-    from structstudio.app.reinforcement_dialogs import parse_bars, parse_stirrup
-    sizes = _frame_model().rebar_sizes
-    assert parse_bars("3-DB20", sizes) == BarLayer(3, "DB20") and parse_bars(" 2 x DB16 ", sizes) == BarLayer(2, "DB16")
-    assert parse_bars("", sizes) == BarLayer()
-    with pytest.raises(ValueError, match="not defined"):
-        parse_bars("3-DB25", sizes)
-    with pytest.raises(ValueError, match="number-size"):
-        parse_bars("DB20", sizes)
-    assert parse_stirrup("RB9@150", sizes, 1000.0) == ("RB9", pytest.approx(0.15))
-    with pytest.raises(ValueError, match="size@spacing"):
-        parse_stirrup("RB9 150", sizes, 1000.0)
+def test_bar_fit_and_section_views(app):
+    """The section drawings say when a layer of bars does not fit (clear gap < max(db, 25 mm),
+    ACI 318 25.2.1) and draw rectangles, T-beams and circular columns."""
+    from structstudio.app.reinforcement_views import (BeamElevationView, BeamSectionView, ColumnSectionView,
+                                                      bar_fit, typical_line)
+    ok, gap, need = bar_fit(0.30, 0.03, 0.009, 4, 0.020)
+    assert ok and gap == pytest.approx((0.30 - 2 * 0.039 - 0.08) / 3) and need == 0.025
+    assert not bar_fit(0.25, 0.03, 0.009, 6, 0.025)[0]
+    v = BeamSectionView()
+    v.resize(220, 240)
+    v.set_data({"b": 0.25, "h": 0.5}, [("top", 6, 0.025), ("bottom", 2, 0.016)], 0.03, 0.009, 1000, "mm", "#c00")
+    assert "top: 6 bars do not fit" in v.problem
+    v.set_data({"b": 0.3, "h": 0.6, "bf": 1.0, "tf": 0.12}, [("top", 3, 0.02)], 0.03, 0.009, 1000, "mm", "#c00")
+    assert v.problem == ""
+    v.grab()  # (paints)
+    c = ColumnSectionView()
+    c.resize(300, 300)
+    c.set_data({"b": 0.4, "h": 0.4}, 3, 3, 8, 0.02, 0.009, 0.04, 3, 3, 1000, "mm")
+    assert c.problem == "" and c.grab() is not None
+    c.set_data({"d": 0.3}, 3, 3, 16, 0.025, 0.009, 0.04, 2, 2, 1000, "mm")
+    assert "do not fit around" in c.problem
+    c.set_data({"b": 0.4, "h": 0.4}, 3, 3, 8, 0.02, 0.009, 0.04, 4, 2, 1000, "mm")
+    assert "tie legs" in c.problem
+    e = BeamElevationView()
+    e.resize(900, 220)
+    e.set_data(typical_line(), 0.25, 1 / 3, 1.0, "m")
+    e.grab()
 
 
 def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
@@ -159,29 +175,51 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("B1", True))
     d = rd.BeamScheduleDialog(doc)
     d.add()
-    assert d._current == "B1" and d.long_mat.currentText() == "SD40"
-    g = d.grid
-    col = {p: i for i, p in enumerate(rd.BEAM_POSITIONS)}
-    g.setItem(0, col["end"], QtWidgets.QTableWidgetItem("4-DB20"))
-    g.setItem(2, col["mid"], QtWidgets.QTableWidgetItem("3-DB16"))
-    g.setItem(4, col["mid"], QtWidgets.QTableWidgetItem("RB9@0.2"))  # (m: no display units here)
-    d.cover.setText("0.03")
+    assert d._current == "B1" and d.long_mat.currentText() == "SD40" and d.tie_mat.currentText() == "SR24"
+    # a new mark starts from 2 bars top and bottom and stirrups at every position (edited, not typed)
+    end, mid = d.panels["end"], d.panels["mid"]
+    assert end.top.value() == BarLayer(2, "DB16") and end.stirrup.size() == "RB9"
+    end.top.count.setValue(4)
+    end.top.size.set_size("DB20")
+    mid.bottom.count.setValue(3)
+    mid.spacing.set_model_value(0.2)
+    d.panels["interior"].copy_left.click()  # (same as the midspan column)
+    assert d.panels["interior"].value() == mid.value()
+    assert d.cover.model_value() == pytest.approx(0.03)
+    # the line drawn: the beams assigned are none yet - a typical line; the section from the model
+    assert d.line_box.currentData() == "" and d.section_box.currentText() == "B30x60"
+    assert end.view.problem == ""
+    end.top.count.setValue(12)  # too many bars for 300 mm: said under its section
+    assert "do not fit" in end.view.problem
+    end.top.count.setValue(4)
     d.accept()
     b1 = doc.model.design.beam_reinforcement["B1"]
     assert b1.zones["end"].top == BarLayer(4, "DB20") and b1.zones["mid"].stirrup_spacing == pytest.approx(0.2)
-    assert set(b1.zones) == {"end", "mid"}  # (blank positions are not stored)
-    # a wrong cell: refused, said with its position, nothing stored
+    assert b1.zones["mid"].bottom == BarLayer(3, "DB16") and set(b1.zones) == set(rd.BEAM_POSITIONS)
+    # a 2nd layer without a 1st: refused, said with its position, nothing stored
     d = rd.BeamScheduleDialog(doc)
-    d.grid.setItem(0, col["interior"], QtWidgets.QTableWidgetItem("4-DB99"))
+    d.panels["interior"].top.count.setValue(0)
+    d.panels["interior"].top2.count.setValue(2)
     d.accept()
-    assert "Interior support" in d.error.text() and "DB99" in d.error.text()
-    assert "interior" not in doc.model.design.beam_reinforcement["B1"].zones
+    assert "Interior support" in d.error.text() and "2nd layer" in d.error.text()
+    assert doc.model.design.beam_reinforcement["B1"].zones["interior"].top.count == 2
     # assign to one beam: the whole line takes it; design data - the results stay
     doc.results = object()
     n = rd.assign_marks(doc, ["B6"], "Beam", "B1")
     assert n == 5 and all(doc.model.frames[f].reinforcement == "B1" for f in ("B0", "B3", "B6", "B12", "B18"))
     assert doc.results is not None
     assert rd.assign_marks(doc, ["B6"], "Column", "B1") == 0  # (no column picked)
+    d = rd.BeamScheduleDialog(doc)
+    assert d.line_box.currentData() == "B0" and all(p.top.isEnabled() for p in d.panels.values())
+    d.reject()
+    # a simple beam elsewhere with the mark: positions it does not have are disabled
+    doc2 = Document(_frame_model(xs=(0, 6), columns=(0, 6), split_at=()))
+    doc2.model.design.beam_reinforcement["B1"] = copy.deepcopy(doc.model.design.beam_reinforcement["B1"])
+    doc2.model.frames["B0"].reinforcement = "B1"
+    d2 = rd.BeamScheduleDialog(doc2)
+    assert d2.panels["end"].top.isEnabled() and not d2.panels["interior"].top.isEnabled()
+    assert "no such position" in d2.panels["cantilever"].na.text()
+    d2.reject()
     # rename and delete in the schedule follow on the frames
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("B2", True))
     d = rd.BeamScheduleDialog(doc)
@@ -205,16 +243,17 @@ def test_column_schedule_and_beam_lines_dialog(app, monkeypatch):
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("C1", True))
     d = rd.ColumnScheduleDialog(doc)
     d.add()
-    d.bar_size.setCurrentText("DB20")
+    assert d.bar_size.size() == "DB20" and d.tie_size.size() == "RB9" and d.section_box.currentText() == "C40"
     d.bars_2.setValue(4)
     d.bars_3.setValue(3)
-    d.tie_size.setCurrentText("RB9")
-    d.tie_spacing.setText("0.15")
-    d.tie_spacing_end.setText("0.2")
-    d.end_length.setText("0.6")
+    assert d.total.text() == "10" and d.view.problem == ""
+    d.closer.setChecked(True)
+    d.tie_spacing.set_model_value(0.15)
+    d.tie_spacing_end.set_model_value(0.2)
     d.accept()
     assert "not be wider" in d.error.text()
-    d.tie_spacing_end.setText("0.1")
+    d.tie_spacing_end.set_model_value(0.1)
+    d.end_length.set_model_value(0.6)
     d.accept()
     c1 = doc.model.design.column_reinforcement["C1"]
     assert c1.bar_count() == 10 and c1.tie_spacing_end == pytest.approx(0.1) and c1.end_length == pytest.approx(0.6)
