@@ -28,9 +28,14 @@ from typing import Dict, List
 
 from .base import q
 
-BEAM_POSITIONS = ("end", "mid", "interior", "cant_supp", "cantilever")
-POSITION_TITLES = {"end": "End support", "mid": "Midspan", "interior": "Interior support",
-                   "cant_supp": "Support next to cantilever", "cantilever": "Cantilever"}
+# the sections of the typical beam details, in their numbering (1-5): the midspan of an end
+# span (or of a simple beam), an interior support, the midspan of an interior span, a support
+# next to a cantilever (its bars on over the cantilever) and an end support - only those a
+# set's beams have; no more
+BEAM_POSITIONS = ("mid", "interior", "mid_int", "cant_supp", "end")
+POSITION_TITLES = {"mid": "Midspan, end span", "interior": "Interior support",
+                   "mid_int": "Midspan, interior span", "cant_supp": "Cantilever + its support",
+                   "end": "End support"}
 
 
 @dataclass
@@ -297,15 +302,19 @@ def split_key(key: str):
 
 def zone_for(r, position: str, section: str = None):
     """The bars of beam set ``r`` at ``position`` in a beam of ``section``: its own section of
-    that size, else the position's, else (kept by size only) the first size's."""
-    if section:
-        z = r.zones.get(zone_key(position, section))
+    that size (an earlier version's), else the position's, else (kept by size only) the first
+    size's; an interior span's midspan kept before it had a section of its own: the midspan's."""
+    for pos in ((position, "mid") if position == "mid_int" else (position,)):
+        if section:
+            z = r.zones.get(zone_key(pos, section))
+            if z is not None:
+                return z
+        z = r.zones.get(pos)
+        if z is None:  # (kept by size only - the spans were of several sizes: the first size's)
+            z = next((r.zones[k] for k in sorted(r.zones) if split_key(k)[0] == pos and "|" in k), None)
         if z is not None:
             return z
-    z = r.zones.get(position)
-    if z is None:  # (kept by size only - the spans were of several sizes: the first size's)
-        z = next((r.zones[k] for k in sorted(r.zones) if split_key(k)[0] == position and "|" in k), None)
-    return z
+    return None
 
 
 def section_at(model, line, station: float):
@@ -318,25 +327,15 @@ def section_at(model, line, station: float):
 
 
 def set_zone_keys(model, lines, tag: str) -> List[tuple]:
-    """The sections a beam set's schedule has: [(key, position, section or None)] - one per
-    position when its spans are all of one size, else one per position and size (ordered by
-    position, then size)."""
-    parts = []
+    """The sections a beam set's schedule has: [(key, position, None)] - one per position its
+    beams have (of sections 1-5), whatever their sizes."""
+    have = set()
     for ln in lines:
         st = segment_tags(model.frames, ln)
         for p, a, b, i in ln.zones_of(lambda _i: (0.25, 1 / 3)):
             if st[i] == tag:
-                parts.append((p, section_at(model, ln, (a + b) / 2)))
-    secs = {sec for _, sec in parts if sec}
-    if len(secs) <= 1:
-        have = {p for p, _ in parts}
-        return [(p, p, None) for p in BEAM_POSITIONS if p in have]
-    import re as _re
-
-    def nat(x):
-        return [int(t) if t.isdigit() else t.lower() for t in _re.split(r"(\d+)", x or "")]
-    have = sorted(set(parts), key=lambda ps: (BEAM_POSITIONS.index(ps[0]), nat(ps[1])))
-    return [(zone_key(p, sec), p, sec) for p, sec in have]
+                have.add(p)
+    return [(p, p, None) for p in BEAM_POSITIONS if p in have]
 
 
 def check_marks(design, rebar_sizes, materials, frames) -> List[tuple]:
@@ -485,6 +484,8 @@ def fit_problems(model, r, sections, positions=None) -> List[str]:
                                                        if split_key(k_)[0] in BEAM_POSITIONS else 9, k_)):
                 p, ksec = split_key(key)
                 z = r.zones[key]
+                if p not in BEAM_POSITIONS:  # (a section of an earlier version: not used)
+                    continue
                 if positions is not None and key not in positions and p not in positions:
                     continue
                 if (ksec and ksec != sec) or (not ksec and zone_key(p, sec) in r.zones):

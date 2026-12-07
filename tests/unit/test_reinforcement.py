@@ -1,7 +1,8 @@
 """Beam / column reinforcement (2026-12-07): the marks of the beam and column schedules are
 design data assigned to the frames - a frame with a mark is checked with its bars, the others
 are designed; beam lines give each continuous beam its supports, spans and the schedule
-positions (end support, midspan, interior support, support next to a cantilever, cantilever)."""
+sections of the typical beam details (2026-12-08: 1 midspan of an end span, 2 interior support,
+3 midspan of an interior span, 4 support next to a cantilever with the cantilever, 5 end support)."""
 import copy
 import os
 
@@ -48,10 +49,13 @@ def test_a_continuous_beam_with_a_cantilever_has_the_five_positions():
     assert [(s.point, s.position) for s in ln.supports] == [
         ("P0", "end"), ("P6", "interior"), ("P12", "interior"), ("P18", "cant_supp")]
     assert [(g.kind, g.length) for g in ln.segments] == [("span", 6), ("span", 6), ("span", 6), ("cantilever", 2)]
-    assert ln.positions() == ["end", "mid", "interior", "cant_supp", "cantilever"]
+    # the sections of the typical beam details: 1 midspan of the end span, 2 interior support,
+    # 3 midspan of an interior span, 4 support next to the cantilever (+ the cantilever), 5 end
+    assert ln.positions() == ["mid", "interior", "mid_int", "cant_supp", "end"]
     z = ln.zones(0.25, 1 / 3)
     assert z[0] == ("end", 0.0, 1.5) and z[1] == ("mid", 1.5, 4.0) and z[2] == ("interior", 4.0, 6.0)
-    assert z[-2] == ("cant_supp", 16.0, 18.0) and z[-1] == ("cantilever", 18.0, 20.0)
+    assert z[4] == ("mid_int", 8.0, 10.0)
+    assert z[-2] == ("cant_supp", 16.0, 18.0) and z[-1] == ("cant_supp", 18.0, 20.0)
     # every station of the line is in one zone and only one
     covered = sorted((a, b) for _, a, b in z)
     assert covered[0][0] == 0 and covered[-1][1] == 20
@@ -61,10 +65,10 @@ def test_a_continuous_beam_with_a_cantilever_has_the_five_positions():
 def test_simple_beam_cantilever_only_and_unsupported_lines():
     m = _frame_model(xs=(0, 6), columns=(0, 6), split_at=())
     ln = beam_lines(m)[0]
-    assert ln.positions() == ["end", "mid"]  # a simple beam: end supports and midspan
+    assert ln.positions() == ["mid", "end"]  # a simple beam: midspan (1) and end supports (5)
     m = _frame_model(xs=(0, 2), columns=(0,), split_at=())
     ln = beam_lines(m)[0]
-    assert ln.positions() == ["cant_supp", "cantilever"] and ln.segments[0].kind == "cantilever"
+    assert ln.positions() == ["cant_supp"] and ln.segments[0].kind == "cantilever"
     m = _frame_model(xs=(0, 6), columns=(), split_at=())
     ln = beam_lines(m)[0]
     assert ln.supports == [] and ln.positions() == []
@@ -76,10 +80,10 @@ def test_girders_framing_beams_and_rigid_links():
     m.points["S"] = Point("S", 6, 4, 3)
     m.frames["SB"] = Frame("SB", "P6", "S", "B30x60", story="S1")
     main = line_of(beam_lines(m), "B0")
-    assert [s.point for s in main.supports] == ["P0", "P12"] and main.positions() == ["end", "mid"]
+    assert [s.point for s in main.supports] == ["P0", "P12"] and main.positions() == ["mid", "end"]
     # ...and for the secondary beam the girder is the support at its end
     sec = line_of(beam_lines(m), "SB")
-    assert [s.kind for s in sec.supports] == ["beam"] and sec.positions() == ["cant_supp", "cantilever"]
+    assert [s.kind for s in sec.supports] == ["beam"] and sec.positions() == ["cant_supp"]
     # a deeper girder passing through x = 6 carries the line: an interior support
     m.points["S2"] = Point("S2", 6, -4, 3)
     m.frames["SB2"] = Frame("SB2", "S2", "P6", "G40x80", story="S1")
@@ -96,7 +100,7 @@ def test_girders_framing_beams_and_rigid_links():
     m.frames["C0"] = Frame("C0", "Q0", "K", "C40", type="Column")
     m.frames["L0"] = Frame("L0", "P0", "K", "C40", type="Rigid")
     ln = beam_lines(m)[0]
-    assert [s.kind for s in ln.supports] == ["column", "column"] and ln.positions() == ["end", "mid"]
+    assert [s.kind for s in ln.supports] == ["column", "column"] and ln.positions() == ["mid", "end"]
 
 
 def test_marks_are_design_data_saved_converted_and_checked():
@@ -181,15 +185,12 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     d.add()
     assert d._current == "B1" and d.long_mat.currentText() == "SD40" and d.tie_mat.currentText() == "SR24"
     # a new mark starts from 2 bars top and bottom and stirrups at every position (edited, not typed)
-    # (2026-12-08: the positions with the same size and bars are one section, as a detail is cut
-    # once in the drawings - a new set starts as one section; "Different bars at" parts one)
-    assert len(d.cards) == 1 and d.panels["end"] is d.panels["mid"] is d.panels["cantilever"]
-    assert "Interior support" in d.cards["end"].members.text() and d.cards["end"].title().startswith("1  End support + 4")
-    d.separate("mid")
-    d.separate("interior")
+    # (2026-12-08, changed on purpose: the five sections of the typical beam details, each its
+    # own card with its fixed number - no sections merged or added)
+    assert len(d.cards) == 5 and list(d.cards) == ["mid", "interior", "mid_int", "cant_supp", "end"]
+    assert [d.keyinfo[k][2] for k in d.cards] == [1, 2, 3, 4, 5]
+    assert d.cards["end"].title() == "5  End support" and d.cards["mid"].title().startswith("1  Midspan, end span")
     end, mid = d.panels["end"], d.panels["mid"]
-    assert len(d.cards) == 3 and end is not mid and d.panels["cant_supp"] is end
-    assert [d.keyinfo[k][2] for k in ("end", "mid", "interior", "cant_supp")] == [1, 2, 3, 1]
     assert end.top.value() == BarLayer(2, "DB16") and end.stirrup.size() == "RB9"
     # (2026-12-07: the 1st layers are the set's 2 corner bars + bars between)
     d.corner_top.set_size("DB20")
@@ -199,13 +200,12 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     mid.bottom.extra.setValue(1)
     mid.bottom.extra_size.set_size("DB16")
     mid.spacing.set_model_value(0.2)
-    cf = d.panels["interior"].copy_from  # "Same as section ...": the other sections - it joins the one chosen
-    assert [tuple(cf.itemData(i)) for i in range(1, cf.count())] == [("merge", "end"), ("merge", "mid")]
+    cf = d.panels["interior"].copy_from  # "Same bars as section ...": the other sections' bars copied
+    assert [tuple(cf.itemData(i)) for i in range(1, cf.count())] == [
+        ("copy", "mid"), ("copy", "mid_int"), ("copy", "cant_supp"), ("copy", "end")]
     want = mid.value()
     d.merge("interior", "mid")
-    end, mid = d.panels["end"], d.panels["mid"]  # (the cards are made again)
-    assert d.panels["interior"] is mid and len(d.cards) == 2 and mid.value() == want
-    assert mid.title().startswith("2  Midspan + 1 more")
+    assert d.panels["interior"] is not mid and len(d.cards) == 5 and d.panels["interior"].value() == want
     assert d.cover.model_value() == pytest.approx(0.03)
     # the line drawn: the beams assigned are none yet - a typical line; the section from the model
     assert d.line_box.currentData() == "" and d.section_box.currentText() == "B30x60"
@@ -220,8 +220,6 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     assert (b1.corner_top, b1.corner_bottom) == ("DB20", "DB16") and b1.zones["mid"].top.text() == "2-DB20"
     # a 2nd layer without a 1st: refused, said with its position, nothing stored
     d = rd.BeamScheduleDialog(doc)
-    assert d.panels["interior"] is d.panels["mid"]  # (the same bars: one section again)
-    d.separate("interior")
     d.panels["interior"].top_stack.n.setValue(2)  # (2026-12-07: the rows shown are the layers asked)
     d.panels["interior"].top.count.setValue(0)
     d.panels["interior"].top2.count.setValue(2)
@@ -244,10 +242,10 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     d2 = rd.BeamScheduleDialog(doc2)
     # a simple beam has an end support and a midspan: the other sections are not asked
     # (2026-12-07: the columns are made for the sections the set has - none for the others)
-    assert d2.shown == ["end", "mid"] and list(d2.panels) == ["end", "mid"]
+    assert d2.shown == ["mid", "end"] and list(d2.panels) == ["mid", "end"]
     assert "interior support" in d2.absent.text()
     cf = d2.panels["mid"].copy_from
-    assert [tuple(cf.itemData(i)) for i in range(1, cf.count())] == [("merge", "end")]
+    assert [tuple(cf.itemData(i)) for i in range(1, cf.count())] == [("copy", "end")]
     d2.panels["mid"].top.extra.setValue(1)  # (2 corners + 1)
     d2.accept()
     kept = doc2.model.design.beam_reinforcement["B1"]
@@ -300,7 +298,7 @@ def test_column_schedule_and_beam_lines_dialog(app, monkeypatch):
     w.state = type("S", (), {"set_selection": lambda self, frames=(): picked.update(f=list(frames))})()
     holder = QtWidgets.QWidget()
     bl = rd.BeamLinesDialog(w, holder)
-    assert bl.table.rowCount() == 1 and "Cantilever" in bl.table.item(0, 5).text()
+    assert bl.table.rowCount() == 1 and "Cantilever + its support" in bl.table.item(0, 5).text()
     bl.table.selectRow(0)
     assert picked["f"] == ["B0", "B3", "B6", "B12", "B18"]
 
@@ -373,7 +371,8 @@ def test_tags_change_at_supports_and_the_bars_are_checked_in_every_size():
         m.frames[n].reinforcement = "B1"
     m.frames["B15"].reinforcement = "B2"
     assert segment_tags(m.frames, ln) == ["B1", "B1", "B1", "B2"]
-    assert tag_positions(m.frames, [ln], "B1") == ["end", "mid", "interior"]
+    # (2026-12-08: in the sections' order; the 3rd span is an interior span: section 3)
+    assert tag_positions(m.frames, [ln], "B1") == ["mid", "interior", "mid_int", "end"]
     assert tag_spans(m.frames, [ln], "B1") == [6, 6, 3]
     codes = {i.code: i for i in geometry_issues(m)}
     assert "REBAR_TAG_IN_SPAN" not in codes and "REBAR_BARS_DONT_FIT" not in codes
@@ -531,54 +530,40 @@ def test_a_drawing_name_is_shared_only_by_the_same_bars():
     assert "REBAR_LABEL_MISMATCH" not in {i.code for i in geometry_issues(m)}
 
 
-def test_each_size_of_a_beam_set_has_its_own_sections(app):
-    """(2026-12-07) A beam set over spans of different sizes: each size has its own sections
-    (keyed position|size), numbered in turn, drawn in their size, taking the position's bars to
-    start with; the elevation numbers its cut marks so; the fit is checked in each section's own
-    size; a set of one size keeps one section per position."""
+def test_a_beam_set_of_several_sizes_has_sections_1_to_5_only(app):
+    """(2026-12-08, changed on purpose: was "each size has its own sections") A beam set over
+    spans of different widths keeps the sections of the typical beam details only - one per
+    section its beams have, whatever the sizes - and its bars are checked in every size; the
+    bars kept by size from an earlier version are the starting bars."""
     from structstudio.app.document import Document
     from structstudio.app import reinforcement_dialogs as rd
     from structstudio.model.reinforcement import fit_problems, set_zone_keys, zone_for
     m = _frame_model(xs=(0, 6, 12, 18), columns=(0, 6, 12, 18), split_at=())
-    # (2026-12-07: a set is of one depth - the middle span wider, the same depth)
     m.add_frame_section(FrameSection("B40x60", material="C28", shape="Rectangular", t3=0.6, t2=0.4))
     m.frame_sections["B40x60"].update_properties()
     m.frames["B6"].section = "B40x60"
     z = BeamZone(top=BarLayer(6, "DB20"), bottom=BarLayer(3, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
     m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03,
-                                                           {p: copy.deepcopy(z) for p in rd.BEAM_POSITIONS})
+                                                           {"mid|B30x60": copy.deepcopy(z), "end": copy.deepcopy(z),
+                                                            "interior": copy.deepcopy(z)})
     for n in ("B0", "B6", "B12"):
         m.frames[n].reinforcement = "BS1"
     keys = [k for k, _p, _s in set_zone_keys(m, beam_lines(m), "BS1")]
-    assert keys == ["end|B30x60", "mid|B30x60", "mid|B40x60", "interior|B30x60", "interior|B40x60"]
+    assert keys == ["mid", "interior", "mid_int", "end"]  # (no cantilever: no section 4)
     doc = Document(m)
     d = rd.BeamScheduleDialog(doc)
-    assert set(d.panels) == set(keys) and d.keyed and not d.section_box.isEnabled()
-    # (2026-12-08: the positions of one size with the same bars are one section - two here, not five)
-    assert d.groups == [["end|B30x60", "mid|B30x60", "interior|B30x60"], ["mid|B40x60", "interior|B40x60"]]
-    assert d.panels["mid|B40x60"].title().startswith("2  Midspan + 1 more")
-    assert "B40x60" in d.panels["mid|B40x60"].title()
-    assert d.panels["mid|B40x60"].view.shape["b"] == pytest.approx(0.4)
-    assert d.panels["mid|B30x60"].view.shape["b"] == pytest.approx(0.3)
+    assert list(d.cards) == keys and not d.keyed and d.section_box.isEnabled()
+    assert [d.keyinfo[k][2] for k in keys] == [1, 2, 3, 5]
+    assert d.panels["mid"].value().top.total() == 6 and d.panels["mid_int"].value().top.total() == 6
     nums = {(p[0], p[6]) for p in d.elev.geom["parts"]}
-    assert nums == {("end", 1), ("mid", 1), ("interior", 1), ("mid", 2), ("interior", 2)}
-    d.separate("mid|B40x60")
-    assert len(d.cards) == 3 and d.panels["mid|B40x60"].title().startswith("2  Midspan  ")
-    assert d.panels["interior|B40x60"].title().startswith("3  Interior support")
-    d.panels["mid|B40x60"].top.extra.setValue(5)  # (2 corners + 5 between)
+    assert nums == {("end", 5), ("mid", 1), ("interior", 2), ("mid_int", 3)}
+    d.panels["mid_int"].top.extra.setValue(5)
     d.accept()
     r = doc.model.design.beam_reinforcement["BS1"]
-    assert set(r.zones) == set(keys) | {"cantilever", "cant_supp"}  # (the absent positions kept)
-    assert zone_for(r, "mid", "B40x60").top.total() == 7 and zone_for(r, "mid", "B30x60").top.total() == 6
-    # 6-DB20 fit 400 wide, not 300 wide: found in the 300 sections only
+    assert set(r.zones) == set(keys) and zone_for(r, "mid_int").top.total() == 7
+    # 6-DB20 fit 400 wide, not 300 wide: found in the 300 size only
     probs = fit_problems(doc.model, r, ["B30x60", "B40x60"], keys)
     assert probs and all(p.startswith("B30x60") for p in probs)
-    # one size again: the positions take that size's bars (kept by size) - the same: one section
-    doc.model.frames["B6"].section = "B30x60"
-    d = rd.BeamScheduleDialog(doc)
-    assert set(d.panels) == {"end", "mid", "interior"} and not d.keyed and len(d.cards) == 1
-    assert d.panels["mid"].value().top.total() == 6
-    d.reject()
 
 
 def test_rebar_sets_from_the_selection_by_right_click(app, request):
@@ -965,7 +950,7 @@ def test_audit_schedule_window_fits_the_screen_and_labels_are_never_left_out(app
     d.show()
     QtWidgets.QApplication.processEvents()
     scr = d.screen().availableGeometry()
-    assert len(d.panels) == 7 and d.width() <= scr.width() and d.height() <= scr.height()
+    assert len(d.panels) == 5 and d.width() <= scr.width()  # (2026-12-08: sections 1-5 only) and d.height() <= scr.height()
     assert d.panel_scroll.widget() is not None and all(p.minimumWidth() >= 300 for p in d.panels.values())
     row = next(iter(d.panels.values())).top_stack.rows[1]
     row.size.set_size("DB20")

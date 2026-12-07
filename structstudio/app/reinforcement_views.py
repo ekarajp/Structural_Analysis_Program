@@ -14,7 +14,7 @@ from ..model.reinforcement import BEAM_POSITIONS, MIN_CLEAR, POSITION_TITLES, ba
 
 # a colour for each schedule position (the same in the elevation and the section titles)
 POSITION_COLORS = {"end": "#d35400", "mid": "#2471a3", "interior": "#c0392b", "cant_supp": "#7d3c98",
-                   "cantilever": "#1e8449"}
+                   "mid_int": "#1e8449"}
 POSITION_NUMBER = {p: i + 1 for i, p in enumerate(BEAM_POSITIONS)}
 
 

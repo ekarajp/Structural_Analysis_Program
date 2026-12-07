@@ -159,6 +159,10 @@ class BarRow(QtWidgets.QWidget):
     def _count_changed(self, j, val):
         if j and val and j >= self._shown:
             self._shown = j + 1  # (a count given: its group shows)
+        if j and val and not self._sizes[j].isEnabled():  # (from none: the size before it, not the smallest)
+            self._sizes[j].blockSignals(True)
+            self._sizes[j].set_size(self._sizes[j - 1].size())
+            self._sizes[j].blockSignals(False)
         self._sync()
 
     def _sync(self, *_):
@@ -861,11 +865,6 @@ class PositionPanel(QtWidgets.QGroupBox):
         self.setTitle(title or f"{POSITION_NUMBER[position]}  {POSITION_TITLES[position]}")
         self.setStyleSheet(f"QGroupBox::title {{ color: {col}; font-weight: bold; }}")
         lay = QtWidgets.QVBoxLayout(self)
-        # one section for the positions with the same bars (as a detail is cut once in the drawings)
-        self.members = QtWidgets.QLabel("")
-        self.members.setWordWrap(True)
-        self.members.setVisible(False)
-        lay.addWidget(self.members)
         self.view = BeamSectionView()
         self.view.setFixedHeight(210)  # (the same size in every column: the sections compare at one scale)
         lay.addWidget(self.view)
@@ -892,33 +891,14 @@ class PositionPanel(QtWidgets.QGroupBox):
         lay.addLayout(form)
         # copy every value of another section of the schedule
         self.copy_from = QtWidgets.QComboBox()
-        self.copy_from.setToolTip("The same bars as another section: the two become one section (of one size), "
-                                  "or its bars are copied (another size)")
+        self.copy_from.setToolTip("Take the bars of another section (copied: the two stay sections of their own)")
         lay.addWidget(self.copy_from)
-        self.separate = QtWidgets.QComboBox()
-        self.separate.setToolTip("Give one of this section's positions bars of its own: it becomes a section "
-                                 "by itself, starting from these bars")
-        self.separate.setVisible(False)
-        lay.addWidget(self.separate)
         lay.addStretch(1)
         for w in (self.top_stack, self.bottom_stack):
             w.changed.connect(self.changed.emit)
         self.stirrup.currentIndexChanged.connect(lambda *_: self.changed.emit())
         self.legs.valueChanged.connect(lambda *_: self.changed.emit())
         self.spacing.valueChanged.connect(lambda *_: self.changed.emit())
-
-    def set_members(self, titles: List[str], keys: List[str]):
-        """The positions this section is for (more than one: said, with a way to part one)."""
-        many = len(keys) > 1
-        self.members.setVisible(many)
-        self.members.setText("At: " + ", ".join(titles) if many else "")
-        self.separate.blockSignals(True)
-        self.separate.clear()
-        self.separate.addItem("Different bars at ...", "")
-        for t, k in zip(titles, keys):
-            self.separate.addItem(f"Different bars at: {t}", k)
-        self.separate.blockSignals(False)
-        self.separate.setVisible(many)
 
     def value(self) -> BeamZone:
         z = BeamZone()
@@ -937,9 +917,10 @@ class PositionPanel(QtWidgets.QGroupBox):
 
 class BeamScheduleDialog(_ScheduleDialog):
     """Design > Concrete Frame Design > Beam Reinforcement Schedule: the elevation of a beam
-    line with the length each position's bars cover, and one column for each position (end
-    support, midspan, interior support, support next to a cantilever, cantilever) with its
-    cross-section - the positions the beams of the mark do not have are disabled."""
+    line with the length each section's bars cover, and a column for each of the sections of the
+    typical beam details its beams have (1 midspan of an end span, 2 interior support, 3 midspan
+    of an interior span, 4 support next to a cantilever with the cantilever, 5 end support) -
+    never more."""
 
     kind, prefix, _attr = "Beam", BEAM_SET_PREFIX, "beam_reinforcement"
 
@@ -1043,16 +1024,10 @@ class BeamScheduleDialog(_ScheduleDialog):
             w.setEnabled(on)
 
     def _make_panels(self, keys, groups=None):
-        """The sections: ``keys`` [(key, position, section or None)] - a key per position or,
-        over spans of several sizes, per (position, size).  ``groups``: the keys that share a
-        section (the same size and bars: one section, as a detail is cut once in the drawings;
-        each key alone when None).  Numbered in turn, as on the elevation."""
-        groups = [list(g) for g in (groups or [[k] for k, _p, _s in keys])]
-        meta = {k: (p_, s_) for k, p_, s_ in keys}
-        info = {}
-        for i, g in enumerate(groups):
-            for k in g:
-                info[k] = (meta[k][0], meta[k][1], i + 1)
+        """The sections: ``keys`` [(key, position, None)] - one per position the set's beams
+        have, numbered as the typical beam details (1-5), never more."""
+        info = {k: (p_, s_, POSITION_NUMBER[p_]) for k, p_, s_ in keys}
+        groups = [[k] for k, _p, _s in keys]
         if groups == getattr(self, "groups", None) and info == self.keyinfo:
             return
         for pn in list(getattr(self, "cards", {}).values()):
@@ -1060,21 +1035,14 @@ class BeamScheduleDialog(_ScheduleDialog):
             pn.setParent(None)
             pn.deleteLater()
         self.panels, self.cards, self.keyinfo, self.groups = {}, {}, info, groups
-        self.lead_of = {k: g[0] for g in groups for k in g}
-        for i, g in enumerate(groups):
-            lead = g[0]
-            pos, sec = meta[lead]
-            title = f"{i + 1}  {POSITION_TITLES[pos]}" + (f" + {len(g) - 1} more" if len(g) > 1 else "") + \
-                (f"  \u00b7  {sec}" if sec else "")
-            pn = PositionPanel(pos, self, title=title, key=lead)
-            pn.set_members([POSITION_TITLES[meta[k][0]] for k in g], g)
+        self.lead_of = {k: k for k in info}
+        for k, pos, _sec in keys:
+            pn = PositionPanel(pos, self, key=k)
             pn.setMinimumWidth(300)
             pn.changed.connect(self.redraw)
-            pn.copy_from.activated.connect(lambda idx, kk=lead: self._copy_chosen(kk, idx))
-            pn.separate.activated.connect(lambda idx, kk=lead: self._separate_chosen(kk, idx))
-            self.cards[lead] = pn
-            for k in g:
-                self.panels[k] = pn  # (every position of the section: the one card)
+            pn.copy_from.activated.connect(lambda idx, kk=k: self._copy_chosen(kk, idx))
+            self.cards[k] = pn
+            self.panels[k] = pn
             self.panel_row.addWidget(pn, 1)
         for pn in self.cards.values():
             pn.view.group = [q.view for q in self.cards.values()]
@@ -1089,82 +1057,34 @@ class BeamScheduleDialog(_ScheduleDialog):
             pn.bottom_stack.set_corner(self.corner_bottom.size())
             pn.copy_from.blockSignals(True)
             pn.copy_from.clear()
-            pn.copy_from.addItem("Same as section ...", None)
+            pn.copy_from.addItem("Same bars as section ...", None)
             for other in self.cards:
                 if other == lead:
                     continue
-                qp, qs, qn = self.keyinfo[other]
-                if qs == sec:  # one size: the two become one section
-                    pn.copy_from.addItem(f"Same as section {qn}  ({POSITION_TITLES[qp]})", ("merge", other))
-                else:  # another size: its bars, the sections stay two
-                    pn.copy_from.addItem(f"Copy the bars of section {qn}  ({POSITION_TITLES[qp]}, {qs})",
-                                         ("copy", other))
+                qp, _qs, qn = self.keyinfo[other]
+                pn.copy_from.addItem(f"Same bars as section {qn}  ({POSITION_TITLES[qp]})", ("copy", other))
             pn.copy_from.setEnabled(pn.copy_from.count() > 1)
             pn.copy_from.blockSignals(False)
-
-    def _same_groups(self, keys, values: dict) -> List[List[str]]:
-        """The keys in groups of the same size and bars, in turn."""
-        groups, seen = [], {}
-        for k, _pos, sec in keys:
-            sig = (sec, (values.get(k) or BeamZone()).signature())
-            if sig in seen:
-                seen[sig].append(k)
-            else:
-                seen[sig] = [k]
-                groups.append(seen[sig])
-        return groups
 
     def _values(self) -> dict:
         return {k: self.panels[k].value() for k in self.shown}
 
-    def _regroup(self, groups, values):
-        order = {k: i for i, k in enumerate(self.shown)}
-        groups = sorted((sorted(g, key=order.get) for g in groups if g), key=lambda g: order[g[0]])
+    def merge(self, key: str, into: str):
+        """Section ``key`` takes every value of section ``into`` (the two stay two sections: a
+        change to one later is its own)."""
+        if key == into or key not in self.cards or into not in self.cards:
+            return
+        src = self.cards[into].value()
+        pn = self.cards[key]
         self._loading = True
         try:
-            self._make_panels(self._keys, groups)
-            self._fill_cards(values)
+            pn.set_value(copy.deepcopy(src), self._long_default, self._tie_default, self._sp_default)
+            pn.top_stack.set_corner(self.corner_top.size())
+            pn.bottom_stack.set_corner(self.corner_bottom.size())
         finally:
             self._loading = False
         self._mode_changed()
         self.redraw()
-
-    def merge(self, key: str, into: str):
-        """The section of ``key`` takes the bars of the section of ``into`` and becomes one with
-        it (the same size), or only takes its bars (another size)."""
-        a, b = self.lead_of[key], self.lead_of[into]
-        if a == b:
-            return
-        values = self._values()
-        src = values[b]
-        ga = next(g for g in self.groups if g[0] == a)
-        for k in ga:
-            values[k] = copy.deepcopy(src)
-        if self.keyinfo[a][1] != self.keyinfo[b][1]:  # (another size: its bars only)
-            self._regroup(self.groups, values)
-            return
-        groups = [list(g) for g in self.groups if g[0] != a]
-        next(g for g in groups if g[0] == b).extend(ga)
-        self._regroup(groups, values)
-
-    def separate(self, key: str):
-        """``key`` (a position of a section for several) becomes a section of its own, with the
-        same bars to start from."""
-        g = next(g for g in self.groups if key in g)
-        if len(g) < 2:
-            return
-        values = self._values()
-        groups = [[k for k in gg if k != key] for gg in self.groups] + [[key]]
-        self._regroup(groups, values)
-
-    def _separate_chosen(self, lead, index):
-        pn = self.cards.get(lead)
-        if pn is None:
-            return
-        key = pn.separate.itemData(index)
-        pn.separate.setCurrentIndex(0)
-        if key:
-            QtCore.QTimer.singleShot(0, lambda: self.separate(key))  # (the card is rebuilt: after the click)
 
     def _corners_changed(self, *_):
         """Every section's 1st layers take the set's corner bars."""
@@ -1229,7 +1149,7 @@ class BeamScheduleDialog(_ScheduleDialog):
             notes.append(txt)
             if len(all_secs) > 1:
                 notes.append(f"{len(all_secs)} section sizes ({', '.join(sorted(all_secs, key=_natural))}): "
-                             f"each size has sections of its own")
+                             f"the same bars in each - the bars are checked in every size")
         self.summary.setText("This rebar set: " + "; ".join(notes) + "." if notes else "")
         self.summary.setStyleSheet("color: #b9770e" if warn else "")
         self._tag_sections = sorted(all_secs, key=_natural)
@@ -1239,10 +1159,9 @@ class BeamScheduleDialog(_ScheduleDialog):
         if not keys:
             keys = [(p, p, None) for p in BEAM_POSITIONS]
         self._keys = keys
-        self.keyed = any(sec for _k, _p, sec in keys)
-        self.section_box.setEnabled(not self.keyed)
-        self.section_box.setToolTip("Each size has its own sections (their sizes in their titles)" if self.keyed
-                                    else "The section the columns below are drawn in")
+        self.keyed = False  # (sections 1-5 only: one for all the sizes of the set)
+        self.section_box.setEnabled(True)
+        self.section_box.setToolTip("The section the columns below are drawn in")
         self.shown = [k for k, _p, _s in keys]
         self._long_default = _first(self.model, "DB16", "#5", "H16", "D16")
         self._tie_default = _first(self.model, "RB9", "DB10", "#3", "H10")
@@ -1256,7 +1175,7 @@ class BeamScheduleDialog(_ScheduleDialog):
             box.blockSignals(False)
         # the positions with the same size and bars are one section (cut once, as in the drawings)
         values = {k: zone_for(rc, pos, sec) or BeamZone() for k, pos, sec in keys}
-        self._make_panels(keys, self._same_groups(keys, values))
+        self._make_panels(keys)
         self._fill_cards(values)
         have = {self.keyinfo[k][0] for k in self.shown}
         missing = [POSITION_TITLES[p] for p in BEAM_POSITIONS if p not in have]
@@ -1276,7 +1195,7 @@ class BeamScheduleDialog(_ScheduleDialog):
             QtCore.QTimer.singleShot(0, lambda: self.merge(lead, what[1]))  # (cards are rebuilt: after the click)
 
     def copy_section(self, p, src):
-        """Section ``p`` takes every value of section ``src`` (one size: they become one)."""
+        """Section ``p`` takes every value of section ``src``."""
         self.merge(p, src)
 
     def _shape(self, section: str = None):

@@ -55,11 +55,7 @@ class BeamLine:
     def positions(self) -> List[str]:
         """The schedule positions this line has, in schedule order."""
         from .reinforcement import BEAM_POSITIONS
-        have = {s.position for s in self.supports}
-        if any(g.kind == "span" for g in self.segments):
-            have.add("mid")
-        if any(g.kind == "cantilever" for g in self.segments):
-            have.add("cantilever")
+        have = {p for p, _a, _b, _k in self.zones_of(lambda _i: (0.25, 1.0 / 3.0))}
         return [p for p in BEAM_POSITIONS if p in have]
 
     def frame_stations(self, frame: str) -> Tuple[float, float]:
@@ -86,10 +82,12 @@ class BeamLine:
         return -1
 
     def zones(self, end_zone: float = 0.25, support_zone: float = 1.0 / 3.0) -> List[Tuple[str, float, float]]:
-        """(position, start station, end station) along the line: the support bars reach
-        ``end_zone`` x span from an end support and ``support_zone`` x the longer adjacent
-        span from an interior support (or a support next to a cantilever, on its span side);
-        the rest of a span is midspan; a cantilever is all cantilever."""
+        """(position, start station, end station) along the line, as the typical beam details:
+        the top bars reach ``end_zone`` x span from an end support (section 5),
+        ``support_zone`` x the longer adjacent span from an interior support (section 2), and
+        from a support next to a cantilever (section 4) the greater of ``support_zone`` x the
+        span and the cantilever's length, the cantilever all of it; the rest of a span is its
+        midspan - of an end span or a simple beam (section 1), or of an interior span (3)."""
         return [(p, a, b) for p, a, b, _ in self.zones_of(lambda _i: (end_zone, support_zone))]
 
     def zones_of(self, ratios) -> List[Tuple[str, float, float, int]]:
@@ -99,9 +97,10 @@ class BeamLine:
         out: List[Tuple[str, float, float, int]] = []
         sup = {round(s.station, 9): s for s in self.supports}
         spans = [g for g in self.segments if g.kind == "span"]
+        cants = [g for g in self.segments if g.kind == "cantilever"]
         for k, g in enumerate(self.segments):
             if g.kind == "cantilever":
-                out.append(("cantilever", g.start, g.end, k))
+                out.append(("cant_supp", g.start, g.end, k))
                 continue
             end_zone, support_zone = ratios(k)
             a, b = sup.get(round(g.start, 9)), sup.get(round(g.end, 9))
@@ -112,17 +111,22 @@ class BeamLine:
                     return 0.0
                 if s.position == "end":
                     return end_zone * g.length
+                if s.position == "cant_supp":  # L3/3 or the cantilever, the greater
+                    lc = max([c.length for c in cants if abs(c.start - s.station) < 1e-9
+                              or abs(c.end - s.station) < 1e-9] or [0.0])
+                    return min(max(support_zone * g.length, lc), g.length)
                 longer = max(g.length, other_span.length if other_span is not None else 0.0)
                 return min(support_zone * longer, 0.5 * g.length)
             prev_span = spans[j - 1] if j > 0 and spans[j - 1].end == g.start else None
             next_span = spans[j + 1] if j + 1 < len(spans) and spans[j + 1].start == g.end else None
             ra, rb = reach(a, prev_span), reach(b, next_span)
-            if ra + rb > g.length:
-                ra = rb = 0.5 * g.length
+            if ra + rb > g.length:  # (the two reaches meet: shared in proportion)
+                ra, rb = g.length * ra / (ra + rb), g.length * rb / (ra + rb)
             if ra > 0:
                 out.append((a.position, g.start, g.start + ra, k))
             if g.length - ra - rb > 1e-9:
-                out.append(("mid", g.start + ra, g.end - rb, k))
+                end_span = any(s is not None and s.position == "end" for s in (a, b))
+                out.append(("mid" if end_span else "mid_int", g.start + ra, g.end - rb, k))
             if rb > 0:
                 out.append((b.position, g.end - rb, g.end, k))
         return out
