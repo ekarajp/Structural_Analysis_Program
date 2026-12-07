@@ -102,7 +102,8 @@ def test_every_number_in_the_model_has_a_unit_rule():
             if any(k in t for k in ("List[PointLoad]", "List[FrameLoad]", "List[AreaLoad]", "List[TendonPoint]",
                                     "List[TendonLoad]", "List[PanelLoadCase]", "List[GroundDisplacement]",
                                     "List[SpectrumLoad]", "List[ComboItem]", "List[TimeHistoryLoad]",
-                                    "List[LinkDOF]", "Modifiers", "list")) and f.name not in ("points",):
+                                    "List[LinkDOF]", "List[BarLayer]", "Modifiers", "list")) \
+                    and f.name not in ("points",):
                 continue  # nested objects: converted on their own
             missing.append(f"{name}.{f.name}: {t}")
     assert not missing, "fields without a unit rule:\n" + "\n".join(missing)

@@ -205,6 +205,7 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     assert b1.zones["mid"].bottom == BarLayer(3, "DB16") and set(b1.zones) == set(rd.BEAM_POSITIONS)
     # a 2nd layer without a 1st: refused, said with its position, nothing stored
     d = rd.BeamScheduleDialog(doc)
+    d.panels["interior"].top_stack.n.setValue(2)  # (2026-12-07: the rows shown are the layers asked)
     d.panels["interior"].top.count.setValue(0)
     d.panels["interior"].top2.count.setValue(2)
     d.accept()
@@ -225,7 +226,8 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     doc2.model.frames["B0"].reinforcement = "B1"
     d2 = rd.BeamScheduleDialog(doc2)
     # a simple beam has an end support and a midspan: the other sections are not asked
-    assert d2.shown == ["end", "mid"] and not d2.panels["end"].isHidden() and d2.panels["interior"].isHidden()
+    # (2026-12-07: the columns are made for the sections the set has - none for the others)
+    assert d2.shown == ["end", "mid"] and list(d2.panels) == ["end", "mid"]
     assert "interior support" in d2.absent.text()
     cf = d2.panels["mid"].copy_from
     assert [cf.itemData(i) for i in range(1, cf.count())] == ["end"]
@@ -510,3 +512,181 @@ def test_a_drawing_name_is_shared_only_by_the_same_bars():
     # (told when the drawings and reports are made - the tags are not the analysis' or design's)
     m.frames["B0"].reinforcement = "BS1"
     assert "REBAR_LABEL_MISMATCH" not in {i.code for i in geometry_issues(m)}
+
+
+def test_each_size_of_a_beam_set_has_its_own_sections(app):
+    """(2026-12-07) A beam set over spans of different sizes: each size has its own sections
+    (keyed position|size), numbered in turn, drawn in their size, taking the position's bars to
+    start with; the elevation numbers its cut marks so; the fit is checked in each section's own
+    size; a set of one size keeps one section per position."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.reinforcement import fit_problems, set_zone_keys, zone_for
+    m = _frame_model(xs=(0, 6, 12, 18), columns=(0, 6, 12, 18), split_at=())
+    m.add_frame_section(FrameSection("B40x80", material="C28", shape="Rectangular", t3=0.8, t2=0.4))
+    m.frame_sections["B40x80"].update_properties()
+    m.frames["B6"].section = "B40x80"  # (the middle span deeper and wider)
+    z = BeamZone(top=BarLayer(6, "DB20"), bottom=BarLayer(3, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
+    m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03,
+                                                           {p: copy.deepcopy(z) for p in rd.BEAM_POSITIONS})
+    for n in ("B0", "B6", "B12"):
+        m.frames[n].reinforcement = "BS1"
+    keys = [k for k, _p, _s in set_zone_keys(m, beam_lines(m), "BS1")]
+    assert keys == ["end|B30x60", "mid|B30x60", "mid|B40x80", "interior|B30x60", "interior|B40x80"]
+    doc = Document(m)
+    d = rd.BeamScheduleDialog(doc)
+    assert list(d.panels) == keys and d.keyed and not d.section_box.isEnabled()
+    assert d.panels["mid|B40x80"].title().startswith("3  Midspan") and "B40x80" in d.panels["mid|B40x80"].title()
+    assert d.panels["mid|B40x80"].view.shape["h"] == pytest.approx(0.8)
+    assert d.panels["mid|B30x60"].view.shape["h"] == pytest.approx(0.6)
+    nums = {(p[0], p[6]) for p in d.elev.geom["parts"]}
+    assert ("mid", 3) in nums and ("mid", 2) in nums and ("interior", 5) in nums
+    d.panels["mid|B40x80"].top.count.setValue(7)
+    d.accept()
+    r = doc.model.design.beam_reinforcement["BS1"]
+    assert set(r.zones) == set(keys) | {"cantilever", "cant_supp"}  # (the absent positions kept)
+    assert zone_for(r, "mid", "B40x80").top.count == 7 and zone_for(r, "mid", "B30x60").top.count == 6
+    # 6-DB20 fit 400 wide, not 300 wide: found in the 300 sections only
+    probs = fit_problems(doc.model, r, ["B30x60", "B40x80"], keys)
+    assert probs and all(p.startswith("B30x60") for p in probs)
+    # one size again: one section per position
+    doc.model.frames["B6"].section = "B30x60"
+    d = rd.BeamScheduleDialog(doc)
+    assert list(d.panels) == ["end", "mid", "interior"] and not d.keyed
+    d.reject()
+
+
+def test_rebar_sets_from_the_selection_by_right_click(app, request):
+    """(2026-12-07) Select concrete beams / columns in the model, right-click: Rebar Set - a new
+    set for them (beams: their whole spans; one set per place), assign, edit the clicked one's
+    set, lock / unlock their sets.  Assign with nothing selected waits for the selection (then
+    Enter / right-click)."""
+    from PySide6 import QtWidgets
+    from structstudio.app.document import Document
+    from structstudio.app.mainwindow import MainWindow
+    m = _building()
+    w = MainWindow(Document(m))
+
+    def _close():  # (without the save question: later tests close every window)
+        w.doc.dirty = False
+        w.close()
+        w.deleteLater()
+    request.addfinalizer(_close)
+    ln = next(ln for ln in beam_lines(w.doc.model) if len(ln.frames) == 3)
+    col = next(n for n, f in w.doc.model.frames.items() if f.type == "Column")
+    w.state.set_selection([ln.frames[0], ln.frames[1], col])
+    menu = QtWidgets.QMenu()
+    acts = w.rebar_set_actions(menu, ln.frames[0])
+    texts = [a.text() for a in acts]
+    assert "New rebar set for the 2 beams (their whole spans)" in texts
+    assert "New rebar set for the 1 column" in texts and not any(t.startswith("Edit") for t in texts)
+    next(f for a, f in acts.items() if a.text().startswith("New rebar set for the 2 beams"))()
+    fr = w.doc.model.frames
+    assert fr[ln.frames[0]].reinforcement == fr[ln.frames[1]].reinforcement == "BS1"
+    assert fr[ln.frames[2]].reinforcement is None
+    menu2 = QtWidgets.QMenu()  # (kept: the actions belong to it)
+    acts = w.rebar_set_actions(menu2, ln.frames[0])
+    texts = [a.text() for a in acts]
+    assert f"Edit rebar set BS1 of {ln.frames[0]}..." in texts
+    next(f for a, f in acts.items() if a.text().startswith("Unlock"))()
+    assert not w.doc.model.design.beam_reinforcement["BS1"].locked
+    # Assign with nothing selected: it waits for the members (Enter / right-click runs it)
+    w.state.set_selection([])
+    w.assign_reinforcement("Beam")
+    assert w._pending_assign is not None and w._pending_assign[0] == "frame"
+    w.cancel_pending_assign()
+    # the schedule opens at a set
+    from structstudio.app.reinforcement_dialogs import BeamScheduleDialog
+    d = BeamScheduleDialog(w.doc, w, "BS1")
+    assert d._current == "BS1"
+    d.reject()
+
+
+def test_any_number_of_layers_up_to_what_the_depth_holds(app):
+    """(2026-12-07) Top and bottom bars in as many layers as set, each layer with its count and
+    size; clear gaps between layers of max(db, 25 mm) (ACI 318 25.2.2); the layers of a side
+    are limited to those that fit the depth with the other side's; layers beyond the depth are
+    found for Check Model; saved and read back."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.model import Model
+    from structstudio.model.reinforcement import fit_problems, layers_room, max_layers, stack_height
+    assert stack_height([0.02, 0.02, 0.016]) == pytest.approx(0.02 * 2 + 0.016 + 0.025 * 2)
+    # 300 deep, cover 30, RB9: 222 inside; DB20 layers with one DB16 bottom layer
+    assert max_layers(0.3, 0.03, 0.009, 0.02, [0.016]) == 4  # (4 x 20 + 3 x 25 + 25 + 16 = 196 <= 222)
+    assert not layers_room(0.3, 0.03, 0.009, [0.02] * 5, [0.016])[0]
+    m = _frame_model(xs=(0, 6), columns=(0, 6), split_at=())
+    z = BeamZone(stirrup_size="RB9", stirrup_spacing=0.15)
+    z.set_layers([BarLayer(3, "DB20"), BarLayer(2, "DB20"), BarLayer(2, "DB16")], [BarLayer(2, "DB16")])
+    assert z.top_text() == "3-DB20 + 2-DB20 + 2-DB16" and z.top_more == [BarLayer(2, "DB16")]
+    m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03, {"mid": z, "end": BeamZone(
+        top=BarLayer(2, "DB16"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)})
+    m.frames["B0"].reinforcement = "BS1"
+    back = Model.from_dict(m.to_dict()).design.beam_reinforcement["BS1"].zones["mid"]
+    assert back == z
+    doc = Document(m)
+    d = rd.BeamScheduleDialog(doc)
+    pn = d.panels["mid"]
+    assert pn.top_stack.n.value() == 3 and pn.bottom_stack.n.value() == 1
+    assert pn.top_stack.rows[2].value() == BarLayer(2, "DB16") and not pn.top_stack.rows[3].isVisibleTo(pn)
+    # 600 deep: many layers fit; the limit is shown and kept by the box
+    most = pn.top_stack.n.maximum()
+    assert most == min(rd.LayerStack.MAX_ROWS, max_layers(0.6, 0.03, 0.009, 0.02, [0.016])) and \
+        "up to" in pn.top_stack.limit_note.text()
+    pn.top_stack.n.setValue(4)
+    pn.top_stack.rows[3].count.setValue(2)
+    d.accept()
+    assert doc.model.design.beam_reinforcement["BS1"].zones["mid"].top_layers()[3] == BarLayer(2, "DB16")
+    # a shallower section: the layers no longer fit - Check Model finds it
+    m2 = doc.model
+    m2.frame_sections["B30x60"].t3 = 0.25
+    probs = fit_problems(m2, m2.design.beam_reinforcement["BS1"], ["B30x60"], ["mid", "end"])
+    assert any("layers do not fit in the depth" in p for p in probs)
+
+
+def test_renumber_sets_and_auto_tags():
+    """(2026-12-07) Renumber Rebar Sets: the program's names run BS1, BS2 ... by place (story by
+    story from the bottom, then y, then x), the names the user gave kept and skipped.  Auto Tag:
+    one tag for the sets with the same details (sizes and bars), from the smallest section up;
+    a run per floor (2B1) when asked; a locked tag kept and given to the same details, and not
+    given to others."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.reinforcement import auto_tags, renumber_sets
+    m = _building()
+    doc = Document(m)
+    lines = sorted((ln for ln in beam_lines(doc.model) if len(ln.frames) == 3),
+                   key=lambda ln: -doc.model.points[doc.model.frames[ln.frames[0]].point_i].z)
+    for ln in lines:  # (made from the top story down: the names run the other way)
+        rd.assign_sets(doc, [ln.frames[0]], "Beam", rd.NEW_SET, "line")
+    m = doc.model
+    bt = m.design.beam_reinforcement
+    assert sorted(bt) == ["BS1", "BS2", "BS3", "BS4"]
+    top_first = m.frames[lines[0].frames[0]].reinforcement
+    bt[top_first].auto_name = False  # (the user named the top story's first line)
+    out = renumber_sets(m)
+    assert out and m.frames[lines[0].frames[0]].reinforcement == top_first
+    def where(ln):
+        p = m.points[m.frames[ln.frames[0]].point_i]
+        return (p.z, p.y, p.x)
+    by_place = sorted((ln for ln in lines if m.frames[ln.frames[0]].reinforcement != top_first), key=where)
+    free = [f"BS{i}" for i in range(1, 6) if f"BS{i}" != top_first][:3]
+    assert [m.frames[ln.frames[0]].reinforcement for ln in by_place] == free
+    # tags: two details - the 2 lines of story 2 bigger bars
+    for ln in lines[:2]:
+        bt[m.frames[ln.frames[0]].reinforcement].zones["mid"].top = BarLayer(4, "DB20")
+    assert auto_tags(m, ("Beam",)) == 4
+    tags = [bt[m.frames[ln.frames[0]].reinforcement].label for ln in lines]
+    assert tags[0] == tags[1] and tags[2] == tags[3] and tags[0] != tags[2]
+    assert tags[2] == "B1"  # (less steel first: the plain ones)
+    # by floor: the levels numbered from 1 at the base - the beams of the 1st story's top are
+    # floor 2 (2B1), as the drawings name them
+    auto_tags(m, ("Beam",), by_floor=True)
+    tags = [bt[m.frames[ln.frames[0]].reinforcement].label for ln in lines]
+    assert tags == ["3B1", "3B1", "2B1", "2B1"]
+    # a locked tag is kept and given to the same details; not given to others
+    s0 = m.frames[lines[2].frames[0]].reinforcement
+    bt[s0].label, bt[s0].tag_locked = "B9", True
+    auto_tags(m, ("Beam",))
+    tags = [bt[m.frames[ln.frames[0]].reinforcement].label for ln in lines]
+    assert tags[2] == tags[3] == "B9" and tags[0] == tags[1] == "B1"

@@ -60,6 +60,8 @@ def _concrete_frame_design():
                         ("Assign Beam Rebar Set...", "design.concrete.assign_beam"),
                         ("Assign Column Rebar Set...", "design.concrete.assign_column"),
                         ("Show Beam Lines and Positions", "design.concrete.beam_lines"),
+                        ("Renumber Rebar Sets", "design.concrete.sets_renumber"),
+                        ("Auto Tag Rebar Sets...", "design.concrete.auto_tag"),
                         ("Lock Rebar Sets of Selection", "design.concrete.sets_lock_sel"),
                         ("Unlock Rebar Sets of Selection", "design.concrete.sets_unlock_sel"),
                         ("Lock All Rebar Sets", "design.concrete.tags_lock"),

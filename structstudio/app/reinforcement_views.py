@@ -10,12 +10,19 @@ from typing import List, Optional, Tuple
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.beam_lines import BeamLine, Segment, Support
-from ..model.reinforcement import BEAM_POSITIONS, MIN_CLEAR, POSITION_TITLES, bar_fit  # noqa: F401 (re-exported)
+from ..model.reinforcement import BEAM_POSITIONS, MIN_CLEAR, POSITION_TITLES, bar_fit, layers_room  # noqa: F401
 
 # a colour for each schedule position (the same in the elevation and the section titles)
 POSITION_COLORS = {"end": "#d35400", "mid": "#2471a3", "interior": "#c0392b", "cant_supp": "#7d3c98",
                    "cantilever": "#1e8449"}
 POSITION_NUMBER = {p: i + 1 for i, p in enumerate(BEAM_POSITIONS)}
+
+
+def _layer_of(name: str):
+    """("top" | "bottom", row from the face: 0 the 1st) of a layer name: top, top2, top3 ..."""
+    side = "top" if name.startswith("top") else "bottom"
+    rest = name[len(side):]
+    return side, (int(rest) - 1 if rest.isdigit() else 0)
 
 
 def _fmt(v: float) -> str:
@@ -83,10 +90,16 @@ class BeamSectionView(_View):
             if n and db:
                 ok, gap, need = bar_fit(b, self.cover, self.tie_d, n, db)
                 if not ok:
-                    where = {"top": "top", "top2": "top 2nd layer", "bottom": "bottom",
-                             "bottom2": "bottom 2nd layer"}[name]
+                    side, row = _layer_of(name)
+                    where = side if row == 0 else f"{side} {'2nd' if row == 1 else str(row + 1) + 'th'} layer"
                     return (f"{where}: {n} bars do not fit - clear gap {_fmt(max(gap, 0) * 1000)} mm < "
                             f"{_fmt(need * 1000)} mm")
+        tops = [db for name, n, db in self.layers if n and db and _layer_of(name)[0] == "top"]
+        bots = [db for name, n, db in self.layers if n and db and _layer_of(name)[0] == "bottom"]
+        ok, room = layers_room(self.shape["h"], self.cover, self.tie_d, tops, bots)
+        if not ok:
+            return (f"{len(tops)} top + {len(bots)} bottom layers do not fit in the depth "
+                    f"({_fmt(-room * 1000)} mm too many)")
         return ""
 
     def paintEvent(self, _):
@@ -135,14 +148,14 @@ class BeamSectionView(_View):
         # bars
         p.setPen(_pen(fg, 0.8))
         p.setBrush(QtGui.QColor(self.color))
+        reach = {"top": c + td, "bottom": c + td}  # (each side's layers from the face, in turn)
         for name, n, db in self.layers:
             if not n or not db:
                 continue
-            row = 0 if name in ("top", "bottom") else 1
-            first = {"top": True, "top2": True}.get(name, False)
-            d1 = c + td + db / 2
-            y = d1 + row * (db + MIN_CLEAR)
-            if not first:
+            side, row = _layer_of(name)
+            y = reach[side] + db / 2
+            reach[side] += db + max(MIN_CLEAR, db)
+            if side == "bottom":
                 y = h - y
             x0, x1 = -b / 2 + c + td + db / 2, b / 2 - c - td - db / 2
             xs = [0.0] if n == 1 else [x0 + (x1 - x0) * i / (n - 1) for i in range(n)]
@@ -330,7 +343,8 @@ class BeamElevationView(_View):
 
     ``geom``: ``depths`` [(start, end, depth m)] along the line (or ``depth`` one depth),
     ``supports`` {station: (kind, width m, girder depth m)}, ``parts`` [(position, start, end,
-    BeamZone or None, tag, this tag?)] (or ``zones`` {position: BeamZone} for one tag),
+    BeamZone or None, tag, this tag?[, section number])] (or ``zones`` {position: BeamZone}
+    for one tag),
     ``span_tags`` [(start, end, tag, this tag?)], ``diam`` {bar size: diameter m}, ``cover``
     (m); the line's stations times ``to_m`` are metres.
 
@@ -544,7 +558,7 @@ class BeamElevationView(_View):
         # stirrups at their spacing in each part (not inside the supports)
         sup_spans = [(X(st) - w * s / 2, X(st) + w * s / 2) for st, (k, w, _) in sups.items() if k != "restraint"]
         tie_col = QtGui.QColor("#9aa3ab" if dark else "#7f8790")
-        for pos, a, b, z, _tag, mine in parts:
+        for pos, a, b, z, _tag, mine, *num in parts:
             if z is None or not z.stirrup_size or z.stirrup_spacing <= 0:
                 continue
             sp = z.stirrup_spacing * tm * s
@@ -565,7 +579,7 @@ class BeamElevationView(_View):
         bar_other = QtGui.QColor(bar_col)  # (the bars of another tag: faded)
         bar_other.setAlpha(80)
         end_sup = {round(sp.station, 9) for sp in ln.supports if sp.position == "end"}
-        for pos, a, b, z, _tag, mine in parts:
+        for pos, a, b, z, _tag, mine, *num in parts:
             if z is None:
                 continue
             for layer, top_side in ((z.top, True), (z.bottom, False)):
@@ -592,7 +606,7 @@ class BeamElevationView(_View):
                                     xb = xe
                     p.drawLine(QtCore.QPointF(xa, y), QtCore.QPointF(xb, y))
         # labels of each part of this tag: top bars above the beam, bottom bars and stirrups below
-        for pos, a, b, z, _tag, mine in parts:
+        for pos, a, b, z, _tag, mine, *num in parts:
             w = X(b) - X(a)
             if z is None or not mine:
                 continue
@@ -608,7 +622,7 @@ class BeamElevationView(_View):
                 if fm.horizontalAdvance(t) + 4 < w:
                     p.drawText(QtCore.QRectF(X(a), yB + stub * s + 4 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
         # cut marks of this tag: a numbered diamond over a dashed cut line
-        for pos, a, b, z, _tag, mine in parts:
+        for pos, a, b, z, _tag, mine, *num in parts:
             if not mine:
                 continue
             xm = X((a + b) / 2)
@@ -620,7 +634,8 @@ class BeamElevationView(_View):
             p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(xm, y_mark - 9), QtCore.QPointF(xm + 9, y_mark),
                                            QtCore.QPointF(xm, y_mark + 9), QtCore.QPointF(xm - 9, y_mark)]))
             p.setBrush(QtCore.Qt.NoBrush)
-            p.drawText(QtCore.QRectF(xm - 9, y_mark - 9, 18, 18), QtCore.Qt.AlignCenter, str(POSITION_NUMBER[pos]))
+            p.drawText(QtCore.QRectF(xm - 9, y_mark - 9, 18, 18), QtCore.Qt.AlignCenter,
+                       str(num[0] if num else POSITION_NUMBER[pos]))
         # the spans with another tag (or none): their tag in a box over them
         for a, b, tag, mine in span_tags:
             if mine:

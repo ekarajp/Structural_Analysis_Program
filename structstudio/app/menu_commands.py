@@ -193,6 +193,8 @@ class MenuCommandsMixin:
             "design.concrete.tags_lock": lambda: self.lock_all_tags(True),
             "design.concrete.tags_unlock": lambda: self.lock_all_tags(False),
             "design.concrete.sets_lock_sel": lambda: self.lock_all_tags(True, selected=True),
+            "design.concrete.sets_renumber": self.renumber_rebar_sets,
+            "design.concrete.auto_tag": self.auto_tag_rebar_sets,
             "design.concrete.sets_unlock_sel": lambda: self.lock_all_tags(False, selected=True),
             "edit.template_2d": lambda: self.add_from_template(True),
             "edit.template_3d": lambda: self.add_from_template(False),
@@ -369,13 +371,72 @@ class MenuCommandsMixin:
         SlabModelDialog(self).exec()
 
     # concrete frames: the reinforcement schedules (marks) and their assignment
-    def beam_reinforcement_schedule(self):
+    def beam_reinforcement_schedule(self, select=None):
         from .reinforcement_dialogs import BeamScheduleDialog
-        BeamScheduleDialog(self.doc, self).exec()
+        BeamScheduleDialog(self.doc, self, select).exec()
 
-    def column_reinforcement_schedule(self):
+    def column_reinforcement_schedule(self, select=None):
         from .reinforcement_dialogs import ColumnScheduleDialog
-        ColumnScheduleDialog(self.doc, self).exec()
+        ColumnScheduleDialog(self.doc, self, select).exec()
+
+    def _concrete_members(self, names):
+        """The concrete beams and columns among ``names``: ({"Beam": [...], "Column": [...]})."""
+        m = self.doc.model
+        out = {"Beam": [], "Column": []}
+        for n in names:
+            f = m.frames.get(n)
+            if f is None or f.type not in out:
+                continue
+            sec = m.frame_sections.get(f.section)
+            mat = m.materials.get(sec.material) if sec is not None else None
+            if (getattr(mat, "type", "") or "").startswith("Concrete"):
+                out[f.type].append(n)
+        return out
+
+    def rebar_set_actions(self, menu, clicked=None):
+        """The Rebar Set commands of a right-click menu for the selected concrete beams and
+        columns (and the one clicked): a new set for them (beams: their whole spans), edit the
+        clicked one's set, assign a set, lock / unlock their sets.  {action: callable}."""
+        from .reinforcement_dialogs import NEW_SET, assign_sets
+        sel = list(self._sel()[0])
+        if clicked and clicked not in sel:
+            sel.append(clicked)
+        groups = self._concrete_members(sel)
+        if not (groups["Beam"] or groups["Column"]):
+            return {}
+        m = self.doc.model
+        out = {}
+        sub = menu.addMenu("Rebar Set")
+        for kind, names in groups.items():
+            if not names:
+                continue
+            what = f"{len(names)} {kind.lower()}{'s' if len(names) > 1 else ''}"
+
+            def new(kind=kind, names=names):
+                n, made = assign_sets(self.doc, names, kind, NEW_SET, "span" if kind == "Beam" else "column")
+                self.state.status.emit(f"{n} {kind.lower()}(s): new rebar set{'s' if len(made) > 1 else ''} "
+                                       f"{', '.join(made)}" + (" (their whole spans)" if kind == "Beam" else ""))
+            out[sub.addAction(f"New rebar set for the {what}" + (" (their whole spans)" if kind == "Beam" else ""))] = new
+
+            def assign(kind=kind, names=names):
+                self.state.set_selection(names)
+                self.assign_reinforcement(kind)
+            out[sub.addAction(f"Assign {kind} Rebar Set to the {what}...")] = assign
+        if clicked and clicked in m.frames and m.frames[clicked].reinforcement:
+            f = m.frames[clicked]
+            edit = (lambda s_=f.reinforcement: self.beam_reinforcement_schedule(s_)) if f.type == "Beam" else \
+                (lambda s_=f.reinforcement: self.column_reinforcement_schedule(s_))
+            sub.addSeparator()
+            out[sub.addAction(f"Edit rebar set {f.reinforcement} of {clicked}...")] = edit
+        if any(m.frames[n].reinforcement for names in groups.values() for n in names):
+            sub.addSeparator()
+
+            def lock(on, names=groups["Beam"] + groups["Column"]):
+                self.state.set_selection(names)
+                self.lock_all_tags(on, selected=True)
+            out[sub.addAction("Lock their rebar sets (checked)")] = lambda: lock(True)
+            out[sub.addAction("Unlock their rebar sets (designed anew)")] = lambda: lock(False)
+        return out
 
     def assign_reinforcement(self, kind: str):
         """Assign Beam / Column Reinforcement: a rebar set for the picked beams - with their
@@ -384,6 +445,8 @@ class MenuCommandsMixin:
         schedule (a further place gets a copy: a set is one place), or none (designed)."""
         from .reinforcement_dialogs import (COLUMN_SPREAD_CHOICES, NEW_SET, NONE_MARK, SPREAD_CHOICES,
                                             assign_sets)
+        if not self._need("frame"):  # (nothing selected: select the members, then Enter / right-click)
+            return
         attr = "beam_reinforcement" if kind == "Beam" else "column_reinforcement"
         spreads = SPREAD_CHOICES if kind == "Beam" else COLUMN_SPREAD_CHOICES
         usual = "(the usual bars)"
@@ -421,6 +484,58 @@ class MenuCommandsMixin:
                               "Locked: checked with its bars; unlocked or none: designed. Bars like another "
                               "place's are copied (Bars of a new set), not shared; the tag (the name in the "
                               "drawings and reports) is given apart and shared by sets with the same details.")
+
+    def renumber_rebar_sets(self):
+        """Design > Concrete Frame Design > Renumber Rebar Sets: the sets named by the program
+        get BS1, BS2 ... / CS1 ... in turn by place (story by story from the bottom, then y,
+        then x); the names the user gave are kept."""
+        d = self.doc.model.design
+        if not (d.beam_reinforcement or d.column_reinforcement):
+            self.state.status.emit("There are no rebar sets yet (Assign Beam / Column Rebar Set)")
+            return
+        from ..model.reinforcement import renumber_sets
+        out = []
+
+        def change(model):
+            out[:] = renumber_sets(model)
+        self.doc.edit_design(change, "design")
+        self.state.status.emit(f"{len(out)} rebar set(s) renumbered by place (the names you gave kept)"
+                               if out else "The rebar sets are in order already")
+
+    def auto_tag_rebar_sets(self):
+        """Design > Concrete Frame Design > Auto Tag Rebar Sets: the names in the drawings and
+        reports - one tag for the sets with the same details, from the smallest section up;
+        optionally a run per floor (2B1); locked tags kept."""
+        from .forms import FormDialog
+        d = self.doc.model.design
+        if not (d.beam_reinforcement or d.column_reinforcement):
+            self.state.status.emit("There are no rebar sets yet (Assign Beam / Column Rebar Set)")
+            return
+        kinds = {"Beams and columns": ("Beam", "Column"), "Beams": ("Beam",), "Columns": ("Column",)}
+        f = FormDialog("Auto Tag Rebar Sets", [
+            ("kinds", "Tag", "Beams and columns", {"choices": list(kinds)}),
+            ("beam", "Beam tags start with", "B"),
+            ("column", "Column tags start with", "C"),
+            ("floor", "A run for each floor, the floor number in front (2B1, 2B2 ... 3B1)", False),
+            ("first", "Floor number of the base level (the beams of the 1st story's top: the next)", 1),
+        ], self, note="The tags are the names in the drawings and reports - not used by the analysis or design. "
+                      "Sets with the same details (section sizes and bars) share a tag; the tags run from the "
+                      "smallest section to the largest. Locked tags are kept (and given to the sets with the "
+                      "same details); unlock one in the rebar sets to let it be named again.")
+        if not f.exec():
+            return
+        v = f.values()
+        import re as _re
+        clean = {k: _re.sub(r"[^A-Za-z0-9._-]", "", str(v.get(k) or "")) or dflt
+                 for k, dflt in (("beam", "B"), ("column", "C"))}
+        n = [0]
+
+        def change(model):
+            from ..model.reinforcement import auto_tags
+            n[0] = auto_tags(model, kinds[v["kinds"]], {"Beam": clean["beam"], "Column": clean["column"]},
+                             bool(v.get("floor")), int(v.get("first") or 1))
+        self.doc.edit_design(change, "design")
+        self.state.status.emit(f"{n[0]} rebar set(s) tagged" if n[0] else "The tags were already so")
 
     def lock_all_tags(self, locked: bool, selected: bool = False):
         """Lock the rebar sets (checked with their bars) or unlock them (designed anew; their

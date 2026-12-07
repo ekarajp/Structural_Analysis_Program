@@ -1644,17 +1644,26 @@ class ModelViewport(QtWidgets.QWidget):
             reshape = menu.addAction(f"Reshape - drag the joints of the {n_sel} selected object(s)" if n_sel
                                      else f"Reshape this {what.lower()} - drag its joints")
         axes = None
+        rebar = {}
         if kind == "frame":  # joints / supports have no member axes; areas: Display Options
             menu.addSeparator()
             axes = menu.addAction("Show local axes 1 2 3 of this member")
             axes.setCheckable(True)
             axes.setChecked(name in self.axes_frames)
+            hook = getattr(self.window(), "rebar_set_actions", None)  # (concrete beams / columns)
+            if hook is not None:
+                try:
+                    rebar = hook(menu, name) or {}
+                except Exception:  # (a menu never fails for it)
+                    rebar = {}
         h = self.vtk_widget.height()
         r = self.vtk_widget.devicePixelRatioF() or 1.0
         a = menu.exec(self.vtk_widget.mapToGlobal(QtCore.QPoint(int(x / r), int(h - y / r))))
         if a is None:
             return
-        if a in other:
+        if a in rebar:
+            rebar[a]()
+        elif a in other:
             st.toggle(other[a][0], other[a][1], False)
         elif a is info:
             self.object_info_requested.emit(kind, name)

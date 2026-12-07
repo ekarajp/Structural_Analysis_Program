@@ -1494,9 +1494,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         if under is not None:  # a line of a drawing: its reference's commands, then the window's
             ref_acts = vp.add_reference_menu(menu, under[0], under[1])
             menu.addSeparator()
+        rebar_acts = {}
         if self.state.frames or self.state.areas or self.state.points:
             # the selection first (the window was right-clicked beside it)
             menu.addAction(self.tool_actions["reshape"])
+            rebar_acts = self.rebar_set_actions(menu)
             menu.addSeparator()
         for cid in ("view.show_selected", "view.invert_visibility", "view.hide_selected",
                     "view.restore_visibility", "view.show_all", "-", "draw.snap_options", "options.colors_display"):
@@ -1507,7 +1509,12 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._background_menu = menu  # (tests look at it)
         h = vp.vtk_widget.height()
         chosen = menu.exec(vp.vtk_widget.mapToGlobal(QtCore.QPoint(int(x), int(h - y))))
-        if chosen in ref_acts:
+        if chosen in rebar_acts:
+            try:
+                rebar_acts[chosen]()
+            except Exception as exc:
+                self.state.report(exc)
+        elif chosen in ref_acts:
             try:
                 ref_acts[chosen]()
             except Exception as exc:

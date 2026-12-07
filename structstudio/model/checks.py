@@ -287,7 +287,9 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
                 out.append(GeometryIssue(
                     "info", "REBAR_TAG_SIZES",
                     f"{kind} rebar set {name} is on {len(sections)} section sizes "
-                    f"({', '.join(sections)}): the same bars in each", frames=users))
+                    f"({', '.join(sections)}): "
+                    + ("each size has sections of its own in the schedule" if kind == "Beam"
+                       else "the same bars in each"), frames=users))
             if kind == "Beam":
                 spans = tag_spans(model.frames, [ln for ln in lines if set(users) & set(ln.frames)], name)
                 if len(spans) > 1 and min(spans) > 0 and max(spans) / min(spans) > SPAN_RATIO_NOTE + 1e-9:

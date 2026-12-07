@@ -58,16 +58,71 @@ class BeamZone:
     stirrup_size: str = ""
     stirrup_legs: int = 2
     stirrup_spacing: float = q("length", 0.0)
+    # the 3rd and further layers (top: down from the top; bottom: up from the bottom)
+    top_more: List[BarLayer] = field(default_factory=list)
+    bottom_more: List[BarLayer] = field(default_factory=list)
+
+    def top_layers(self) -> List[BarLayer]:
+        """The top layers, the 1st (at the top) first, up to the last with bars."""
+        return _trim([self.top, self.top2] + list(self.top_more))
+
+    def bottom_layers(self) -> List[BarLayer]:
+        """The bottom layers, the 1st (at the bottom) first, up to the last with bars."""
+        return _trim([self.bottom, self.bottom2] + list(self.bottom_more))
+
+    def set_layers(self, top: List[BarLayer], bottom: List[BarLayer]):
+        top, bottom = list(top) + [BarLayer(), BarLayer()], list(bottom) + [BarLayer(), BarLayer()]
+        self.top, self.top2, self.top_more = top[0], top[1], _trim(top[2:])
+        self.bottom, self.bottom2, self.bottom_more = bottom[0], bottom[1], _trim(bottom[2:])
 
     def is_empty(self) -> bool:
-        return not (self.top.count or self.top2.count or self.bottom.count or self.bottom2.count
+        return not (any(b.count for b in self.top_layers()) or any(b.count for b in self.bottom_layers())
                     or self.stirrup_size)
 
     def top_text(self) -> str:
-        return " + ".join(t for t in (self.top.text(), self.top2.text()) if t)
+        return " + ".join(t for t in (b.text() for b in self.top_layers()) if t)
 
     def bottom_text(self) -> str:
-        return " + ".join(t for t in (self.bottom.text(), self.bottom2.text()) if t)
+        return " + ".join(t for t in (b.text() for b in self.bottom_layers()) if t)
+
+
+def _trim(layers: List[BarLayer]) -> List[BarLayer]:
+    out = list(layers)
+    while out and not out[-1].count:
+        out.pop()
+    return out
+
+
+def layer_gap(db_a: float, db_b: float) -> float:
+    """The least clear gap between two layers of bars (m): 25 mm, or the larger bar (ACI 318
+    25.2.2)."""
+    return max(MIN_CLEAR, db_a, db_b)
+
+
+def stack_height(dbs: List[float]) -> float:
+    """The height of layers of bars of diameters ``dbs`` (m), at their least clear gaps."""
+    dbs = [d for d in dbs if d > 0]
+    return sum(dbs) + sum(layer_gap(a, b) for a, b in zip(dbs, dbs[1:]))
+
+
+def layers_room(h: float, cover: float, tie_d: float, top_dbs: List[float], bottom_dbs: List[float]):
+    """(fits, room left) for top and bottom layers in a beam ``h`` deep (m): both stacks with a
+    clear gap between them inside the stirrups."""
+    inside = h - 2 * (cover + tie_d)
+    t, b = stack_height(top_dbs), stack_height(bottom_dbs)
+    gap = layer_gap(top_dbs[-1] if top_dbs else 0.0, bottom_dbs[-1] if bottom_dbs else 0.0) \
+        if top_dbs and bottom_dbs else 0.0
+    room = inside - t - b - gap
+    return room >= -1e-9, room
+
+
+def max_layers(h: float, cover: float, tie_d: float, db: float, other_dbs: List[float]) -> int:
+    """How many layers of bars ``db`` fit on one side of a beam ``h`` deep with the other
+    side's layers ``other_dbs`` (at least 1)."""
+    n = 1
+    while n < 20 and layers_room(h, cover, tie_d, [db] * (n + 1), other_dbs)[0]:
+        n += 1
+    return n
 
 
 @dataclass
@@ -90,8 +145,10 @@ class BeamReinforcement:
     locked: bool = True
     notes: str = ""
     # the tag: the name of the beam in the drawings and reports (several sets share it when their
-    # details are the same); not used by the analysis or design
+    # details are the same); not used by the analysis or design.  tag_locked: kept by Auto Tag
     label: str = ""
+    tag_locked: bool = False
+    auto_name: bool = True  # the set's own name was given by the program (Renumber may change it)
 
     def zone(self, position: str) -> BeamZone:
         z = self.zones.get(position)
@@ -127,8 +184,10 @@ class ColumnReinforcement:
     locked: bool = True
     notes: str = ""
     # the tag: the name of the column in the drawings and reports (several sets share it when their
-    # details are the same); not used by the analysis or design
+    # details are the same); not used by the analysis or design.  tag_locked: kept by Auto Tag
     label: str = ""
+    tag_locked: bool = False
+    auto_name: bool = True  # the set's own name was given by the program (Renumber may change it)
 
     def bar_count(self, circular: bool = False) -> int:
         if circular:
@@ -139,6 +198,59 @@ class ColumnReinforcement:
 
 
 REINFORCEMENT_TYPES = (BarLayer, BeamZone, BeamReinforcement, ColumnReinforcement)
+
+
+# A beam set over spans of one size keys its zones by position ("mid"); over spans of several
+# sizes each size has its own sections, keyed "position|section" ("mid|B40x80").
+def zone_key(position: str, section: str = None) -> str:
+    return f"{position}|{section}" if section else position
+
+
+def split_key(key: str):
+    """(position, section or None) of a zone key."""
+    pos, _, sec = key.partition("|")
+    return pos, (sec or None)
+
+
+def zone_for(r, position: str, section: str = None):
+    """The bars of beam set ``r`` at ``position`` in a beam of ``section`` (its own section of
+    that size, else the position's)."""
+    if section:
+        z = r.zones.get(zone_key(position, section))
+        if z is not None:
+            return z
+    return r.zones.get(position)
+
+
+def section_at(model, line, station: float):
+    """The section of the frame of ``line`` at ``station``."""
+    for f in line.frames:
+        a, b = line.frame_stations(f)
+        if a - 1e-9 <= station <= b + 1e-9:
+            return model.frames[f].section
+    return None
+
+
+def set_zone_keys(model, lines, tag: str) -> List[tuple]:
+    """The sections a beam set's schedule has: [(key, position, section or None)] - one per
+    position when its spans are all of one size, else one per position and size (ordered by
+    position, then size)."""
+    parts = []
+    for ln in lines:
+        st = segment_tags(model.frames, ln)
+        for p, a, b, i in ln.zones_of(lambda _i: (0.25, 1 / 3)):
+            if st[i] == tag:
+                parts.append((p, section_at(model, ln, (a + b) / 2)))
+    secs = {sec for _, sec in parts if sec}
+    if len(secs) <= 1:
+        have = {p for p, _ in parts}
+        return [(p, p, None) for p in BEAM_POSITIONS if p in have]
+    import re as _re
+
+    def nat(x):
+        return [int(t) if t.isdigit() else t.lower() for t in _re.split(r"(\d+)", x or "")]
+    have = sorted(set(parts), key=lambda ps: (BEAM_POSITIONS.index(ps[0]), nat(ps[1])))
+    return [(zone_key(p, sec), p, sec) for p, sec in have]
 
 
 def check_marks(design, rebar_sizes, materials, frames) -> List[tuple]:
@@ -259,39 +371,61 @@ def fit_problems(model, r, sections, positions=None) -> List[str]:
     def d(size):
         return sizes[size].diameter * L if size in sizes else 0.0
     cover = r.cover * L
-    for sec in sections:
-        shape = section_shape(model, sec)
-        if shape is None:
-            continue
-        if isinstance(r, BeamReinforcement):
-            if "b" not in shape:
+    if isinstance(r, BeamReinforcement):
+        # a zone of one size is checked in that size; a position's zone in every size given
+        keyed = {k for k in r.zones if "|" in k}
+        for sec in list(sections) + sorted({split_key(k)[1] for k in keyed} - set(sections)):
+            shape = section_shape(model, sec)
+            if shape is None or "b" not in shape:
                 continue
-            for k, p in enumerate(BEAM_POSITIONS):
-                z = r.zones.get(p)
-                if z is None or (positions is not None and p not in positions):
+            for key in sorted(r.zones, key=lambda k_: (BEAM_POSITIONS.index(split_key(k_)[0])
+                                                       if split_key(k_)[0] in BEAM_POSITIONS else 9, k_)):
+                p, ksec = split_key(key)
+                z = r.zones[key]
+                if positions is not None and key not in positions and p not in positions:
                     continue
-                for where, layer in (("top", z.top), ("top 2nd layer", z.top2), ("bottom", z.bottom),
-                                     ("bottom 2nd layer", z.bottom2)):
+                if (ksec and ksec != sec) or (not ksec and zone_key(p, sec) in r.zones):
+                    continue
+                if ksec is None and sec not in sections:
+                    continue
+                title = POSITION_TITLES.get(p, p).lower()
+                tl, bl = z.top_layers(), z.bottom_layers()
+                rows = [(("top" if i == 0 else "top 2nd layer" if i == 1 else f"top layer {i + 1}"), b)
+                        for i, b in enumerate(tl)] + \
+                       [(("bottom" if i == 0 else "bottom 2nd layer" if i == 1 else f"bottom layer {i + 1}"), b)
+                        for i, b in enumerate(bl)]
+                ok_h, room = layers_room(shape["h"], cover, d(z.stirrup_size),
+                                         [d(b.size) for b in tl if b.count], [d(b.size) for b in bl if b.count])
+                if not ok_h:
+                    num = f"section {BEAM_POSITIONS.index(p) + 1} " if not ksec and p in BEAM_POSITIONS else ""
+                    out.append(f"{sec}: {num}({title}) {len(tl)} top + {len(bl)} bottom layers do not fit in "
+                               f"the depth - {_mm(-room)} mm too many (clear gaps of max(db, 25 mm))")
+                for where, layer in rows:
                     if not layer.count or not d(layer.size):
                         continue
                     ok, gap, need = bar_fit(shape["b"], cover, d(z.stirrup_size), layer.count, d(layer.size))
                     if not ok:
-                        out.append(f"{sec}: section {k + 1} ({POSITION_TITLES[p].lower()}) {where} "
+                        num = f"section {BEAM_POSITIONS.index(p) + 1} " if not ksec and p in BEAM_POSITIONS else ""
+                        out.append(f"{sec}: {num}({title}) {where} "
                                    f"{layer.text()} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
-        else:
-            db, td = d(r.bar_size), d(r.tie_size)
-            if not db:
-                continue
-            if "d" in shape:
-                n = r.bars_total
-                ok, gap, need = ring_fit(shape["d"], cover, td, n, db)
-                if not ok:
-                    out.append(f"{sec}: {n}-{r.bar_size} around - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
-                continue
-            for n, w, face in ((r.bars_2, shape["h"], "local 2 faces"), (r.bars_3, shape["b"], "local 3 faces")):
-                ok, gap, need = bar_fit(w, cover, td, n, db)
-                if not ok:
-                    out.append(f"{sec}: {face} {n}-{r.bar_size} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
+        return out
+    for sec in sections:
+        shape = section_shape(model, sec)
+        if shape is None:
+            continue
+        db, td = d(r.bar_size), d(r.tie_size)
+        if not db:
+            continue
+        if "d" in shape:
+            n = r.bars_total
+            ok, gap, need = ring_fit(shape["d"], cover, td, n, db)
+            if not ok:
+                out.append(f"{sec}: {n}-{r.bar_size} around - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
+            continue
+        for n, w, face in ((r.bars_2, shape["h"], "local 2 faces"), (r.bars_3, shape["b"], "local 3 faces")):
+            ok, gap, need = bar_fit(w, cover, td, n, db)
+            if not ok:
+                out.append(f"{sec}: {face} {n}-{r.bar_size} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
     return out
 
 
@@ -338,7 +472,7 @@ SPAN_RATIO_NOTE = 1.5  # longest / shortest span of one beam tag above which Che
 # column stack.  Bars like those of another place are copied, not shared; the name in the
 # drawings and reports - the tag, ``label`` - may be shared by sets with the same details.
 BEAM_SET_PREFIX, COLUMN_SET_PREFIX = "BS", "CS"
-_BAR_FIELDS_SKIP = ("name", "locked", "notes", "label")
+_BAR_FIELDS_SKIP = ("name", "locked", "notes", "label", "tag_locked", "auto_name")
 
 
 def same_bars(a, b) -> bool:
@@ -515,3 +649,126 @@ def label_conflicts(design) -> List[tuple]:
             if len(ns) > 1 and not all(same_bars(table[ns[0]], table[x]) for x in ns[1:]):
                 out.append((kind, lab, ns))
     return out
+
+
+# ------------------------------------------------------------- names: renumber, auto tags
+def _place_key(model, frames):
+    """Where a place is, for ordering: (elevation, y, x) of its lowest / first joint."""
+    pts = []
+    for n in frames:
+        f = model.frames.get(n)
+        if f is None:
+            continue
+        for p in (f.point_i, f.point_j):
+            pt = model.points.get(p)
+            if pt is not None:
+                pts.append((pt.z, pt.y, pt.x))
+    return min(pts) if pts else (0.0, 0.0, 0.0)
+
+
+def _set_frames(model, kind, name):
+    return [n for n in mark_users(model.frames, name)
+            if (model.frames[n].type == "Column") == (kind == "Column")]
+
+
+def renumber_sets(model) -> List[tuple]:
+    """Give the rebar sets named by the program (``auto_name``) the names BS1, BS2 ... / CS1 ...
+    in turn by place - story by story from the bottom, then along y, then x (sets without a
+    place last); the names the user gave are kept and skipped.  [(kind, old, new)]."""
+    design = model.design
+    out = []
+    for kind, attr, prefix in (("Beam", "beam_reinforcement", BEAM_SET_PREFIX),
+                               ("Column", "column_reinforcement", COLUMN_SET_PREFIX)):
+        table = getattr(design, attr)
+        fixed = {n for n, r in table.items() if not r.auto_name}
+        movers = [n for n in table if n not in fixed]
+        placed = {n: _set_frames(model, kind, n) for n in movers}
+        movers.sort(key=lambda n: (0, _place_key(model, placed[n])) if placed[n] else (1, (0, 0, 0)))
+        new_names, i = {}, 1
+        for n in movers:
+            while f"{prefix}{i}" in fixed:
+                i += 1
+            new_names[n] = f"{prefix}{i}"
+            i += 1
+        if all(new_names[n] == n for n in movers):
+            continue
+        rs = {n: table.pop(n) for n in movers}
+        for old, new in new_names.items():
+            rs[old].name = new
+            table[new] = rs[old]
+            for f in placed[old]:
+                model.frames[f].reinforcement = new
+            if old != new:
+                out.append((kind, old, new))
+    return out
+
+
+def _steel_area(r, sizes) -> float:
+    if isinstance(r, BeamReinforcement):
+        return sum(b.area(sizes) for z in r.zones.values() for b in z.top_layers() + z.bottom_layers())
+    return (r.bars_total if not (r.bars_2 and r.bars_3) else r.bar_count()) * \
+        (sizes[r.bar_size].area if r.bar_size in sizes else 0.0)
+
+
+def auto_tags(model, kinds=("Beam", "Column"), prefixes=None, by_floor: bool = False,
+              first_floor: int = 1) -> int:
+    """Name the rebar sets for the drawings and reports (their tags): the sets with the same
+    details - the same section sizes and the same bars - share a tag; the tags run B1, B2 ... /
+    C1, C2 ... from the smallest section to the largest (then the least steel, then the place);
+    ``by_floor``: one run per floor, with the floor number in front (2B1: floor 2 - the levels
+    numbered from ``first_floor`` at the lowest, the base: the beams at the top of the 1st story
+    are floor 2, as the drawings name them).  Locked tags (``tag_locked``) are kept, the
+    sets with the same details take them, and their names are not given to others.  The number
+    of sets whose tag changed."""
+    prefixes = dict({"Beam": "B", "Column": "C"}, **(prefixes or {}))
+    design = model.design
+    stories = sorted(model.stories.values(), key=lambda st: st.elevation)
+    floor_of = {st.name: first_floor + i for i, st in enumerate(stories)}
+    sizes = model.rebar_sizes
+    changed = 0
+    for kind in kinds:
+        table = design.beam_reinforcement if kind == "Beam" else design.column_reinforcement
+        pre = prefixes[kind]
+        info = {}
+        for n, r in table.items():
+            fr = _set_frames(model, kind, n)
+            secs = tuple(sorted({model.frames[f].section for f in fr}))
+            area = min([(model.frame_sections[s_].t2 or 0) * (model.frame_sections[s_].t3 or 0)
+                        for s_ in secs if s_ in model.frame_sections] or [0.0])
+            depth = min([model.frame_sections[s_].t3 or 0 for s_ in secs if s_ in model.frame_sections] or [0.0])
+            st = next((model.frames[f].story for f in fr if model.frames[f].story), None)
+            floor = floor_of.get(st) if by_floor else None
+            info[n] = (secs, area, depth, _steel_area(r, sizes), _place_key(model, fr) if fr else (9e9,) * 3, floor)
+        # groups of the same details (per floor when by floor)
+        groups: List[List[str]] = []
+        for n in sorted(table, key=lambda n: (info[n][5] or 0, info[n][1], info[n][2], info[n][3], info[n][4], n)):
+            for g in groups:
+                h = g[0]
+                if info[h][0] == info[n][0] and info[h][5] == info[n][5] and same_bars(table[h], table[n]):
+                    g.append(n)
+                    break
+            else:
+                groups.append([n])
+        used = {table[n].label for n in table if table[n].tag_locked and table[n].label}
+        counters = {}
+        for g in groups:
+            locked = [table[n].label for n in g if table[n].tag_locked and table[n].label]
+            if locked:
+                tag = locked[0]
+            else:
+                floor = info[g[0]][5]
+                head = f"{floor}{pre}" if floor is not None else pre
+                i = counters.get(head, 1)
+                while f"{head}{i}" in used:
+                    i += 1
+                tag = f"{head}{i}"
+                counters[head] = i + 1
+                used.add(tag)
+            for n in g:
+                r = table[n]
+                if r.tag_locked:
+                    continue
+                if r.label != tag:
+                    r.label = tag
+                    changed += 1
+    return changed
