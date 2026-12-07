@@ -841,9 +841,12 @@ def selection_summary(model, frames, areas, points):
                 (getattr(model.materials.get(sec.material), "type", "") or "").startswith("Concrete"):
             from ..model.reinforcement import frame_mode
             mode = frame_mode(model, fr)
-            rows.append(("Reinforcement", "none (designed)" if not fr.reinforcement else
-                         f"{fr.reinforcement} (locked: checked)" if mode == "Check" else
-                         f"{fr.reinforcement} (unlocked: designed anew)"))
+            table = model.design.column_reinforcement if fr.type == "Column" else model.design.beam_reinforcement
+            rs = table.get(fr.reinforcement) if fr.reinforcement else None
+            lab = f", tag {rs.label}" if rs is not None and rs.label else ""
+            rows.append(("Rebar set", "none (designed)" if not fr.reinforcement else
+                         f"{fr.reinforcement} (locked: checked{lab})" if mode == "Check" else
+                         f"{fr.reinforcement} (unlocked: designed anew{lab})"))
         return title, rows
     if areas:
         ar = model.areas[areas[0]]

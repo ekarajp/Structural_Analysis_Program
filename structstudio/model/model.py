@@ -30,12 +30,14 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.4"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.5"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
 #      used are written once in "defaults" (read back from there, never from this version's own
 #      defaults: a later change of a default cannot change what a saved file means)
+# 2.5: a reinforcement rebar set is one place (a run of spans / columns): older files' tags
+#      given to several places are split into a set for each place (the old tag the drawing name)
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
     """Write ``text`` to ``path`` so that a failure part way (disk full, the drive
@@ -2095,6 +2097,11 @@ class Model:
             m.options.mesh_refine_check = False  # was saved on by default: the analysis took minutes
             m.options.mesh_refine_tolerance = max(m.options.mesh_refine_tolerance, 0.02)
         m.retired_confinement = m.retire_material_confinement()
+        m.split_rebar_sets = []
+        if _version_tuple(data.get("schema_version", "1.0")) < (2, 5) and \
+                (m.design.beam_reinforcement or m.design.column_reinforcement):
+            from .reinforcement import split_shared_sets
+            m.split_rebar_sets = split_shared_sets(m)
         bad = nonfinite_points(m)
         if bad:  # a file with Infinity / NaN coordinates cannot be drawn or analysed: refuse it, say where
             raise ModelError("NONFINITE_COORDINATE",

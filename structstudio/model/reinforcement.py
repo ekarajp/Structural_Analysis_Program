@@ -85,10 +85,13 @@ class BeamReinforcement:
     zones: Dict[str, BeamZone] = field(default_factory=dict)
     end_zone: float = 0.25
     support_zone: float = 1.0 / 3.0
-    # locked: the frames with this tag are checked with its bars; unlocked: they are designed
-    # anew - the bars are kept (for when it is locked again) but not used
+    # locked: the frames of this rebar set are checked with its bars; unlocked: they are
+    # designed anew - the bars are kept (for when it is locked again) but not used
     locked: bool = True
     notes: str = ""
+    # the tag: the name of the beam in the drawings and reports (several sets share it when their
+    # details are the same); not used by the analysis or design
+    label: str = ""
 
     def zone(self, position: str) -> BeamZone:
         z = self.zones.get(position)
@@ -119,10 +122,13 @@ class ColumnReinforcement:
     tie_spacing: float = q("length", 0.0)
     tie_spacing_end: float = q("length", 0.0)
     end_length: float = q("length", 0.0)
-    # locked: the frames with this tag are checked with its bars; unlocked: they are designed
-    # anew - the bars are kept (for when it is locked again) but not used
+    # locked: the frames of this rebar set are checked with its bars; unlocked: they are
+    # designed anew - the bars are kept (for when it is locked again) but not used
     locked: bool = True
     notes: str = ""
+    # the tag: the name of the column in the drawings and reports (several sets share it when their
+    # details are the same); not used by the analysis or design
+    label: str = ""
 
     def bar_count(self, circular: bool = False) -> int:
         if circular:
@@ -162,9 +168,9 @@ def check_marks(design, rebar_sizes, materials, frames) -> List[tuple]:
             continue
         if f.type == "Column":
             if mark not in design.column_reinforcement:
-                out.append(("UNKNOWN_REBAR_MARK", f"Column {fname}: reinforcement {mark} is not a column tag"))
+                out.append(("UNKNOWN_REBAR_MARK", f"Column {fname}: {mark} is not a column rebar set"))
         elif mark not in design.beam_reinforcement:
-            out.append(("UNKNOWN_REBAR_MARK", f"{f.type} {fname}: reinforcement {mark} is not a beam tag"))
+            out.append(("UNKNOWN_REBAR_MARK", f"{f.type} {fname}: {mark} is not a beam rebar set"))
     return out
 
 
@@ -324,3 +330,188 @@ def tag_spans(frames, lines, tag: str) -> List[float]:
 
 
 SPAN_RATIO_NOTE = 1.5  # longest / shortest span of one beam tag above which Check Model notes it
+
+
+# ------------------------------------------------------------------- one rebar set, one place
+# A rebar set (code: mark) is the bars of one place: a run of whole spans (and cantilevers)
+# one after the other along one beam line, or a run of columns one above the other in one
+# column stack.  Bars like those of another place are copied, not shared; the name in the
+# drawings and reports - the tag, ``label`` - may be shared by sets with the same details.
+BEAM_SET_PREFIX, COLUMN_SET_PREFIX = "BS", "CS"
+_BAR_FIELDS_SKIP = ("name", "locked", "notes", "label")
+
+
+def same_bars(a, b) -> bool:
+    """Whether two rebar sets of a kind have the same bars (materials, cover, reaches, every
+    position / face) - all but their name, lock, notes and drawing name."""
+    if type(a) is not type(b):
+        return False
+    import dataclasses
+    for f in dataclasses.fields(a):
+        if f.name in _BAR_FIELDS_SKIP:
+            continue
+        va, vb = getattr(a, f.name), getattr(b, f.name)
+        if f.name == "zones":
+            keys = {k for k, z in va.items() if not z.is_empty()} | {k for k, z in vb.items() if not z.is_empty()}
+            if any(va.get(k) != vb.get(k) for k in keys):
+                return False
+        elif isinstance(va, float) or isinstance(vb, float):
+            if abs((va or 0.0) - (vb or 0.0)) > 1e-9 * max(1.0, abs(va or 0.0), abs(vb or 0.0)):
+                return False
+        elif va != vb:
+            return False
+    return True
+
+
+def column_stacks(model, frames=None) -> List[List[str]]:
+    """The column stacks: Column frames one above the other (joined end to end, within 10
+    degrees), each from the bottom up; ``frames`` - only the stacks through these."""
+    import math
+    from .beam_lines import COLLINEAR_DEG, _unit, _xyz
+    cols = {n: f for n, f in model.frames.items()
+            if f.type == "Column" and f.point_i in model.points and f.point_j in model.points}
+    ends = {}
+    unit = {}
+    for n, f in cols.items():
+        a, b = _xyz(model, f.point_i), _xyz(model, f.point_j)
+        if a[2] > b[2]:
+            a, b = b, a
+        u, L = _unit(a, b)
+        if u is None:
+            continue
+        unit[n] = u
+        ends[n] = (a, b)
+    at = {}
+    for n, f in cols.items():
+        if n in unit:
+            at.setdefault(f.point_i, []).append(n)
+            at.setdefault(f.point_j, []).append(n)
+    cos_tol = math.cos(math.radians(COLLINEAR_DEG))
+    parent = {n: n for n in unit}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for p, lst in at.items():
+        for i in range(len(lst)):
+            for j in range(i + 1, len(lst)):
+                a, b = lst[i], lst[j]
+                if abs(sum(x * y for x, y in zip(unit[a], unit[b]))) >= cos_tol:
+                    parent[find(a)] = find(b)
+    groups = {}
+    for n in unit:
+        groups.setdefault(find(n), []).append(n)
+    out = [sorted(g, key=lambda n: (ends[n][0][2], n)) for g in groups.values()]
+    if frames is not None:
+        want = set(frames)
+        out = [g for g in out if want & set(g)]
+    return sorted(out, key=lambda g: g[0])
+
+
+def set_places(model, kind: str, name: str, lines=None, stacks=None) -> List[List[str]]:
+    """The places of rebar set ``name`` (``kind`` Beam / Column): runs of its frames - whole
+    spans one after the other along a beam line (frames in a line without supports: the
+    line), or columns one above the other in a stack.  One place is right; more mean the
+    set was given to separate places."""
+    users = mark_users(model.frames, name)
+    users = [n for n in users if (model.frames[n].type == "Column") == (kind == "Column")]
+    if not users:
+        return []
+    mine = set(users)
+    out: List[List[str]] = []
+    if kind == "Column":
+        stacks = column_stacks(model, users) if stacks is None else stacks
+        seen = set()
+        for g in stacks:
+            run: List[str] = []
+            for n in g:
+                if n in mine:
+                    run.append(n)
+                elif run:
+                    out.append(run)
+                    run = []
+            if run:
+                out.append(run)
+            seen |= set(g)
+        out += [[n] for n in users if n not in seen]
+        return out
+    from .beam_lines import beam_lines
+    lines = beam_lines(model, users) if lines is None else lines
+    seen = set()
+    for ln in lines:
+        if not mine & set(ln.frames):
+            continue
+        seen |= set(ln.frames)
+        if not ln.segments:
+            out.append([n for n in ln.frames if n in mine])
+            continue
+        run = []
+        for i in range(len(ln.segments)):
+            here = [n for n in ln.segment_frames(i) if n in mine]
+            if here:
+                run += here
+            elif run:
+                out.append(run)
+                run = []
+        if run:
+            out.append(run)
+    out += [[n] for n in users if n not in seen]
+    return out
+
+
+def split_shared_sets(model, names=None, keep=None, label_old: bool = True) -> List[tuple]:
+    """Give each place of a rebar set used at more than one place a set of its own: one place
+    keeps the set (the one with most of ``keep`` [name] - the frames it had -, else the first),
+    the others get copies (the same bars, lock and drawing name - with ``label_old`` the old
+    name when it had none) under new names.  ``names``: (kind, name) to look at (all when
+    None).  [(kind, old name, new name, frames)]."""
+    import copy as _copy
+    design = model.design
+    out = []
+    lines = None
+    for kind, table, prefix in (("Beam", design.beam_reinforcement, BEAM_SET_PREFIX),
+                                ("Column", design.column_reinforcement, COLUMN_SET_PREFIX)):
+        for name in sorted(table):
+            if names is not None and (kind, name) not in names:
+                continue
+            if kind == "Beam" and lines is None:
+                from .beam_lines import beam_lines
+                marked = [n for n, f in model.frames.items() if f.type == "Beam" and f.reinforcement]
+                lines = beam_lines(model, marked) if marked else []
+            places = set_places(model, kind, name, lines=lines if kind == "Beam" else None)
+            if len(places) <= 1:
+                continue
+            r = table[name]
+            if label_old and not r.label:
+                r.label = name
+            had = set((keep or {}).get(name, ()))
+            if had:
+                best = max(range(len(places)), key=lambda i: (len(had & set(places[i])), -i))
+                places = [places[best]] + places[:best] + places[best + 1:]
+            for place in places[1:]:
+                new = free_mark(table, prefix)
+                c = _copy.deepcopy(r)
+                c.name = new
+                table[new] = c
+                for n in place:
+                    model.frames[n].reinforcement = new
+                out.append((kind, name, new, list(place)))
+    return out
+
+
+def label_conflicts(design) -> List[tuple]:
+    """Tags (names in the drawings) shared by rebar sets whose bars differ: [(kind, tag, [set
+    names])] - told when the drawings and reports are made, not by Check Model."""
+    out = []
+    for kind, table in (("Beam", design.beam_reinforcement), ("Column", design.column_reinforcement)):
+        by = {}
+        for n, r in table.items():
+            if r.label:
+                by.setdefault(r.label, []).append(n)
+        for lab, ns in sorted(by.items()):
+            ns = sorted(ns)
+            if len(ns) > 1 and not all(same_bars(table[ns[0]], table[x]) for x in ns[1:]):
+                out.append((kind, lab, ns))
+    return out

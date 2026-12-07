@@ -25,6 +25,11 @@ CARDINAL_POINTS = ["1 Bottom left", "2 Bottom center", "3 Bottom right", "4 Midd
 DOF_LABELS = ("UX", "UY", "UZ", "RX", "RY", "RZ")
 
 
+def _natural_key(name: str):
+    import re as _re
+    return [int(t) if t.isdigit() else t.lower() for t in _re.split(r"(\d+)", name)]
+
+
 class MenuCommandsMixin:
     """ETABS menu commands.  ``menu_commands()`` maps command ids to handlers."""
 
@@ -187,6 +192,8 @@ class MenuCommandsMixin:
             "design.concrete.beam_lines": self.show_beam_lines,
             "design.concrete.tags_lock": lambda: self.lock_all_tags(True),
             "design.concrete.tags_unlock": lambda: self.lock_all_tags(False),
+            "design.concrete.sets_lock_sel": lambda: self.lock_all_tags(True, selected=True),
+            "design.concrete.sets_unlock_sel": lambda: self.lock_all_tags(False, selected=True),
             "edit.template_2d": lambda: self.add_from_template(True),
             "edit.template_3d": lambda: self.add_from_template(False),
             # Options
@@ -371,63 +378,81 @@ class MenuCommandsMixin:
         ColumnScheduleDialog(self.doc, self).exec()
 
     def assign_reinforcement(self, kind: str):
-        """Assign Beam / Column Reinforcement: a mark of the schedule (or none: designed) for
-        the picked beams - with their whole beam lines by default - or columns."""
-        from .reinforcement_dialogs import NONE_MARK, SPREAD_CHOICES, assign_marks
+        """Assign Beam / Column Reinforcement: a rebar set for the picked beams - with their
+        whole beam lines, their whole spans, or alone - or columns (with their whole stacks or
+        alone): a new set for each place (the usual bars or those of a set), a set of the
+        schedule (a further place gets a copy: a set is one place), or none (designed)."""
+        from .reinforcement_dialogs import (COLUMN_SPREAD_CHOICES, NEW_SET, NONE_MARK, SPREAD_CHOICES,
+                                            assign_sets)
         attr = "beam_reinforcement" if kind == "Beam" else "column_reinforcement"
-        marks = sorted(getattr(self.doc.model.design, attr))
-        if not marks:
-            QtWidgets.QMessageBox.information(
-                self, f"Assign {kind} Reinforcement",
-                f"There is no {kind.lower()} tag yet: add the tags first (Design > Concrete Frame Design > "
-                f"{kind} Reinforcement Schedule)")
-            return
-        choices = [NONE_MARK] + marks
+        spreads = SPREAD_CHOICES if kind == "Beam" else COLUMN_SPREAD_CHOICES
+        usual = "(the usual bars)"
 
         def fields(f):
-            cur = getattr(f, "reinforcement", None) or NONE_MARK
-            out = [("mark", "Reinforcement tag", cur if cur in choices else NONE_MARK, {"choices": choices})]
-            if kind == "Beam":
-                out.append(("spread", "Assign to", SPREAD_CHOICES["line"],
-                            {"choices": list(SPREAD_CHOICES.values())}))
+            sets = sorted(getattr(self.doc.model.design, attr), key=_natural_key)
+            choices = [NEW_SET] + sets + [NONE_MARK]
+            cur = getattr(f, "reinforcement", None)
+            out = [("mark", "Rebar set", cur if cur in sets else NEW_SET, {"choices": choices}),
+                   ("spread", "Assign to", next(iter(spreads.values())), {"choices": list(spreads.values())}),
+                   ("bars", "Bars of a new set", usual, {"choices": [usual] + sets})]
             return out
 
         def apply(names, v):
             mark = None if v["mark"] == NONE_MARK else v["mark"]
-            spread = next((k for k, t in SPREAD_CHOICES.items() if t == v.get("spread")), "line")
-            n = assign_marks(self.doc, list(names), kind, mark, spread)
+            spread = next((k for k, t in spreads.items() if t == v.get("spread")), next(iter(spreads)))
+            bars = None if v.get("bars") in (None, usual) else v["bars"]
+            n, made = assign_sets(self.doc, list(names), kind, mark, spread, bars)
             what = "beam" if kind == "Beam" else "column"
             if not n:
                 return f"None of the picked frames is a {what}: nothing changed"
             if mark is None:
-                return f"{n} {what}(s): designed"
-            r = getattr(self.doc.model.design, attr).get(mark)
-            how = "checked with" if r is None or r.locked else "designed anew (unlocked tag)"
-            return f"{n} {what}(s): {how} {mark}"
-        self.assign_form(f"frame.reinforcement.{kind}", f"Assign {kind} Reinforcement", ("frame",), apply,
+                return f"{n} {what}(s): no rebar set - designed"
+            table = getattr(self.doc.model.design, attr)
+            if mark == NEW_SET:
+                return f"{n} {what}(s): new rebar set{'s' if len(made) > 1 else ''} {', '.join(made)} (locked: checked)"
+            r = table.get(mark)
+            how = "checked with" if r is None or r.locked else "designed anew (unlocked)"
+            extra = f"; a set is one place, so the other places got copies: {', '.join(made)}" if made else ""
+            return f"{n} {what}(s): {how} rebar set {mark}{extra}"
+        self.assign_form(f"frame.reinforcement.{kind}", f"Assign {kind} Rebar Set", ("frame",), apply,
                          fields=fields,
-                         note="A beam or column with a locked tag is checked with the bars of the schedule; "
-                              "with an unlocked tag or none it is designed. One beam line may take several "
-                              "tags, changing at the supports.")
+                         note=f"A rebar set is the bars of one place: a run of whole "
+                              f"{'spans along a beam line' if kind == 'Beam' else 'columns in a column stack'}. "
+                              "Locked: checked with its bars; unlocked or none: designed. Bars like another "
+                              "place's are copied (Bars of a new set), not shared; the tag (the name in the "
+                              "drawings and reports) is given apart and shared by sets with the same details.")
 
-    def lock_all_tags(self, locked: bool):
-        """Lock every beam and column tag (checked with their bars) or unlock them (designed
-        anew; their bars kept).  Design data: the analysis results are kept."""
-        from ..model.reinforcement import set_all_locked
+    def lock_all_tags(self, locked: bool, selected: bool = False):
+        """Lock the rebar sets (checked with their bars) or unlock them (designed anew; their
+        bars kept): all of them, or (``selected``) those of the selected beams and columns.
+        Design data: the analysis results are kept."""
         d = self.doc.model.design
         if not (d.beam_reinforcement or d.column_reinforcement):
-            self.state.status.emit("There are no reinforcement tags (Design > Concrete Frame Design > "
-                                   "Beam / Column Reinforcement Schedule)")
+            self.state.status.emit("There are no rebar sets (Design > Concrete Frame Design > Assign Beam / "
+                                   "Column Rebar Set)")
             return
+        names = None
+        if selected:
+            frames = self._sel()[0]
+            names = {(self.doc.model.frames[n].type == "Column", self.doc.model.frames[n].reinforcement)
+                     for n in frames if n in self.doc.model.frames and self.doc.model.frames[n].reinforcement}
+            if not names:
+                self.state.status.emit("Select beams or columns with a rebar set first")
+                return
         n = [0]
 
         def change(model):
-            n[0] = set_all_locked(model.design, locked)
+            for is_col, table in ((False, model.design.beam_reinforcement), (True, model.design.column_reinforcement)):
+                for name, r in table.items():
+                    if (names is None or (is_col, name) in names) and r.locked != locked:
+                        r.locked = locked
+                        n[0] += 1
         self.doc.edit_design(change, "design")
         word = "locked" if locked else "unlocked"
         what = "checked with their bars" if locked else "designed anew (their bars kept)"
-        self.state.status.emit(f"{n[0]} tag(s) {word}: the beams and columns with them are {what}"
-                               if n[0] else f"Every tag is already {word}")
+        which = "of the selection " if selected else ""
+        self.state.status.emit(f"{n[0]} rebar set(s) {which}{word}: their beams and columns are {what}"
+                               if n[0] else f"Every rebar set {which}is already {word}")
 
     def show_beam_lines(self):
         from .reinforcement_dialogs import BeamLinesDialog

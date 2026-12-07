@@ -718,6 +718,13 @@ class Document:
                           f"confinement belongs to the ties of a section. The material has the unconfined curve now"
                           f"{' (it had: ' + had + ', model units)' if had else ''}. The file changes when it is saved",
                           "warning")
+            split = getattr(self.model, "split_rebar_sets", None) or []
+            if split:
+                olds = sorted({f"{k.lower()} {o}" for k, o, _n, _f in split})
+                self.note(f"Reinforcement: a rebar set is one place now (a run of spans or columns); "
+                          f"{', '.join(olds)} were given to several places, so each other place got a copy "
+                          f"({', '.join(n for _k, _o, n, _f in split)}), with the old name as their tag (the name in "
+                          f"the drawings). The file changes when it is saved", "info")
             if getattr(self.model, "references", None):  # linked drawings that are not there
                 from . import cadref
                 cadref.reload()

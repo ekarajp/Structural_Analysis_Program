@@ -51,17 +51,19 @@ def _frame_design(prefix: str, lateral: bool = False, auto_null: bool = True, ch
 
 
 def _concrete_frame_design():
-    """Concrete Frame Design: the reinforcement schedules (marks with their bars, as in the
-    drawings) and their assignment come after the preferences - a beam line or column with a
-    mark is checked with its bars, the others are designed."""
+    """Concrete Frame Design: the rebar sets (the bars of each place: a run of spans along a
+    beam line, of columns in a stack) and their assignment come after the preferences - a
+    beam or column with a locked set is checked with its bars, the others are designed."""
     items = _frame_design("design.concrete", auto_null=False)
-    return items[:2] + ["-", ("Beam Reinforcement Schedule...", "design.concrete.beam_schedule"),
-                        ("Column Reinforcement Schedule...", "design.concrete.column_schedule"),
-                        ("Assign Beam Reinforcement...", "design.concrete.assign_beam"),
-                        ("Assign Column Reinforcement...", "design.concrete.assign_column"),
+    return items[:2] + ["-", ("Beam Rebar Sets...", "design.concrete.beam_schedule"),
+                        ("Column Rebar Sets...", "design.concrete.column_schedule"),
+                        ("Assign Beam Rebar Set...", "design.concrete.assign_beam"),
+                        ("Assign Column Rebar Set...", "design.concrete.assign_column"),
                         ("Show Beam Lines and Positions", "design.concrete.beam_lines"),
-                        ("Lock All Tags", "design.concrete.tags_lock"),
-                        ("Unlock All Tags", "design.concrete.tags_unlock"), "-"] + items[2:]
+                        ("Lock Rebar Sets of Selection", "design.concrete.sets_lock_sel"),
+                        ("Unlock Rebar Sets of Selection", "design.concrete.sets_unlock_sel"),
+                        ("Lock All Rebar Sets", "design.concrete.tags_lock"),
+                        ("Unlock All Rebar Sets", "design.concrete.tags_unlock"), "-"] + items[2:]
 
 
 OBJECT_TYPES = ("Joints", "Columns", "Beams", "Braces", "Floors", "Walls", "Openings", "Null Lines", "Supports")

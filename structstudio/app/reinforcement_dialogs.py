@@ -18,9 +18,10 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..display_units import DisplayUnits
 from ..model.beam_lines import beam_lines
-from ..model.reinforcement import (BEAM_POSITIONS, POSITION_TITLES, SPAN_RATIO_NOTE, BarLayer, BeamReinforcement,
-                                   BeamZone, ColumnReinforcement, fit_problems, free_mark, mark_users,
-                                   segment_tags)
+from ..model.reinforcement import (BEAM_POSITIONS, BEAM_SET_PREFIX, COLUMN_SET_PREFIX, POSITION_TITLES,
+                                   SPAN_RATIO_NOTE, BarLayer, BeamReinforcement, BeamZone, ColumnReinforcement,
+                                   column_stacks, fit_problems, free_mark, mark_users, segment_tags,
+                                   set_places, split_shared_sets)
 from .reinforcement_views import (POSITION_COLORS, POSITION_NUMBER, BeamElevationView, BeamSectionView,
                                   ColumnSectionView, typical_line)
 
@@ -136,7 +137,7 @@ class _MarkList(QtWidgets.QWidget):
         super().__init__(parent)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(QtWidgets.QLabel("Tags"))
+        lay.addWidget(QtWidgets.QLabel("Rebar sets"))
         self.list = QtWidgets.QListWidget()
         lay.addWidget(self.list, 1)
         row = QtWidgets.QGridLayout()
@@ -170,7 +171,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self._loading = False
         lay = QtWidgets.QHBoxLayout(self)
         self.marks = _MarkList(self)
-        self.marks.setMaximumWidth(170)
+        self.marks.setMaximumWidth(210)
         lay.addWidget(self.marks)
         right = QtWidgets.QVBoxLayout()
         lay.addLayout(right, 1)
@@ -196,18 +197,24 @@ class _ScheduleDialog(QtWidgets.QDialog):
         head.addWidget(self.cover, 0, 4)
         head.addWidget(QtWidgets.QLabel("Section shown"), 1, 3)
         head.addWidget(self.section_box, 1, 4)
+        self.copy_src = QtWidgets.QComboBox()
+        self.copy_src.setToolTip("Another rebar set whose bars to take (copied: the two stay separate)")
+        self.copy_btn = QtWidgets.QPushButton("Copy its bars here")
+        head.addWidget(QtWidgets.QLabel("Bars like the set"), 2, 1)
+        head.addWidget(self.copy_src, 2, 2)
+        head.addWidget(self.copy_btn, 2, 3)
         head.setColumnStretch(2, 1)
         head.setColumnStretch(4, 1)
         right.addLayout(head)
         # locked: the bars are checked; unlocked: the program designs anew (the bars kept aside)
         # one of two, so the state is always plain to see
-        mode_box = QtWidgets.QGroupBox("Tag status")
+        mode_box = QtWidgets.QGroupBox("Rebar set status")
         mode = QtWidgets.QHBoxLayout(mode_box)
         self.lock = QtWidgets.QRadioButton("Locked")
         self.unlock = QtWidgets.QRadioButton("Unlocked")
-        self.lock.setToolTip(f"The {self.kind.lower()}s with this tag are checked with these bars")
-        self.unlock.setToolTip(f"The {self.kind.lower()}s with this tag are designed anew; the bars are kept "
-                               "for when the tag is locked again")
+        self.lock.setToolTip(f"The {self.kind.lower()}s of this rebar set are checked with these bars")
+        self.unlock.setToolTip(f"The {self.kind.lower()}s of this rebar set are designed anew; the bars are kept "
+                               "for when it is locked again")
         self.lock_group = QtWidgets.QButtonGroup(self)
         self.lock_group.setExclusive(True)
         for b in (self.lock, self.unlock):
@@ -232,10 +239,10 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.error.setWordWrap(True)
         right.addWidget(self.error)
         note = QtWidgets.QLabel(
-            f"A {self.kind.lower()} with a locked tag is checked with its bars; with an unlocked tag or none it "
-            f"is designed. Assign the "
-            f"tags with Design > Concrete Frame Design > Assign {self.kind} Reinforcement. Changing the "
-            "schedule keeps the analysis results.")
+            f"A rebar set is the bars of one place ({'a run of whole spans along a beam line' if self.kind == 'Beam' else 'a run of columns in a column stack'}): "
+            f"locked, its {self.kind.lower()}s are checked with them; unlocked or with none, designed. Make and place "
+            f"the sets with Design > Concrete Frame Design > Assign {self.kind} Rebar Set (bars like another "
+            "set's are copied, not shared). Changing them keeps the analysis results.")
         note.setWordWrap(True)
         dim = QtGui.QColor(self.palette().color(QtGui.QPalette.WindowText))
         dim.setAlpha(170)
@@ -254,6 +261,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.lock.toggled.connect(self._mode_changed)
         self.marks.list.currentItemChanged.connect(
             lambda it, _old: self._select(it.data(QtCore.Qt.UserRole) if it is not None else ""))
+        self.copy_btn.clicked.connect(self.copy_bars_from)
         self.marks.add.clicked.connect(self.add)
         self.marks.copy.clicked.connect(self.copy_mark)
         self.marks.rename.clicked.connect(self.rename_mark)
@@ -284,8 +292,8 @@ class _ScheduleDialog(QtWidgets.QDialog):
 
     def _mode_changed(self, *_):
         locked = self.lock.isChecked()
-        self.lock_note.setText(f"- the {self.kind.lower()}s with this tag are checked with these bars" if locked else
-                               f"- the {self.kind.lower()}s with this tag are designed anew; these bars are kept "
+        self.lock_note.setText(f"- the {self.kind.lower()}s of this rebar set are checked with these bars" if locked else
+                               f"- the {self.kind.lower()}s of this rebar set are designed anew; these bars are kept "
                                "for when it is locked again")
         self.enable_bars(locked and self._current is not None)
         if self._current is not None and not self._loading:
@@ -298,7 +306,9 @@ class _ScheduleDialog(QtWidgets.QDialog):
             it = lst.item(i)
             if it.data(QtCore.Qt.UserRole) == name:
                 r = self.table[name]
-                it.setText(name + ("" if r.locked else "   (unlocked)"))
+                it.setText(name + (f"  \u00b7  {r.label}" if r.label else "") + ("" if r.locked else "   (unlocked)"))
+                it.setToolTip(f"{name}: " + (f"tag {r.label} (the name in the drawings and reports)" if r.label else
+                                             "no tag yet (the name in the drawings and reports)"))
 
     def sections_for(self, name: str) -> List[str]:
         """Sections to draw, those of the frames with the mark first."""
@@ -336,7 +346,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
             self._select(pick)
         else:
             self._current = None
-            self.name_label.setText("Add a tag")
+            self.name_label.setText("No rebar set yet: Assign " + self.kind + " Rebar Set (or Add)")
             self.usage.setText("")
             self.redraw()
 
@@ -344,7 +354,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         has_mats = bool(rebar_materials(self.model))
         for w in (self.long_mat, self.tie_mat):
             w.setEnabled(on and has_mats)
-        for w in (self.cover, self.section_box, self.lock, self.unlock):
+        for w in (self.cover, self.section_box, self.lock, self.unlock, self.copy_src, self.copy_btn):
             w.setEnabled(on)
 
     def _commit_form(self) -> bool:
@@ -373,7 +383,10 @@ class _ScheduleDialog(QtWidgets.QDialog):
         r = self.table[name]
         self._loading = True
         try:
-            self.name_label.setText(name)
+            self.name_label.setText(name + (f"   ({r.label})" if r.label else ""))
+            self.copy_src.clear()
+            self.copy_src.addItems([n for n in sorted(self.table, key=_natural) if n != name])
+            self.copy_btn.setEnabled(self.copy_src.count() > 0)
             for cb, v in ((self.long_mat, r.long_material), (self.tie_mat, r.tie_material)):
                 i = cb.findText(v) if v else 0
                 cb.setCurrentIndex(max(0, i))
@@ -401,13 +414,45 @@ class _ScheduleDialog(QtWidgets.QDialog):
         return mark_users(self.model.frames, self.original(name))
 
     def _show_usage(self, name: str):
-        n = len(self._users(name))
-        self.usage.setText(f"Assigned to {n} {self.kind.lower()}(s)." if n else
-                           f"Not assigned yet (Assign {self.kind} Reinforcement).")
+        """Where the set is: its place (a run of spans / columns), or that it has none or several."""
+        places = set_places(self.model, self.kind, self.original(name))
+        r = self.table.get(name)
+        dn = f" Tag: {r.label}." if r is not None and r.label else ""
+        if not places:
+            self.usage.setText(f"No place yet (Assign {self.kind} Rebar Set).{dn}")
+            self.usage.setStyleSheet("")
+            return
+
+        def desc(fr):
+            st = sorted({str(self.model.frames[n].story) for n in fr if self.model.frames[n].story}, key=_natural)
+            where = (st[0] if len(st) == 1 else f"{st[0]} to {st[-1]}") if st else ""
+            run = fr[0] if len(fr) == 1 else f"{fr[0]} ... {fr[-1]}"
+            return f"{where + ': ' if where else ''}{run} ({len(fr)} {self.kind.lower()}{'s' if len(fr) > 1 else ''})"
+        if len(places) == 1:
+            self.usage.setText(f"Place: {desc(places[0])}.{dn}")
+            self.usage.setStyleSheet("")
+        else:
+            self.usage.setText(f"At {len(places)} places ({'; '.join(desc(p) for p in places[:3])}"
+                               f"{' ...' if len(places) > 3 else ''}) - a rebar set is one place: assign it again "
+                               f"to give each place a set of its own.{dn}")
+            self.usage.setStyleSheet("color: #b9770e")
+
+    def copy_bars_from(self):
+        """Take the bars of another set (a copy: the sets stay separate); the name, lock and
+        tag stay this set's."""
+        src = self.copy_src.currentText()
+        if self._current is None or src not in self.table or not self._commit_form():
+            return
+        cur = self.table[self._current]
+        r = copy.deepcopy(self.table[src])
+        r.name, r.locked, r.label, r.notes = cur.name, cur.locked, cur.label, cur.notes  # (its own tag kept)
+        self.table[self._current] = r
+        name, self._current = self._current, None
+        self._select(name)
 
     def _ask_name(self, title: str, default: str) -> Optional[str]:
         while True:
-            name, ok = QtWidgets.QInputDialog.getText(self, title, "Tag (as in the schedule of the drawings)",
+            name, ok = QtWidgets.QInputDialog.getText(self, title, "Rebar set (the name of this place's bars; its tag - the name in the drawings - is given apart)",
                                                       text=default)
             if not ok:
                 return None
@@ -415,7 +460,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
             if not name:
                 continue
             if name in self.table:
-                QtWidgets.QMessageBox.information(self, title, f"There is already a tag {name}: type another")
+                QtWidgets.QMessageBox.information(self, title, f"There is already a rebar set {name}: type another")
                 default = name
                 continue
             return name
@@ -423,7 +468,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
     def add(self):
         if not self._commit_form():
             return
-        name = self._ask_name(f"Add {self.kind} Tag", free_mark(self.table, self.prefix))
+        name = self._ask_name(f"Add {self.kind} Rebar Set", free_mark(self.table, self.prefix))
         if name:
             self.table[name] = self.new_mark(name)
             self._current = None
@@ -460,7 +505,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
             return
         name = self._current
         n = len(self._users(name))
-        text = f"Delete tag {name}?"
+        text = f"Delete rebar set {name}?"
         if n:
             text += f"\n\nIt is assigned to {n} {self.kind.lower()}(s): they will be designed instead."
         if QtWidgets.QMessageBox.question(self, "Delete", text) != QtWidgets.QMessageBox.Yes:
@@ -583,7 +628,7 @@ class PositionPanel(QtWidgets.QGroupBox):
         lay.addLayout(form)
         # copy every value of another section of the schedule
         self.copy_from = QtWidgets.QComboBox()
-        self.copy_from.setToolTip("Take all the bars and stirrups of another section of this tag")
+        self.copy_from.setToolTip("Take all the bars and stirrups of another section of this rebar set")
         lay.addWidget(self.copy_from)
         lay.addStretch(1)
         for w in (self.top, self.top2, self.bottom, self.bottom2):
@@ -615,11 +660,11 @@ class BeamScheduleDialog(_ScheduleDialog):
     support, midspan, interior support, support next to a cantilever, cantilever) with its
     cross-section - the positions the beams of the mark do not have are disabled."""
 
-    kind, prefix, _attr = "Beam", "B", "beam_reinforcement"
+    kind, prefix, _attr = "Beam", BEAM_SET_PREFIX, "beam_reinforcement"
 
     def __init__(self, doc, parent=None):
         super().__init__(doc, parent)
-        self.setWindowTitle("Beam Reinforcement Schedule")
+        self.setWindowTitle("Beam Rebar Sets")
         self.resize(1360, 860)
 
     def _source(self):
@@ -631,14 +676,7 @@ class BeamScheduleDialog(_ScheduleDialog):
         return self._lines
 
     def new_mark(self, name):
-        mats = rebar_materials(self.model)
-        L = self.model.units.factor("length")
-        long_, tie = _first(self.model, "DB16", "#5", "H16", "D16"), _first(self.model, "RB9", "DB10", "#3", "H10")
-        zones = {p: BeamZone(top=BarLayer(2, long_), bottom=BarLayer(2, long_), stirrup_size=tie, stirrup_legs=2,
-                             stirrup_spacing=0.15 / L) for p in BEAM_POSITIONS}
-        return BeamReinforcement(name, long_material=mats[0] if mats else "",
-                                 tie_material=next((m for m in mats if "SR" in m), mats[0] if mats else ""),
-                                 cover=0.03 / L, zones=zones)
+        return default_set(self.model, "Beam", name)
 
     def sections_for(self, name):
         cands = _concrete_sections(self.model, ("Rectangular", "Concrete Tee"))
@@ -749,7 +787,7 @@ class BeamScheduleDialog(_ScheduleDialog):
             all_spans += spans
             all_secs |= set(secs)
         if not lines:
-            self.line_box.addItem("a typical line (the tag is not assigned yet)", "")
+            self.line_box.addItem("a typical line (the rebar set has no place yet)", "")
         self.line_box.blockSignals(False)
         notes, warn = [], False
         if lines:
@@ -766,7 +804,7 @@ class BeamScheduleDialog(_ScheduleDialog):
                 notes.append(f"{len(all_secs)} section sizes ({', '.join(sorted(all_secs, key=_natural))}): "
                              f"the bars must fit the narrowest")
                 warn = True
-        self.summary.setText("This tag: " + "; ".join(notes) + "." if notes else "")
+        self.summary.setText("This rebar set: " + "; ".join(notes) + "." if notes else "")
         self.summary.setStyleSheet("color: #b9770e" if warn else "")
         self._tag_sections = sorted(all_secs, key=_natural)
         used = set()
@@ -790,7 +828,7 @@ class BeamScheduleDialog(_ScheduleDialog):
             pn.copy_from.setEnabled(pn.copy_from.count() > 1)
             pn.copy_from.blockSignals(False)
         missing = [POSITION_TITLES[p] for p in BEAM_POSITIONS if p not in self.shown]
-        self.absent.setText("The beams of this tag have no " + ", ".join(m.lower() for m in missing) +
+        self.absent.setText("The beams of this rebar set have no " + ", ".join(m.lower() for m in missing) +
                             ": those sections are not asked." if missing else "")
         for box, v in ((self.end_zone, r.end_zone), (self.support_zone, r.support_zone)):
             i = min(range(box.count()), key=lambda j: abs(box.itemData(j) - v))
@@ -824,7 +862,7 @@ class BeamScheduleDialog(_ScheduleDialog):
         kl, ul = self.du.factor(None, "length"), self.du.label(None, "length")
         key = self.line_box.currentData()
         line = next((ln for ln in self.lines() if ln.frames[0] == key), None) if key else None
-        cap = "" if line is not None else "A typical line - the tag is not assigned yet; the reaches are those chosen"
+        cap = "" if line is not None else "A typical line - the rebar set has no place yet; the reaches are those chosen"
         shape = self._shape()
         if line is None:
             line, kl_draw, to_m = typical_line(), 1.0 / L * kl, 1.0  # (drawn in metres)
@@ -966,25 +1004,18 @@ class ColumnScheduleDialog(_ScheduleDialog):
     """Design > Concrete Frame Design > Column Reinforcement Schedule: the bars and ties of
     each column mark, with its cross-section."""
 
-    kind, prefix, _attr = "Column", "C", "column_reinforcement"
+    kind, prefix, _attr = "Column", COLUMN_SET_PREFIX, "column_reinforcement"
 
     def __init__(self, doc, parent=None):
         super().__init__(doc, parent)
-        self.setWindowTitle("Column Reinforcement Schedule")
+        self.setWindowTitle("Column Rebar Sets")
         self.resize(1000, 680)
 
     def _source(self):
         return self.model.design.column_reinforcement
 
     def new_mark(self, name):
-        mats = rebar_materials(self.model)
-        L = self.model.units.factor("length")
-        return ColumnReinforcement(name, long_material=mats[0] if mats else "",
-                                   tie_material=next((m for m in mats if "SR" in m), mats[0] if mats else ""),
-                                   cover=0.04 / L, bar_size=_first(self.model, "DB20", "#6", "H20", "D19"),
-                                   bars_2=3, bars_3=3, bars_total=8,
-                                   tie_size=_first(self.model, "RB9", "DB10", "#3", "H10", "D10"),
-                                   tie_spacing=0.15 / L)
+        return default_set(self.model, "Column", name)
 
     def sections_for(self, name):
         cands = _concrete_sections(self.model, ("Rectangular", "Circular"))
@@ -1139,7 +1170,7 @@ class BeamLinesDialog(QtWidgets.QDialog):
         self.du = DisplayUnits.of(self.model)
         kl, ul = self.du.factor(None, "length"), self.du.label(None, "length")
         self.lines = sorted(beam_lines(self.model), key=lambda ln: (str(ln.story or ""), _natural(ln.frames[0])))
-        cols = ["Story", "Beams", f"Length [{ul}]", "Supports", f"Spans / cantilevers [{ul}]", "Positions", "Tag of each span"]
+        cols = ["Story", "Beams", f"Length [{ul}]", "Supports", f"Spans / cantilevers [{ul}]", "Positions", "Rebar set of each span"]
         self.table = QtWidgets.QTableWidget(len(self.lines), len(cols))
         self.table.setHorizontalHeaderLabels(cols)
         self.table.verticalHeader().setVisible(False)
@@ -1188,7 +1219,7 @@ class BeamLinesDialog(QtWidgets.QDialog):
 
 # ------------------------------------------------------------------------------ assign
 SPREAD_CHOICES = {"line": "The whole beam line (every span and cantilever)",
-                  "span": "The whole spans of the picked beams (the tag changes at the supports)",
+                  "span": "The whole spans of the picked beams (sets change at the supports)",
                   "beam": "Only the picked beams"}
 
 
@@ -1209,23 +1240,90 @@ def expand_to_lines(model, names: List[str], spread: str = "line") -> List[str]:
     return sorted(out, key=_natural)
 
 
-def assign_marks(doc, names: List[str], kind: str, mark: Optional[str], whole_line=True) -> int:
-    """Give the beams (``kind`` Beam) or columns of ``names`` the reinforcement ``mark``
-    (None: designed).  ``whole_line``: True or "line" - with their whole beam lines; "span" -
-    with their whole spans / cantilevers; False or "beam" - only those beams.  Design data:
-    the analysis results are kept."""
+COLUMN_SPREAD_CHOICES = {"stack": "The whole column stack (every story of the column)",
+                         "column": "Only the picked columns"}
+NEW_SET = "(new rebar set)"
+
+
+def default_set(model, kind: str, name: str):
+    """A rebar set with the bars a schedule starts from (the project's usual sizes)."""
+    mats = rebar_materials(model)
+    L = model.units.factor("length")
+    tie_mat = next((m for m in mats if "SR" in m), mats[0] if mats else "")
+    if kind == "Column":
+        return ColumnReinforcement(name, long_material=mats[0] if mats else "", tie_material=tie_mat,
+                                   cover=0.04 / L, bar_size=_first(model, "DB20", "#6", "H20", "D19"),
+                                   bars_2=3, bars_3=3, bars_total=8,
+                                   tie_size=_first(model, "RB9", "DB10", "#3", "H10", "D10"),
+                                   tie_spacing=0.15 / L)
+    long_, tie = _first(model, "DB16", "#5", "H16", "D16"), _first(model, "RB9", "DB10", "#3", "H10")
+    zones = {p: BeamZone(top=BarLayer(2, long_), bottom=BarLayer(2, long_), stirrup_size=tie, stirrup_legs=2,
+                         stirrup_spacing=0.15 / L) for p in BEAM_POSITIONS}
+    return BeamReinforcement(name, long_material=mats[0] if mats else "", tie_material=tie_mat,
+                             cover=0.03 / L, zones=zones)
+
+
+def column_targets(model, names: List[str], spread: str = "stack") -> List[str]:
+    cols = [n for n in names if n in model.frames and model.frames[n].type == "Column"]
+    if spread != "stack":
+        return cols
+    out = set(cols)
+    for g in column_stacks(model, cols):
+        out |= set(g)
+    return sorted(out, key=_natural)
+
+
+def assign_sets(doc, names: List[str], kind: str, mark: Optional[str], whole_line=True,
+                bars_from: Optional[str] = None):
+    """Give the beams (``kind`` Beam) or columns of ``names`` a rebar set; (frames, the sets
+    made).  ``mark``: a set's name, NEW_SET (a new set for each place, with the bars of
+    ``bars_from`` or the usual ones) or None (designed).  ``whole_line`` (beams): "line" (or
+    True) - their whole beam lines; "span" - their whole spans and cantilevers; "beam" (or
+    False) - only those; (columns): "stack" - their whole column stacks; "column" - only those.
+    A set is one place - a run of spans along a line, of columns in a stack: each further place
+    gets a copy.  Design data: the analysis results are kept."""
     m = doc.model
     spread = {True: "line", False: "beam"}.get(whole_line, whole_line) if isinstance(whole_line, bool) else whole_line
     if kind == "Beam":
         targets = expand_to_lines(m, names, spread) if spread in ("line", "span") else \
             [n for n in names if n in m.frames and m.frames[n].type == "Beam"]
+        table_attr, prefix = "beam_reinforcement", BEAM_SET_PREFIX
     else:
-        targets = [n for n in names if n in m.frames and m.frames[n].type == "Column"]
+        targets = column_targets(m, names, "column" if spread in ("column", "beam", False) else "stack")
+        table_attr, prefix = "column_reinforcement", COLUMN_SET_PREFIX
     if not targets:
-        return 0
+        return 0, []
+    made: List[str] = []
 
     def change(model):
+        table = getattr(model.design, table_attr)
+        before = {n: model.frames[n].reinforcement for n in targets}
+        name = mark
+        if mark == NEW_SET:
+            name = free_mark(table, prefix)
+            src = table.get(bars_from) if bars_from else None
+            r = copy.deepcopy(src) if src is not None else default_set(model, kind, name)
+            r.name, r.locked = name, True
+            if src is not None:
+                r.notes = ""
+            table[name] = r
+            made.append(name)
         for n in targets:
-            model.frames[n].reinforcement = mark
+            model.frames[n].reinforcement = name
+        # one place each: the sets now at several places (the one given and those cut in two)
+        touched = {(kind, name)} if name else set()
+        touched |= {(kind, b) for b in before.values() if b}
+        keep = {}
+        for n, f in model.frames.items():
+            if f.reinforcement and n not in targets:
+                keep.setdefault(f.reinforcement, []).append(n)
+        for k, old, new, _fr in split_shared_sets(model, touched, keep=keep, label_old=False):
+            made.append(new)
     doc.edit_design(change, "design")
-    return len(targets)
+    return len(targets), made
+
+
+def assign_marks(doc, names: List[str], kind: str, mark: Optional[str], whole_line=True,
+                 bars_from: Optional[str] = None) -> int:
+    """As :func:`assign_sets`; the number of frames."""
+    return assign_sets(doc, names, kind, mark, whole_line, bars_from)[0]

@@ -406,3 +406,107 @@ def test_schedule_with_several_tags_sizes_and_a_long_line(app):
     assert v.content_width(300, 280) > 300
     v.fit = True
     assert v.content_width(300, 280) == 300
+
+
+def _building():
+    from structstudio.app.templates import new_building, region_properties
+    m = new_building(x_spacings=(6, 6, 6), y_spacings=(5,), story_heights=(3.5, 3.5), grid_only=False)
+    region_properties(m, "thailand")
+    return m
+
+
+def test_a_rebar_set_is_one_place_old_tags_are_split_on_opening():
+    """(2026-12-07) A rebar set is the bars of one place - a run of whole spans along a beam
+    line, a run of columns in a stack.  A file before schema 2.5 whose tag was given to two
+    lines and two stacks opens with a set for each place: the same bars and lock, the old tag
+    as the name in the drawings; a set on spans 1 and 3 of a line (not 2) is at two places."""
+    from structstudio.model.model import Model
+    from structstudio.model.reinforcement import column_stacks, set_places
+    m = _building()
+    lines = [ln for ln in beam_lines(m) if len(ln.frames) == 3]
+    a, b = lines[0], lines[1]
+    stacks = column_stacks(m)
+    assert all(len(g) == 2 for g in stacks) and len(stacks) == 8
+    bars = BeamZone(top=BarLayer(3, "DB16"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
+    m.design.beam_reinforcement["B1"] = BeamReinforcement("B1", "SD40", "SR24", 0.03, {"mid": bars}, locked=False)
+    m.design.column_reinforcement["C1"] = ColumnReinforcement("C1", "SD40", "SR24", 0.04, "DB20", 3, 3, 8, "RB9")
+    for n in a.frames + b.frames:
+        m.frames[n].reinforcement = "B1"
+    for n in stacks[0] + stacks[1]:
+        m.frames[n].reinforcement = "C1"
+    assert len(set_places(m, "Beam", "B1")) == 2 and len(set_places(m, "Column", "C1")) == 2
+    data = m.to_dict()
+    data["schema_version"] = "2.4"
+    m2 = Model.from_dict(data)
+    bt, ct = m2.design.beam_reinforcement, m2.design.column_reinforcement
+    assert sorted(bt) == ["B1", "BS1"] and sorted(ct) == ["C1", "CS1"]
+    assert bt["BS1"].label == bt["B1"].label == "B1" and not bt["BS1"].locked
+    assert bt["BS1"].zones == bt["B1"].zones
+    assert {m2.frames[n].reinforcement for n in a.frames} != {m2.frames[n].reinforcement for n in b.frames}
+    assert [k for k, *_ in m2.split_rebar_sets] == ["Beam", "Column"]
+    assert all(len(set_places(m2, k, n)) == 1 for k, t in (("Beam", bt), ("Column", ct)) for n in t)
+    # (a file of this version is not split again)
+    assert Model.from_dict(m2.to_dict()).split_rebar_sets == []
+    # spans 1 and 3 of a line, not 2: two places
+    m.frames[a.frames[1]].reinforcement = None
+    assert [len(p) for p in set_places(m, "Beam", "B1")][:2] == [1, 1]
+
+
+def test_assign_makes_a_set_for_each_place_and_copies_bars(app):
+    """(2026-12-07) Assign Beam / Column Rebar Set: a new set for each place (whole lines,
+    whole spans, a column stack or the picked columns); a set given to a second place is
+    copied there (its own place kept); cutting a set's run in two copies it to the second
+    part; the new sets take the bars of a set when asked."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.reinforcement import column_stacks, same_bars, set_places
+    m = _building()
+    lines = [ln for ln in beam_lines(m) if len(ln.frames) == 3]
+    a, b = lines[0], lines[1]
+    doc = Document(m)
+    n, made = rd.assign_sets(doc, [a.frames[0], b.frames[0]], "Beam", rd.NEW_SET, "line")
+    assert n == 6 and made == ["BS1", "BS2"]
+    bt = doc.model.design.beam_reinforcement
+    assert {doc.model.frames[f].reinforcement for f in a.frames} == {"BS1"}
+    # bars like BS1, for a new set on a line of story 2
+    bt["BS1"].zones["mid"].top = BarLayer(4, "DB20")
+    c = next(ln for ln in beam_lines(doc.model) if len(ln.frames) == 3 and ln.story != a.story)
+    n, made = rd.assign_sets(doc, [c.frames[0]], "Beam", rd.NEW_SET, "line", bars_from="BS1")
+    assert made == ["BS3"] and same_bars(bt["BS3"], bt["BS1"]) and bt["BS3"].zones is not bt["BS1"].zones
+    # an existing set to another place: a copy there, the set keeps its own place
+    n, made = rd.assign_sets(doc, [c.frames[0]], "Beam", "BS2", "line")
+    assert made == ["BS4"] and {doc.model.frames[f].reinforcement for f in b.frames} == {"BS2"}
+    assert {doc.model.frames[f].reinforcement for f in c.frames} == {"BS4"}
+    # the middle span of BS1 designed: the run is cut in two, the second part gets a copy
+    n, made = rd.assign_sets(doc, [a.frames[1]], "Beam", None, "span")
+    assert n == 1 and len(made) == 1
+    assert [doc.model.frames[f].reinforcement for f in a.frames] == ["BS1", None, made[0]]
+    assert all(len(set_places(doc.model, "Beam", s)) <= 1 for s in bt)
+    # columns: a whole stack, or the picked columns (two apart: two sets)
+    g = column_stacks(doc.model)[0]
+    n, made = rd.assign_sets(doc, [g[0]], "Column", rd.NEW_SET, "stack")
+    assert n == 2 and made == ["CS1"]
+    g2, g3 = column_stacks(doc.model)[1], column_stacks(doc.model)[2]
+    n, made = rd.assign_sets(doc, [g2[0], g3[1]], "Column", rd.NEW_SET, "column")
+    assert n == 2 and made == ["CS2", "CS3"]
+    doc.undo()
+    assert sorted(doc.model.design.column_reinforcement) == ["CS1"]
+
+
+def test_a_drawing_name_is_shared_only_by_the_same_bars():
+    """(2026-12-07) Several rebar sets carry one tag (name in the drawings) when their details
+    are the same (lock and notes aside); a tag on different bars is found for the drawings and
+    reports, not by Check Model."""
+    from structstudio.model.reinforcement import label_conflicts, same_bars
+    m = _frame_model()
+    z = BeamZone(top=BarLayer(3, "DB16"), bottom=BarLayer(2, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
+    r1 = BeamReinforcement("BS1", "SD40", "SR24", 0.03, {"mid": copy.deepcopy(z)}, label="B1")
+    r2 = BeamReinforcement("BS2", "SD40", "SR24", 0.03, {"mid": copy.deepcopy(z), "end": BeamZone()}, label="B1",
+                           locked=False, notes="x")
+    m.design.beam_reinforcement.update(BS1=r1, BS2=r2)
+    assert same_bars(r1, r2) and not label_conflicts(m.design)
+    r2.zones["mid"].bottom = BarLayer(3, "DB16")
+    assert not same_bars(r1, r2) and label_conflicts(m.design) == [("Beam", "B1", ["BS1", "BS2"])]
+    # (told when the drawings and reports are made - the tags are not the analysis' or design's)
+    m.frames["B0"].reinforcement = "BS1"
+    assert "REBAR_LABEL_MISMATCH" not in {i.code for i in geometry_issues(m)}
