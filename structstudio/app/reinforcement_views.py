@@ -750,3 +750,169 @@ class BeamElevationView(_View):
                 p.drawRect(QtCore.QRectF(xs, yy - 2, L_px, 4))
                 lab = f"{_fmt(bar_m)} {self.ul}"
                 p.drawText(QtCore.QRectF(xs + L_px + 6, y_leg, 60, 14), QtCore.Qt.AlignLeft, lab)
+
+
+# ------------------------------------------------------------------------ column stack
+# a colour for each rebar set of a stack, in turn (the storeys of one set the same colour)
+STACK_COLORS = ("#2471a3", "#c0392b", "#1e8449", "#7d3c98", "#d35400", "#117a65", "#a04000", "#2e4053")
+
+
+class ColumnStackView(_View):
+    """A column stack from its base to its top, as in a column schedule: each storey's column
+    at its own width (the widths to one scale, the heights to another), the floor levels with
+    their storey names, the bars of each storey running on through the floor above (a lap)
+    and the ties at their spacing (closer at the ends); beside each storey its section, rebar
+    set (tag), bars and ties.  The storeys of the rebar set being edited are drawn strong,
+    the others faded; a click picks a storey (``picked``)."""
+
+    picked = QtCore.Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumWidth(330)
+        self.storeys: List[dict] = []  # bottom up: frame, story, z0, z1, width (m), section, set, label,
+        #                                bars, ties, mine, color, db, cover, tie spacing (m), end spacing, end length
+        self.current = -1
+        self.unit = "m"
+        self.k = 1.0  # m -> shown levels
+        self.setMouseTracking(False)
+
+    def set_data(self, storeys: List[dict], current: int = -1, unit: str = "m", k: float = 1.0):
+        self.storeys, self.current, self.unit, self.k = storeys, current, unit, k
+        self.setMinimumHeight(max(260, 34 + 92 * len(storeys)))
+        self.update()
+
+    def _layout(self):
+        """(y of each level bottom up, px per m of width, x of the column axis)."""
+        r = self.rect().adjusted(6, 14, -6, -30)
+        if not self.storeys:
+            return [], 1.0, r.left()
+        z0, z1 = self.storeys[0]["z0"], self.storeys[-1]["z1"]
+        H = max(z1 - z0, 1e-6)
+        # each storey at least 80 px; the rest by height
+        n = len(self.storeys)
+        free = max(r.height() - 80 * n, 0)
+        ys = [float(r.bottom())]
+        for s in self.storeys:
+            ys.append(ys[-1] - 80 - free * (s["z1"] - s["z0"]) / H)
+        wmax = max((s["width"] for s in self.storeys), default=0.4) or 0.4
+        sx = 70.0 / wmax
+        return ys, sx, r.left() + 120
+
+    def storey_at(self, y: float) -> int:
+        ys, _sx, _x = self._layout()
+        for i in range(len(self.storeys)):
+            if ys[i + 1] <= y <= ys[i]:
+                return i
+        return -1
+
+    def mousePressEvent(self, ev):
+        i = self.storey_at(ev.position().y())
+        if i >= 0:
+            self.picked.emit(i)
+        super().mousePressEvent(ev)
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        fg, bg, concrete = self._colors()
+        r = self.rect()
+        p.fillRect(r, bg)
+        if not self.storeys:
+            p.setPen(fg)
+            p.drawText(r.adjusted(8, 8, -8, -8), QtCore.Qt.AlignCenter | QtCore.Qt.TextWordWrap,
+                       "This rebar set has no column yet: assign it to columns to see their stack")
+            p.end()
+            return
+        ys, sx, xc = self._layout()
+        fm = p.fontMetrics()
+        dim = QtGui.QColor(fg)
+        dim.setAlpha(120)
+        # the picked storey's band
+        if 0 <= self.current < len(self.storeys):
+            band = QtGui.QColor(self.palette().color(QtGui.QPalette.Highlight))
+            band.setAlpha(45)
+            p.fillRect(QtCore.QRectF(r.left(), ys[self.current + 1], r.width(), ys[self.current] - ys[self.current + 1]),
+                       band)
+        # the ground at the base
+        p.setPen(_pen(fg, 1.0))
+        yb = ys[0]
+        p.drawLine(QtCore.QPointF(xc - 60, yb), QtCore.QPointF(xc + 60, yb))
+        for i in range(12):
+            x = xc - 60 + i * 10
+            p.drawLine(QtCore.QPointF(x, yb + 8), QtCore.QPointF(x + 8, yb))
+        wmax_px = max(s["width"] for s in self.storeys) * sx
+        for i, s in enumerate(self.storeys):
+            ya, yb_ = ys[i], ys[i + 1]  # bottom, top (px)
+            w = s["width"] * sx
+            col = QtGui.QColor(s["color"])
+            alpha = 255 if s["mine"] else 110
+            fill = QtGui.QColor(concrete)
+            fill.setAlpha(255 if s["mine"] else 150)
+            rect = QtCore.QRectF(xc - w / 2, yb_, w, ya - yb_)
+            p.fillRect(rect, fill)
+            edge = QtGui.QColor(fg)
+            edge.setAlpha(alpha)
+            p.setPen(_pen(edge, 1.0))
+            p.drawLine(rect.topLeft(), rect.bottomLeft())
+            p.drawLine(rect.topRight(), rect.bottomRight())
+            # the bars: inside each face at the cover, on through the floor above (a lap)
+            c = QtGui.QColor(col)
+            c.setAlpha(alpha)
+            off = min((s["cover"] + s["db"] / 2) * sx, w / 3)
+            lap = 0.0 if i == len(self.storeys) - 1 else min(18.0, (ys[i + 1] - ys[i + 2]) * 0.25)
+            if s["bars"]:
+                p.setPen(_pen(c, 2.0))
+                for x in (xc - w / 2 + off, xc + w / 2 - off):
+                    p.drawLine(QtCore.QPointF(x, ya), QtCore.QPointF(x, yb_ - lap))
+                # the ties: at their spacing, closer over the ends (thinned to stay legible)
+                p.setPen(_pen(c, 0.8))
+                hgt = s["z1"] - s["z0"]
+                pxm = (ya - yb_) / max(hgt, 1e-9)
+                stations = []
+                sp, se, le = s["tie_sp"], s["tie_sp_end"], s["end_len"]
+                if sp > 0:
+                    z = 0.05
+                    while z < hgt - 1e-9:
+                        near_end = se > 0 and (z < le or z > hgt - le)
+                        stations.append(z)
+                        z += se if near_end else sp
+                step = max(1, math.ceil(len(stations) / max((ya - yb_) / 4.0, 1)))
+                for z in stations[::step]:
+                    y = ya - z * pxm
+                    p.drawLine(QtCore.QPointF(xc - w / 2 + off - 2, y), QtCore.QPointF(xc + w / 2 - off + 2, y))
+            else:
+                p.setPen(_pen(dim, 1.0, QtCore.Qt.DashLine))
+                p.drawLine(QtCore.QPointF(xc, ya), QtCore.QPointF(xc, yb_))
+            # the labels beside the storey
+            x0 = xc + wmax_px / 2 + 14
+            lines = [(f"{s['story'] or ''}  {s['frame']}   {s['section']}", True),
+                     ((f"{s['set']}" + (f"  ·  {s['label']}" if s["label"] else "")) if s["set"]
+                      else "no rebar set (designed)", False),
+                     (s["bars"], False), (s["ties"], False)]
+            y = yb_ + (ya - yb_) / 2 - 2 * (fm.height() + 1) + fm.ascent()
+            for t, bold in lines:
+                if not t:
+                    continue
+                f = p.font()
+                f.setBold(bold)
+                p.setFont(f)
+                p.setPen(c if not bold else (fg if s["mine"] else dim))
+                p.drawText(QtCore.QPointF(x0, y), fm.elidedText(t, QtCore.Qt.ElideRight, int(r.right() - x0 - 4)))
+                y += fm.height() + 1
+            f = p.font()
+            f.setBold(False)
+            p.setFont(f)
+        # the floor levels with their storeys
+        p.setPen(_pen(dim, 0.8, QtCore.Qt.DashLine))
+        for i, y in enumerate(ys):
+            p.drawLine(QtCore.QPointF(r.left() + 4, y), QtCore.QPointF(xc - wmax_px / 2 - 6, y))
+        p.setPen(fg)
+        for i, y in enumerate(ys):
+            z = self.storeys[0]["z0"] if i == 0 else self.storeys[i - 1]["z1"]
+            name = "base" if i == 0 else (self.storeys[i - 1]["story"] or "")
+            p.drawText(QtCore.QPointF(r.left() + 6, y - 3), f"{name}  {z * self.k:+.2f}")
+        p.setPen(dim)
+        p.drawText(QtCore.QRectF(r.left() + 4, r.bottom() - 16, r.width() - 8, 14), QtCore.Qt.AlignLeft,
+                   f"levels in {self.unit}; click a storey")
+        p.end()

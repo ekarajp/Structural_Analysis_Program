@@ -966,3 +966,66 @@ def test_audit_schedule_window_fits_the_screen_and_labels_are_never_left_out(app
     assert BeamElevationView._label_lines(fm, z.top_text(), [b.text() for b in z.top_layers()], 900, 3) == [z.top_text()]
     assert d.elev._rows(400, 280)[0] == 3  # (rows kept for them above the beam)
     d.reject()
+
+
+def test_column_rebar_sets_show_the_whole_stack_and_edit_each_storey(app):
+    """(2026-12-08) The column rebar sets window shows the column stack from its base to its
+    top (each storey at its own size, its set, bars and ties); a storey picked can take bars of
+    its own (a new set), the set of the storey below / above, or none, and another column size
+    (a change of the model on OK); a storey of another set picked shows that set."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.objects import Frame, Point
+    from structstudio.model.reinforcement import ColumnReinforcement
+    m = _frame_model()
+    for nm, b in (("C60x60", 0.6), ("C50x50", 0.5), ("C40x40", 0.4)):
+        m.add_frame_section(FrameSection(nm, material="C28", shape="Rectangular", t3=b, t2=b))
+        m.frame_sections[nm].update_properties()
+    for i, z in enumerate((0, 4, 7, 10, 13)):
+        m.points[f"K{i}"] = Point(f"K{i}", 40, 0, z)
+    for i, sec in enumerate(("C60x60", "C60x60", "C50x50", "C40x40")):
+        m.frames[f"KC{i}"] = Frame(f"KC{i}", f"K{i}", f"K{i + 1}", sec, story=f"S{i + 1}", type="Column")
+    m.design.column_reinforcement["CS1"] = ColumnReinforcement("CS1", "SD40", "SR24", 0.04, "DB20", 4, 4, 12, "RB9",
+                                                               2, 2, 0.15, 0.1, 0.6)
+    m.design.column_reinforcement["CS2"] = ColumnReinforcement("CS2", "SD40", "SR24", 0.04, "DB16", 3, 3, 8, "RB9",
+                                                               2, 2, 0.2)
+    for n, r in (("KC0", "CS1"), ("KC1", "CS1"), ("KC2", "CS2")):
+        m.frames[n].reinforcement = r
+    doc = Document(m)
+    d = rd.ColumnScheduleDialog(doc, select="CS1")
+    st = d.stack_view.storeys
+    assert [s["frame"] for s in st] == ["KC0", "KC1", "KC2", "KC3"]
+    assert [s["set"] for s in st] == ["CS1", "CS1", "CS2", ""] and [s["mine"] for s in st] == [True, True, False, False]
+    assert st[0]["bars"] == "12-DB20" and st[2]["bars"] == "8-DB16" and st[2]["width"] == pytest.approx(0.5)
+    d.bar_size.set_size("DB16")  # (the bars as edited show at once)
+    assert d.stack_view.storeys[0]["bars"] == "12-DB16"
+    # the top storey (no set): bars of its own, from these bars
+    d.stack_view.picked.emit(3)
+    assert d.storey_label.text().startswith("Storey S4")
+    kinds = [d.storey_set.itemData(j)[0] for j in range(d.storey_set.count())]
+    assert kinds == ["keep", "set", "new"] and "below" in d.storey_set.itemText(1)
+    d.storey_set.setCurrentIndex(2)
+    d._storey_set_chosen()
+    new = d._current
+    assert new not in m.design.column_reinforcement and d.table[new].bar_size == "DB16"
+    assert d.stack_view.storeys[3]["set"] == new and d.stack_view.storeys[3]["mine"]
+    # a storey of another set picked: that set shown; another size for it
+    d.stack_view.picked.emit(2)
+    assert d._current == "CS2" and d.storey_section.currentText() == "C50x50"
+    d.storey_section.setCurrentText("C40x40")
+    d._storey_section_chosen()
+    assert d.section_box.currentText() == "C40x40" and "analysis" in d.stack_note.text()
+    d.accept()
+    f = doc.model.frames
+    assert (f["KC3"].reinforcement, f["KC2"].section) == (new, "C40x40")
+    assert doc.model.design.column_reinforcement["CS1"].bar_size == "DB16"
+    assert [f[n].reinforcement for n in ("KC0", "KC1", "KC2")] == ["CS1", "CS1", "CS2"]
+    # the middle storey of a run given a set of its own: the storey above keeps a set of its own
+    doc.model.frames["KC2"].reinforcement = "CS1"
+    d = rd.ColumnScheduleDialog(doc, select="CS1")
+    d.stack_view.picked.emit(1)
+    d.storey_set.setCurrentIndex([d.storey_set.itemData(j)[0] for j in range(d.storey_set.count())].index("new"))
+    d._storey_set_chosen()
+    d.accept()
+    sets = [doc.model.frames[n].reinforcement for n in ("KC0", "KC1", "KC2")]
+    assert sets[0] == "CS1" and len(set(sets)) == 3  # (CS1's run cut in two: the upper part a copy)

@@ -23,8 +23,8 @@ from ..model.reinforcement import (BEAM_POSITIONS, BEAM_SET_PREFIX, COLUMN_SET_P
                                    column_stacks, fit_problems, free_mark, mark_users, section_at,
                                    apply_corners, max_layers, segment_tags, set_places, set_zone_keys,
                                    split_key, split_shared_sets, zone_for, zone_key)
-from .reinforcement_views import (POSITION_COLORS, POSITION_NUMBER, BeamElevationView, BeamSectionView,
-                                  ColumnSectionView, typical_line)
+from .reinforcement_views import (POSITION_COLORS, POSITION_NUMBER, STACK_COLORS, BeamElevationView,
+                                  BeamSectionView, ColumnSectionView, ColumnStackView, typical_line)
 
 NONE_MARK = "(none - designed)"
 # the reach of the support bars, as on the drawings (fraction of the span)
@@ -345,6 +345,8 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.renamed: Dict[str, str] = {}  # original name -> new name (frames follow on OK)
         self.deleted: List[str] = []
         self.added: set = set()  # the sets made in this window (they are no set of the model yet)
+        self.reassigned: Dict[str, Optional[str]] = {}  # frame -> set given here (None: none) - on OK
+        self.section_changes: Dict[str, str] = {}  # frame -> frame section given here - on OK
         self._current: Optional[str] = None
         self._loading = False
         lay = QtWidgets.QHBoxLayout(self)
@@ -635,13 +637,27 @@ class _ScheduleDialog(QtWidgets.QDialog):
         return {v: k for k, v in self.renamed.items()}.get(name, name)
 
     def _users(self, name: str) -> List[str]:
-        if name in self.added:  # (made here: not the frames of a set of the model that had the name)
-            return []
-        return mark_users(self.model.frames, self.original(name), self.kind)
+        # (made here: not the frames of a set of the model that had the name)
+        base = [] if name in self.added else mark_users(self.model.frames, self.original(name), self.kind)
+        base = [f for f in base if f not in self.reassigned]
+        return base + [f for f, n in self.reassigned.items() if n == name and f not in base]
+
+    def set_of(self, frame: str) -> Optional[str]:
+        """The set of ``frame`` as edited here (its name here)."""
+        if frame in self.reassigned:
+            return self.reassigned[frame]
+        n = self.model.frames[frame].reinforcement if frame in self.model.frames else None
+        if not n or n in self.deleted:
+            return None
+        n = self.renamed.get(n, n)
+        return n if n in self.table and n not in self.added else None
 
     def _show_usage(self, name: str):
         """Where the set is: its place (a run of spans / columns), or that it has none or several."""
         places = [] if name in self.added else set_places(self.model, self.kind, self.original(name))
+        if self.reassigned:  # (places given here: the frames as edited)
+            users = self._users(name)
+            places = [users] if users else []
         r = self.table.get(name)
         dn = f" Tag: {r.label}." if r is not None and r.label else ""
         self.show_btn.setEnabled(bool(places) and hasattr(self.parent(), "show_frames"))
@@ -747,6 +763,9 @@ class _ScheduleDialog(QtWidgets.QDialog):
         r.name = name
         r.auto_name = False  # (a name the user gave: Renumber keeps it)
         self.table[name] = r
+        for f, n in list(self.reassigned.items()):  # (storeys given it here follow)
+            if n == old:
+                self.reassigned[f] = name
         if old in self.added:  # (made here: no frames follow)
             self.added.discard(old)
             self.added.add(name)
@@ -781,8 +800,11 @@ class _ScheduleDialog(QtWidgets.QDialog):
         if not self._commit_form():
             return
         table, renamed, deleted, attr = self.table, dict(self.renamed), list(self.deleted), self._attr
+        reassigned, sections = dict(self.reassigned), dict(self.section_changes)
 
         def change(model):
+            from ..model.reinforcement import keep_sets_apart, tagged_state
+            before = tagged_state(model)
             setattr(model.design, attr, copy.deepcopy(table))
             is_col = self.kind == "Column"
             for f in model.frames.values():
@@ -792,8 +814,19 @@ class _ScheduleDialog(QtWidgets.QDialog):
                     f.reinforcement = None
                 elif f.reinforcement in renamed:
                     f.reinforcement = renamed[f.reinforcement]
+            for n, name in reassigned.items():  # (storeys given a set here)
+                if n in model.frames:
+                    model.frames[n].reinforcement = name if name in table else None
+            for n, sec in sections.items():  # (a storey given another size)
+                if n in model.frames and sec in model.frame_sections:
+                    model.frames[n].section = sec
+            if reassigned:  # (a run cut in two: each part a set of its own)
+                keep_sets_apart(model, before)
         try:
-            self.doc.edit_design(change, "design")
+            if sections:  # (a column of another size: the model changes - the analysis is run again)
+                self.doc.edit(change, "model")
+            else:
+                self.doc.edit_design(change, "design")
         except Exception as exc:  # (a locked reference, the analysis running ...)
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
             return
@@ -1397,9 +1430,10 @@ class ColumnScheduleDialog(_ScheduleDialog):
     kind, prefix, _attr = "Column", COLUMN_SET_PREFIX, "column_reinforcement"
 
     def __init__(self, doc, parent=None, select: Optional[str] = None):
+        self._stack_frame: Optional[str] = None  # the storey picked in the column stack
         super().__init__(doc, parent, select)
         self.setWindowTitle("Column Rebar Sets")
-        _fit_to_screen(self, 1000, 790)
+        _fit_to_screen(self, 1360, 900)
 
     def _source(self):
         return self.model.design.column_reinforcement
@@ -1414,6 +1448,41 @@ class ColumnScheduleDialog(_ScheduleDialog):
     def build_body(self):
         m, k, u = self.model, self.k, self.ulen
         row = QtWidgets.QHBoxLayout()
+        # the whole column, base to top: each storey's size and set; a storey picked can take
+        # another size, bars of its own, or the set of the storey below / above
+        sbox = QtWidgets.QGroupBox("Column stack, base to top")
+        sl = QtWidgets.QVBoxLayout(sbox)
+        self.stack_view = ColumnStackView()
+        self.stack_scroll = QtWidgets.QScrollArea()
+        self.stack_scroll.setWidgetResizable(True)
+        self.stack_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.stack_scroll.setWidget(self.stack_view)
+        self.stack_scroll.setMinimumHeight(300)
+        sl.addWidget(self.stack_scroll, 1)
+        self.storey_label = QtWidgets.QLabel("")
+        self.storey_label.setWordWrap(True)
+        f = self.storey_label.font()
+        f.setBold(True)
+        self.storey_label.setFont(f)
+        sl.addWidget(self.storey_label)
+        sf = QtWidgets.QFormLayout()
+        self.storey_section = QtWidgets.QComboBox()
+        self.storey_section.setToolTip("The column size of this storey (a change of the model: the analysis is "
+                                       "run again)")
+        self.storey_set = QtWidgets.QComboBox()
+        self.storey_set.setToolTip("The rebar set of this storey: its own (a new set, starting from the bars "
+                                   "shown), the set of the storey below or above, or none (designed)")
+        sf.addRow("Section", self.storey_section)
+        sf.addRow("Rebar set", self.storey_set)
+        sl.addLayout(sf)
+        self.stack_note = QtWidgets.QLabel("")
+        self.stack_note.setWordWrap(True)
+        self.stack_note.setStyleSheet("color: #b9770e")
+        sl.addWidget(self.stack_note)
+        row.addWidget(sbox, 1)
+        self.stack_view.picked.connect(self._storey_picked)
+        self.storey_section.activated.connect(self._storey_section_chosen)
+        self.storey_set.activated.connect(self._storey_set_chosen)
         left = QtWidgets.QVBoxLayout()
         box = QtWidgets.QGroupBox("Longitudinal bars")
         fl = QtWidgets.QFormLayout(box)
@@ -1454,6 +1523,9 @@ class ColumnScheduleDialog(_ScheduleDialog):
         row.addLayout(left, 1)
         self.view = ColumnSectionView()
         row.addWidget(self.view, 1)
+        row.setStretch(0, 5)
+        row.setStretch(1, 4)
+        row.setStretch(2, 4)
         self.body.addLayout(row, 1)
         for sp in (self.bars_2, self.bars_3, self.bars_total, self.legs_2, self.legs_3):
             sp.valueChanged.connect(self.redraw)
@@ -1516,6 +1588,172 @@ class ColumnScheduleDialog(_ScheduleDialog):
         td = sizes[self.tie_size.size()].diameter * L if self.tie_size.size() in sizes else 0.0
         self.view.set_data(shape, self.bars_2.value(), self.bars_3.value(), self.bars_total.value(), db, td,
                            self.cover.model_value() * L, self.legs_2.value(), self.legs_3.value(), self.k / L, self.ulen)
+        self._draw_stack()
+
+    # --- the column stack ------------------------------------------------------------
+    def _stack(self) -> List[str]:
+        """The stack shown: the one through the storey picked, else through the set's columns."""
+        users = self._users(self._current) if self._current else []
+        pick = self._stack_frame if self._stack_frame in self.model.frames else None
+        through = [pick] if pick else users
+        if not through:
+            return []
+        stacks = column_stacks(self.model, through)
+        if not stacks:
+            return [n for n in through if n in self.model.frames]
+        if pick:
+            return next((g for g in stacks if pick in g), stacks[0])
+        return max(stacks, key=lambda g: len(set(g) & set(users)))
+
+    def _section_of(self, frame: str) -> str:
+        return self.section_changes.get(frame, self.model.frames[frame].section)
+
+    def _storey_data(self, stack: List[str]) -> List[dict]:
+        m = self.model
+        L = m.units.factor("length")
+        sizes = m.rebar_sizes
+        out, colors = [], {}
+        live = copy.deepcopy(self.table[self._current]) if self._current in self.table else None
+        if live is not None:  # (the bars as being edited)
+            try:
+                self.read_mark(live)
+            except ValueError:
+                live = self.table[self._current]
+        for n in stack:
+            fr = m.frames[n]
+            a, b = m.points[fr.point_i], m.points[fr.point_j]
+            z0, z1 = sorted((a.z * L, b.z * L))
+            secname = self._section_of(n)
+            sec = m.frame_sections.get(secname)
+            circ = sec is not None and sec.shape == "Circular"
+            width = ((sec.t3 if circ else (sec.t2 or sec.t3)) * L) if sec is not None and sec.t3 else 0.4
+            setname = self.set_of(n)
+            r = live if setname == self._current and live is not None else self.table.get(setname) if setname else None
+            if setname and setname not in colors:
+                colors[setname] = STACK_COLORS[len(colors) % len(STACK_COLORS)]
+            bars = ties = ""
+            db = sp = se = le = 0.0
+            if r is not None:
+                nb = r.bars_total if circ else r.bar_count()
+                bars = f"{nb}-{r.bar_size}" + ("" if r.locked else "  (unlocked: designed)")
+                db = sizes[r.bar_size].diameter * L if r.bar_size in sizes else 0.02
+                sp, se, le = r.tie_spacing * L, r.tie_spacing_end * L, r.end_length * L
+                kk = self.k / L  # (m -> the section units shown)
+                ties = f"ties {r.tie_size} @ {_num(sp * kk)}" + (f", ends @ {_num(se * kk)}" if se else "") + \
+                    f" {self.ulen}"
+            out.append({"frame": n, "story": fr.story, "z0": z0, "z1": z1, "width": width, "section": secname,
+                        "set": setname or "", "label": r.label if r is not None else "", "bars": bars, "ties": ties,
+                        "mine": bool(setname) and setname == self._current,
+                        "color": colors.get(setname, "#7f8c8d"), "db": db,
+                        "cover": (r.cover if r is not None else 0.04 / L) * L, "tie_sp": sp, "tie_sp_end": se,
+                        "end_len": le})
+        return out
+
+    def _draw_stack(self):
+        if not hasattr(self, "stack_view"):
+            return
+        stack = self._stack() if self._current else []
+        self._stack_frames = stack
+        data = self._storey_data(stack) if stack else []
+        if self._stack_frame not in stack:
+            mine = [i for i, d in enumerate(data) if d["mine"]]
+            self._stack_frame = stack[mine[0]] if mine else (stack[0] if stack else None)
+        cur = stack.index(self._stack_frame) if self._stack_frame in stack else -1
+        L = self.model.units.factor("length")
+        self.stack_view.set_data(data, cur, self.du.label(None, "length"), self.du.factor(None, "length") / L)
+        self._fill_storey(data, cur)
+
+    def _fill_storey(self, data, cur):
+        on = 0 <= cur < len(data) and self.lock.isEnabled()
+        for w in (self.storey_section, self.storey_set):
+            w.setEnabled(on)
+        self.storey_section.blockSignals(True)
+        self.storey_set.blockSignals(True)
+        self.storey_section.clear()
+        self.storey_set.clear()
+        if not (0 <= cur < len(data)):
+            self.storey_label.setText("" if self._current is None else "No column of this set yet")
+            self.storey_section.blockSignals(False)
+            self.storey_set.blockSignals(False)
+            return
+        d = data[cur]
+        self.storey_label.setText(f"Storey {d['story'] or '?'}: column {d['frame']}")
+        cands = _concrete_sections(self.model, ("Rectangular", "Circular"))
+        for sname in sorted(set(cands) | {d["section"]}, key=_natural):
+            self.storey_section.addItem(sname)
+        self.storey_section.setCurrentText(d["section"])
+        own = d["set"]
+        self.storey_set.addItem(f"{own} (as now)" if own else NONE_MARK + " (as now)", ("keep", own))
+        for j, word in ((cur - 1, "below"), (cur + 1, "above")):
+            if 0 <= j < len(data) and data[j]["set"] and data[j]["set"] != own:
+                self.storey_set.addItem(f"{data[j]['set']} - the set of the storey {word}", ("set", data[j]["set"]))
+        self.storey_set.addItem("A set of its own (starting from these bars)", ("new", ""))
+        if own:
+            self.storey_set.addItem(NONE_MARK, ("none", ""))
+        self.storey_section.blockSignals(False)
+        self.storey_set.blockSignals(False)
+        notes = []
+        if self.section_changes:
+            notes.append(f"{len(self.section_changes)} column size(s) changed here: on OK the model changes and the "
+                         "analysis is run again")
+        self.stack_note.setText("; ".join(notes))
+
+    def _storey_picked(self, i: int):
+        stack = getattr(self, "_stack_frames", [])
+        if not (0 <= i < len(stack)):
+            return
+        self._stack_frame = stack[i]
+        name = self.set_of(stack[i])
+        if name and name != self._current:  # (another set's storey: that set shown)
+            self._select_in_list(name)
+        sec = self._section_of(stack[i])  # (its section drawn, when the set's)
+        if self.section_box.findText(sec) >= 0:
+            self.section_box.setCurrentText(sec)
+        self._draw_stack()
+
+    def _select_in_list(self, name: str):
+        lst = self.marks.list
+        for j in range(lst.count()):
+            if lst.item(j).data(QtCore.Qt.UserRole) == name:
+                lst.setCurrentRow(j)
+                return
+
+    def _storey_section_chosen(self, _i=None):
+        n = self._stack_frame
+        if not n or n not in self.model.frames:
+            return
+        sec = self.storey_section.currentText()
+        if sec == self.model.frames[n].section:
+            self.section_changes.pop(n, None)
+        else:
+            self.section_changes[n] = sec
+        if self.section_box.findText(sec) < 0:
+            self.section_box.addItem(sec)
+        self.section_box.setCurrentText(sec)  # (the section drawn: the storey's new size)
+        self.redraw()
+
+    def _storey_set_chosen(self, _i=None):
+        n = self._stack_frame
+        what = self.storey_set.currentData()
+        if not n or not what or what[0] == "keep" or not self._commit_form():
+            return
+        kind, name = what
+        if kind == "new":
+            src = self.table.get(self.set_of(n) or self._current)
+            name = free_mark(self.table, self.prefix)
+            r = copy.deepcopy(src) if src is not None else self.new_mark(name)
+            r.name, r.auto_name, r.label, r.tag_locked = name, True, "", False
+            self.table[name] = r
+            self.added.add(name)
+            self.reassigned[n] = name
+        elif kind == "set":
+            self.reassigned[n] = name
+        else:
+            self.reassigned[n] = None
+        # (the set that had the storey and the one given: their list entries told)
+        target = name if kind != "none" else self._current
+        self._current = None
+        self._fill_list(target if target in self.table else None)
 
     def read_mark(self, r: ColumnReinforcement):
         self._read_common(r)
