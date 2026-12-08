@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from structstudio.model import Model
+from structstudio.model import Model, ModelError
 from structstudio.model.beam_lines import beam_lines, line_of
 from structstudio.model.checks import geometry_issues
 from structstudio.model.objects import Frame, Point
@@ -152,7 +152,8 @@ def test_bar_fit_and_section_views(app):
     from structstudio.app.reinforcement_views import (BeamElevationView, BeamSectionView, ColumnSectionView,
                                                       bar_fit, typical_line)
     ok, gap, need = bar_fit(0.30, 0.03, 0.009, 4, 0.020)
-    assert ok and gap == pytest.approx((0.30 - 2 * 0.039 - 0.08) / 3) and need == 0.025
+    # (2026-12-08, on purpose: the least gap is max(25 mm, db, 4/3 dagg) - 20 mm aggregate assumed)
+    assert ok and gap == pytest.approx((0.30 - 2 * 0.039 - 0.08) / 3) and need == pytest.approx(0.08 / 3)
     assert not bar_fit(0.25, 0.03, 0.009, 6, 0.025)[0]
     v = BeamSectionView()
     v.resize(220, 240)
@@ -231,7 +232,11 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     n = rd.assign_marks(doc, ["B6"], "Beam", "B1")
     assert n == 5 and all(doc.model.frames[f].reinforcement == "B1" for f in ("B0", "B3", "B6", "B12", "B18"))
     assert doc.results is not None
-    assert rd.assign_marks(doc, ["B6"], "Column", "B1") == 0  # (no column picked)
+    # (2026-12-08, on purpose: a set name that is not a set of that kind is refused - QA W02 - never
+    # written to a member; was: 0 frames)
+    with pytest.raises(ModelError, match="UNKNOWN_REBAR_SET|not in this project"):
+        rd.assign_marks(doc, ["B6"], "Column", "B1")
+    assert rd.assign_marks(doc, ["B6"], "Column", rd.NEW_SET) == 0  # (no column picked)
     d = rd.BeamScheduleDialog(doc)
     assert d.line_box.currentData() == "B0" and all(not p.isHidden() for p in d.panels.values())
     d.reject()
@@ -325,7 +330,8 @@ def test_a_tag_can_be_unlocked_and_locked_again_its_bars_kept(app, monkeypatch):
     assert d.lock.isChecked() and not d.unlock.isChecked() and d.panels["end"].isEnabled()
     assert d.lock.text() == "Locked" and d.unlock.text() == "Unlocked"
     d.unlock.setChecked(True)
-    assert not d.lock.isChecked() and "designed anew" in d.lock_note.text()
+    # (2026-12-08, on purpose - QA D01: "designed" said a design had run; it is "to be designed")
+    assert not d.lock.isChecked() and "to be designed" in d.lock_note.text()
     assert not d.panels["end"].isEnabled() and d.marks.list.item(0).text().endswith("(unlocked)")
     d.accept()
     b1 = doc.model.design.beam_reinforcement["B1"]
@@ -726,7 +732,7 @@ def test_mixed_bars_corner_bars_and_one_depth_per_set(app):
     assert b.area({"DB16": RebarSize("DB16", 0.016, 2.0e-4), "DB12": RebarSize("DB12", 0.012, 1.1e-4)}) == \
         pytest.approx(5.1e-4)
     ok, gap, need = layer_fit(0.3, 0.03, 0.009, [0.016, 0.012, 0.016])
-    assert ok and gap == pytest.approx((0.3 - 0.078 - 0.044) / 2) and need == pytest.approx(0.025)
+    assert ok and gap == pytest.approx((0.3 - 0.078 - 0.044) / 2) and need == pytest.approx(0.08 / 3)  # (4/3 dagg)
     assert with_corners(BarLayer(3, "DB16"), "DB20").text() == "2-DB20 + 1-DB16"  # (the count kept)
     # an older set: the corners from the commonest 1st layer
     r = BeamReinforcement("BS1", "SD40", "SR24", 0.03, {
@@ -1058,10 +1064,14 @@ def test_rebar_sets_table_export_laps_and_labels_in_the_windows(app, tmp_path):
     assert [(r["kind"], r["set"], r["tag"]) for r in rows] == [("Beam", "BS1", "B1"), ("Column", "CS1", "")]
     b = rows[0]
     assert b["s1"].startswith("T 3-DB20; B 2-DB16; 2L-RB9@150") and b["s5"] and b["s3"] and b["s4"] == "" and b["members"] == 3
-    assert rows[1]["bars"].startswith("8-DB20; ties RB9@150") and rows[1]["members"] == 0
-    assert b["lap"].startswith("DB20: ")
+    # (2026-12-08 - QA X07: the layout, legs, end zone, cover and grades with the unit)
+    assert rows[1]["bars"].startswith("8-DB20 (8 = 3 on each local-2 face x 3 on each local-3 face); ties RB9 "
+                                      "2x2 legs (local 2 x 3) @150") and rows[1]["members"] == 0
+    assert b["lap"].startswith("[mm] DB16: ") and "; DB20: ld " in b["lap"]  # (each longitudinal size)
     trows = rd.rebar_table_rows(m)
-    assert trows[1][3] == "unlocked (designed)" and trows[1][5] == "no place"
+    # (2026-12-08, on purpose - QA D01: the state of the bars apart from a strength check, never run yet)
+    assert trows[1][3] == "unlocked - bars kept aside, to be designed" and trows[1][4] == "not run"
+    assert trows[1][6] == "no place"
     import importlib.util
     for ext in (".csv", ".xlsx") if importlib.util.find_spec("openpyxl") else (".csv",):
         p = str(tmp_path / f"t{ext}")

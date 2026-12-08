@@ -2996,6 +2996,7 @@ class AssignFormTool(LoadPickTool):
         self.fields: list = []
         self.read_values: Optional[Callable] = None  # set by the box: the form's values
         self.first = None
+        self.serial = getattr(doc, "project_serial", 0)  # (the project the command was started in)
 
     def first_object(self, names):
         m = self.model
@@ -3017,6 +3018,9 @@ class AssignFormTool(LoadPickTool):
             self.fields = list(self.spec.fields(self.first))
 
     def apply_many(self, names: Sequence[str]) -> str:
+        if getattr(self.doc, "project_serial", 0) != self.serial:  # (another project opened meanwhile)
+            raise ModelError("PROJECT_CHANGED", f"{self.title}: another project was opened since the command "
+                                                f"started - nothing assigned; start the command again")
         if self.spec.apply is None:
             raise ModelError("NO_APPLY", f"{self.title}: press OK")
         if self.read_values is None:

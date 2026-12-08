@@ -10,7 +10,8 @@ from typing import List, Optional, Tuple
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.beam_lines import BeamLine, Segment, Support
-from ..model.reinforcement import BEAM_POSITIONS, MIN_CLEAR, POSITION_TITLES, bar_fit, layer_fit, layers_room  # noqa: F401
+from ..model.reinforcement import (BEAM_POSITIONS, MIN_CLEAR, POSITION_TITLES, bar_fit, clear_rule,  # noqa: F401
+                                   layer_fit, layer_gap, layer_xs, layers_room, ring_fit)
 
 # a colour for each schedule position (the same in the elevation and the section titles)
 POSITION_COLORS = {"end": "#d35400", "mid": "#2471a3", "interior": "#c0392b", "cant_supp": "#7d3c98",
@@ -67,6 +68,7 @@ class BeamSectionView(_View):
         self.k, self.unit = 1000.0, "mm"
         self.color = "#c0392b"
         self.problem = ""
+        self.agg = 0.0  # nominal maximum aggregate (m; 0: 20 mm assumed)
         self.group: List["BeamSectionView"] = []  # views drawn at one scale (the columns of a schedule)
 
     def _fit_scale(self) -> float:
@@ -90,12 +92,12 @@ class BeamSectionView(_View):
             name, n, db = entry[:3]
             if n and db:
                 dias = entry[3] if len(entry) > 3 else [db] * n
-                ok, gap, need = layer_fit(b, self.cover, self.tie_d, dias)
+                ok, gap, need = layer_fit(b, self.cover, self.tie_d, dias, self.agg)
                 if not ok:
                     side, row = _layer_of(name)
                     where = side if row == 0 else f"{side} {'2nd' if row == 1 else str(row + 1) + 'th'} layer"
                     return (f"{where}: {n} bars do not fit - clear gap {_fmt(max(gap, 0) * 1000)} mm < "
-                            f"{_fmt(need * 1000)} mm")
+                            f"{_fmt(need * 1000)} mm ({clear_rule('Beam', self.agg)})")
         tops = [e[2] for e in self.layers if e[1] and e[2] and _layer_of(e[0])[0] == "top"]
         bots = [e[2] for e in self.layers if e[1] and e[2] and _layer_of(e[0])[0] == "bottom"]
         ok, room = layers_room(self.shape["h"], self.cover, self.tie_d, tops, bots)
@@ -151,18 +153,21 @@ class BeamSectionView(_View):
         p.setPen(_pen(fg, 0.8))
         p.setBrush(QtGui.QColor(self.color))
         reach = {"top": c + td, "bottom": c + td}  # (each side's layers from the face, in turn)
+        last = {"top": 0.0, "bottom": 0.0}  # (the largest bar of the layer before, each side)
         for entry in self.layers:
             name, n, db = entry[:3]
             if not n or not db:
                 continue
             dias = entry[3] if len(entry) > 3 else [db] * n
             side, row = _layer_of(name)
+            if last[side]:  # (the clear gap between layers: the one the depth check uses)
+                reach[side] += layer_gap(last[side], db)
             y = reach[side] + db / 2  # (the layer's largest bar sets its row)
-            reach[side] += db + max(MIN_CLEAR, db)
+            reach[side] += db
+            last[side] = db
             if side == "bottom":
                 y = h - y
-            x0, x1 = -b / 2 + c + td + dias[0] / 2, b / 2 - c - td - dias[-1] / 2
-            xs = [0.0] if len(dias) == 1 else [x0 + (x1 - x0) * i / (len(dias) - 1) for i in range(len(dias))]
+            xs = layer_xs(b, c, td, dias)  # (equal clear gaps: as the fit check)
             for x, dd in zip(xs, dias):
                 rad = max(2.0, dd * s / 2)
                 yy = y + ((db - dd) / 2 if side == "top" else -(db - dd) / 2)  # (a smaller bar sits on the stirrup side)
@@ -203,6 +208,7 @@ class ColumnSectionView(_View):
         self.legs2 = self.legs3 = 2
         self.k, self.unit = 1000.0, "mm"
         self.problem = ""
+        self.agg = 0.0  # nominal maximum aggregate (m; 0: 20 mm assumed)
 
     def set_data(self, shape, n2, n3, n_round, db, tie_d, cover, legs2, legs3, k, unit):
         self.shape, self.n2, self.n3, self.n_round = shape, n2, n3, n_round
@@ -214,17 +220,16 @@ class ColumnSectionView(_View):
     def _check(self) -> str:
         if not self.shape:
             return ""
-        if "d" in self.shape:
-            d = self.shape["d"]
-            ring = math.pi * (d - 2 * (self.cover + self.tie_d) - self.db)
-            gap = ring / max(self.n_round, 1) - self.db
-            need = max(self.db, MIN_CLEAR)
-            return "" if gap >= need - 1e-9 else \
-                f"{self.n_round} bars do not fit around - clear gap {_fmt(max(gap, 0) * 1000)} mm < {_fmt(need * 1000)} mm"
+        rule = clear_rule("Column", self.agg)
+        if "d" in self.shape:  # (the straight gap between neighbouring bars: as the model check)
+            ok, gap, need = ring_fit(self.shape["d"], self.cover, self.tie_d, self.n_round, self.db, self.agg)
+            return "" if ok else (f"{self.n_round} bars do not fit around - clear gap {_fmt(max(gap, 0) * 1000)} mm"
+                                  f" < {_fmt(need * 1000)} mm ({rule})")
         for n, w, face in ((self.n2, self.shape["h"], "local 2 faces"), (self.n3, self.shape["b"], "local 3 faces")):
-            ok, gap, need = bar_fit(w, self.cover, self.tie_d, n, self.db)
+            ok, gap, need = bar_fit(w, self.cover, self.tie_d, n, self.db, "Column", self.agg)
             if not ok:
-                return f"{face}: {n} bars do not fit - clear gap {_fmt(max(gap, 0) * 1000)} mm < {_fmt(need * 1000)} mm"
+                return (f"{face}: {n} bars do not fit - clear gap {_fmt(max(gap, 0) * 1000)} mm < "
+                        f"{_fmt(need * 1000)} mm ({rule})")
         if self.legs2 > self.n3 or self.legs3 > self.n2:
             return "more tie legs than bars to hold on that face"
         return ""
@@ -600,34 +605,54 @@ class BeamElevationView(_View):
                 p.setPen(_pen(fg, 1.2))
                 p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, yy), QtCore.QPointF(x - 9, yy + 14),
                                                QtCore.QPointF(x + 9, yy + 14)]))
-        # stirrups at their spacing in each part (not inside the supports)
+        # stirrups: along each span from 50 mm off a support's face (as the typical details) to
+        # 50 mm off the other, each step the spacing of the part it starts in - so no gap is
+        # wider than the spacing where it lies, at the junction of two parts too; the last one
+        # 50 mm off the face (a closer gap where the length does not divide)
+        covers = g.get("covers") or [cover] * len(parts)
         sup_spans = [(X(st) - w * s / 2, X(st) + w * s / 2) for st, (k, w, _) in sups.items() if k != "restraint"]
         tie_col = QtGui.QColor("#9aa3ab" if dark else "#7f8790")
-        for pos, a, b, z, _tag, mine, *num in parts:
-            if z is None or not z.stirrup_size or z.stirrup_spacing <= 0:
-                continue
-            sp = z.stirrup_spacing * tm * s
-            if sp < 2.5:
-                continue  # (closer than the screen can show)
-            dt = diam.get(z.stirrup_size, 0.009)
-            p.setPen(_pen(tie_col if mine else grey, max(0.7, dt * s)))
-            # (as the typical details: the first stirrup 50 mm from the face of a support)
-            sa, sb = sups.get(round(a, 9)), sups.get(round(b, 9))
-            x_lo = X(a) + (sa[1] / 2 + 0.05) * s if sa is not None and sa[0] != "restraint" else X(a) + sp / 2
-            x_hi = X(b) - (sb[1] / 2 + 0.05) * s if sb is not None and sb[0] != "restraint" else X(b)
+        self.stirrup_xs = []  # (station of each stirrup drawn, line units: for checks)
+        for g_ in ln.segments:
+            sa, sb = sups.get(round(g_.start, 9)), sups.get(round(g_.end, 9))
+            lo = g_.start + ((sa[1] / 2 + 0.05) / tm if sa is not None and sa[0] != "restraint" else 0.05 / tm)
+            hi = g_.end - ((sb[1] / 2 + 0.05) / tm if sb is not None and sb[0] != "restraint" else 0.05 / tm)
+            mine_parts = [(i, pt) for i, pt in enumerate(parts) if pt[1] < g_.end - 1e-9 and pt[2] > g_.start + 1e-9]
+
+            def part_at(st):
+                for i, pt in mine_parts:
+                    if pt[1] - 1e-9 <= st <= pt[2] + 1e-9:
+                        return i, pt
+                return None, None
+            st = lo
             xs_ = []
-            xx = x_lo
-            while xx <= x_hi + 1e-6:
-                xs_.append(xx)
-                xx += sp
-            if sb is not None and sb[0] != "restraint" and xs_ and x_hi - xs_[-1] > 0.3 * sp:
-                xs_.append(x_hi)  # (the last one 50 mm from the face too)
-            for xx in xs_:
-                st = a + (xx - X(a)) / (tm * s)
-                if not any(lo - 1 <= xx <= hi + 1 for lo, hi in sup_spans) and \
-                        X(0) + cover * s < xx < X(ln.length) - cover * s:
-                    p.drawLine(QtCore.QPointF(xx, yb0 + (cover + dt / 2) * s),
-                               QtCore.QPointF(xx, Y1(st) - (cover + dt / 2) * s))
+            while st <= hi + 1e-9:
+                i, pt = part_at(st)
+                z = pt[3] if pt is not None else None
+                if z is None or not z.stirrup_size or z.stirrup_spacing <= 0:
+                    # (no stirrups here: on to the next part)
+                    nxt = min([q_[1][1] for q_ in mine_parts if q_[1][1] > st + 1e-9] or [hi + 1])
+                    st = nxt
+                    continue
+                xs_.append((st, i))
+                st += z.stirrup_spacing
+            if xs_ and hi - xs_[-1][0] > 1e-6:
+                i, pt = part_at(hi)
+                if pt is not None and pt[3] is not None and pt[3].stirrup_size and pt[3].stirrup_spacing > 0:
+                    xs_.append((hi, i))  # (the last one 50 mm off the face)
+            for st, i in xs_:
+                z, mine = parts[i][3], parts[i][5]
+                dt = diam.get(z.stirrup_size, 0.009)
+                xx = X(st)
+                if z.stirrup_spacing * tm * s < 2.5 and xs_ and (st, i) not in (xs_[0], xs_[-1]):
+                    continue  # (closer than the screen can show)
+                self.stirrup_xs.append(st)
+                cv = covers[i]
+                if any(lo_ + 0.5 < xx < hi_ - 0.5 for lo_, hi_ in sup_spans):
+                    continue
+                p.setPen(_pen(tie_col if mine else grey, max(0.7, dt * s)))
+                p.drawLine(QtCore.QPointF(xx, yb0 + (cv + dt / 2) * s),
+                           QtCore.QPointF(xx, Y1(st) - (cv + dt / 2) * s))
         # bars: top and bottom of each part (1st layers), hooked down / up at the end supports
         bar_col = QtGui.QColor("#e74c3c" if dark else "#c0392b")
         bar_other = QtGui.QColor(bar_col)  # (the bars of another tag: faded)
@@ -637,7 +662,7 @@ class BeamElevationView(_View):
         # clear gap max(db, 25 mm) further in); the 1st layer's first group (the corner bars, the
         # same along the set) on the line, its further groups as a second line just inside it
         # over their part; every line hooked at an end support
-        def bar_line(a_, b_, depth_off, top_side, db, col, inset_px=0.0):
+        def bar_line(a_, b_, depth_off, top_side, db, col, inset_px=0.0, cover=cover):
             for pa, pb, d in (pieces(a_, b_) if not top_side else [(a_, b_, None)]):
                 y = (yb0 + depth_off * s + inset_px) if top_side else (yb0 + d * s - depth_off * s - inset_px)
                 xa, xb = X(pa), X(pb)
@@ -658,27 +683,34 @@ class BeamElevationView(_View):
                 if inset_px:  # (the ends of bars that stop in the span: short ticks)
                     for xx in (xa, xb):
                         p.drawLine(QtCore.QPointF(xx, y - 2.5), QtCore.QPointF(xx, y + 2.5))
-        for pos, a, b, z, _tag, mine, *num in parts:
+        self.bar_offsets = []  # (part index, top?, layer, depth of the axis from the face m: for checks)
+        for pi, (pos, a, b, z, _tag, mine, *num) in enumerate(parts):
             if z is None:
                 continue
             col = bar_col if mine else bar_other
             dt = diam.get(z.stirrup_size, 0.009)
+            cv = covers[pi]  # (the part's own set's cover)
             for layers, top_side in ((z.top_layers(), True), (z.bottom_layers(), False)):
-                reach = cover + dt
+                reach = cv + dt
+                last = 0.0
                 for li, layer in enumerate(layers):
                     gs = layer.groups()
                     if not gs:
                         continue
                     dmax = max(diam.get(sz, 0.016) for _n, sz in gs)
+                    if last:  # (the gap between layers: the one the depth check uses)
+                        reach += layer_gap(last, dmax)
                     off = reach + dmax / 2
-                    reach += dmax + max(0.025, dmax)
+                    reach += dmax
+                    last = dmax
+                    self.bar_offsets.append((pi, top_side, li, off))
                     if li == 0:
-                        bar_line(a, b, off, top_side, diam.get(gs[0][1], 0.016), col)
+                        bar_line(a, b, off, top_side, diam.get(gs[0][1], 0.016), col, cover=cv)
                         if len(gs) > 1:  # (the bars beside the corners: a line just inside)
                             bar_line(a, b, off, top_side, max(diam.get(sz, 0.016) for _n, sz in gs[1:]), col,
-                                     inset_px=max(3.0, 0.5 * dmax * s + 2))
+                                     inset_px=max(3.0, 0.5 * dmax * s + 2), cover=cv)
                     else:
-                        bar_line(a, b, off, top_side, dmax, col)
+                        bar_line(a, b, off, top_side, dmax, col, cover=cv)
         # labels of each part of this tag: top bars above the beam, bottom bars and stirrups below
         for pos, a, b, z, _tag, mine, *num in parts:
             w = X(b) - X(a)
@@ -716,7 +748,7 @@ class BeamElevationView(_View):
             if mine:
                 continue
             w = X(b) - X(a)
-            t = f"set {tag}" if tag else "no set (designed)"
+            t = f"set {tag}" if tag else "no set (to be designed)"
             if fm.horizontalAdvance(t) + 14 > w:
                 t = tag or "-"
             bw = min(w - 4, fm.horizontalAdvance(t) + 12)
@@ -868,7 +900,7 @@ class ColumnStackView(_View):
             # the bars: inside each face at the cover, on through the floor above (a lap)
             c = QtGui.QColor(col)
             c.setAlpha(alpha)
-            off = min((s["cover"] + s["db"] / 2) * sx, w / 3)
+            off = min((s["cover"] + s.get("tie_d", 0.0) + s["db"] / 2) * sx, w / 3)  # (to the bar's axis)
             lap = 0.0 if i == len(self.storeys) - 1 else min(18.0, (ys[i + 1] - ys[i + 2]) * 0.25)
             if s["bars"]:
                 p.setPen(_pen(c, 2.0))

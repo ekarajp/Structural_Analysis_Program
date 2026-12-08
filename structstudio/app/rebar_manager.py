@@ -35,6 +35,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
         self.model = doc.model
         self.du = DisplayUnits.of(self.model)
         self.sizes: Dict[str, RebarSize] = copy.deepcopy(self.model.rebar_sizes)
+        self.renames: Dict[str, str] = {}  # first name -> name now (the rebar sets follow on OK)
         self.setWindowTitle("Reinforcing Bar Sizes")
         self.resize(640, 460)
         lay = QtWidgets.QHBoxLayout(self)
@@ -115,17 +116,20 @@ class RebarSizesDialog(QtWidgets.QDialog):
                     raise ValueError(f"{txt!r} already exists")
                 s.name = txt
                 self.sizes = {(txt if k == old else k): v for k, v in self.sizes.items()}
+                if txt != old:  # (the rebar sets follow the new name on OK)
+                    first = next((o for o, nw in self.renames.items() if nw == old), old)
+                    self.renames[first] = txt
             elif item.column() == 2:
-                d = float(txt) / self.du.factor("section_dim")
-                if d <= 0:
-                    raise ValueError("diameter must be > 0")
+                d = _positive(txt, "diameter") / self.du.factor("section_dim")
+                if not (math.isfinite(d) and d > 0):
+                    raise ValueError("diameter must be a finite number > 0")
                 s.diameter = d
                 s.area = math.pi * d * d / 4.0  # a new diameter: nominal area of a round bar
                 s.standard = ""
             elif item.column() == 3:
-                a = float(txt) / self.du.factor("section_area")
-                if a <= 0:
-                    raise ValueError("area must be > 0")
+                a = _positive(txt, "area") / self.du.factor("section_area")
+                if not (math.isfinite(a) and a > 0):
+                    raise ValueError("area must be a finite number > 0")
                 s.area = a
                 s.standard = ""
         except ValueError as exc:
@@ -194,9 +198,29 @@ class RebarSizesDialog(QtWidgets.QDialog):
 
     def _ok(self):
         sizes = copy.deepcopy(self.sizes)
-        if sizes != self.model.rebar_sizes:
-            self.doc.edit(lambda m: setattr(m, "rebar_sizes", sizes))
+        renames = {o: n for o, n in self.renames.items() if o != n and o in self.model.rebar_sizes}
+        if sizes != self.model.rebar_sizes or renames:
+            def change(m):
+                from ..model.reinforcement import rename_rebar_size
+                m.rebar_sizes = sizes
+                for o, n in renames.items():  # (renamed only: the sets keep their bars)
+                    rename_rebar_size(m.design, o, n)
+            self.doc.edit(change)
         self.accept()
+
+
+def _positive(txt: str, what: str) -> float:
+    """A number typed (a decimal comma read as a point): finite and > 0, else ValueError."""
+    t = txt.strip().replace(" ", "")
+    if "," in t and "." not in t:
+        t = t.replace(",", ".")
+    try:
+        v = float(t)
+    except ValueError:
+        raise ValueError(f"{what}: {txt!r} is not a number") from None
+    if not math.isfinite(v) or v <= 0:
+        raise ValueError(f"{what} must be a finite number > 0 (not {txt!r})")
+    return v
 
 
 class RebarCatalogDialog(QtWidgets.QDialog):

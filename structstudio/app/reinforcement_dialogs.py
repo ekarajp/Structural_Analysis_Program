@@ -26,7 +26,9 @@ from ..model.reinforcement import (BEAM_POSITIONS, BEAM_SET_PREFIX, COLUMN_SET_P
 from .reinforcement_views import (POSITION_COLORS, POSITION_NUMBER, STACK_COLORS, BeamElevationView,
                                   BeamSectionView, ColumnSectionView, ColumnStackView, typical_line)
 
-NONE_MARK = "(none - designed)"
+NONE_MARK = "(none - to be designed)"
+# (said wherever a set's state is shown: a set given is not a member checked)
+NO_CHECK = "no strength check has been run (concrete frame design is not available yet)"
 # the reach of the support bars, as on the drawings (fraction of the span)
 END_REACH = [(0.2, "L/5"), (0.25, "L/4"), (0.3, "0.3 L"), (1.0 / 3.0, "L/3")]
 SUPPORT_REACH = [(0.25, "L/4"), (0.3, "0.3 L"), (1.0 / 3.0, "L/3")]
@@ -56,26 +58,47 @@ def _natural(name: str):
 
 class LengthBox(QtWidgets.QDoubleSpinBox):
     """A length in the display unit, within ``lo_m`` .. ``hi_m`` metres, stepping by
-    ``step_m`` (value() / setValue() in model units)."""
+    ``step_m`` (value() / setValue() in model units).  A value given (from the model) is
+    kept exactly while the box is not changed - no rounding to the decimals shown, no
+    clamping: a value outside the usual range widens the range (and says so) rather than
+    being cut."""
 
     def __init__(self, model, k: float, unit: str, lo_m: float, hi_m: float, step_m: float, parent=None):
         super().__init__(parent)
         self._L = model.units.factor("length")  # model -> m
         self._k = k  # model -> shown
         f = k / self._L  # m -> shown
-        dec = 0 if f >= 1000 else 1 if f >= 100 else 3
-        self.setDecimals(dec)
-        self.setRange(lo_m * f, hi_m * f)
+        self._dec = 0 if f >= 1000 else 1 if f >= 100 else 3
+        self._lo, self._hi = lo_m * f, hi_m * f
+        self.setDecimals(self._dec)
+        self.setRange(self._lo, self._hi)
         self.setSingleStep(step_m * f)
         self.setSuffix(f" {unit}")
         self.setKeyboardTracking(False)
         self.setAccelerated(True)
+        self._exact = None  # (the model value given, while the box shows it unchanged)
+        self._shown = None
 
     def model_value(self) -> float:
+        if self._exact is not None and self._shown is not None and abs(self.value() - self._shown) < 1e-12:
+            return self._exact  # (not changed: the value as it was, to the last digit)
         return self.value() / self._k
 
     def set_model_value(self, v: float):
-        self.setValue(v * self._k)
+        import math
+        shown = v * self._k
+        dec = self._dec  # (enough decimals to show it as it is: 152.4, 41.275)
+        while dec < 6 and abs(round(shown, dec) - shown) > 1e-9 * max(1.0, abs(shown)):
+            dec += 1
+        self.setDecimals(dec)
+        lo, hi = min(self._lo, shown), max(self._hi, shown)
+        self.setRange(lo, hi)
+        out = math.isfinite(shown) and (shown < self._lo - 1e-9 or shown > self._hi + 1e-9)
+        self.setToolTip(f"{_num(shown)} is outside the usual {_num(self._lo)} .. {_num(self._hi)}: kept as it is"
+                        if out else "")
+        self.setStyleSheet("QDoubleSpinBox { color: #b9770e; }" if out else "")
+        self.setValue(shown)
+        self._exact, self._shown = v, self.value()
 
 
 class SizeBox(QtWidgets.QComboBox):
@@ -94,6 +117,12 @@ class SizeBox(QtWidgets.QComboBox):
 
     def set_size(self, name: str):
         i = self.findData(name)
+        if i < 0 and name:  # (a size not in the project: kept as it is, marked - never another size)
+            self.addItem(f"{name}  (not in Define > Reinforcing Bar Sizes)", name)
+            i = self.count() - 1
+            self.setItemData(i, QtGui.QBrush(QtGui.QColor("#c0392b")), QtCore.Qt.ForegroundRole)
+            self.setToolTip(f"{name} is not a bar size of the project: kept; give it in Define > Reinforcing "
+                            "Bar Sizes or pick another size")
         if i >= 0:
             self.setCurrentIndex(i)
 
@@ -375,6 +404,12 @@ class _ScheduleDialog(QtWidgets.QDialog):
         head.addWidget(self.tie_mat, 1, 2)
         head.addWidget(QtWidgets.QLabel("Clear cover to the stirrups"), 0, 3)
         head.addWidget(self.cover, 0, 4)
+        self.aggregate = LengthBox(self.model, self.k, self.ulen, 0.0, 0.05, 0.005)
+        self.aggregate.setSpecialValueText("20 (assumed)" if self.ulen == "mm" else "not given (20 mm)")
+        self.aggregate.setToolTip("Nominal maximum aggregate size: the least clear gap between bars is at least "
+                                  "4/3 of it (ACI 318-19 25.2.1, 25.2.3); not given: 20 mm assumed")
+        head.addWidget(QtWidgets.QLabel("Max aggregate"), 3, 3)
+        head.addWidget(self.aggregate, 3, 4)
         head.addWidget(QtWidgets.QLabel("Section shown"), 1, 3)
         head.addWidget(self.section_box, 1, 4)
         self.copy_src = QtWidgets.QComboBox()
@@ -407,9 +442,10 @@ class _ScheduleDialog(QtWidgets.QDialog):
         mode = QtWidgets.QHBoxLayout(mode_box)
         self.lock = QtWidgets.QRadioButton("Locked")
         self.unlock = QtWidgets.QRadioButton("Unlocked")
-        self.lock.setToolTip(f"The {self.kind.lower()}s of this rebar set are checked with these bars")
-        self.unlock.setToolTip(f"The {self.kind.lower()}s of this rebar set are designed anew; the bars are kept "
-                               "for when it is locked again")
+        self.lock.setToolTip(f"These bars are the ones given to the {self.kind.lower()}s of this rebar set "
+                             f"(to be checked by the concrete design; {NO_CHECK})")
+        self.unlock.setToolTip(f"The {self.kind.lower()}s of this rebar set are to be designed; the bars are kept "
+                               "aside for when it is locked again")
         self.lock_group = QtWidgets.QButtonGroup(self)
         self.lock_group.setExclusive(True)
         for b in (self.lock, self.unlock):
@@ -456,8 +492,8 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.error.setWordWrap(True)
         right.addWidget(self.error)
         note = QtWidgets.QLabel(
-            f"Locked: its {self.kind.lower()}s are checked with these bars; unlocked or with no set: designed. "
-            "Changing a set keeps the analysis results.")
+            f"Locked: these bars are given to its {self.kind.lower()}s; unlocked or with no set: to be designed. "
+            f"Bars given are not a strength check - {NO_CHECK}. Changing a set keeps the analysis results.")
         note.setToolTip(
             f"A rebar set is the bars of one place ({'a run of whole spans of one depth along a beam line' if self.kind == 'Beam' else 'a run of columns in a column stack'}). "
             f"Make and place the sets with Design > Concrete Frame Design > Assign {self.kind} Rebar Set, or "
@@ -474,7 +510,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         right.addWidget(bb)
         self.build_body()
-        for w in (self.cover,):
+        for w in (self.cover, self.aggregate):
             w.valueChanged.connect(self.redraw)
         self.section_box.currentIndexChanged.connect(self.redraw)
         self.lock.toggled.connect(self._mode_changed)
@@ -511,9 +547,10 @@ class _ScheduleDialog(QtWidgets.QDialog):
 
     def _mode_changed(self, *_):
         locked = self.lock.isChecked()
-        self.lock_note.setText(f"- the {self.kind.lower()}s of this rebar set are checked with these bars" if locked else
-                               f"- the {self.kind.lower()}s of this rebar set are designed anew; these bars are kept "
-                               "for when it is locked again")
+        self.lock_note.setText(f"- bars given to the {self.kind.lower()}s of this rebar set (not yet checked)"
+                               if locked else
+                               f"- the {self.kind.lower()}s of this rebar set are to be designed; these bars are kept "
+                               "aside for when it is locked again")
         self.enable_bars(locked and self._current is not None)
         if self._current is not None and not self._loading:
             self.table[self._current].locked = locked
@@ -576,7 +613,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         has_mats = bool(rebar_materials(self.model))
         for w in (self.long_mat, self.tie_mat):
             w.setEnabled(on and has_mats)
-        for w in (self.cover, self.section_box, self.lock, self.unlock, self.copy_src, self.copy_btn,
+        for w in (self.cover, self.aggregate, self.section_box, self.lock, self.unlock, self.copy_src, self.copy_btn,
                   self.tag_edit, self.tag_lock):
             w.setEnabled(on)
 
@@ -619,6 +656,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
                 i = cb.findText(v) if v else 0
                 cb.setCurrentIndex(max(0, i))
             self.cover.set_model_value(r.cover)
+            self.aggregate.set_model_value(r.aggregate)
             self._fill_sections(name)
             self.show_mark(r)
             (self.lock if r.locked else self.unlock).setChecked(True)
@@ -633,6 +671,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         r.long_material = self.long_mat.currentText() if mats else ""
         r.tie_material = self.tie_mat.currentText() if mats else ""
         r.cover = self.cover.model_value()
+        r.aggregate = self.aggregate.model_value()
         r.locked = self.lock.isChecked()
         r.label = self.tag_edit.text().strip()
         r.tag_locked = self.tag_lock.isChecked() and bool(r.label)
@@ -694,28 +733,20 @@ class _ScheduleDialog(QtWidgets.QDialog):
         if self._current is None or self._current not in self.table:
             self.laps.setText("")
             return
-        from ..model.reinforcement import set_lengths
+        from ..model.reinforcement import lengths_text, set_lengths
         r = copy.deepcopy(self.table[self._current])
         try:
             self.read_mark(r)
         except ValueError:
             pass
+        # (every concrete of the set's members: the one that controls named)
         secs = sorted({self.model.frames[n].section for n in self._users(self._current)}, key=_natural)
-        sec = secs[0] if secs else (self.section_box.currentText() or None)
-        lens = set_lengths(self.model, self.kind, r, sec)
+        if not secs and self.section_box.currentText():
+            secs = [self.section_box.currentText()]
         k = self.k / self.model.units.factor("length")  # m -> shown
-        parts = []
-        for size, (ld, ld_top, lap, lap_top) in lens.items():
-            if not ld:
-                continue
-            if self.kind == "Column":
-                parts.append(f"{size}: ld {_num(round(ld * k, 3))}, lap {_num(round(lap * k, 3))}")
-            else:
-                parts.append(f"{size}: ld {_num(round(ld * k, 3))} (top {_num(round(ld_top * k, 3))}), "
-                             f"lap {_num(round(lap * k, 3))} (top {_num(round(lap_top * k, 3))})")
-        self.laps.setText(("Development / lap lengths, class B (ACI 318-19, " + self.ulen + "): " + "; ".join(parts))
-                          if parts else "Development / lap lengths: give fy of the bars' material and f'c of the "
-                                        "concrete to see them")
+        txt = lengths_text(set_lengths(self.model, self.kind, r, secs), k, self.ulen, self.kind)
+        self.laps.setText(("Development / class B tension lap lengths (ACI 318-19 25.4.2, 25.5): " + txt)
+                          if txt else "")
 
     def _tag_edited(self, text):
         """A tag typed: locked (Auto Tag keeps it); the list shows it at once."""
@@ -818,7 +849,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         n = len(self._users(name))
         text = f"Delete rebar set {name}?"
         if n:
-            text += f"\n\nIt is assigned to {n} {self.kind.lower()}(s): they will be designed instead."
+            text += f"\n\nIt is assigned to {n} {self.kind.lower()}(s): they will have no rebar set (to be designed)."
         if QtWidgets.QMessageBox.question(self, "Delete", text) != QtWidgets.QMessageBox.Yes:
             return
         if name in self.added:
@@ -1319,6 +1350,7 @@ class BeamScheduleDialog(_ScheduleDialog):
                       for i, b in enumerate(lst)]
             shp = self._shape(sec) if sec else shape
             td = tie.diameter * L if tie else 0.0
+            pn.view.agg = self.aggregate.model_value() * L
             pn.view.set_data(shp, layers, cover, td, km, self.ulen, POSITION_COLORS[pos])
             if shp:  # how many layers fit this depth, each side with the other side's layers
                 tl = [max(b.diameters(dmap)) for b in z.top_layers() if b.total()]
@@ -1388,12 +1420,33 @@ class BeamScheduleDialog(_ScheduleDialog):
                             w = (sec.t3 * c + (sec.t2 or sec.t3) * math.sqrt(max(0.0, 1 - c * c))) * L
                         break
                     if fr.type == "Beam" and sp.kind == "beam" and fr.name not in line.frames:
-                        w, gd = (sec.t2 or 0.3) * L, sec.t3 * L
+                        # (a girder at an angle: its width cut along this line, w / sin)
+                        pa, pb = m.points.get(fr.point_i), m.points.get(fr.point_j)
+                        sn = 1.0
+                        if pa is not None and pb is not None:
+                            gx, gy = pb.x - pa.x, pb.y - pa.y
+                            gn = math.hypot(gx, gy) or 1.0
+                            sn = max(abs(ux * gy / gn - uy * gx / gn), 0.2)
+                        w, gd = (sec.t2 or 0.3) * L / sn, sec.t3 * L
                         break
             elif sp.kind == "column":
                 w = 0.40
-            if sp.kind == "wall":
+            if sp.kind == "wall":  # (a wall: its thickness cut along this line, t / sin)
                 w = 0.25
+                for ar in m.areas.values():
+                    if ar.type != "Wall" or sp.point not in ar.points:
+                        continue
+                    ss = m.shell_sections.get(ar.section)
+                    pts = [m.points[q_] for q_ in ar.points if q_ in m.points]
+                    hor = [(b_.x - a_.x, b_.y - a_.y) for a_, b_ in zip(pts, pts[1:] + pts[:1])
+                           if math.hypot(b_.x - a_.x, b_.y - a_.y) > 1e-9]
+                    if ss is None or not ss.thickness or not hor:
+                        continue
+                    gx, gy = max(hor, key=lambda v: math.hypot(*v))
+                    gn = math.hypot(gx, gy)
+                    sn = max(abs(ux * gy / gn - uy * gx / gn), 0.2)
+                    w = ss.thickness * L / sn
+                    break
             sups[round(sp.station, 9)] = (sp.kind, w, gd)
         zones = {p: self.panels[p].value() for p in self.shown}
         diam = {n: rs.diameter * L for n, rs in m.rebar_sizes.items()}
@@ -1424,13 +1477,21 @@ class BeamScheduleDialog(_ScheduleDialog):
             parts.append((pos, a, b, z, st[i], st[i] == orig, num, lead_pos))
         span_tags = [(g.start, g.end, self.renamed.get(st[i], st[i]) if st[i] else None, st[i] == orig)
                      for i, g in enumerate(line.segments)]
+        # the cover of each part's own set (the set open: as edited; the others: as kept)
+        covers = []
+        for pos, a, b, z, tag, mine, _n, _l in parts:
+            if mine:
+                covers.append(self.cover.model_value() * L)
+            else:
+                o = self._other_tag(tag) if tag else None
+                covers.append(o.cover * L if o is not None and o.cover else self.cover.model_value() * L)
         # (the zone spacings are in model units: the view multiplies by to_m)
         if to_m != L:
             for part in parts:
                 if part[3] is not None:
                     part[3].stirrup_spacing = part[3].stirrup_spacing * L / to_m
         return {"depth": depth, "depths": depths, "supports": sups, "parts": parts, "span_tags": span_tags,
-                "diam": diam, "cover": self.cover.model_value() * L}
+                "diam": diam, "cover": self.cover.model_value() * L, "covers": covers}
 
     def read_mark(self, r: BeamReinforcement):
         self._read_common(r)
@@ -1515,7 +1576,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
                                        "run again)")
         self.storey_set = QtWidgets.QComboBox()
         self.storey_set.setToolTip("The rebar set of this storey: its own (a new set, starting from the bars "
-                                   "shown), the set of the storey below or above, or none (designed)")
+                                   "shown), the set of the storey below or above, or none (to be designed)")
         sf.addRow("Section", self.storey_section)
         sf.addRow("Rebar set", self.storey_set)
         sl.addLayout(sf)
@@ -1630,6 +1691,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
         sizes = self.model.rebar_sizes
         db = sizes[self.bar_size.size()].diameter * L if self.bar_size.size() in sizes else 0.0
         td = sizes[self.tie_size.size()].diameter * L if self.tie_size.size() in sizes else 0.0
+        self.view.agg = self.aggregate.model_value() * L
         self.view.set_data(shape, self.bars_2.value(), self.bars_3.value(), self.bars_total.value(), db, td,
                            self.cover.model_value() * L, self.legs_2.value(), self.legs_3.value(), self.k / L, self.ulen)
         self._draw_stack()
@@ -1677,11 +1739,12 @@ class ColumnScheduleDialog(_ScheduleDialog):
             if setname and setname not in colors:
                 colors[setname] = STACK_COLORS[len(colors) % len(STACK_COLORS)]
             bars = ties = ""
-            db = sp = se = le = 0.0
+            db = sp = se = le = td = 0.0
             if r is not None:
                 nb = r.bars_total if circ else r.bar_count()
-                bars = f"{nb}-{r.bar_size}" + ("" if r.locked else "  (unlocked: designed)")
+                bars = f"{nb}-{r.bar_size}" + ("" if r.locked else "  (unlocked: kept aside)")
                 db = sizes[r.bar_size].diameter * L if r.bar_size in sizes else 0.02
+                td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
                 sp, se, le = r.tie_spacing * L, r.tie_spacing_end * L, r.end_length * L
                 kk = self.k / L  # (m -> the section units shown)
                 ties = f"ties {r.tie_size} @ {_num(sp * kk)}" + (f", ends @ {_num(se * kk)}" if se else "") + \
@@ -1691,7 +1754,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
                         "mine": bool(setname) and setname == self._current,
                         "color": colors.get(setname, "#7f8c8d"), "db": db,
                         "cover": (r.cover if r is not None else 0.04 / L) * L, "tie_sp": sp, "tie_sp_end": se,
-                        "end_len": le})
+                        "end_len": le, "tie_d": td})
         return out
 
     def _draw_stack(self):
@@ -1955,15 +2018,35 @@ def assign_sets(doc, names: List[str], kind: str, mark: Optional[str], whole_lin
     False) - only those; (columns): "stack" - their whole column stacks; "column" - only those.
     A set is one place - a run of spans along a line, of columns in a stack: each further place
     gets a copy.  Design data: the analysis results are kept."""
+    from ..model import ModelError
+    from ..model.reinforcement import is_concrete_frame
     m = doc.model
+    table_attr = "beam_reinforcement" if kind == "Beam" else "column_reinforcement"
+    if mark not in (None, NEW_SET) and mark not in getattr(m.design, table_attr):
+        # (a name the form offered once - deleted since, or of another project: never assigned)
+        raise ModelError("UNKNOWN_REBAR_SET", f"Rebar set {mark} is not in this project (deleted, or the form "
+                                              f"was of another project): nothing assigned - pick a set again")
+    if bars_from and bars_from not in getattr(m.design, table_attr):
+        raise ModelError("UNKNOWN_REBAR_SET", f"Rebar set {bars_from} (bars of a new set) is not in this project: "
+                                              f"nothing assigned - pick again")
     spread = {True: "line", False: "beam"}.get(whole_line, whole_line) if isinstance(whole_line, bool) else whole_line
+    # (concrete members only - before and after the spread along spans / lines / stacks; a set
+    # taken off - none - from any member)
+    def usable(n):
+        return mark is None or is_concrete_frame(m, n)
+    names = [n for n in names if usable(n)]
     if kind == "Beam":
         targets = expand_to_lines(m, names, spread) if spread in ("line", "span") else \
             [n for n in names if n in m.frames and m.frames[n].type == "Beam"]
-        table_attr, prefix = "beam_reinforcement", BEAM_SET_PREFIX
+        prefix = BEAM_SET_PREFIX
     else:
         targets = column_targets(m, names, "column" if spread in ("column", "beam", False) else "stack")
-        table_attr, prefix = "column_reinforcement", COLUMN_SET_PREFIX
+        prefix = COLUMN_SET_PREFIX
+    skipped = [n for n in targets if not usable(n)]
+    targets = [n for n in targets if usable(n)]
+    if skipped:
+        doc.note(f"Rebar sets are for concrete members: {len(skipped)} {kind.lower()}(s) of another material "
+                 f"left as they were ({', '.join(skipped[:8])}{' ...' if len(skipped) > 8 else ''})", "info")
     if not targets:
         return 0, []
     made: List[str] = []
@@ -2013,9 +2096,10 @@ def assign_marks(doc, names: List[str], kind: str, mark: Optional[str], whole_li
 
 # ------------------------------------------------------------------------ the sets table
 TABLE_COLUMNS = [("kind", "Kind"), ("set", "Rebar set"), ("tag", "Tag"), ("status", "Status"),
+                 ("check", "Strength check"),
                  ("stories", "Stories"), ("members", "Members"), ("sections", "Sections")] + \
                 [(f"s{i + 1}", f"{i + 1} {POSITION_TITLES[p]}") for i, p in enumerate(BEAM_POSITIONS)] + \
-                [("bars", "Column bars / ties"), ("lap", "Lap, largest bar (class B)")]
+                [("bars", "Column bars / ties"), ("lap", "Development / class B lap (ACI 318-19), controlling")]
 
 
 def rebar_table_rows(model) -> List[List[str]]:
@@ -2024,7 +2108,8 @@ def rebar_table_rows(model) -> List[List[str]]:
     out = []
     for r in rebar_set_rows(model):
         r = dict(r)
-        r["status"] = "locked" if r["locked"] else "unlocked (designed)"
+        r["status"] = "locked - bars given" if r["locked"] else "unlocked - bars kept aside, to be designed"
+        r["check"] = "not run"  # (no concrete frame design yet: nothing is checked)
         r["members"] = str(r["members"]) if r["members"] else "no place"
         out.append([str(r.get(k, "")) for k, _t in TABLE_COLUMNS])
     return out

@@ -24,7 +24,7 @@ project's Rebar materials.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Sequence
 
 from .base import q
 
@@ -222,6 +222,7 @@ class BeamReinforcement:
     tie_material: str = ""  # Rebar material of the stirrups
     cover: float = q("length", 0.0)  # clear cover to the stirrups
     zones: Dict[str, BeamZone] = field(default_factory=dict)
+    aggregate: float = q("length", 0.0)  # nominal maximum aggregate size (0: not given - 20 mm assumed)
     end_zone: float = 0.25
     support_zone: float = 1.0 / 3.0
     # the corner bars, the same along the whole set: 2 at the top, 2 at the bottom (they hold the
@@ -267,6 +268,7 @@ class ColumnReinforcement:
     tie_spacing: float = q("length", 0.0)
     tie_spacing_end: float = q("length", 0.0)
     end_length: float = q("length", 0.0)
+    aggregate: float = q("length", 0.0)  # nominal maximum aggregate size (0: not given - 20 mm assumed)
     # locked: the frames of this rebar set are checked with its bars; unlocked: they are
     # designed anew - the bars are kept (for when it is locked again) but not used
     locked: bool = True
@@ -410,37 +412,81 @@ def set_all_locked(design, locked: bool) -> int:
 
 
 # --------------------------------------------------------------------------- fit of the bars
-MIN_CLEAR = 0.025  # m: least clear gap between bars (ACI 318 25.2.1: max(db, 25 mm))
+MIN_CLEAR = 0.025  # m: least clear gap between bars of a beam layer (ACI 318-19 25.2.1)
+COLUMN_MIN_CLEAR = 0.040  # m: of the longitudinal bars of a column (ACI 318-19 25.2.3)
+AGGREGATE_ASSUMED = 0.020  # m: the nominal maximum aggregate size when a set gives none
 
 
-def bar_fit(width: float, cover: float, tie_d: float, n: int, db: float):
-    """(fits, clear gap, least gap) of ``n`` bars of diameter ``db`` in one layer across
-    ``width`` (all in metres)."""
-    if n <= 1:
-        return True, 0.0, max(db, MIN_CLEAR)
-    gap = (width - 2 * (cover + tie_d) - n * db) / (n - 1)
-    need = max(db, MIN_CLEAR)
-    return gap >= need - 1e-9, gap, need
+def clear_need(db: float, kind: str = "Beam", aggregate: float = 0.0) -> float:
+    """The least clear gap between parallel bars (m), ACI 318-19: a beam layer max(25 mm, db,
+    4/3 dagg) (25.2.1); column longitudinal bars max(40 mm, 1.5 db, 4/3 dagg) (25.2.3).
+    ``aggregate`` 0: 20 mm assumed."""
+    agg = aggregate if aggregate and aggregate > 0 else AGGREGATE_ASSUMED
+    if kind == "Column":
+        return max(COLUMN_MIN_CLEAR, 1.5 * db, 4.0 / 3.0 * agg)
+    return max(MIN_CLEAR, db, 4.0 / 3.0 * agg)
 
 
-def layer_fit(width: float, cover: float, tie_d: float, dbs: List[float]):
-    """(fits, clear gap, least gap) of one layer of bars of diameters ``dbs`` (side to side)
-    across ``width`` (m): the gap is the even one between them; the least is 25 mm or the
-    largest bar."""
+def clear_rule(kind: str = "Beam", aggregate: float = 0.0) -> str:
+    """The rule of :func:`clear_need` in words (for the messages and the table)."""
+    agg = aggregate if aggregate and aggregate > 0 else AGGREGATE_ASSUMED
+    a = f"{agg * 1000:g} mm aggregate{'' if aggregate and aggregate > 0 else ' assumed'}"
+    if kind == "Column":
+        return f"ACI 318-19 25.2.3: max(40 mm, 1.5 db, 4/3 dagg), {a}"
+    return f"ACI 318-19 25.2.1: max(25 mm, db, 4/3 dagg), {a}"
+
+
+def layer_xs(width: float, cover: float, tie_d: float, dbs: List[float]) -> List[float]:
+    """The centres of a layer's bars across ``width`` from its centre line (m): the outer bars
+    against the stirrup legs, the clear gaps between bars all the same - the one layout the
+    drawing and the fit check use."""
     dbs = [d for d in dbs if d > 0]
-    if len(dbs) <= 1:
-        return True, 0.0, max(dbs[0] if dbs else 0.0, MIN_CLEAR)
+    if not dbs:
+        return []
+    if len(dbs) == 1:
+        return [0.0]
+    x = -width / 2 + cover + tie_d
     gap = (width - 2 * (cover + tie_d) - sum(dbs)) / (len(dbs) - 1)
-    need = max(max(dbs), MIN_CLEAR)
+    out = []
+    for d in dbs:
+        out.append(x + d / 2)
+        x += d + gap
+    return out
+
+
+def bar_fit(width: float, cover: float, tie_d: float, n: int, db: float, kind: str = "Beam",
+            aggregate: float = 0.0):
+    """(fits, clear gap, least gap) of ``n`` bars of diameter ``db`` in one row across
+    ``width`` (all in metres)."""
+    need = clear_need(db, kind, aggregate)
+    if n <= 1:
+        return True, 0.0, need
+    gap = (width - 2 * (cover + tie_d) - n * db) / (n - 1)
     return gap >= need - 1e-9, gap, need
 
 
-def ring_fit(d: float, cover: float, tie_d: float, n: int, db: float):
-    """(fits, clear gap, least gap) of ``n`` bars around a circular section of diameter ``d`` (m)."""
+def layer_fit(width: float, cover: float, tie_d: float, dbs: List[float], aggregate: float = 0.0):
+    """(fits, clear gap, least gap) of one beam layer of bars of diameters ``dbs`` (side to side)
+    across ``width`` (m), laid as :func:`layer_xs` (equal clear gaps); the least gap of the
+    largest bar (ACI 318-19 25.2.1)."""
+    dbs = [d for d in dbs if d > 0]
+    need = clear_need(max(dbs) if dbs else 0.0, "Beam", aggregate)
+    if len(dbs) <= 1:
+        return True, 0.0, need
+    gap = (width - 2 * (cover + tie_d) - sum(dbs)) / (len(dbs) - 1)
+    return gap >= need - 1e-9, gap, need
+
+
+def ring_fit(d: float, cover: float, tie_d: float, n: int, db: float, aggregate: float = 0.0):
+    """(fits, clear gap, least gap) of ``n`` bars around a circular column of diameter ``d``
+    (m): the gap is the straight one between the surfaces of neighbouring bars (the chord
+    between centres less db), the least that of column bars (ACI 318-19 25.2.3)."""
     import math
-    ring = math.pi * (d - 2 * (cover + tie_d) - db)
-    gap = ring / max(n, 1) - db
-    need = max(db, MIN_CLEAR)
+    need = clear_need(db, "Column", aggregate)
+    if n <= 1:
+        return True, 0.0, need
+    rc = (d - 2 * (cover + tie_d) - db) / 2.0
+    gap = 2.0 * rc * math.sin(math.pi / n) - db
     return gap >= need - 1e-9, gap, need
 
 
@@ -507,10 +553,12 @@ def fit_problems(model, r, sections, positions=None) -> List[str]:
                 for where, layer in rows:
                     if not layer.total():
                         continue
-                    ok, gap, need = layer_fit(shape["b"], cover, d(z.stirrup_size), layer.diameters(d))
+                    ok, gap, need = layer_fit(shape["b"], cover, d(z.stirrup_size), layer.diameters(d),
+                                              r.aggregate * L)
                     if not ok:  # (by the position's name: the section numbers are the schedule's)
                         out.append(f"{sec}: {title} {where} "
-                                   f"{layer.text()} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
+                                   f"{layer.text()} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm "
+                                   f"({clear_rule('Beam', r.aggregate * L)})")
         return out
     for sec in sections:
         shape = section_shape(model, sec)
@@ -519,16 +567,22 @@ def fit_problems(model, r, sections, positions=None) -> List[str]:
         db, td = d(r.bar_size), d(r.tie_size)
         if not db:
             continue
+        rule = clear_rule("Column", r.aggregate * L)
         if "d" in shape:
             n = r.bars_total
-            ok, gap, need = ring_fit(shape["d"], cover, td, n, db)
+            ok, gap, need = ring_fit(shape["d"], cover, td, n, db, r.aggregate * L)
             if not ok:
-                out.append(f"{sec}: {n}-{r.bar_size} around - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
+                out.append(f"{sec}: {n}-{r.bar_size} around - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm "
+                           f"({rule})")
             continue
         for n, w, face in ((r.bars_2, shape["h"], "local 2 faces"), (r.bars_3, shape["b"], "local 3 faces")):
-            ok, gap, need = bar_fit(w, cover, td, n, db)
+            ok, gap, need = bar_fit(w, cover, td, n, db, "Column", r.aggregate * L)
             if not ok:
-                out.append(f"{sec}: {face} {n}-{r.bar_size} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm")
+                out.append(f"{sec}: {face} {n}-{r.bar_size} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm "
+                           f"({rule})")
+        if r.tie_legs_2 > r.bars_3 or r.tie_legs_3 > r.bars_2:  # (a leg needs a bar to hold)
+            out.append(f"{sec}: ties {r.tie_legs_2} x {r.tie_legs_3} legs - more legs than bars to hold "
+                       f"({r.bars_3} x {r.bars_2} bars on the faces)")
     return out
 
 
@@ -662,12 +716,28 @@ def column_stacks(model, frames=None) -> List[List[str]]:
             parent[x] = parent[parent[x]]
             x = parent[x]
         return x
+    # a stack is a chain: at a joint a column joins the one going on from it (within 10
+    # degrees) - at a fork (a Y: two going on) only the clearly straightest, none when the
+    # branches are as straight as each other; columns side by side are never one stack
+    def dot(a, b):
+        return abs(sum(x * y for x, y in zip(unit[a], unit[b])))
+
+    def at_top(n, p):  # (p is the upper end of column n)
+        f = model.frames[n]
+        za, zb = _xyz(model, f.point_i)[2], _xyz(model, f.point_j)[2]
+        return p == (f.point_j if zb >= za else f.point_i)
     for p, lst in at.items():
-        for i in range(len(lst)):
-            for j in range(i + 1, len(lst)):
-                a, b = lst[i], lst[j]
-                if abs(sum(x * y for x, y in zip(unit[a], unit[b]))) >= cos_tol:
-                    parent[find(a)] = find(b)
+        lows = [n for n in lst if at_top(n, p)]
+        highs = [n for n in lst if not at_top(n, p)]
+        for lo in lows:
+            cands = sorted(((dot(lo, hi), hi) for hi in highs if dot(lo, hi) >= cos_tol), reverse=True)
+            if not cands or (len(cands) > 1 and cands[0][0] - cands[1][0] < 1e-6):
+                continue
+            hi = cands[0][1]
+            back = sorted(((dot(o, hi), o) for o in lows if dot(o, hi) >= cos_tol), reverse=True)
+            if back[0][1] != lo or (len(back) > 1 and back[0][0] - back[1][0] < 1e-6):
+                continue
+            parent[find(lo)] = find(hi)
     groups = {}
     for n in unit:
         groups.setdefault(find(n), []).append(n)
@@ -1043,60 +1113,185 @@ def keep_sets_apart(model, before: dict) -> List[tuple]:
 
 
 # ------------------------------------------------------------- development and lap lengths
-def development_length(db: float, fy: float, fc: float, top: bool = False, lam: float = 1.0) -> float:
-    """The development length of a straight bar in tension (m), ACI 318-19 25.4.2.3 (the
-    simplified expressions, SI): clear spacing >= db, clear cover >= db and stirrups at least
-    the code minimum - the usual beams and columns; uncoated bars (psi_e = 1), psi_t = 1.3 for
-    top bars (more than 300 mm of fresh concrete below), psi_g by the grade; sqrt(f'c) at most
-    8.3 MPa (25.4.1.4); at least 300 mm.  ``db`` m, ``fy`` / ``fc`` MPa.  0 when not known."""
+LAP_MAX_DB = 0.0362  # m: tension lap splices are not permitted for bars larger than No. 36 (#11) (ACI 318-19 25.5.1.1)
+
+
+def development(db: float, fy: float, fc: float, top: bool = False, cover_clear: float = None,
+                spacing_clear: float = None, lam: float = 1.0) -> dict:
+    """The development length of a straight bar in tension, ACI 318-19 25.4.2 (SI; ``db``,
+    covers and gaps in m, ``fy`` / ``fc`` in MPa), uncoated bars (psi_e = 1), normal-weight
+    concrete (lambda 1), psi_t 1.3 for top bars, psi_g by the grade, sqrt(f'c) <= 8.3 MPa
+    (25.4.1.4):
+
+    - the simplified expressions of 25.4.2.3 when the clear cover and the clear gap are both at
+      least db (the code also asks for at least the minimum stirrups / ties along ld - taken
+      as met, and said so); not known: the simplified expressions, their conditions said;
+    - else the general equation 25.4.2.4 with Ktr = 0 (permitted, conservative) and cb the
+      lesser of the cover to the bar's centre and half the centre spacing, (cb + Ktr)/db <= 2.5.
+
+    {"ld": the length (>= 300 mm, 25.4.2.1(b)), "ld_calc": before the 300 mm, "method":
+    "25.4.2.3" | "25.4.2.4", "notes": [..], "lap": class B tension lap = max(1.3 ld_calc,
+    300 mm) (25.5.2.1) or None where not permitted, "lap_note": why}; all 0 when fy or f'c is
+    not known."""
     import math
-    if db <= 0 or fy <= 0 or fc <= 0:
-        return 0.0
+    out = {"ld": 0.0, "ld_calc": 0.0, "method": "", "notes": [], "lap": None, "lap_note": ""}
+    if not (db > 0 and fy > 0 and fc > 0) or not all(math.isfinite(v) for v in (db, fy, fc)):
+        out["notes"].append("fy of the bars' material or f'c of the concrete is not given")
+        return out
     psi_t = 1.3 if top else 1.0
     psi_g = 1.0 if fy <= 420 + 1e-9 else 1.15 if fy <= 550 + 1e-9 else 1.3
-    k = 2.1 if db <= 0.0195 else 1.7  # (#6 and smaller / #7 and larger)
-    ld = fy * psi_t * psi_g / (k * lam * min(math.sqrt(fc), 8.3)) * db
-    return max(ld, 0.300)
+    sq = min(math.sqrt(fc), 8.3)
+    small = db <= 0.0195  # (No. 19 / #6 and smaller)
+    known = cover_clear is not None and spacing_clear is not None
+    if known and (cover_clear < db - 1e-9 or spacing_clear < db - 1e-9):
+        cb = min(cover_clear + db / 2, (spacing_clear + db) / 2)
+        ratio = min(max(cb, 1e-6) / db, 2.5)
+        psi_s = 0.8 if small else 1.0
+        ld = fy / (1.1 * lam * sq) * (psi_t * 1.0 * psi_s * psi_g / ratio) * db
+        out["method"] = "25.4.2.4"
+        why = []
+        if cover_clear < db - 1e-9:
+            why.append(f"clear cover {cover_clear * 1000:.0f} mm < db {db * 1000:.0f} mm")
+        if spacing_clear < db - 1e-9:
+            why.append(f"clear gap {spacing_clear * 1000:.0f} mm < db {db * 1000:.0f} mm")
+        out["notes"].append("simplified 25.4.2.3 not applicable (" + ", ".join(why) +
+                            f"): general equation 25.4.2.4, Ktr = 0, cb = {cb * 1000:.0f} mm")
+    else:
+        ld = fy * psi_t * psi_g / ((2.1 if small else 1.7) * lam * sq) * db
+        out["method"] = "25.4.2.3"
+        out["notes"].append("simplified 25.4.2.3: clear cover and clear gap >= db" +
+                            ("" if known else " assumed (not known here)") +
+                            ", stirrups / ties at least the code minimum along ld assumed")
+    out["ld_calc"] = ld
+    out["ld"] = max(ld, 0.300)
+    if db > LAP_MAX_DB:
+        out["lap_note"] = (f"no tension lap splice for bars larger than No. 36 (#11) - db {db * 1000:.0f} mm "
+                           f"(ACI 318-19 25.5.1.1): mechanical or welded splices")
+    else:
+        out["lap"] = max(1.3 * ld, 0.300)  # (1.3 x ld as computed, then the 300 mm - 25.5.2.1)
+    return out
+
+
+def development_length(db: float, fy: float, fc: float, top: bool = False, lam: float = 1.0) -> float:
+    """The development length in tension (m) by :func:`development` with its conditions met."""
+    return development(db, fy, fc, top, lam=lam)["ld"]
 
 
 def lap_length(db: float, fy: float, fc: float, top: bool = False) -> float:
-    """A tension lap splice, class B (ACI 318-19 25.5.2: 1.3 ld, at least 300 mm) - m."""
-    ld = development_length(db, fy, fc, top)
-    return max(1.3 * ld, 0.300) if ld else 0.0
+    """A class B tension lap splice (m): max(1.3 ld - ld before its 300 mm -, 300 mm) (ACI
+    318-19 25.5.2.1); 0 where not known or not permitted (bars larger than No. 36)."""
+    return development(db, fy, fc, top).get("lap") or 0.0
 
 
-def _strengths(model, r, section: str = None):
-    """(fy, f'c) in MPa of a set's longitudinal bars and its frames' concrete (0 when unknown)."""
-    k = model.units.factor("stress") / 1e6  # model stress -> MPa
-    mat = model.materials.get(r.long_material)
-    fy = (mat.fy or 0.0) * k if mat is not None and mat.fy else 0.0
-    fc = 0.0
-    sec = model.frame_sections.get(section) if section else None
-    cm = model.materials.get(sec.material) if sec is not None else None
-    if cm is not None and cm.fc:
-        fc = cm.fc * k
-    return fy, fc
+def _mpa(model, value) -> float:
+    return (value or 0.0) * model.units.factor("stress") / 1e6
 
 
-def set_lengths(model, kind: str, r, section: str = None) -> dict:
-    """The development and class B lap lengths (m) of a set's bars: {bar size: (ld bottom /
-    column, ld top, lap bottom / column, lap top)} - 0 where fy or f'c is not known."""
+def _clear_geometry(model, kind: str, r, section: str, size: str):
+    """(clear cover, least clear gap) in m of bar ``size`` of set ``r`` in ``section`` - from
+    the layouts the fit check uses; None where not known."""
     L = model.units.factor("length")
-    fy, fc = _strengths(model, r, section)
     sizes = model.rebar_sizes
+    shape = section_shape(model, section) if section else None
+
+    def d(sz):
+        return sizes[sz].diameter * L if sz in sizes else 0.0
     if kind == "Column":
-        names = [r.bar_size]
-    else:
-        names = sorted({s for z in r.zones.values() for s in z.sizes()} |
-                       {s for s in (r.corner_top, r.corner_bottom) if s})
-    out = {}
-    for n in names:
-        if n not in sizes:
+        td = d(r.tie_size)
+        cover = r.cover * L + td
+        if shape is None:
+            return cover, None
+        db = d(r.bar_size)
+        if "d" in shape:
+            return cover, ring_fit(shape["d"], r.cover * L, td, r.bars_total, db)[1]
+        gaps = [bar_fit(w, r.cover * L, td, n, db)[1] for n, w in ((r.bars_2, shape["h"]), (r.bars_3, shape["b"]))
+                if n > 1]
+        return cover, (min(gaps) if gaps else None)
+    covers, gaps = [], []
+    for z in r.zones.values():
+        for layer in z.top_layers() + z.bottom_layers():
+            if size not in layer.sizes():
+                continue
+            td = d(z.stirrup_size)
+            covers.append(r.cover * L + td)
+            if shape is not None and "b" in shape and layer.total() > 1:
+                gaps.append(layer_fit(shape["b"], r.cover * L, td, layer.diameters(d))[1])
+    return (min(covers) if covers else None), (min(gaps) if gaps else None)
+
+
+def longitudinal_sizes(kind: str, r) -> List[str]:
+    """The sizes of a set's longitudinal bars (not its stirrups / ties)."""
+    if kind == "Column":
+        return [r.bar_size] if r.bar_size else []
+    out = {sz for z in r.zones.values() for layer in z.top_layers() + z.bottom_layers() for sz in layer.sizes()}
+    out |= {s_ for s_ in (r.corner_top, r.corner_bottom) if s_}
+    return sorted(out)
+
+
+def set_lengths(model, kind: str, r, sections: Sequence[str] = ()) -> List[dict]:
+    """The development and lap lengths of a set's longitudinal bars in each concrete of its
+    members: [{"size", "section", "fc" MPa, "fy" MPa, "bottom": development(...), "top":
+    development(... top bars)}] - one row per bar size and section (a set over concretes of
+    several strengths: a row for each); fy of the longitudinal bars' material."""
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    mat = model.materials.get(r.long_material)
+    fy = _mpa(model, mat.fy) if mat is not None else 0.0
+    rows = []
+    secs = list(dict.fromkeys(sections)) or [None]
+    for size in longitudinal_sizes(kind, r):
+        if size not in sizes:
             continue
-        db = sizes[n].diameter * L
-        out[n] = (development_length(db, fy, fc), development_length(db, fy, fc, top=True),
-                  lap_length(db, fy, fc), lap_length(db, fy, fc, top=True))
-    return out
+        db = sizes[size].diameter * L
+        for sec in secs:
+            fs = model.frame_sections.get(sec) if sec else None
+            cm = model.materials.get(fs.material) if fs is not None else None
+            fc = _mpa(model, cm.fc) if cm is not None else 0.0
+            cover, gap = _clear_geometry(model, kind, r, sec, size)
+            rows.append({"size": size, "section": sec or "", "fc": fc, "fy": fy,
+                         "bottom": development(db, fy, fc, False, cover, gap),
+                         "top": development(db, fy, fc, kind != "Column", cover, gap)})
+    return rows
+
+
+def controlling_lengths(rows: List[dict]) -> Dict[str, dict]:
+    """{bar size: the row of :func:`set_lengths` with the longest top lap (the controlling
+    concrete), with "n_sections"} - for a one-line summary."""
+    out = {}
+    for row in rows:
+        key = row["size"]
+        lap = (row["top"]["lap"] or 0.0, row["top"]["ld"])
+        if key not in out or lap > out[key][0]:
+            out[key] = (lap, row)
+    res = {}
+    for k, (_lap, row) in out.items():
+        res[k] = dict(row, n_sections=len({r_["section"] for r_ in rows if r_["size"] == k}))
+    return res
+
+
+def lengths_text(rows: List[dict], k: float = 1000.0, unit: str = "mm", kind: str = "Beam") -> str:
+    """The lengths of :func:`set_lengths` in one line: each bar size's controlling values
+    (the concrete that gives the longest), its section when the set is over several
+    concretes, and the method / conditions."""
+    parts, notes = [], []
+    for size, row in controlling_lengths(rows).items():
+        b, t = row["bottom"], row["top"]
+        if not b["ld"]:
+            notes.append(f"{size}: " + "; ".join(b["notes"]))
+            continue
+        f = (lambda v: f"{v * k:.0f}" if k >= 100 else f"{v * k:.3f}" if k >= 0.5 else f"{v * k:.4g}")
+        where = (f" [controls: {row['section']}, f'c {row['fc']:.0f} MPa]" if row["n_sections"] > 1 else "")
+        if kind == "Column":
+            lap = f"lap {f(b['lap'])}" if b["lap"] else "lap: not permitted"
+            parts.append(f"{size}: ld {f(b['ld'])}, {lap}{where}")
+        else:
+            lap = (f"lap {f(b['lap'])} (top {f(t['lap'])})" if b["lap"] else "lap: not permitted")
+            parts.append(f"{size}: ld {f(b['ld'])} (top {f(t['ld'])}), {lap}{where}")
+        for n in b["notes"] + ([b["lap_note"]] if b["lap_note"] else []):
+            if n not in notes:
+                notes.append(f"{size}: {n}")
+    txt = (f"[{unit}] " + "; ".join(parts)) if parts else ""
+    return txt + ((" - " if txt else "") + " | ".join(notes) if notes else "")
 
 
 # ------------------------------------------------------------------- the rebar sets table
@@ -1111,20 +1306,30 @@ def rebar_set_rows(model) -> List[dict]:
         return [int(t) if t.isdigit() else t.lower() for t in _re.split(r"(\d+)", x or "")]
     design = model.design
     L = model.units.factor("length")
-    sizes = model.rebar_sizes
     rows = []
+    # (the beam lines and the users once for the whole table - not for every row)
+    users_of: Dict[tuple, List[str]] = {}
+    for n, f in model.frames.items():
+        if f.reinforcement:
+            users_of.setdefault(("Column" if f.type == "Column" else "Beam", f.reinforcement), []).append(n)
+    lines = None
     for kind, table in (("Beam", design.beam_reinforcement), ("Column", design.column_reinforcement)):
         for name in sorted(table, key=nat):
             r = table[name]
-            users = [n for n in mark_users(model.frames, name) if (model.frames[n].type == "Column") == (kind == "Column")]
+            users = users_of.get((kind, name), [])
             stories = sorted({str(model.frames[n].story) for n in users if model.frames[n].story}, key=nat)
             secs = sorted({model.frames[n].section for n in users}, key=nat)
             row = {"kind": kind, "set": name, "tag": r.label, "locked": bool(r.locked),
                    "stories": (stories[0] if len(stories) == 1 else f"{stories[0]} - {stories[-1]}") if stories else "",
                    "members": len(users), "frames": users, "sections": ", ".join(secs)}
             if kind == "Beam":
-                from .beam_lines import beam_lines
-                have = tag_positions(model.frames, beam_lines(model, users), name) if users else list(BEAM_POSITIONS)
+                if lines is None:
+                    from .beam_lines import beam_lines
+                    marked = [n for (k_, _s), ns in users_of.items() if k_ == "Beam" for n in ns]
+                    lines = beam_lines(model, marked) if marked else []
+                mine = set(users)
+                have = tag_positions(model.frames, [ln for ln in lines if mine & set(ln.frames)], name) \
+                    if users else list(BEAM_POSITIONS)
                 for i, p in enumerate(BEAM_POSITIONS):
                     z = zone_for(r, p) if p in have else None
                     if z is None:
@@ -1137,14 +1342,147 @@ def rebar_set_rows(model) -> List[dict]:
             else:
                 circ = any(getattr(model.frame_sections.get(s), "shape", "") == "Circular" for s in secs)
                 n = r.bars_total if circ else r.bar_count()
-                sp = r.tie_spacing * L * 1000.0
-                row["bars"] = (f"{n}-{r.bar_size}; ties {r.tie_size}@{sp:.0f}" +
-                               (f" (ends @{r.tie_spacing_end * L * 1000.0:.0f})" if r.tie_spacing_end else ""))
+                mm = L * 1000.0
+                lay = (f"{n} around" if circ else
+                       f"{n} = {r.bars_2} on each local-2 face x {r.bars_3} on each local-3 face")
+                legs = "" if circ else f" {r.tie_legs_2}x{r.tie_legs_3} legs (local 2 x 3)"
+                row["bars"] = (f"{n}-{r.bar_size} ({lay}); ties {r.tie_size}{legs} @{r.tie_spacing * mm:.0f}" +
+                               (f", ends @{r.tie_spacing_end * mm:.0f} over {r.end_length * mm:.0f}"
+                                if r.tie_spacing_end else "") +
+                               f"; cover {r.cover * mm:.0f}; {r.long_material or '-'} / {r.tie_material or '-'} [mm]")
                 for i in range(len(BEAM_POSITIONS)):
                     row[f"s{i + 1}"] = ""
-            lens = set_lengths(model, kind, r, secs[0] if secs else None)
-            big = max(lens, key=lambda s: sizes[s].diameter) if lens else None
-            row["lap"] = (f"{big}: {lens[big][3 if kind == 'Beam' else 2] * 1000.0:.0f} mm"
-                          if big and lens[big][2] else "")
+            row["lap"] = lengths_text(set_lengths(model, kind, r, secs), 1000.0, "mm", kind)
             rows.append(row)
     return rows
+
+
+# ------------------------------------------------------------------ renaming a bar size
+_SIZE_FIELDS = ("size", "extra_size", "stirrup_size", "corner_top", "corner_bottom", "bar_size", "tie_size")
+
+
+def rename_rebar_size(design, old: str, new: str) -> int:
+    """Every reference of the rebar sets to bar size ``old`` renamed ``new`` (Define >
+    Reinforcing Bar Sizes renames a size: the sets keep their bars); the references changed."""
+    import dataclasses
+    n = 0
+
+    def walk(o):
+        nonlocal n
+        if isinstance(o, list):
+            for x in o:
+                walk(x)
+            return
+        if not dataclasses.is_dataclass(o):
+            return
+        for f in dataclasses.fields(o):
+            v = getattr(o, f.name)
+            if f.name in _SIZE_FIELDS and v == old:
+                setattr(o, f.name, new)
+                n += 1
+            elif isinstance(v, (list, dict)) or dataclasses.is_dataclass(v):
+                walk(list(v.values()) if isinstance(v, dict) else v)
+    for table in (design.beam_reinforcement, design.column_reinforcement):
+        walk(list(table.values()))
+    return n
+
+
+# ------------------------------------------- earlier versions' sections (per size, cantilever)
+def migrate_beam_sections(model) -> List[tuple]:
+    """Beam sets of an earlier version kept bars by size (zone keys ``position|section``) and
+    the cantilever apart (``cantilever``); a set has sections 1-5 only now.  No bars are lost:
+    the sizes with the same bars stay one set (their bars its sections); each size with other
+    bars gets a set of its own with them, and a cantilever whose bars differ from its support's
+    (section 4) a set of its own, with them as its section 4.  [(old set, new set, frames,
+    why)] for the sets made; places cut in two get a set each."""
+    import copy as _copy
+    import re as _re
+
+    def nat(x):
+        return [int(t) if t.isdigit() else t.lower() for t in _re.split(r"(\d+)", x or "")]
+    table = model.design.beam_reinforcement
+    out = []
+    touched = set()
+    lines = None
+    for name in sorted(table, key=nat):
+        r = table[name]
+        if not any("|" in k or k == "cantilever" for k in r.zones):
+            continue
+        touched.add(("Beam", name))
+        users = [n for n, f in model.frames.items() if f.type == "Beam" and f.reinforcement == name]
+        plain = {k: z for k, z in r.zones.items() if "|" not in k and k != "cantilever"}
+        cant = r.zones.get("cantilever")
+        secs = sorted({model.frames[n].section for n in users}, key=nat) or \
+            sorted({split_key(k)[1] for k in r.zones if "|" in k}, key=nat)
+
+        def zones_of(sec):
+            zs = dict(plain)
+            for k, z in r.zones.items():
+                p, s = split_key(k)
+                if s == sec:
+                    zs[p] = z
+            for p in {split_key(k)[0] for k in r.zones if "|" in k}:  # (a size without its own: the first size's)
+                if p not in zs:
+                    zs[p] = zone_for(r, p)
+            return zs
+        groups: List[tuple] = []  # [(zones, [sections])]
+        for sec in secs:
+            zs = zones_of(sec)
+            g = next((g for g in groups if g[0] == zs), None)
+            if g is None:
+                groups.append((zs, [sec]))
+            else:
+                g[1].append(sec)
+        r.zones = _copy.deepcopy(groups[0][0]) if groups else plain
+        for zs, gsecs in groups[1:]:
+            new = free_mark(table, BEAM_SET_PREFIX)
+            c = _copy.deepcopy(r)
+            c.name, c.zones, c.label, c.tag_locked, c.auto_name = new, _copy.deepcopy(zs), "", False, True
+            table[new] = c
+            moved = [n for n in users if model.frames[n].section in gsecs]
+            for n in moved:
+                model.frames[n].reinforcement = new
+            touched.add(("Beam", new))
+            out.append((name, new, moved, f"other bars in {', '.join(gsecs)}"))
+        # the cantilever: its bars are section 4 with its support's; other bars - a set of its own
+        for nm in [name] + [o[1] for o in out if o[0] == name]:
+            rr = table[nm]
+            if cant is None:
+                continue
+            if "cant_supp" not in rr.zones:
+                rr.zones["cant_supp"] = _copy.deepcopy(cant)
+                continue
+            if rr.zones["cant_supp"] == cant:
+                continue
+            if lines is None:
+                from .beam_lines import beam_lines
+                marked = [n for n, f in model.frames.items() if f.type == "Beam" and f.reinforcement]
+                lines = beam_lines(model, marked) if marked else []
+            cf = [f for ln in lines for k, g in enumerate(ln.segments) if g.kind == "cantilever"
+                  for f in ln.segment_frames(k) if model.frames[f].reinforcement == nm]
+            if not cf:
+                continue
+            new = free_mark(table, BEAM_SET_PREFIX)
+            c = _copy.deepcopy(rr)
+            c.name, c.label, c.tag_locked, c.auto_name = new, "", False, True
+            c.zones["cant_supp"] = _copy.deepcopy(cant)
+            table[new] = c
+            for n in cf:
+                model.frames[n].reinforcement = new
+            touched.add(("Beam", new))
+            out.append((nm, new, cf, "the cantilever's own bars"))
+    if touched:
+        for _k, o, n, f in split_shared_sets(model, names=touched, label_old=False):
+            out.append((o, n, f, "a place cut in two"))
+    return out
+
+
+def is_concrete_frame(model, name: str) -> bool:
+    """A beam / column of a section of a Concrete material - the members a rebar set is for
+    (a steel or other member never gets one)."""
+    f = model.frames.get(name)
+    if f is None:
+        return False
+    sec = model.frame_sections.get(f.section)
+    mat = model.materials.get(sec.material) if sec is not None else None
+    return (getattr(mat, "type", "") or "").startswith("Concrete")

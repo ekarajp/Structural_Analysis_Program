@@ -238,6 +238,14 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
     for code, msg in check_marks(design, model.rebar_sizes, model.materials, model.frames):
         frames = [msg.split(":")[0].split()[-1]] if code == "UNKNOWN_REBAR_MARK" else []
         out.append(GeometryIssue("warning", code, msg, frames=frames))
+    from .reinforcement import is_concrete_frame
+    other = sorted(n for n, f in model.frames.items() if f.reinforcement and not is_concrete_frame(model, n))
+    if other:  # (a rebar set is for concrete members: a steel or other member never uses one)
+        out.append(GeometryIssue(
+            "warning", "REBAR_SET_NOT_CONCRETE",
+            f"{len(other)} member(s) of a section that is not concrete have a rebar set ({', '.join(other[:8])}"
+            f"{' ...' if len(other) > 8 else ''}): it is not used - Assign Beam / Column Rebar Set > none "
+            f"takes it off", frames=other))
     from .beam_lines import beam_lines
     marked = [n for n, f in model.frames.items() if f.type == "Beam" and f.reinforcement]
     lines = beam_lines(model, marked) if marked else []
@@ -280,7 +288,7 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
                         f"Beam rebar set {name}: the 1st layer of a section is not its 2 corner bars "
                         f"({'; '.join(bad[:3])}{' ...' if len(bad) > 3 else ''}) - open the set (Beam Rebar Sets): "
                         f"the corner bars are the same along the whole set", frames=users))
-            sections = sorted({model.frames[n].section for n in users})
+            sections = sorted({model.frames[n].section for n in users if is_concrete_frame(model, n)})
             positions = None
             if kind == "Beam":
                 mine = [ln for ln in lines if set(users) & set(ln.frames)]
@@ -296,8 +304,7 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
                     "info", "REBAR_TAG_SIZES",
                     f"{kind} rebar set {name} is on {len(sections)} section sizes "
                     f"({', '.join(sections)}): "
-                    + ("each size has sections of its own in the schedule" if kind == "Beam"
-                       else "the same bars in each"), frames=users))
+                    + "the same bars in each, checked in each", frames=users))
             if kind == "Beam":
                 spans = tag_spans(model.frames, [ln for ln in lines if set(users) & set(ln.frames)], name)
                 if len(spans) > 1 and min(spans) > 0 and max(spans) / min(spans) > SPAN_RATIO_NOTE + 1e-9:

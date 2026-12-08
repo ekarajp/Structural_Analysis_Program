@@ -730,6 +730,12 @@ class Document:
                           f"confinement belongs to the ties of a section. The material has the unconfined curve now"
                           f"{' (it had: ' + had + ', model units)' if had else ''}. The file changes when it is saved",
                           "warning")
+            mig = getattr(self.model, "migrated_rebar_sections", None) or []
+            if mig:
+                self.note("Reinforcement: a beam rebar set has the sections 1-5 only now; bars kept by beam size "
+                          "or for a cantilever apart were kept by giving them sets of their own - " +
+                          "; ".join(f"{o} -> {n} ({why}: {', '.join(f)})" for o, n, f, why in mig) +
+                          ". No bars were changed; the file changes when it is saved", "warning")
             split = getattr(self.model, "split_rebar_sets", None) or []
             if split:
                 olds = sorted({f"{k.lower()} {o}" for k, o, _n, _f in split})

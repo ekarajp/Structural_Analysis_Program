@@ -30,6 +30,9 @@ def _natural_key(name: str):
     return [int(t) if t.isdigit() else t.lower() for t in _re.split(r"(\d+)", name)]
 
 
+NO_CHECK = "no strength check has been run (concrete frame design is not available yet)"
+
+
 class MenuCommandsMixin:
     """ETABS menu commands.  ``menu_commands()`` maps command ids to handlers."""
 
@@ -383,15 +386,12 @@ class MenuCommandsMixin:
 
     def _concrete_members(self, names):
         """The concrete beams and columns among ``names``: ({"Beam": [...], "Column": [...]})."""
+        from ..model.reinforcement import is_concrete_frame
         m = self.doc.model
         out = {"Beam": [], "Column": []}
         for n in names:
             f = m.frames.get(n)
-            if f is None or f.type not in out:
-                continue
-            sec = m.frame_sections.get(f.section)
-            mat = m.materials.get(sec.material) if sec is not None else None
-            if (getattr(mat, "type", "") or "").startswith("Concrete"):
+            if f is not None and f.type in out and is_concrete_frame(m, n):
                 out[f.type].append(n)
         return out
 
@@ -440,7 +440,7 @@ class MenuCommandsMixin:
                 self.state.set_selection(names)
                 self.lock_all_tags(on, selected=True)
             out[sub.addAction("Lock their rebar sets (checked)")] = lambda: lock(True)
-            out[sub.addAction("Unlock their rebar sets (designed anew)")] = lambda: lock(False)
+            out[sub.addAction("Unlock their rebar sets (bars kept aside, to be designed)")] = lambda: lock(False)
         return out
 
     def assign_reinforcement(self, kind: str):
@@ -472,21 +472,23 @@ class MenuCommandsMixin:
             n, made = assign_sets(self.doc, list(names), kind, mark, spread, bars)
             what = "beam" if kind == "Beam" else "column"
             if not n:
-                return f"None of the picked frames is a {what}: nothing changed"
+                return f"None of the picked frames is a concrete {what}: nothing changed"
             if mark is None:
-                return f"{n} {what}(s): no rebar set - designed"
+                return f"{n} {what}(s): no rebar set (to be designed)"
             table = getattr(self.doc.model.design, attr)
             if mark == NEW_SET:
-                return f"{n} {what}(s): new rebar set{'s' if len(made) > 1 else ''} {', '.join(made)} (locked: checked)"
+                return (f"{n} {what}(s): new rebar set{'s' if len(made) > 1 else ''} {', '.join(made)} - bars "
+                        f"given, locked; {NO_CHECK}")
             r = table.get(mark)
-            how = "checked with" if r is None or r.locked else "designed anew (unlocked)"
+            how = "bars given by" if r is None or r.locked else "bars kept aside (unlocked, to be designed) in"
             extra = f"; a set is one place, so the other places got copies: {', '.join(made)}" if made else ""
-            return f"{n} {what}(s): {how} rebar set {mark}{extra}"
+            return f"{n} {what}(s): {how} rebar set {mark}{extra}; {NO_CHECK}"
         self.assign_form(f"frame.reinforcement.{kind}", f"Assign {kind} Rebar Set", ("frame",), apply,
                          fields=fields,
                          note=f"A rebar set is the bars of one place: a run of whole "
                               f"{'spans along a beam line' if kind == 'Beam' else 'columns in a column stack'}. "
-                              "Locked: checked with its bars; unlocked or none: designed. Bars like another "
+                              "Locked: the bars given are the ones to check; unlocked or none: to be designed. "
+                              f"({NO_CHECK[0].upper() + NO_CHECK[1:]}.) Bars like another "
                               "place's are copied (Bars of a new set), not shared; the tag (the name in the "
                               "drawings and reports) is given apart and shared by sets with the same details.")
 
@@ -569,7 +571,7 @@ class MenuCommandsMixin:
                         n[0] += 1
         self.doc.edit_design(change, "design")
         word = "locked" if locked else "unlocked"
-        what = "checked with their bars" if locked else "designed anew (their bars kept)"
+        what = "given the bars of their sets" if locked else "to be designed (their bars kept aside)"
         which = "of the selection " if selected else ""
         self.state.status.emit(f"{n[0]} rebar set(s) {which}{word}: their beams and columns are {what}"
                                if n[0] else f"Every rebar set {which}is already {word}")
@@ -592,8 +594,8 @@ class MenuCommandsMixin:
         concrete beam / column written on it in every window, locked / unlocked in two colours."""
         on = not any(v.display_options.rebar_sets for v in self.views.viewports)
         self.views.set_option_all("rebar_sets", on)
-        self.state.status.emit("Rebar sets shown on the members: blue locked (checked with the bars), "
-                               "orange unlocked (designed) - Display Options > Labels" if on else
+        self.state.status.emit("Rebar sets shown on the members: blue locked (bars given), "
+                               "orange [u] unlocked (bars kept aside) - Display Options > Labels" if on else
                                "Rebar sets no longer shown on the members")
 
     # --------------------------------------------------------------- File

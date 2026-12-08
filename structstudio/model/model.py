@@ -30,7 +30,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.6"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.7"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -40,6 +40,8 @@ SCHEMA_VERSION = "2.6"  # 2.1: area loads are load panels made from the areas (P
 #      given to several places are split into a set for each place (the old tag the drawing name)
 # 2.6: rebar layers in groups of sizes and in any number, corner bars and tags of the rebar sets
 #      (an earlier program refuses such a file rather than read it without them)
+# 2.7: a beam rebar set has the sections 1-5 of the typical beam details only: the bars kept
+#      by size or for the cantilever apart are given sets of their own where they differ
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
     """Write ``text`` to ``path`` so that a failure part way (disk full, the drive
@@ -2106,6 +2108,10 @@ class Model:
                 (m.design.beam_reinforcement or m.design.column_reinforcement):
             from .reinforcement import split_shared_sets
             m.split_rebar_sets = split_shared_sets(m)
+        m.migrated_rebar_sections = []
+        if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
+            from .reinforcement import migrate_beam_sections
+            m.migrated_rebar_sections = migrate_beam_sections(m)
         bad = nonfinite_points(m)
         if bad:  # a file with Infinity / NaN coordinates cannot be drawn or analysed: refuse it, say where
             raise ModelError("NONFINITE_COORDINATE",

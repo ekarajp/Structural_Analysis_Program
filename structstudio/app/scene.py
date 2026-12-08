@@ -2170,7 +2170,7 @@ REBAR_UNLOCKED_COLOR = (0.85, 0.37, 0.01)  # unlocked: designed anew
 def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None) -> Dict[str, vtk.vtkProp]:
     """The rebar set of each concrete beam / column with one (its tag after it), at a third
     of the member (clear of the frame labels at the middle): locked sets blue, unlocked ones
-    (designed) orange.  {"rebar_locked": actor, "rebar_unlocked": actor} - those with labels."""
+    (bars kept aside, to be designed) orange.  {"rebar_locked": actor, "rebar_unlocked": actor} - those with labels."""
     design = model.design
     out = {}
     pos = {True: [], False: []}
