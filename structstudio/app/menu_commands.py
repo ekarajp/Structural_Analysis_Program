@@ -191,6 +191,8 @@ class MenuCommandsMixin:
             "design.concrete.beam_schedule": self.beam_reinforcement_schedule,
             "design.concrete.column_schedule": self.column_reinforcement_schedule,
             "design.concrete.assign_beam": lambda: self.assign_reinforcement("Beam"),
+            "design.concrete.add_beam": self.add_beam_rebar,
+            "design.concrete.add_column": self.add_column_rebar,
             "design.concrete.assign_column": lambda: self.assign_reinforcement("Column"),
             "design.concrete.beam_lines": self.show_beam_lines,
             "design.concrete.sets_table": self.rebar_sets_table,
@@ -384,6 +386,42 @@ class MenuCommandsMixin:
         from .reinforcement_dialogs import ColumnScheduleDialog
         ColumnScheduleDialog(self.doc, self, select).exec()
 
+    def add_beam_rebar(self):
+        """Design > Concrete Frame Design > Add Beam Rebar: as Assign - the beams selected (or,
+        nothing selected, picked then Enter / right-click), then their bars in the window."""
+        self.add_rebar("Beam")
+
+    def add_column_rebar(self):
+        """Design > Concrete Frame Design > Add Column Rebar: as Add Beam Rebar, for columns."""
+        self.add_rebar("Column")
+
+    def add_rebar(self, kind: str):
+        """The bars of the selected concrete beams (their whole spans) or columns: when they are
+        just the members of one rebar set, that set opens; else a new set for them - starting
+        from the bars they share, if they all had one set - and the window on it.  Nothing
+        selected: the command waits for them (Enter or right-click), as Assign does."""
+        if not self._need("frame"):
+            return
+        from ..model.reinforcement import mark_users
+        from .reinforcement_dialogs import column_targets, expand_to_lines
+        m = self.doc.model
+        names = self._concrete_members(self.state.frames)[kind]
+        if not names:
+            QtWidgets.QMessageBox.information(self, f"Add {kind} Rebar",
+                                              f"No concrete {kind.lower()} is selected: select {kind.lower()}s "
+                                              f"of a concrete section, then Add {kind} Rebar")
+            return
+        targets = expand_to_lines(m, names, "span") if kind == "Beam" else column_targets(m, names, "column")
+        sets = {m.frames[n].reinforcement for n in targets}
+        if len(sets) == 1 and None not in sets:
+            s = sets.pop()
+            if set(mark_users(m.frames, s, kind)) == set(targets):  # (just that set's members: open it)
+                (self.beam_reinforcement_schedule if kind == "Beam" else self.column_reinforcement_schedule)(s)
+                return
+            self.new_rebar_set_for(kind, s)  # (part of a set: a set of their own, from its bars)
+            return
+        self.new_rebar_set_for(kind)
+
     def new_rebar_set_for(self, kind: str, bars_from=None):
         """Add / Copy of the rebar sets window, after the members were picked: a new set on the
         picked concrete beams (their whole spans) or columns, then the window on it."""
@@ -413,7 +451,6 @@ class MenuCommandsMixin:
         """The Rebar Set commands of a right-click menu for the selected concrete beams and
         columns (and the one clicked): a new set for them (beams: their whole spans), edit the
         clicked one's set, assign a set, lock / unlock their sets.  {action: callable}."""
-        from .reinforcement_dialogs import NEW_SET, assign_sets
         sel = list(self._sel()[0])
         if clicked and clicked not in sel:
             sel.append(clicked)
@@ -428,14 +465,9 @@ class MenuCommandsMixin:
                 continue
             what = f"{len(names)} {kind.lower()}{'s' if len(names) > 1 else ''}"
 
-            def new(kind=kind, names=names, edit=True):
-                n, made = assign_sets(self.doc, names, kind, NEW_SET, "span" if kind == "Beam" else "column")
-                self.state.status.emit(f"{n} {kind.lower()}(s): new rebar set{'s' if len(made) > 1 else ''} "
-                                       f"{', '.join(made)}" + (" (their whole spans)" if kind == "Beam" else ""))
-                if made and edit:  # (a new set has the usual bars: its bars are what comes next)
-                    (self.beam_reinforcement_schedule if kind == "Beam" else self.column_reinforcement_schedule)(made[0])
-            out[sub.addAction(f"New rebar set for the {what}" + (" (their whole spans)" if kind == "Beam" else "")
-                              + " and edit its bars...")] = new
+            out[sub.addAction(f"Add {kind} Rebar to the {what}" + (" (their whole spans)" if kind == "Beam" else "")
+                              + "...")] = (lambda kind=kind, names=names: (self.state.set_selection(names),
+                                                                             self.add_rebar(kind)))
 
             def assign(kind=kind, names=names):
                 self.state.set_selection(names)

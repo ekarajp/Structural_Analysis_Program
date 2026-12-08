@@ -55,19 +55,24 @@ def _concrete_frame_design():
     beam line, of columns in a stack) and their assignment come after the preferences - a
     beam or column with a locked set is checked with its bars, the others are designed."""
     items = _frame_design("design.concrete", auto_null=False)
-    return items[:2] + ["-", ("Beam Rebar Sets...", "design.concrete.beam_schedule"),
-                        ("Column Rebar Sets...", "design.concrete.column_schedule"),
-                        ("Assign Beam Rebar Set...", "design.concrete.assign_beam"),
-                        ("Assign Column Rebar Set...", "design.concrete.assign_column"),
-                        ("Show Beam Lines and Positions", "design.concrete.beam_lines"),
+    # (the everyday commands first - Add Rebar works as Assign: pick, Enter; Manage to look
+    # through and edit the sets; the rest in a sub-menu)
+    return items[:2] + ["-", ("Add Beam Rebar...", "design.concrete.add_beam"),
+                        ("Add Column Rebar...", "design.concrete.add_column"),
+                        ("Manage Beam Rebar Sets...", "design.concrete.beam_schedule"),
+                        ("Manage Column Rebar Sets...", "design.concrete.column_schedule"),
                         ("Rebar Sets Table...", "design.concrete.sets_table"),
                         ("Show Rebar Sets in Windows", "design.concrete.sets_show"),
-                        ("Renumber Rebar Sets", "design.concrete.sets_renumber"),
-                        ("Auto Tag Rebar Sets...", "design.concrete.auto_tag"),
-                        ("Lock Rebar Sets of Selection", "design.concrete.sets_lock_sel"),
-                        ("Unlock Rebar Sets of Selection", "design.concrete.sets_unlock_sel"),
-                        ("Lock All Rebar Sets", "design.concrete.tags_lock"),
-                        ("Unlock All Rebar Sets", "design.concrete.tags_unlock"), "-"] + items[2:]
+                        ("More Rebar Set Commands", [
+                            ("Assign Beam Rebar Set...", "design.concrete.assign_beam"),
+                            ("Assign Column Rebar Set...", "design.concrete.assign_column"),
+                            ("Show Beam Lines and Positions", "design.concrete.beam_lines"), "-",
+                            ("Auto Tag Rebar Sets...", "design.concrete.auto_tag"),
+                            ("Renumber Rebar Sets", "design.concrete.sets_renumber"), "-",
+                            ("Lock Rebar Sets of Selection", "design.concrete.sets_lock_sel"),
+                            ("Unlock Rebar Sets of Selection", "design.concrete.sets_unlock_sel"),
+                            ("Lock All Rebar Sets", "design.concrete.tags_lock"),
+                            ("Unlock All Rebar Sets", "design.concrete.tags_unlock")]), "-"] + items[2:]
 
 
 OBJECT_TYPES = ("Joints", "Columns", "Beams", "Braces", "Floors", "Walls", "Openings", "Null Lines", "Supports")

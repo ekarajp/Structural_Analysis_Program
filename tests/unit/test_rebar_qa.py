@@ -662,3 +662,45 @@ def test_add_and_copy_pick_the_members_in_the_model_as_assign_does(app, request)
     w.state.set_selection(["C0"])  # (a column, not a beam)
     w.run_pending_assign()
     assert len(w.doc.model.design.beam_reinforcement) == n and told and "No concrete beam" in told[0]
+
+
+def test_add_beam_rebar_works_as_assign_and_manage_opens_the_sets(app, request):
+    """(2026-12-09) Design > Concrete Frame Design: Add Beam / Column Rebar - the members
+    selected first, or picked after (Enter / right-click) - then the window on their bars; the
+    members of just one set open it; Manage ... Rebar Sets look through all."""
+    from structstudio.app.document import Document
+    from structstudio.app.mainwindow import MainWindow
+    from structstudio.app import menus
+    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    w = MainWindow(Document(m))
+
+    def _close():
+        w.doc.dirty = False
+        w.close()
+        w.deleteLater()
+    request.addfinalizer(_close)
+    labels = [e[0] for e in menus._concrete_frame_design() if isinstance(e, tuple)]
+    assert labels[2:8] == ["Add Beam Rebar...", "Add Column Rebar...", "Manage Beam Rebar Sets...",
+                           "Manage Column Rebar Sets...", "Rebar Sets Table...", "Show Rebar Sets in Windows"]
+    opened = []
+    w.beam_reinforcement_schedule = lambda select=None: opened.append(("Beam", select))
+    w.column_reinforcement_schedule = lambda select=None: opened.append(("Column", select))
+    # selected first, then Add Beam Rebar
+    w.state.set_selection(["B0"])
+    w.add_beam_rebar()
+    s1 = w.doc.model.frames["B0"].reinforcement
+    assert s1 and opened[-1] == ("Beam", s1)
+    # the members of just that set: Add opens it, no new set
+    n = len(w.doc.model.design.beam_reinforcement)
+    w.state.set_selection(["B0"])
+    w.add_beam_rebar()
+    assert opened[-1] == ("Beam", s1) and len(w.doc.model.design.beam_reinforcement) == n
+    # nothing selected: Add waits, the columns picked, Enter
+    w.state.set_selection([])
+    w.add_column_rebar()
+    assert w._pending_assign is not None
+    w.state.set_selection(["C0", "C6"])
+    w.run_pending_assign()
+    c = w.doc.model.frames["C0"].reinforcement
+    # (two columns side by side are two places: a set each - the first opens)
+    assert c and w.doc.model.frames["C6"].reinforcement not in (None, c) and opened[-1] == ("Column", c)
