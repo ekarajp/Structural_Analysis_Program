@@ -384,6 +384,20 @@ class MenuCommandsMixin:
         from .reinforcement_dialogs import ColumnScheduleDialog
         ColumnScheduleDialog(self.doc, self, select).exec()
 
+    def new_rebar_set_for(self, kind: str, bars_from=None):
+        """Add / Copy of the rebar sets window, after the members were picked: a new set on the
+        picked concrete beams (their whole spans) or columns, then the window on it."""
+        from .reinforcement_dialogs import NEW_SET, assign_sets
+        names = self._concrete_members(self.state.frames)[kind]
+        if not names:
+            QtWidgets.QMessageBox.information(self, f"{kind} Rebar Set",
+                                              f"No concrete {kind.lower()} was picked: nothing added")
+            return
+        n, made = self._try(f"{kind} Rebar Set", lambda: assign_sets(
+            self.doc, names, kind, NEW_SET, "span" if kind == "Beam" else "column", bars_from=bars_from)) or (0, [])
+        if made:
+            (self.beam_reinforcement_schedule if kind == "Beam" else self.column_reinforcement_schedule)(made[0])
+
     def _concrete_members(self, names):
         """The concrete beams and columns among ``names``: ({"Beam": [...], "Column": [...]})."""
         from ..model.reinforcement import is_concrete_frame

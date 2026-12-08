@@ -410,8 +410,10 @@ class _ScheduleDialog(QtWidgets.QDialog):
                                   "4/3 of it (ACI 318-19 25.2.1, 25.2.3); not given: 20 mm assumed")
         head.addWidget(QtWidgets.QLabel("Max aggregate"), 3, 3)
         head.addWidget(self.aggregate, 3, 4)
-        head.addWidget(QtWidgets.QLabel("Section shown"), 1, 3)
-        head.addWidget(self.section_box, 1, 4)
+        # (the section drawn is the members' own - not chosen: kept for the drawing, not shown)
+        self.section_label = QtWidgets.QLabel("Section shown")
+        self.section_box.setVisible(False)
+        self.section_label.setVisible(False)
         self.copy_src = QtWidgets.QComboBox()
         self.copy_src.setToolTip("Another rebar set whose bars to take (copied: the two stay separate)")
         self.copy_btn = QtWidgets.QPushButton("Copy its bars here")
@@ -520,6 +522,11 @@ class _ScheduleDialog(QtWidgets.QDialog):
             lambda it, _old: self._select(it.data(QtCore.Qt.UserRole) if it is not None else ""))
         self.copy_btn.clicked.connect(self.copy_bars_from)
         self.marks.add.clicked.connect(self.add)
+        what = "beam spans" if self.kind == "Beam" else "columns"
+        self.marks.add.setToolTip(f"A new rebar set: pick the {what} in the model, then Enter or right-click - "
+                                  f"this window opens again on it (as Assign)")
+        self.marks.copy.setToolTip(f"A new rebar set with the bars of the one shown: pick the {what} for it in "
+                                   f"the model, then Enter or right-click")
         self.marks.copy.clicked.connect(self.copy_mark)
         self.marks.rename.clicked.connect(self.rename_mark)
         self.marks.delete.clicked.connect(self.delete_mark)
@@ -796,11 +803,38 @@ class _ScheduleDialog(QtWidgets.QDialog):
                 continue
             return name
 
+    def _pick_window(self):
+        """The main window that can wait for a selection in the model (None in a bare dialog)."""
+        w = self.parent()
+        return w if w is not None and hasattr(w, "begin_pick_for") and hasattr(w, "new_rebar_set_for") else None
+
+    def _go_pick(self, bars_from: Optional[str] = None) -> bool:
+        """Add / Copy as Assign does: the edits so far kept (OK), the window closes, the members
+        are picked in the model - Enter or right-click - and the window opens again on the new
+        set with them.  False where there is no model window to pick in."""
+        w = self._pick_window()
+        if w is None:
+            return False
+        if not self._commit_form():
+            return True
+        kind = self.kind
+        self.accept()  # (the edits so far: applied, one undo step)
+        if bars_from is not None:
+            bars_from = self.renamed.get(bars_from, bars_from) if bars_from not in self.table else bars_from
+        w.begin_pick_for("frame", lambda: w.new_rebar_set_for(kind, bars_from),
+                         f"{'Copy ' + bars_from if bars_from else 'Add'} {kind} Rebar Set - pick the "
+                         f"{'beam spans' if kind == 'Beam' else 'columns'}")
+        if hasattr(w, "state"):
+            w.state.set_selection([])  # (the members are picked anew)
+        return True
+
     def add(self):
+        if self._go_pick():
+            return
         if not self._commit_form():
             return
         auto = free_mark(self.table, self.prefix)
-        name = self._ask_name(f"Add {self.kind} Rebar Set", auto)
+        name = auto  # (named at once, as members are - Rename gives it another name)
         if name:
             self.table[name] = self.new_mark(name)
             self.table[name].auto_name = name == auto
@@ -809,10 +843,14 @@ class _ScheduleDialog(QtWidgets.QDialog):
             self._fill_list(name)
 
     def copy_mark(self):
-        if self._current is None or not self._commit_form():
+        if self._current is None:
+            return
+        if self._current not in self.added and self._go_pick(self._current):
+            return
+        if not self._commit_form():
             return
         auto = free_mark(self.table, self.prefix)
-        name = self._ask_name(f"Copy {self._current}", auto)
+        name = auto  # (named at once - Rename gives it another name)
         if name:
             r = copy.deepcopy(self.table[self._current])
             r.name, r.auto_name = name, name == auto
@@ -1042,6 +1080,34 @@ class BeamScheduleDialog(_ScheduleDialog):
 
     def new_mark(self, name):
         return default_set(self.model, "Beam", name)
+
+    def _position_sections(self) -> Dict[str, str]:
+        """The section each section card draws: that of the set's own beams at the position (the
+        line shown first; several sizes there - the narrowest, which the fit governs)."""
+        users = set(self._users(self._current)) if self._current else set()
+        if not users:
+            return {}
+        orig = self.original(self._current)
+        key = self.line_box.currentData() if hasattr(self, "line_box") else None
+        lines = [ln for ln in self.lines() if users & set(ln.frames)]
+        lines.sort(key=lambda ln: ln.frames[0] != key)
+        out: Dict[str, List[str]] = {}
+        m = self.model
+        for ln in lines:
+            st = segment_tags(m.frames, ln)
+            for p, a, b, k in ln.zones_of(lambda _i: (0.25, 1 / 3)):
+                if st[k] != orig:
+                    continue
+                for f in ln.segment_frames(k):
+                    if f in users:
+                        out.setdefault(p, []).append(m.frames[f].section)
+            if out and ln.frames[0] == key:
+                break
+
+        def width(sn):
+            s = m.frame_sections.get(sn)
+            return (s.t2 or s.t3 or 0) if s is not None else 0
+        return {p: min(v, key=width) for p, v in out.items()}
 
     def sections_for(self, name):
         cands = _concrete_sections(self.model, ("Rectangular", "Concrete Tee"))
@@ -1337,8 +1403,10 @@ class BeamScheduleDialog(_ScheduleDialog):
         cover = self.cover.model_value() * L
         sizes = self.model.rebar_sizes
         km = self.k / L  # m -> shown
+        pos_secs = self._position_sections()
         for key, pn in self.cards.items():
             pos, sec, _num = self.keyinfo[key]
+            sec = sec or pos_secs.get(pos)  # (the members' own section at the position)
             z = pn.value()
             tie = sizes.get(z.stirrup_size)
 

@@ -181,10 +181,10 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     from structstudio.app import reinforcement_dialogs as rd
     doc = Document(_frame_model())
     doc.model.frames["B0"].reinforcement = None
-    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("B1", True))
+    # (2026-12-09, on purpose: Add names the set at once, as members are named - no name asked)
     d = rd.BeamScheduleDialog(doc)
     d.add()
-    assert d._current == "B1" and d.long_mat.currentText() == "SD40" and d.tie_mat.currentText() == "SR24"
+    assert d._current == "BS1" and d.long_mat.currentText() == "SD40" and d.tie_mat.currentText() == "SR24"
     # a new mark starts from 2 bars top and bottom and stirrups at every position (edited, not typed)
     # (2026-12-08, changed on purpose: the five sections of the typical beam details, each its
     # own card with its fixed number - no sections merged or added)
@@ -215,7 +215,7 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     assert "do not fit" in end.view.problem
     end.top.extra.setValue(2)
     d.accept()
-    b1 = doc.model.design.beam_reinforcement["B1"]
+    b1 = doc.model.design.beam_reinforcement["BS1"]
     assert b1.zones["end"].top.text() == "4-DB20" and b1.zones["mid"].stirrup_spacing == pytest.approx(0.2)
     assert b1.zones["mid"].bottom.text() == "3-DB16" and set(b1.zones) == set(rd.BEAM_POSITIONS)
     assert (b1.corner_top, b1.corner_bottom) == ("DB20", "DB16") and b1.zones["mid"].top.text() == "2-DB20"
@@ -226,24 +226,24 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     d.panels["interior"].top2.count.setValue(2)
     d.accept()
     assert "Interior support" in d.error.text() and "2nd layer" in d.error.text()
-    assert doc.model.design.beam_reinforcement["B1"].zones["interior"].top.count == 2
+    assert doc.model.design.beam_reinforcement["BS1"].zones["interior"].top.count == 2
     # assign to one beam: the whole line takes it; design data - the results stay
     doc.results = object()
-    n = rd.assign_marks(doc, ["B6"], "Beam", "B1")
-    assert n == 5 and all(doc.model.frames[f].reinforcement == "B1" for f in ("B0", "B3", "B6", "B12", "B18"))
+    n = rd.assign_marks(doc, ["B6"], "Beam", "BS1")
+    assert n == 5 and all(doc.model.frames[f].reinforcement == "BS1" for f in ("B0", "B3", "B6", "B12", "B18"))
     assert doc.results is not None
     # (2026-12-08, on purpose: a set name that is not a set of that kind is refused - QA W02 - never
     # written to a member; was: 0 frames)
     with pytest.raises(ModelError, match="UNKNOWN_REBAR_SET|not in this project"):
-        rd.assign_marks(doc, ["B6"], "Column", "B1")
+        rd.assign_marks(doc, ["B6"], "Column", "BS1")
     assert rd.assign_marks(doc, ["B6"], "Column", rd.NEW_SET) == 0  # (no column picked)
     d = rd.BeamScheduleDialog(doc)
     assert d.line_box.currentData() == "B0" and all(not p.isHidden() for p in d.panels.values())
     d.reject()
     # a simple beam elsewhere with the mark: positions it does not have are disabled
     doc2 = Document(_frame_model(xs=(0, 6), columns=(0, 6), split_at=()))
-    doc2.model.design.beam_reinforcement["B1"] = copy.deepcopy(doc.model.design.beam_reinforcement["B1"])
-    doc2.model.frames["B0"].reinforcement = "B1"
+    doc2.model.design.beam_reinforcement["BS1"] = copy.deepcopy(doc.model.design.beam_reinforcement["BS1"])
+    doc2.model.frames["B0"].reinforcement = "BS1"
     d2 = rd.BeamScheduleDialog(doc2)
     # a simple beam has an end support and a midspan: the other sections are not asked
     # (2026-12-07: the columns are made for the sections the set has - none for the others)
@@ -253,9 +253,9 @@ def test_beam_schedule_dialog_and_assign_keep_the_results(app, monkeypatch):
     assert [tuple(cf.itemData(i)) for i in range(1, cf.count())] == [("copy", "end")]
     d2.panels["mid"].top.extra.setValue(1)  # (2 corners + 1)
     d2.accept()
-    kept = doc2.model.design.beam_reinforcement["B1"]
+    kept = doc2.model.design.beam_reinforcement["BS1"]
     assert kept.zones["mid"].top.total() == 3  # (and the hidden sections kept as they were)
-    assert kept.zones["interior"] == doc.model.design.beam_reinforcement["B1"].zones["interior"]
+    assert kept.zones["interior"] == doc.model.design.beam_reinforcement["BS1"].zones["interior"]
     # rename and delete in the schedule follow on the frames
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("B2", True))
     d = rd.BeamScheduleDialog(doc)
@@ -276,9 +276,8 @@ def test_column_schedule_and_beam_lines_dialog(app, monkeypatch):
     from structstudio.app.document import Document
     from structstudio.app import reinforcement_dialogs as rd
     doc = Document(_frame_model())
-    monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("C1", True))
     d = rd.ColumnScheduleDialog(doc)
-    d.add()
+    d.add()  # (named at once: CS1)
     assert d.bar_size.size() == "DB20" and d.tie_size.size() == "RB9" and d.section_box.currentText() == "C40"
     d.bars_2.setValue(4)
     d.bars_3.setValue(3)
@@ -291,9 +290,9 @@ def test_column_schedule_and_beam_lines_dialog(app, monkeypatch):
     d.tie_spacing_end.set_model_value(0.1)
     d.end_length.set_model_value(0.6)
     d.accept()
-    c1 = doc.model.design.column_reinforcement["C1"]
+    c1 = doc.model.design.column_reinforcement["CS1"]
     assert c1.bar_count() == 10 and c1.tie_spacing_end == pytest.approx(0.1) and c1.end_length == pytest.approx(0.6)
-    assert rd.assign_marks(doc, ["C0", "B0"], "Column", "C1") == 1 and doc.model.frames["C0"].reinforcement == "C1"
+    assert rd.assign_marks(doc, ["C0", "B0"], "Column", "CS1") == 1 and doc.model.frames["C0"].reinforcement == "CS1"
 
     class W:
         pass

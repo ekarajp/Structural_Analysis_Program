@@ -607,3 +607,58 @@ def test_W08_bar_sizes_read_by_the_number_format(app):
         assert "not a number" in d.error.text() and d.table.item(row, 2).text() == "1,2,3"  # (kept to put right)
     finally:
         numbers.set_mode(old)
+
+
+def test_add_and_copy_pick_the_members_in_the_model_as_assign_does(app, request):
+    """(2026-12-08) Add in the rebar sets window: the window closes, the beam spans (columns)
+    are picked in the model, Enter or right-click - a new set on them, and the window opens
+    on it; the section drawn is the members' own (no section to choose)."""
+    from structstudio.app.document import Document
+    from structstudio.app.mainwindow import MainWindow
+    from structstudio.app import reinforcement_dialogs as rd
+    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    m.frames["B6"].section = "G40x80"
+    w = MainWindow(Document(m))
+
+    def _close():
+        w.doc.dirty = False
+        w.close()
+        w.deleteLater()
+    request.addfinalizer(_close)
+    opened = []
+    w.beam_reinforcement_schedule = lambda select=None: opened.append(select)
+    d = rd.BeamScheduleDialog(w.doc, w)
+    assert not d.section_box.isVisible() and not d.section_box.isVisibleTo(d)
+    d.add()
+    assert d.result() == QtWidgets.QDialog.Accepted and w._pending_assign is not None
+    assert not w.state.frames  # (picked anew)
+    w.state.set_selection(["B6"])
+    assert w.run_pending_assign()  # (Enter / right-click)
+    assert opened and opened[0] in w.doc.model.design.beam_reinforcement
+    new = opened[0]
+    assert w.doc.model.frames["B6"].reinforcement == new and w.doc.model.frames["B0"].reinforcement is None
+    # the window on it: each section drawn in the members' own section (G40x80), none chosen
+    d2 = rd.BeamScheduleDialog(w.doc, w, new)
+    assert d2._position_sections() and set(d2._position_sections().values()) == {"G40x80"}
+    assert list(d2.panels) == ["mid", "interior", "end"]  # (B6 is an end span)
+    assert all(d2.panels[p].view.shape["b"] == pytest.approx(0.4) for p in d2.panels)
+    # Copy: the bars of the set shown, on other members picked
+    d2.panels["mid"].top.extra.setValue(3)
+    d2.copy_mark()
+    w.state.set_selection(["B0"])
+    w.run_pending_assign()
+    copy_name = opened[-1]
+    r0 = w.doc.model.design.beam_reinforcement
+    assert copy_name != new and w.doc.model.frames["B0"].reinforcement == copy_name
+    assert zone_for(r0[copy_name], "mid").top.total() == zone_for(r0[new], "mid").top.total() == 5
+    # nothing picked: nothing added (and said)
+    told = []
+    import structstudio.app.menu_commands as mc
+    orig = mc.QtWidgets.QMessageBox.information
+    mc.QtWidgets.QMessageBox.information = lambda *a, **k: told.append(a[2])
+    request.addfinalizer(lambda: setattr(mc.QtWidgets.QMessageBox, "information", orig))
+    rd.BeamScheduleDialog(w.doc, w, new).add()
+    n = len(w.doc.model.design.beam_reinforcement)
+    w.state.set_selection(["C0"])  # (a column, not a beam)
+    w.run_pending_assign()
+    assert len(w.doc.model.design.beam_reinforcement) == n and told and "No concrete beam" in told[0]
