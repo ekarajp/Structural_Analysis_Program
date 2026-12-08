@@ -23,6 +23,7 @@ project's Rebar materials.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Sequence
 
@@ -200,9 +201,18 @@ def layers_room(h: float, cover: float, tie_d: float, top_dbs: List[float], bott
     return room >= -1e-9, room
 
 
-def max_layers(h: float, cover: float, tie_d: float, db: float, other_dbs: List[float]) -> int:
-    """How many layers of bars ``db`` fit on one side of a beam ``h`` deep with the other
-    side's layers ``other_dbs`` (at least 1)."""
+def max_layers(h: float, cover: float, tie_d: float, db, other_dbs: List[float]) -> int:
+    """How many layers fit on one side of a beam ``h`` deep with the other side's layers
+    ``other_dbs`` (at least 1).  ``db``: one diameter - all the layers of it; or the side's
+    layers as they are (a list, outer first) - those kept (each its own size), and as many
+    more as fit of the smallest of them: a mix that fits is never barred (the same depth
+    check as :func:`layers_room`)."""
+    if isinstance(db, (list, tuple)):
+        have = [d for d in db if d > 0] or [0.02]
+        n = len(have)
+        while n < 20 and layers_room(h, cover, tie_d, have + [min(have)] * (n + 1 - len(have)), other_dbs)[0]:
+            n += 1
+        return max(n, 1)
     n = 1
     while n < 20 and layers_room(h, cover, tie_d, [db] * (n + 1), other_dbs)[0]:
         n += 1
@@ -372,6 +382,39 @@ def check_marks(design, rebar_sizes, materials, frames) -> List[tuple]:
                 out.append(("UNKNOWN_REBAR_MARK", f"Column {fname}: {mark} is not a column rebar set"))
         elif mark not in design.beam_reinforcement:
             out.append(("UNKNOWN_REBAR_MARK", f"{f.type} {fname}: {mark} is not a beam rebar set"))
+    return out
+
+
+def missing_data(kind: str, r, materials=None) -> List[str]:
+    """What a rebar set lacks to be complete: its bars' / ties' material (a Rebar material)
+    and the sizes of the bars it has - [] when complete."""
+    out = []
+    for fld, what in (("long_material", "material of the longitudinal bars"),
+                      ("tie_material", "material of the stirrups / ties")):
+        m = getattr(r, fld, "")
+        if not m:
+            out.append(what)
+        elif materials is not None and m in materials and \
+                not (getattr(materials[m], "type", "") or "").startswith("Rebar"):
+            out.append(f"{what} ({m} is not a Rebar material)")
+    if kind == "Column":
+        if not r.bar_size:
+            out.append("size of the longitudinal bars")
+        if not r.tie_size:
+            out.append("size of the ties")
+    else:
+        lack = set()
+        for z in r.zones.values():
+            for layer in z.top_layers() + z.bottom_layers():
+                raw = [(layer.count, layer.size), (layer.extra, layer.extra_size)] + \
+                    [(g.count, g.size) for g in layer.more]
+                if any(n and not sz for n, sz in raw):
+                    lack.add("size of some bars")
+            if z.stirrup_legs and z.stirrup_spacing and not z.stirrup_size:
+                lack.add("size of the stirrups")
+        if r.zones and not all(corner_sizes(r)):  # (the corners: their own, else the 1st layers')
+            lack.add("size of the corner bars")
+        out += sorted(lack)
     return out
 
 
@@ -941,12 +984,15 @@ def renumber_sets(model) -> List[tuple]:
     return out
 
 
-def _steel_area(r, sizes, keys=None) -> float:
+def _steel_area(r, sizes, keys=None, circular: bool = None) -> float:
+    """The steel of a set: a beam set's bars; a column set's - the bars around for a circular
+    column (``circular``), else the bars on the faces (the count the members use)."""
     if isinstance(r, BeamReinforcement):
         return sum(b.area(sizes) for k, z in r.zones.items() if keys is None or k in keys
                    for b in z.top_layers() + z.bottom_layers())
-    return (r.bars_total if not (r.bars_2 and r.bars_3) else r.bar_count()) * \
-        (sizes[r.bar_size].area if r.bar_size in sizes else 0.0)
+    if circular is None:
+        circular = not (r.bars_2 and r.bars_3)
+    return (r.bars_total if circular else r.bar_count()) * (sizes[r.bar_size].area if r.bar_size in sizes else 0.0)
 
 
 def other_table(design, kind: str) -> dict:
@@ -988,7 +1034,13 @@ def auto_tags(model, kinds=("Beam", "Column"), prefixes=None, by_floor: bool = F
             depth = min([model.frame_sections[s_].t3 or 0 for s_ in secs if s_ in model.frame_sections] or [0.0])
             st = next((model.frames[f].story for f in fr if model.frames[f].story), None)
             floor = floor_of.get(st) if by_floor else None
-            info[n] = (secs, area, depth, _steel_area(r, sizes, zkeys.get(n)), _place_key(model, fr), floor)
+            circ = kind == "Column" and any(getattr(model.frame_sections.get(s_), "shape", "") == "Circular"
+                                            for s_ in secs)
+            if kind == "Column" and circ:  # (a circle's area, for the order by size)
+                area = min([math.pi * (model.frame_sections[s_].t3 or 0) ** 2 / 4 for s_ in secs
+                            if s_ in model.frame_sections] or [0.0])
+            info[n] = (secs, area, depth, _steel_area(r, sizes, zkeys.get(n), circ if kind == "Column" else None),
+                       _place_key(model, fr), floor)
         # groups of the same details (per floor when by floor)
         groups: List[List[str]] = []
         for n in sorted(info, key=lambda n: (info[n][5] or 0, info[n][1], info[n][2], info[n][3], info[n][4], n)):
@@ -1486,3 +1538,13 @@ def is_concrete_frame(model, name: str) -> bool:
     sec = model.frame_sections.get(f.section)
     mat = model.materials.get(sec.material) if sec is not None else None
     return (getattr(mat, "type", "") or "").startswith("Concrete")
+
+
+TAG_RULE = "letters of any script (Thai too), digits and . _ - (no spaces)"
+
+
+def clean_tag(text: str) -> str:
+    """A tag (or a tag's prefix) as kept: letters of any script with their marks (Thai vowels
+    and tone marks), digits and . _ - ; anything else (spaces, other signs) dropped."""
+    import unicodedata
+    return "".join(c for c in (text or "") if c in "._-" or unicodedata.category(c)[0] in "LMN")

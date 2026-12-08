@@ -422,7 +422,9 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.tag_edit = QtWidgets.QLineEdit()
         self.tag_edit.setMaxLength(20)
         self.tag_edit.setPlaceholderText("none - Auto Tag can name it")
-        self.tag_edit.setValidator(QtGui.QRegularExpressionValidator(QtCore.QRegularExpression(r"[A-Za-z0-9._\-]*")))
+        # (letters of any script with their marks - Thai too -, digits and . _ - : as Auto Tag keeps them)
+        self.tag_edit.setValidator(QtGui.QRegularExpressionValidator(
+            QtCore.QRegularExpression(r"[\p{L}\p{M}\p{N}._\-]*")))
         self.tag_edit.setToolTip("The name in the drawings and reports (not used by the analysis or design): "
                                  "sets with the same details share it")
         self.tag_lock = QtWidgets.QCheckBox("Lock tag")
@@ -1351,12 +1353,14 @@ class BeamScheduleDialog(_ScheduleDialog):
             shp = self._shape(sec) if sec else shape
             td = tie.diameter * L if tie else 0.0
             pn.view.agg = self.aggregate.model_value() * L
-            pn.view.set_data(shp, layers, cover, td, km, self.ulen, POSITION_COLORS[pos])
+            pn.view.set_data(shp, layers, cover, td, km, self.ulen, POSITION_COLORS[pos], z.stirrup_legs)
             if shp:  # how many layers fit this depth, each side with the other side's layers
                 tl = [max(b.diameters(dmap)) for b in z.top_layers() if b.total()]
                 bl = [max(b.diameters(dmap)) for b in z.bottom_layers() if b.total()]
-                pn.top_stack.set_limit(max_layers(shp["h"], cover, td, tl[0] if tl else 0.02, bl))
-                pn.bottom_stack.set_limit(max_layers(shp["h"], cover, td, bl[0] if bl else 0.02, tl))
+                # (the layers as they are, each its own size, and more of the smallest: a mix that
+                # fits is never barred - the depth check's own count)
+                pn.top_stack.set_limit(max_layers(shp["h"], cover, td, tl or [0.02], bl))
+                pn.bottom_stack.set_limit(max_layers(shp["h"], cover, td, bl or [0.02], tl))
         self._show_laps()
 
     def _show_fit(self):
@@ -2019,7 +2023,7 @@ def assign_sets(doc, names: List[str], kind: str, mark: Optional[str], whole_lin
     A set is one place - a run of spans along a line, of columns in a stack: each further place
     gets a copy.  Design data: the analysis results are kept."""
     from ..model import ModelError
-    from ..model.reinforcement import is_concrete_frame
+    from ..model.reinforcement import is_concrete_frame, missing_data
     m = doc.model
     table_attr = "beam_reinforcement" if kind == "Beam" else "column_reinforcement"
     if mark not in (None, NEW_SET) and mark not in getattr(m.design, table_attr):
@@ -2059,9 +2063,12 @@ def assign_sets(doc, names: List[str], kind: str, mark: Optional[str], whole_lin
             name = free_mark(table, prefix)
             src = table.get(bars_from) if bars_from else None
             r = copy.deepcopy(src) if src is not None else default_set(model, kind, name)
-            r.name, r.locked = name, True
-            if src is not None:
-                r.notes = ""
+            # (a set without its grade or sizes is not locked: it is not bars to give yet)
+            r.name, r.locked = name, not missing_data(kind, r, model.materials)
+            if not r.locked:
+                incomplete.append(name)
+            if src is not None:  # (the bars copied - not the drawings' name: it may change apart)
+                r.notes, r.label, r.tag_locked = "", "", False
             table[name] = r
             made.append(name)
         for n in targets:
@@ -2081,7 +2088,14 @@ def assign_sets(doc, names: List[str], kind: str, mark: Optional[str], whole_lin
                 del table[old]
                 removed.append(old)
     removed: List[str] = []
+    incomplete: List[str] = []
     doc.edit_design(change, "design")
+    if incomplete:
+        from ..model.reinforcement import missing_data as _md
+        r0 = getattr(doc.model.design, table_attr).get(incomplete[0])
+        doc.note(f"Rebar set{'s' if len(incomplete) > 1 else ''} {', '.join(incomplete)}: not complete - no "
+                 f"{', no '.join(_md(kind, r0, doc.model.materials)) if r0 else 'data'}; left unlocked until it is "
+                 f"(Define > Materials / Reinforcing Bar Sizes, then the set's window)", "warning")
     if removed:
         doc.note(f"Rebar set{'s' if len(removed) > 1 else ''} {', '.join(removed)}: no place left - removed "
                  f"(Undo brings {'them' if len(removed) > 1 else 'it'} back)", "info")
@@ -2128,8 +2142,18 @@ def export_rebar_table(model, path: str) -> int:
         ws.append(head)
         for c in ws[1]:
             c.font = Font(bold=True)
-        for row in rows:
-            ws.append([int(v) if v.isdigit() else v for v in row])
+        # (a number only where the column is a count; names and tags - "001", "1", "²" - text)
+        num_cols = {i for i, (k, _t) in enumerate(TABLE_COLUMNS) if k == "members"}
+        for ri, row in enumerate(rows, start=2):
+            for i, v in enumerate(row):
+                if i in num_cols and v.isascii() and v.isdigit():
+                    val = int(v)
+                else:
+                    val = v
+                cell = ws.cell(row=ri, column=i + 1, value=val)
+                if not isinstance(val, int):
+                    cell.number_format = "@"
+                    cell.data_type = "s"
         for i, _ in enumerate(head):
             letter = ws.cell(row=1, column=i + 1).column_letter
             ws.column_dimensions[letter].width = min(60, max(10, max(len(str(r[i])) for r in [head] + rows) + 2))
@@ -2164,11 +2188,16 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         self.rows = rebar_table_rows(self.model)
         self.table.setRowCount(len(self.rows))
         unlocked = QtGui.QColor("#d35400")
+        from ..model.reinforcement import label_conflicts
+        clash = {(k, t): ns for k, t, ns in label_conflicts(self.model.design, self.model)}
         for i, row in enumerate(self.rows):
             for j, v in enumerate(row):
                 it = QtWidgets.QTableWidgetItem(v)
                 if TABLE_COLUMNS[j][0] == "status" and not v.startswith("locked"):
                     it.setForeground(QtGui.QBrush(unlocked))
+                if TABLE_COLUMNS[j][0] == "tag" and (row[0], v) in clash:  # (one tag, other bars)
+                    it.setForeground(QtGui.QBrush(QtGui.QColor("#c0392b")))
+                    it.setToolTip(f"Tag {v} is on sets with different bars: {', '.join(clash[(row[0], v)])}")
                 self.table.setItem(i, j, it)
         self.table.resizeColumnsToContents()
         for j in range(self.table.columnCount()):
@@ -2188,6 +2217,15 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
 
     def export(self):
         import os
+        from ..model.reinforcement import label_conflicts
+        clash = label_conflicts(self.model.design, self.model)
+        if clash:  # (one tag on two details: told before the table leaves the program)
+            ok = QtWidgets.QMessageBox.question(
+                self, "Export", "These tags stand for rebar sets with different bars:\n" +
+                "\n".join(f"  {k} {t}: {', '.join(ns)}" for k, t, ns in clash) +
+                "\n\nThe drawings would show one detail for both. Export anyway?")
+            if ok != QtWidgets.QMessageBox.Yes:
+                return
         try:
             import openpyxl  # noqa: F401
             filt = "Excel workbook (*.xlsx);;CSV (*.csv)"

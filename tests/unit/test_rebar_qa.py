@@ -401,3 +401,209 @@ def test_W05_a_set_on_a_steel_member_is_told_and_can_be_taken_off(app):
     doc = Document(m)
     assert rd.assign_sets(doc, ["C6"], "Column", None, "column")[0] == 1
     assert doc.model.frames["C6"].reinforcement is None
+
+
+# ================================================================== P2 / P3 (2026-12-08)
+def test_W06_a_set_without_grade_or_sizes_is_left_unlocked_and_told(app):
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.checks import geometry_issues
+    from structstudio.model.reinforcement import missing_data
+    m = _model()
+    for n in ("SD40", "SR24"):
+        del m.materials[n]
+    m.rebar_sizes.clear()
+    doc = Document(m)
+    n, made = rd.assign_sets(doc, ["C0"], "Column", rd.NEW_SET, "column")
+    r = doc.model.design.column_reinforcement[made[0]]
+    assert n == 1 and not r.locked
+    lack = missing_data("Column", r, doc.model.materials)
+    assert "size of the longitudinal bars" in lack and "material of the longitudinal bars" in lack
+    iss = [i for i in geometry_issues(doc.model) if i.code == "REBAR_SET_INCOMPLETE"]
+    assert iss and iss[0].frames == ["C0"] and "no material of the longitudinal bars" in iss[0].message
+    # the grade and sizes given later: complete
+    m2 = _model()
+    assert not missing_data("Column", rd.default_set(m2, "Column", "CS9"), m2.materials)
+
+
+def test_W04_one_tag_on_two_details_is_found_and_a_copy_does_not_take_the_tag(app):
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.model.checks import geometry_issues
+    m = _model()
+    m.design.column_reinforcement["CS1"] = ColumnReinforcement("CS1", "SD40", "SR24", 0.04, "DB20", 3, 3, 8, "RB9",
+                                                               2, 2, 0.15, label="C-BASE", tag_locked=True)
+    m.frames["C0"].reinforcement = "CS1"
+    doc = Document(m)
+    _n, made = rd.assign_sets(doc, ["C6"], "Column", rd.NEW_SET, "column", bars_from="CS1")
+    c = doc.model.design.column_reinforcement[made[0]]
+    assert c.bar_size == "DB20" and c.label == "" and not c.tag_locked
+    c.bar_size, c.label = "DB12", "C-BASE"  # (the same tag given by hand to other bars)
+    iss = [i for i in geometry_issues(doc.model) if i.code == "REBAR_TAG_CONFLICT"]
+    assert iss and "C-BASE" in iss[0].message and set(iss[0].frames) == {"C0", "C6"}
+    c.bar_size = "DB20"  # (the same details may share a tag)
+    assert not [i for i in geometry_issues(doc.model) if i.code == "REBAR_TAG_CONFLICT"]
+
+
+def test_RB_B03_stirrup_legs_shown_in_the_section_and_the_elevation(app):
+    from structstudio.app.document import Document
+    m = _model()
+    z = BeamZone(top=BarLayer(6, "DB16"), bottom=BarLayer(4, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
+    m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03,
+                                                           {p: copy.deepcopy(z) for p in ("end", "mid", "interior")})
+    m.frames["B0"].reinforcement = "BS1"
+    doc = Document(m)
+    imgs = {}
+    for legs in (2, 4, 6):
+        for zz in doc.model.design.beam_reinforcement["BS1"].zones.values():
+            zz.stirrup_legs = legs
+        d = _elevation(doc, "BS1")
+        v = d.panels["mid"].view
+        assert v.legs == legs
+        imgs[legs] = v.grab().toImage()
+        d.reject()
+    assert imgs[2] != imgs[4] != imgs[6] and imgs[2] != imgs[6]
+    r2 = _reopen(doc.model).design.beam_reinforcement["BS1"]
+    assert r2.zones["mid"].stirrup_legs == 6
+
+
+def test_RB_B01_B02_the_drawing_and_the_check_lay_the_bars_alike():
+    from structstudio.model.reinforcement import layer_fit, layer_gap, layer_xs, stack_height
+    dbs = [0.020, 0.012, 0.020, 0.012]
+    xs = layer_xs(0.304, 0.030, 0.010, dbs)
+    gaps = [(b - db_b / 2) - (a + db_a / 2) for a, b, db_a, db_b in zip(xs, xs[1:], dbs, dbs[1:])]
+    ok, gap, need = layer_fit(0.304, 0.030, 0.010, dbs)
+    assert all(g == pytest.approx(gap) for g in gaps)  # (every pair: the gap the check finds)
+    assert xs[0] - 0.010 == pytest.approx(-0.152 + 0.040) and xs[-1] + 0.006 == pytest.approx(0.152 - 0.040)
+    # layers DB12 over DB40 or DB40 over DB12: the same gap, the same height
+    assert layer_gap(0.012, 0.040) == layer_gap(0.040, 0.012) == pytest.approx(0.040)
+    assert stack_height([0.040, 0.012]) == pytest.approx(stack_height([0.012, 0.040]))
+
+
+def test_RB_B07_a_mix_of_layers_that_fits_is_not_barred():
+    from structstudio.model.reinforcement import layers_room, max_layers
+    h, c, td = 0.280, 0.030, 0.010
+    assert layers_room(h, c, td, [0.040, 0.012, 0.012], [0.016])[0]  # (130 mm room left, as the QA's sum)
+    assert max_layers(h, c, td, [0.040, 0.012], [0.016]) >= 3  # (a 3rd layer of DB12 may be added)
+    assert max_layers(h, c, td, [0.040, 0.012, 0.012], [0.016]) >= 3  # (a file with 3: not "at most 2")
+    assert max_layers(0.180, c, td, [0.040, 0.012], [0.016]) == 2  # (too shallow: the 3rd refused)
+
+
+def test_W07_auto_tag_floor_numbers_from_the_base_given_0_included():
+    from structstudio.model.objects import Story
+    from structstudio.model.reinforcement import auto_tags
+    for base, want in ((-1, "0B1"), (0, "1B1"), (1, "2B1"), (2, "3B1")):
+        m = _model()
+        m.stories.clear()
+        for n, e in (("Base", 0.0), ("Story1", 3.0), ("Story2", 6.0)):
+            m.stories[n] = Story(n, e, 3.0)
+        for f in m.frames.values():
+            f.story = "Story1"
+        m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03, {"mid": _zone()})
+        m.frames["B0"].reinforcement = "BS1"
+        auto_tags(m, ("Beam",), by_floor=True, first_floor=base)
+        assert m.design.beam_reinforcement["BS1"].label == want, base
+
+
+def test_COL07_auto_tag_of_circular_columns_by_their_real_steel():
+    from structstudio.model.reinforcement import auto_tags
+    for order in (("Heavy", "Light"), ("Light", "Heavy")):
+        m = _model(xs=(0,), cols=())
+        s = FrameSection("D450", material="C28", shape="Circular", t3=0.45)
+        s.update_properties()
+        m.add_frame_section(s)
+        for i, nm in enumerate(order):
+            x = 0 if nm == "Heavy" else 5
+            m.points[f"a{nm}"] = Point(f"a{nm}", x, 0, 0, restraints=(True,) * 6)
+            m.points[f"b{nm}"] = Point(f"b{nm}", x, 0, 3)
+            m.frames[nm] = Frame(nm, f"a{nm}", f"b{nm}", "D450", type="Column", story="S1")
+            n = 16 if nm == "Heavy" else 6
+            m.design.column_reinforcement[f"CS{i + 1}"] = ColumnReinforcement(
+                f"CS{i + 1}", "SD40", "SR24", 0.04, "DB16", 4, 4, n, "RB9", 2, 2, 0.15)  # (faces 4 x 4 hidden)
+            m.frames[nm].reinforcement = f"CS{i + 1}"
+        auto_tags(m, ("Column",))
+        lab = {f: m.design.column_reinforcement[m.frames[f].reinforcement].label for f in ("Heavy", "Light")}
+        assert lab == {"Light": "C1", "Heavy": "C2"}, order  # (the least steel first, its real count)
+
+
+def test_W09_tags_keep_thai_letters_and_say_what_they_keep():
+    from structstudio.model.reinforcement import auto_tags, clean_tag
+    assert clean_tag("คาน") == "คาน" and clean_tag("ชั้น-๑") == "ชั้น-๑" and clean_tag("B 1#") == "B1"
+    m = _model()
+    m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03, {"mid": _zone()})
+    m.frames["B0"].reinforcement = "BS1"
+    auto_tags(m, ("Beam",), {"Beam": clean_tag("คาน")})
+    assert m.design.beam_reinforcement["BS1"].label == "คาน1"
+    assert _reopen(m).design.beam_reinforcement["BS1"].label == "คาน1"
+    from structstudio.app import reinforcement_dialogs as rd
+    assert rd.rebar_table_rows(m)[0][2] == "คาน1"
+
+
+def test_X07_X08_the_table_and_its_excel_keep_layouts_names_and_tags_apart(app, tmp_path):
+    pytest.importorskip("openpyxl")
+    from openpyxl import load_workbook
+    from structstudio.app import reinforcement_dialogs as rd
+    m = _model()
+    m.design.column_reinforcement["001"] = ColumnReinforcement("001", "SD40", "SR24", 0.04, "DB20", 4, 3, 10, "RB9",
+                                                               3, 2, 0.15, 0.10, 0.6, label="1")
+    m.design.column_reinforcement["1"] = ColumnReinforcement("1", "SD40", "SR24", 0.04, "DB20", 5, 2, 10, "RB9",
+                                                             2, 2, 0.15, label="²")
+    m.design.column_reinforcement["ชุดเสา-123456789012345"] = ColumnReinforcement(
+        "ชุดเสา-123456789012345", "SD40", "SR24", 0.04, "DB20", 3, 3, 8, "RB9", 2, 2, 0.15, label="001")
+    m.frames["C0"].reinforcement = "001"
+    rows = rd.rebar_table_rows(m)
+    head = [t for _k, t in rd.TABLE_COLUMNS]
+    bars = {r[1]: r[head.index("Column bars / ties")] for r in rows}
+    assert bars["001"] != bars["1"] and "4 on each local-2 face x 3" in bars["001"] and \
+        "5 on each local-2 face x 2" in bars["1"]
+    assert "3x2 legs" in bars["001"] and "ends @100 over 600" in bars["001"] and "cover 40" in bars["001"] and \
+        "SD40 / SR24 [mm]" in bars["001"]
+    p = str(tmp_path / "t.xlsx")
+    rd.export_rebar_table(m, p)
+    ws = load_workbook(p).active
+    got = {ws.cell(row=i, column=2).value: (ws.cell(row=i, column=3).value, ws.cell(row=i, column=2).data_type,
+                                            ws.cell(row=i, column=3).data_type, ws.cell(row=i, column=7).value)
+           for i in range(2, ws.max_row + 1)}
+    assert got["001"][:3] == ("1", "s", "s") and got["1"][:3] == ("²", "s", "s")
+    assert got["ชุดเสา-123456789012345"][0] == "001" and got["001"][3] == 1  # (members: a number)
+    assert set(got) == {"001", "1", "ชุดเสา-123456789012345"}
+
+
+def test_X09_the_table_works_the_beam_lines_out_once(app):
+    import structstudio.model.beam_lines as bl
+    from structstudio.model.reinforcement import rebar_set_rows
+    m = _model(xs=tuple(range(0, 61, 6)), cols=tuple(range(0, 61, 6)))
+    for i, x in enumerate(range(0, 60, 6)):
+        m.design.beam_reinforcement[f"BS{i}"] = BeamReinforcement(f"BS{i}", "SD40", "SR24", 0.03, {"mid": _zone()})
+        m.frames[f"B{x}"].reinforcement = f"BS{i}"
+    calls = [0]
+    orig = bl.beam_lines
+
+    def counted(*a, **k):
+        calls[0] += 1
+        return orig(*a, **k)
+    bl.beam_lines = counted
+    try:
+        rows = rebar_set_rows(m)
+    finally:
+        bl.beam_lines = orig
+    assert calls[0] == 1 and len(rows) == 10 and all(r["members"] == 1 for r in rows)
+
+
+def test_W08_bar_sizes_read_by_the_number_format(app):
+    from structstudio.app import numbers
+    from structstudio.app import rebar_manager as rm
+    from structstudio.app.document import Document
+    old = numbers.mode()
+    try:
+        numbers.set_mode("comma")
+        d = rm.RebarSizesDialog(Document(_model()))
+        row = list(d.sizes).index("DB16")
+        f = d.du.factor("section_dim")
+        d.table.item(row, 2).setText(f"{0.0165 * f:g}".replace(".", ","))
+        assert d.sizes["DB16"].diameter == pytest.approx(0.0165)
+        assert d.sizes["DB16"].area == pytest.approx(math.pi * 0.0165 ** 2 / 4)
+        d.table.item(row, 2).setText("1,2,3")
+        assert "not a number" in d.error.text() and d.table.item(row, 2).text() == "1,2,3"  # (kept to put right)
+    finally:
+        numbers.set_mode(old)

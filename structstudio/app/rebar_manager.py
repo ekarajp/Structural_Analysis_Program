@@ -12,7 +12,7 @@ import copy
 import math
 from typing import Dict, List, Optional
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..display_units import DisplayUnits
 from ..model.properties import RebarSize
@@ -134,6 +134,16 @@ class RebarSizesDialog(QtWidgets.QDialog):
                 s.standard = ""
         except ValueError as exc:
             self.error.setText(str(exc))
+            col = item.column()
+            self.refresh(select=[s.name])
+            row = list(self.sizes).index(s.name)  # (the text typed kept in the cell, to be put right)
+            cell = self.table.item(row, col)
+            if cell is not None:
+                self.table.blockSignals(True)
+                cell.setText(txt)
+                cell.setForeground(QtGui.QBrush(QtGui.QColor("#c0392b")))
+                self.table.blockSignals(False)
+            return
         self.refresh(select=[s.name])
 
     def selected(self) -> List[str]:
@@ -210,14 +220,14 @@ class RebarSizesDialog(QtWidgets.QDialog):
 
 
 def _positive(txt: str, what: str) -> float:
-    """A number typed (a decimal comma read as a point): finite and > 0, else ValueError."""
-    t = txt.strip().replace(" ", "")
-    if "," in t and "." not in t:
-        t = t.replace(",", ".")
+    """A number typed - read by Options > Number Format (a decimal comma or point, thousands
+    grouped as the forms read them): finite and > 0, else ValueError naming an example."""
+    from .numbers import decimal_sign, parse_number
     try:
-        v = float(t)
+        v = parse_number(txt)
     except ValueError:
-        raise ValueError(f"{what}: {txt!r} is not a number") from None
+        ex = "16,5" if decimal_sign() == "," else "16.5"
+        raise ValueError(f"{what}: {txt!r} is not a number (e.g. {ex})") from None
     if not math.isfinite(v) or v <= 0:
         raise ValueError(f"{what} must be a finite number > 0 (not {txt!r})")
     return v

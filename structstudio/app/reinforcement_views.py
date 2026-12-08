@@ -78,7 +78,8 @@ class BeamSectionView(_View):
         W = max(self.shape["b"], self.shape.get("bf") or 0.0)
         return min((r.width() - 50) / W, (r.height() - 34 - 26) / self.shape["h"])
 
-    def set_data(self, shape, layers, cover, tie_d, k, unit, color):
+    def set_data(self, shape, layers, cover, tie_d, k, unit, color, legs: int = 2):
+        self.legs = max(int(legs or 0), 0)
         self.shape, self.layers, self.cover, self.tie_d = shape, layers, cover, tie_d
         self.k, self.unit, self.color = k, unit, color
         self.problem = self._check()
@@ -149,6 +150,22 @@ class BeamSectionView(_View):
         p.setPen(_pen("#555" if bg.lightness() > 128 else "#bbb", max(1.0, td * s)))
         p.drawRoundedRect(QtCore.QRectF(X(-b / 2 + c + td / 2), Y(c + td / 2), (b - 2 * c - td) * s,
                                         (h - 2 * c - td) * s), 3, 3)
+        # the stirrup's inner legs (legs - 2): at the top layer's inner bars where there are
+        # enough, else evenly across - their places are the detailer's; the count is the set's
+        inner = max(getattr(self, "legs", 2) - 2, 0)
+        if inner:
+            top1 = next((e for e in self.layers if e[0] == "top" and e[1]), None)
+            xs1 = layer_xs(b, c, td, top1[3] if top1 and len(top1) > 3 else ([top1[2]] * top1[1] if top1 else []))
+            mid = xs1[1:-1]
+            if len(mid) >= inner:
+                pick = [mid[round(i * (len(mid) - 1) / max(inner - 1, 1))] for i in range(inner)] if inner > 1 \
+                    else [mid[len(mid) // 2]]
+            else:
+                lo_, hi_ = -b / 2 + c + td / 2, b / 2 - c - td / 2
+                pick = [lo_ + (hi_ - lo_) * (i + 1) / (inner + 1) for i in range(inner)]
+            p.setPen(_pen(fg, max(1.0, td * s)))
+            for x in pick:
+                p.drawLine(QtCore.QPointF(X(x), Y(c + td / 2)), QtCore.QPointF(X(x), Y(h - c - td / 2)))
         # bars
         p.setPen(_pen(fg, 0.8))
         p.setBrush(QtGui.QColor(self.color))
@@ -191,7 +208,8 @@ class BeamSectionView(_View):
                        QtCore.Qt.TextWordWrap, self.problem)
         else:
             p.drawText(QtCore.QRectF(r.left(), Y(h) + 18, r.width(), 16), QtCore.Qt.AlignCenter,
-                       f"[{self.unit}]  cover {_fmt(self.cover * self.k)}")
+                       f"[{self.unit}]  cover {_fmt(self.cover * self.k)}  \u00b7  "
+                       f"stirrups {getattr(self, 'legs', 2)} legs")
 
 
 class ColumnSectionView(_View):
@@ -725,7 +743,9 @@ class BeamElevationView(_View):
             lines = self._label_lines(fm, z.bottom_text() or "-", [b_.text() for b_ in z.bottom_layers()], w,
                                       rows[1] - 1)
             if z.stirrup_size:
-                lines += self._label_lines(fm, f"{z.stirrup_size}@{_fmt(z.stirrup_spacing * tm * 1000)}", [], w, 1)
+                legs = f"{z.stirrup_legs}L-" if z.stirrup_legs and z.stirrup_legs != 2 else ""
+                lines += self._label_lines(fm, f"{legs}{z.stirrup_size}@{_fmt(z.stirrup_spacing * tm * 1000)}", [],
+                                           w, 1)
             for k, t in enumerate(lines):
                 p.drawText(QtCore.QRectF(X(a), yB + stub * s + 4 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
         # cut marks of this tag: a numbered diamond over a dashed cut line

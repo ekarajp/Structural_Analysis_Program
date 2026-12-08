@@ -477,6 +477,10 @@ class MenuCommandsMixin:
                 return f"{n} {what}(s): no rebar set (to be designed)"
             table = getattr(self.doc.model.design, attr)
             if mark == NEW_SET:
+                first = table.get(made[0]) if made else None
+                if first is not None and not first.locked:  # (incomplete: no grade / sizes yet)
+                    return (f"{n} {what}(s): new rebar set{'s' if len(made) > 1 else ''} {', '.join(made)} - not "
+                            f"complete (no rebar grade or bar sizes in the project): left unlocked")
                 return (f"{n} {what}(s): new rebar set{'s' if len(made) > 1 else ''} {', '.join(made)} - bars "
                         f"given, locked; {NO_CHECK}")
             r = table.get(mark)
@@ -532,15 +536,25 @@ class MenuCommandsMixin:
         if not f.exec():
             return
         v = f.values()
-        import re as _re
-        clean = {k: _re.sub(r"[^A-Za-z0-9._-]", "", str(v.get(k) or "")) or dflt
-                 for k, dflt in (("beam", "B"), ("column", "C"))}
+        from ..model.reinforcement import TAG_RULE, clean_tag
+        clean = {k: clean_tag(str(v.get(k) or "")) or dflt for k, dflt in (("beam", "B"), ("column", "C"))}
+        changed_text = [(str(v.get(k) or ""), clean[k]) for k in ("beam", "column")
+                        if str(v.get(k) or "") != clean[k]]
+        if changed_text:  # (what a prefix becomes is told before anything changes - never cut silently)
+            ok = QtWidgets.QMessageBox.question(
+                self, "Auto Tag Rebar Sets",
+                "A tag keeps " + TAG_RULE + ":\n" +
+                "\n".join(f"  {a!r} -> {b!r} (tags {b}1, {b}2 ...)" for a, b in changed_text) + "\n\nTag so?")
+            if ok != QtWidgets.QMessageBox.Yes:
+                return
+        first = v.get("first")
+        first = 1 if first is None or first == "" else int(first)  # (0 is a floor number: kept)
         n = [0]
 
         def change(model):
             from ..model.reinforcement import auto_tags
             n[0] = auto_tags(model, kinds[v["kinds"]], {"Beam": clean["beam"], "Column": clean["column"]},
-                             bool(v.get("floor")), int(v.get("first") or 1))
+                             bool(v.get("floor")), first)
         self.doc.edit_design(change, "design")
         self.state.status.emit(f"{n[0]} rebar set(s) tagged" if n[0] else "The tags were already so")
 

@@ -238,7 +238,23 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
     for code, msg in check_marks(design, model.rebar_sizes, model.materials, model.frames):
         frames = [msg.split(":")[0].split()[-1]] if code == "UNKNOWN_REBAR_MARK" else []
         out.append(GeometryIssue("warning", code, msg, frames=frames))
-    from .reinforcement import is_concrete_frame
+    from .reinforcement import is_concrete_frame, label_conflicts, mark_users as _users, missing_data
+    for kind, table in (("Beam", design.beam_reinforcement), ("Column", design.column_reinforcement)):
+        for name, r in table.items():
+            lack = missing_data(kind, r, model.materials)
+            if lack:  # (a set without its grade or sizes is not one to give bars by)
+                users = _users(model.frames, name, kind)
+                out.append(GeometryIssue(
+                    "warning", "REBAR_SET_INCOMPLETE",
+                    f"{kind} rebar set {name} is not complete - no {', no '.join(lack)} (Define > Materials / "
+                    f"Reinforcing Bar Sizes, then the set's window)" +
+                    (f"; on {len(users)} member(s)" if users else ""), frames=users))
+    for kind, tag, names in label_conflicts(design, model):  # (one tag, two details: not for the drawings)
+        users = [n for nm in names for n in _users(model.frames, nm, kind)]
+        out.append(GeometryIssue(
+            "warning", "REBAR_TAG_CONFLICT",
+            f"{kind} tag {tag} is on rebar sets with different bars ({', '.join(names)}): one tag in the drawings "
+            f"would stand for two details - give one of them another tag (or Auto Tag)", frames=users))
     other = sorted(n for n, f in model.frames.items() if f.reinforcement and not is_concrete_frame(model, n))
     if other:  # (a rebar set is for concrete members: a steel or other member never uses one)
         out.append(GeometryIssue(
