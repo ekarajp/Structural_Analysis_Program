@@ -393,6 +393,8 @@ class BeamElevationView(_View):
         self.geom: dict = {}
         self.caption = ""
         self.fit = False
+        self.min_px_per_m = self.MIN_PX_PER_M  # (None: the scale the height gives - the drawing fills it)
+        self.x_map = (0.0, 1.0)  # (x of station 0, px per station: for an overview of the line)
 
     def set_data(self, line, end_zone, support_zone, kl, ul, caption="", geom=None, to_m=1.0):
         self.line, self.end_zone, self.support_zone = line, end_zone, support_zone
@@ -420,7 +422,7 @@ class BeamElevationView(_View):
         with ``rows`` (label lines above the beam, below it)."""
         top = 2 + (14 if self.caption else 0)
         geo_top = top + 64 + 13 * (rows[0] - 1)
-        below = 92 + 13 * (rows[1] - 2)
+        below = 92 + 13 * (rows[1] - 2) + (20 if self.geom.get("stirrup_parts") else 0)
         return top, geo_top, below, (height - 2) - below - geo_top
 
     def _label_font(self):
@@ -475,7 +477,7 @@ class BeamElevationView(_View):
         if self.fit or self.line is None or self.line.length <= 0:
             return viewport_w
         s_w, s_h = self._scales(viewport_w, height)
-        want = min(s_h, self.MIN_PX_PER_M)
+        want = s_h if self.min_px_per_m is None else min(s_h, self.min_px_per_m)
         if s_w >= 0.85 * want:  # (nearly fits: no scrolling for a little)
             return viewport_w
         ln = self.line
@@ -574,6 +576,7 @@ class BeamElevationView(_View):
 
         def X(st):  # station (line units) -> x
             return x0 + st * tm * s
+        self.x_map = (x0, tm * s)
         yb0 = geo_top + stub * s  # beam top (level for every span)
         yB = yb0 + hmax * s  # under the deepest span
 
@@ -628,6 +631,9 @@ class BeamElevationView(_View):
         # wider than the spacing where it lies, at the junction of two parts too; the last one
         # 50 mm off the face (a closer gap where the length does not divide)
         covers = g.get("covers") or [cover] * len(parts)
+        # (the stirrups by their own zones when given - apart from the bars' reaches)
+        sparts = g.get("stirrup_parts") or parts
+        scovers = g.get("stirrup_covers") or covers
         sup_spans = [(X(st) - w * s / 2, X(st) + w * s / 2) for st, (k, w, _) in sups.items() if k != "restraint"]
         tie_col = QtGui.QColor("#9aa3ab" if dark else "#7f8790")
         self.stirrup_xs = []  # (station of each stirrup drawn, line units: for checks)
@@ -635,7 +641,7 @@ class BeamElevationView(_View):
             sa, sb = sups.get(round(g_.start, 9)), sups.get(round(g_.end, 9))
             lo = g_.start + ((sa[1] / 2 + 0.05) / tm if sa is not None and sa[0] != "restraint" else 0.05 / tm)
             hi = g_.end - ((sb[1] / 2 + 0.05) / tm if sb is not None and sb[0] != "restraint" else 0.05 / tm)
-            mine_parts = [(i, pt) for i, pt in enumerate(parts) if pt[1] < g_.end - 1e-9 and pt[2] > g_.start + 1e-9]
+            mine_parts = [(i, pt) for i, pt in enumerate(sparts) if pt[1] < g_.end - 1e-9 and pt[2] > g_.start + 1e-9]
 
             def part_at(st):
                 for i, pt in mine_parts:
@@ -659,13 +665,13 @@ class BeamElevationView(_View):
                 if pt is not None and pt[3] is not None and pt[3].stirrup_size and pt[3].stirrup_spacing > 0:
                     xs_.append((hi, i))  # (the last one 50 mm off the face)
             for st, i in xs_:
-                z, mine = parts[i][3], parts[i][5]
+                z, mine = sparts[i][3], sparts[i][5]
                 dt = diam.get(z.stirrup_size, 0.009)
                 xx = X(st)
                 if z.stirrup_spacing * tm * s < 2.5 and xs_ and (st, i) not in (xs_[0], xs_[-1]):
                     continue  # (closer than the screen can show)
                 self.stirrup_xs.append(st)
-                cv = covers[i]
+                cv = scovers[i]
                 if any(lo_ + 0.5 < xx < hi_ - 0.5 for lo_, hi_ in sup_spans):
                     continue
                 p.setPen(_pen(tie_col if mine else grey, max(0.7, dt * s)))
@@ -742,12 +748,23 @@ class BeamElevationView(_View):
                 p.drawText(QtCore.QRectF(X(a), y_mark + 11 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
             lines = self._label_lines(fm, z.bottom_text() or "-", [b_.text() for b_ in z.bottom_layers()], w,
                                       rows[1] - 1)
-            if z.stirrup_size:
+            if z.stirrup_size and not g.get("stirrup_parts"):
                 legs = f"{z.stirrup_legs}L-" if z.stirrup_legs and z.stirrup_legs != 2 else ""
                 lines += self._label_lines(fm, f"{legs}{z.stirrup_size}@{_fmt(z.stirrup_spacing * tm * 1000)}", [],
                                            w, 1)
             for k, t in enumerate(lines):
                 p.drawText(QtCore.QRectF(X(a), yB + stub * s + 4 + 13 * k, w, 13), QtCore.Qt.AlignCenter, t)
+        if g.get("stirrup_parts"):  # (the stirrups' own zones: their label in the last row)
+            for pos, a, b, z, _tag, mine, *num in sparts:
+                if z is None or not mine or not z.stirrup_size:
+                    continue
+                w = X(b) - X(a)
+                col = QtGui.QColor(POSITION_COLORS[num[1] if len(num) > 1 else pos])
+                p.setPen(col)
+                legs = f"{z.stirrup_legs}L-" if z.stirrup_legs and z.stirrup_legs != 2 else ""
+                t = self._label_lines(fm, f"{legs}{z.stirrup_size}@{_fmt(z.stirrup_spacing * tm * 1000)}", [], w, 1)[0]
+                p.drawText(QtCore.QRectF(X(a), yB + stub * s + 4 + 13 * (rows[1] - 1), w, 13),
+                           QtCore.Qt.AlignCenter, t)
         # cut marks of this tag: a numbered diamond over a dashed cut line
         for pos, a, b, z, _tag, mine, *num in parts:
             if not mine:
@@ -792,10 +809,18 @@ class BeamElevationView(_View):
                          + _fmt((b - a) * self.kl))
         if len(sb) > 1:
             self._chain(p, X, y_dim2, sb, texts, dim, above=False)
+        y_last = y_dim2
+        if g.get("stirrup_parts"):  # (the stirrup zones: a chain of their own under the spans)
+            mp = [pt for pt in sparts if pt[5]]
+            sbounds = sorted({round(pt[1], 9) for pt in mp} | {round(pt[2], 9) for pt in mp})
+            if len(sbounds) > 1:
+                y_last = y_dim2 + 20
+                self._chain(p, X, y_last, sbounds, [_fmt((b - a) * self.kl) for a, b in zip(sbounds, sbounds[1:])],
+                            QtGui.QColor(tie_col), above=False)
         # legend and a scale bar (the drawing is to scale in both directions)
-        y_leg = min(r.bottom() - 14, y_dim2 + 22)
-        legend = (f"Lengths in {self.ul}; bar sizes and stirrup spacings (mm) of each part above and below; "
-                  f"drawn to scale")
+        y_leg = min(r.bottom() - 14, y_last + 22)
+        legend = (f"Lengths in {self.ul}; bar sizes and stirrup spacings (mm) of each part above and below" +
+                  ("; the stirrup zones on the lowest line" if g.get("stirrup_parts") else "") + "; drawn to scale")
         p.setPen(dim)
         p.drawText(QtCore.QRectF(r.left() + 6, y_leg, r.width() - 12, 14), QtCore.Qt.AlignLeft, legend)
         px_per_unit = tm * s / self.kl if self.kl else 0.0  # px per shown length unit

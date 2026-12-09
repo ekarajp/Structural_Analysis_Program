@@ -294,3 +294,59 @@ def test_converting_in_memory_and_the_labels(app, request):
     assert read_span(mm, _span(mm, "B6")) is not None and read_span(mm, _span(mm, "B6")).label == ""
     w.doc.undo()
     assert read_span(w.doc.model, _span(w.doc.model, "B6")) is None
+
+
+def test_stirrup_zones_are_apart_from_the_top_bars_reach():
+    """(2026-12-09) The closer stirrups at a support have a zone of their own: 2h from the face of
+    the support (ACI 318-19 18.6.4.1) by default, or a part of the span, or as the top bars."""
+    from structstudio.model.beam_rebar import stirrup_layout
+    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    s0 = _span(m, "B0")
+    r = _bars()
+    assert r.stirrup_zone == "2h"
+    lay = stirrup_layout(m, s0, r, faces=(0.2, 0.2))  # (C40 columns: the faces 0.2 off the centres)
+    assert lay == [("start", 0.0, pytest.approx(1.4)), ("mid", pytest.approx(1.4), pytest.approx(4.6)),
+                   ("end", pytest.approx(4.6), 6.0)]
+    assert zone_layout(m, s0, r)[0] == ("start", 0.0, 1.5)  # (the top bars: L/4 - apart)
+    r.stirrup_zone = "L/5"
+    assert stirrup_layout(m, s0, r)[0][2] == pytest.approx(1.2)
+    r.stirrup_zone = "bars"
+    assert stirrup_layout(m, s0, r) == zone_layout(m, s0, r)
+    assert stirrup_layout(m, _span(_model(xs=(0, 6, 9), cols=(0, 6)), "B6"), r) == [("mid", 6.0, 9.0)]
+
+
+def test_the_elevation_shows_the_spans_selected_to_scale_with_an_overview(app):
+    """(2026-12-09) The window draws the spans selected only, to scale as large as its height
+    allows (sideways scroll); an overview of them all with a box round the part shown - only
+    when they do not fit; a click there moves the elevation."""
+    from structstudio.app.document import Document
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog, sub_line
+    m = _model(xs=(0, 6, 12, 18, 24, 27), cols=(0, 6, 12, 18, 24))
+    doc = Document(m)
+    sub, a0 = sub_line(_span(m, "B6").line, [_span(m, "B6"), _span(m, "B12")])
+    assert sub.frames == ["B6", "B12"] and a0 == 6.0 and sub.stations == [0.0, 6.0, 12.0]
+    assert [(g.start, g.end) for g in sub.segments] == [(0.0, 6.0), (6.0, 12.0)] and len(sub.supports) == 3
+    d = BeamRebarDialog(doc, ["B0", "B6", "B12", "B18", "B24"])
+    d.resize(1300, 1000)
+    d.show()
+    for _ in range(4):
+        app.processEvents()
+    assert d.elev.line.length == 27.0 and "stirrup_parts" in d.elev.geom
+    x0, k = d.elev.x_map
+    bar = d.elev_scroll.horizontalScrollBar()
+    assert bar.maximum() > 0 and d.overview.isVisible()
+    d._go_to(20.0)
+    app.processEvents()
+    a, b = d.overview.window
+    assert a < 20.0 < b
+    d.fit_line.setChecked(True)
+    app.processEvents()
+    assert not d.overview.isVisible()
+    d.reject()
+    d = BeamRebarDialog(doc, ["B24"])
+    d.resize(1300, 1000)
+    d.show()
+    for _ in range(4):
+        app.processEvents()
+    assert d.elev.line.frames == ["B24"] and not d.overview.isVisible()
+    d.reject()

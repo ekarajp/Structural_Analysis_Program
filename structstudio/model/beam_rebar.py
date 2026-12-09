@@ -36,6 +36,11 @@ ZONE_TITLES = {"start": "Start support", "mid": "Midspan", "end": "End support"}
 CANTILEVER_TITLE = "Cantilever (its whole length)"
 MOMENT, PINNED, FREE = "moment", "pinned", "free"
 KIND_TITLES = {MOMENT: "takes moment", PINNED: "pinned (no moment)", FREE: "free end"}
+# the closer stirrups at the supports: a zone of their own, apart from how far the top bars reach
+STIRRUP_ZONES = [("2h", "2h from the support face (ACI 318-19 18.6.4.1)"), ("L/4", "L/4 from the support"),
+                 ("L/5", "L/5 from the support"), ("L/3", "L/3 from the support"),
+                 ("bars", "as far as the top bars reach")]
+STIRRUP_FRACTION = {"L/4": 0.25, "L/5": 0.2, "L/3": 1.0 / 3.0}
 # ACI 318-19 9.7.3.8.1: at least 1/3 of the largest positive moment bars run on along the bottom
 # into a simple support, 1/4 into the other supports
 BOTTOM_INTO_PINNED, BOTTOM_INTO_MOMENT = 1.0 / 3.0, 1.0 / 4.0
@@ -66,6 +71,9 @@ class SpanRebar:
     locked: bool = True
     label: str = ""  # the tag: the beam's name in the drawings and reports
     tag_locked: bool = False
+    # the zones of the stirrups at the supports (each zone's stirrup size, legs and spacing): a
+    # rule of :data:`STIRRUP_ZONES` - apart from the reach of the top bars
+    stirrup_zone: str = "2h"
 
     def zone(self, key: str) -> BeamZone:
         z = self.zones.get(key)
@@ -88,7 +96,7 @@ class SpanRebar:
         return (self.long_material, self.tie_material, round(self.cover, 9), round(self.aggregate, 9),
                 tuple(corner_sizes(self)),
                 tuple((k, self.zones[k].signature()) for k in sorted(self.zones) if not self.zones[k].is_empty()),
-                round(self.end_zone, 9), round(self.support_zone, 9))
+                round(self.end_zone, 9), round(self.support_zone, 9), self.stirrup_zone)
 
 
 REBAR_SPAN_TYPES = (SpanRebar,)
@@ -301,6 +309,35 @@ def zone_layout(model, span: Span, r: Optional[SpanRebar] = None, ends=None) -> 
     if L - ra - rb > 1e-9:
         out.append(("mid", g.start + ra, g.end - rb))
     out.append(("end", g.end - rb, g.end))
+    return out
+
+
+def stirrup_layout(model, span: Span, r: Optional[SpanRebar] = None, faces=(0.0, 0.0),
+                   ends=None) -> List[Tuple[str, float, float]]:
+    """[(zone, start station, end station)] of the stirrups of ``span`` along its line - the
+    zones of the closer stirrups at its supports by their own rule (``r.stirrup_zone``): 2h
+    from the support's face (``faces``: the half widths of the two supports along the line, line
+    units; h the span's depth), a fraction of the span from the support, or as far as the top
+    bars reach; a cantilever one zone (shared in proportion where two would meet)."""
+    g = span.segment
+    if g.kind == "cantilever":
+        return [("mid", g.start, g.end)]
+    rule = r.stirrup_zone if r is not None else "2h"
+    if rule not in STIRRUP_FRACTION and rule != "2h":
+        return zone_layout(model, span, r, ends)
+    L = g.length
+    if rule == "2h":
+        sec = model.frame_sections.get(model.frames[span.frames[0]].section)
+        h = (sec.t3 or 0.0) if sec is not None else 0.0
+        la, lb = faces[0] + 2 * h, faces[1] + 2 * h
+    else:
+        la = lb = STIRRUP_FRACTION[rule] * L
+    if la + lb > L:
+        la, lb = L * la / (la + lb), L * lb / (la + lb)
+    out = [("start", g.start, g.start + la)]
+    if L - la - lb > 1e-9:
+        out.append(("mid", g.start + la, g.end - lb))
+    out.append(("end", g.end - lb, g.end))
     return out
 
 
@@ -667,7 +704,7 @@ def convert_beam_sets(model) -> dict:
             r = SpanRebar(long_material=sr.long_material, tie_material=sr.tie_material, cover=sr.cover,
                           aggregate=sr.aggregate, corner_top=sr.corner_top, corner_bottom=sr.corner_bottom,
                           end_zone=sr.end_zone, support_zone=sr.support_zone, locked=sr.locked, label=sr.label,
-                          tag_locked=sr.tag_locked)
+                          tag_locked=sr.tag_locked, stirrup_zone="bars")  # (its stirrups as they were drawn)
             sec = model.frames[sp.frames[0]].section
             for pos, a, b, kk in parts:
                 if kk != k:

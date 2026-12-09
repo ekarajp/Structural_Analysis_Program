@@ -13,13 +13,14 @@ from __future__ import annotations
 import copy
 from typing import Dict, List, Optional
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..display_units import DisplayUnits
-from ..model.beam_lines import beam_lines
-from ..model.beam_rebar import (CANTILEVER_TITLE, FREE, KIND_TITLES, MOMENT, PINNED, SPAN_ZONES, ZONE_TITLES, Span,
-                                SpanRebar, bottom_into_support, end_info, facing_zone, read_span, span_fit_problems,
-                                span_title, spans_of, write_span, zone_keys, zone_layout)
+from ..model.beam_lines import BeamLine, Segment, Support, beam_lines
+from ..model.beam_rebar import (CANTILEVER_TITLE, FREE, KIND_TITLES, MOMENT, PINNED, SPAN_ZONES, STIRRUP_ZONES,
+                                ZONE_TITLES, Span, SpanRebar, bottom_into_support, end_info, facing_zone, read_span,
+                                span_fit_problems, span_title, spans_of, stirrup_layout, write_span, zone_keys,
+                                zone_layout)
 from ..model.reinforcement import (BeamZone, apply_corners, is_concrete_frame, lengths_text, max_layers, set_lengths)
 from .reinforcement_dialogs import (END_REACH, NO_CHECK, SUPPORT_REACH, LengthBox, PositionPanel, SizeBox,
                                     _ElevationScroll, _concrete_sections, _first, _fit_to_screen, _natural,
@@ -64,6 +65,93 @@ def pick_spans(model, frames: List[str]):
         raise ValueError(f"The spans selected are not one after the other: {span_title(model, miss)} between them "
                          f"is not selected - select it too, or the spans on one side only")
     return spans, lost + other
+
+
+def sub_line(line, spans: List[Span]):
+    """(the part of ``line`` over ``spans`` - one after the other - as a line of its own from
+    station 0, the station it starts at)."""
+    a0, b0 = spans[0].segment.start, spans[-1].segment.end
+    frames = [f for f in line.frames if line.frame_stations(f)[0] >= a0 - 1e-9 and line.frame_stations(f)[1] <= b0 + 1e-9]
+    i0 = line.frames.index(frames[0])
+    out = BeamLine(frames=frames, points=line.points[i0:i0 + len(frames) + 1],
+                   stations=[st - a0 for st in line.stations[i0:i0 + len(frames) + 1]], story=line.story)
+    out.supports = [Support(sp.point, sp.station - a0, sp.kind, sp.position) for sp in line.supports
+                    if a0 - 1e-9 <= sp.station <= b0 + 1e-9]
+    out.segments = [Segment(sp.segment.start - a0, sp.segment.end - a0, sp.kind) for sp in spans]
+    return out, a0
+
+
+class LineOverview(QtWidgets.QWidget):
+    """The whole of the spans shown, small, with a box round the part the elevation shows -
+    there only when the elevation (to scale) is longer than the window; a click or a drag moves
+    the elevation there."""
+
+    moved = QtCore.Signal(float)  # (the station to centre the elevation on)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(54)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.length = 0.0
+        self.spans: List[tuple] = []  # (start, end, title, depth m)
+        self.supports: List[tuple] = []  # (station, kind)
+        self.window = (0.0, 0.0)
+        self.setToolTip("All the spans shown: the box is the part the elevation shows - click or drag to move it")
+
+    def set_data(self, length, spans, supports):
+        self.length, self.spans, self.supports = length, spans, supports
+        self.update()
+
+    def set_window(self, a, b):
+        self.window = (a, b)
+        self.update()
+
+    def _x(self, st):
+        m = 10
+        return m + (self.width() - 2 * m) * (st / self.length if self.length else 0.0)
+
+    def _st(self, x):
+        m = 10
+        return (x - m) / max(1.0, self.width() - 2 * m) * self.length
+
+    def mousePressEvent(self, ev):
+        self.moved.emit(self._st(ev.position().x()))
+
+    def mouseMoveEvent(self, ev):
+        if ev.buttons() & QtCore.Qt.LeftButton:
+            self.moved.emit(self._st(ev.position().x()))
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        pal = self.palette()
+        fg = pal.color(QtGui.QPalette.WindowText)
+        p.fillRect(self.rect(), pal.color(QtGui.QPalette.Base))
+        if self.length <= 0:
+            return
+        hmax = max([d for *_r, d in self.spans] or [0.5]) or 0.5
+        y0, hpx = 20, 16
+        f = p.font()
+        f.setPointSizeF(max(7.0, f.pointSizeF() - 1.5))
+        p.setFont(f)
+        fm = p.fontMetrics()
+        for a, b, title, d in self.spans:
+            rc = QtCore.QRectF(self._x(a), y0, self._x(b) - self._x(a), max(4.0, hpx * d / hmax))
+            p.fillRect(rc, QtGui.QColor(200, 200, 200))
+            p.setPen(QtGui.QPen(fg, 0.8))
+            p.drawRect(rc)
+            t = fm.elidedText(title, QtCore.Qt.ElideRight, int(max(8, rc.width() - 4)))
+            p.drawText(QtCore.QRectF(rc.left(), 2, rc.width(), 16), QtCore.Qt.AlignCenter, t)
+        for st, kind in self.supports:
+            x = self._x(st)
+            p.fillRect(QtCore.QRectF(x - 2, y0 - 4, 4, hpx + 10), QtGui.QColor(110, 110, 110))
+        a, b = self.window
+        if b > a:
+            box = QtCore.QRectF(self._x(max(0.0, a)), 1, self._x(min(self.length, b)) - self._x(max(0.0, a)),
+                                self.height() - 2)
+            p.setPen(QtGui.QPen(QtGui.QColor("#c0392b"), 2.0))
+            p.setBrush(QtGui.QColor(192, 57, 43, 30))
+            p.drawRect(box)
 
 
 class _SpanTab(QtWidgets.QWidget):
@@ -115,8 +203,10 @@ class _SpanTab(QtWidgets.QWidget):
         top.addLayout(tag_row, 2, 0, 1, 3)
         lay.addLayout(top)
         host = QtWidgets.QWidget()
-        row = QtWidgets.QHBoxLayout(host)
-        row.setContentsMargins(0, 0, 0, 0)
+        col = QtWidgets.QVBoxLayout(host)
+        col.setContentsMargins(0, 0, 0, 0)
+        row = QtWidgets.QHBoxLayout()
+        col.addLayout(row)
         self.panels: Dict[str, PositionPanel] = {}
         for zk in zone_keys(span):
             pos = "cant_supp" if span.kind == "cantilever" else ZONE_COLOR[zk]
@@ -133,15 +223,18 @@ class _SpanTab(QtWidgets.QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll.setWidget(host)
-        scroll.setMinimumHeight(220)
+        scroll.setMinimumHeight(180)
         lay.addWidget(scroll, 1)
+        # (the notes under the cards, scrolled with them)
+        self.stirrup_info = QtWidgets.QLabel("")
+        self.stirrup_info.setWordWrap(True)
         self.notes = QtWidgets.QLabel("")
         self.notes.setWordWrap(True)
         self.notes.setStyleSheet("color: #b9770e")
-        lay.addWidget(self.notes)
         self.laps = QtWidgets.QLabel("")
         self.laps.setWordWrap(True)
-        lay.addWidget(self.laps)
+        for w in (self.stirrup_info, self.notes, self.laps):
+            col.addWidget(w)
 
     def kinds(self):
         return [cb.currentData() or "" for cb in self.kind_boxes]
@@ -260,6 +353,15 @@ class BeamRebarDialog(QtWidgets.QDialog):
         reach.addWidget(QtWidgets.QLabel("of the longer span where the beam goes on"))
         grid.addWidget(QtWidgets.QLabel("Top bars reach"), 1, 4)
         grid.addLayout(reach, 1, 5)
+        self.stirrup_zone = QtWidgets.QComboBox()
+        for key, t in STIRRUP_ZONES:
+            self.stirrup_zone.addItem(t, key)
+        self.stirrup_zone.setCurrentIndex(max(0, self.stirrup_zone.findData(first.stirrup_zone)))
+        self.stirrup_zone.setToolTip("How far the closer stirrups at a support reach - a zone of its own, apart from "
+                                     "the top bars' reach: 2h from the face of the support (ACI 318-19 18.6.4.1 "
+                                     "for the beams of special moment frames), or a part of the span")
+        grid.addWidget(QtWidgets.QLabel("Closer stirrups at the supports over"), 3, 4)
+        grid.addWidget(self.stirrup_zone, 3, 5)
         self.lock, self.unlock = QtWidgets.QRadioButton("Locked (bars given)"), \
             QtWidgets.QRadioButton("Unlocked (to be designed, bars kept aside)")
         (self.lock if first.locked else self.unlock).setChecked(True)
@@ -288,14 +390,36 @@ class BeamRebarDialog(QtWidgets.QDialog):
         grid.setColumnStretch(5, 1)
         lay.addLayout(grid)
         # the elevation of the whole line: the spans shown in colour, the others faded
+        self.sub, self.offset = sub_line(self.line, self.spans)  # (the spans shown only)
         self.elev = BeamElevationView()
+        self.elev.min_px_per_m = None  # (to scale both ways, as large as the height allows: scrolls)
+        self.elev.setMaximumHeight(800)  # (taller - the bar between the elevation and the tabs moved: larger)
         self.elev_scroll = _ElevationScroll(self.elev)
+        self.elev_scroll.setMinimumHeight(230)
+        self.elev_scroll.setMaximumHeight(16777215)
         fit_row = QtWidgets.QHBoxLayout()
-        self.fit_line = QtWidgets.QCheckBox("Fit whole line")
+        self.fit_line = QtWidgets.QCheckBox("Fit all in the width")
+        self.fit_line.setToolTip("Draw all the spans shown in the window's width (smaller); off: to scale as large as "
+                                 "the height allows, moved sideways")
+        fit_row.addWidget(QtWidgets.QLabel("Elevation of the spans shown, to scale"))
         fit_row.addStretch(1)
         fit_row.addWidget(self.fit_line)
         lay.addLayout(fit_row)
-        lay.addWidget(self.elev_scroll)
+        # the elevation and the spans' tabs share the height (the bar between them moves)
+        self.split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        top_w = QtWidgets.QWidget()
+        top_l = QtWidgets.QVBoxLayout(top_w)
+        top_l.setContentsMargins(0, 0, 0, 0)
+        self.overview = LineOverview()
+        self.overview.setVisible(False)
+        top_l.addWidget(self.overview)
+        top_l.addWidget(self.elev_scroll, 1)
+        self.split.addWidget(top_w)
+        lay.addWidget(self.split, 1)
+        bar = self.elev_scroll.horizontalScrollBar()
+        bar.valueChanged.connect(self._window_moved)
+        bar.rangeChanged.connect(lambda *_: self._window_moved())
+        self.overview.moved.connect(self._go_to)
         self.tabs = QtWidgets.QTabWidget()
         self.tab_of: Dict[tuple, _SpanTab] = {}
         for sp in self.spans:
@@ -303,7 +427,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
             self.tab_of[sp.key()] = t
             secs = sorted({m.frames[f_].section for f_ in sp.frames}, key=_natural)
             self.tabs.addTab(t, f"{span_title(m, sp)} ({', '.join(secs)})")
-        lay.addWidget(self.tabs, 1)
+        self.split.addWidget(self.tabs)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.split.setChildrenCollapsible(False)
+        QtCore.QTimer.singleShot(0, self._first_sizes)
         self.carry = QtWidgets.QCheckBox("Top bars over a support changed here go on into the span beyond it (not "
                                          "shown here) - the two sides are one set of bars")
         self.carry.setChecked(True)
@@ -336,10 +464,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.fit_line.toggled.connect(self._fit_toggled)
         self.beam_section.activated.connect(self._section_chosen)
         self.new_section_btn.clicked.connect(self._new_section)
+        self.stirrup_zone.currentIndexChanged.connect(self.redraw)
         self._first = {"long": self.long_mat.currentText(), "tie": self.tie_mat.currentText(),
                        "cover": self.cover.model_value(), "aggregate": self.aggregate.model_value(),
                        "end_zone": self.end_zone.currentData(), "support_zone": self.support_zone.currentData(),
-                       "locked": self.lock.isChecked()}
+                       "stirrup_zone": self.stirrup_zone.currentData(), "locked": self.lock.isChecked()}
         self._loading = False
         _fit_to_screen(self, 1360, 960)
         self.redraw()
@@ -356,12 +485,12 @@ class BeamRebarDialog(QtWidgets.QDialog):
         cur = {"long": self.long_mat.currentText(), "tie": self.tie_mat.currentText(),
                "cover": self.cover.model_value(), "aggregate": self.aggregate.model_value(),
                "end_zone": self.end_zone.currentData(), "support_zone": self.support_zone.currentData(),
-               "locked": self.lock.isChecked()}
+               "stirrup_zone": self.stirrup_zone.currentData(), "locked": self.lock.isChecked()}
         first = getattr(self, "_first", cur)
         has_mats = bool(rebar_materials(self.model))
         for key, attr in (("long", "long_material"), ("tie", "tie_material"), ("cover", "cover"),
                           ("aggregate", "aggregate"), ("end_zone", "end_zone"), ("support_zone", "support_zone"),
-                          ("locked", "locked")):
+                          ("stirrup_zone", "stirrup_zone"), ("locked", "locked")):
             if key in ("long", "tie") and not has_mats:
                 continue
             if cur[key] != first[key] or len(self.spans) == 1:
@@ -418,6 +547,33 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.elev.fit = on
         self.elev_scroll.update_width()
         self.elev.update()
+        self._window_moved()
+
+    def _first_sizes(self):
+        """The elevation as tall as it reads well (to scale, it scrolls sideways); the tabs the rest."""
+        total = sum(self.split.sizes())
+        if total > 0:
+            top = min(380, max(260, total - 330))
+            self.split.setSizes([top, total - top])
+
+    def _window_moved(self, *_):
+        """The overview's box: the part of the spans the elevation shows (the overview only when
+        they do not all fit)."""
+        bar = self.elev_scroll.horizontalScrollBar()
+        long_ = bar.maximum() > 0
+        self.overview.setVisible(long_)
+        if not long_:
+            return
+        x0, k = self.elev.x_map
+        if k <= 0:
+            return
+        vw = self.elev_scroll.viewport().width()
+        self.overview.set_window((bar.value() - x0) / k, (bar.value() + vw - x0) / k)
+
+    def _go_to(self, station: float):
+        x0, k = self.elev.x_map
+        bar = self.elev_scroll.horizontalScrollBar()
+        bar.setValue(int(x0 + station * k - self.elev_scroll.viewport().width() / 2))
 
     # ------------------------------------------------------------------- section
     def _frames(self) -> List[str]:
@@ -494,32 +650,46 @@ class BeamRebarDialog(QtWidgets.QDialog):
             return
         m = self.model
         L = m.units.factor("length")
-        ln = self.line
+        ln, sub, a0 = self.line, self.sub, self.offset
         kl, ul = self.du.factor(None, "length"), self.du.label(None, "length")
         depths = []
-        for f in ln.frames:
+        for f in sub.frames:
             sec = m.frame_sections.get(self._section_of(f))
-            a, b = ln.frame_stations(f)
+            a, b = sub.frame_stations(f)
             depths.append((a, b, sec.t3 * L if sec is not None and sec.t3 else 0.5))
-        parts, covers, span_tags = [], [], []
+        sups = support_geometry(m, sub)
+        half = {round(st + a0, 9): (w / 2 / L if kind != "restraint" else 0.0) for st, (kind, w, _gd) in sups.items()}
+        parts, covers, sparts, scovers, span_tags = [], [], [], [], []
         values = {sp.key(): self.span_value(sp) for sp in self.spans}
-        for k, g in enumerate(ln.segments):
-            sp = Span(ln, k)
-            mine = sp.key() in values
-            r = values[sp.key()] if mine else read_span(m, sp)
-            span_tags.append((g.start, g.end, (r.label or "rebar (no tag)") if r is not None else None, mine))
-            if r is None:
-                continue
+        self.stirrup_zones = {}
+        for sp in self.spans:
+            g = sp.segment
+            r = values[sp.key()]
+            span_tags.append((g.start - a0, g.end - a0, r.label or "rebar (no tag)", True))
             for zk, a, b in zone_layout(m, sp, r):
                 z = copy.deepcopy(r.zones.get(zk)) if r.zones.get(zk) is not None else None
                 pos = "cant_supp" if sp.kind == "cantilever" else ZONE_COLOR[zk]
-                parts.append((pos, a, b, z, r.label, mine, 1 if sp.kind == "cantilever" else ZONE_NUMBER[zk], pos))
+                parts.append((pos, a - a0, b - a0, z, r.label, True, 1 if sp.kind == "cantilever" else ZONE_NUMBER[zk],
+                              pos))
                 covers.append(r.cover * L)
-        geom = {"depths": depths, "supports": support_geometry(m, ln), "parts": parts, "span_tags": span_tags,
+            faces = (half.get(round(g.start, 9), 0.0), half.get(round(g.end, 9), 0.0))
+            lay_s = stirrup_layout(m, sp, r, faces)
+            self.stirrup_zones[sp.key()] = lay_s
+            for zk, a, b in lay_s:
+                z = copy.deepcopy(r.zones.get(zk)) if r.zones.get(zk) is not None else None
+                pos = "cant_supp" if sp.kind == "cantilever" else ZONE_COLOR[zk]
+                sparts.append((pos, a - a0, b - a0, z, r.label, True, 1, pos))
+                scovers.append(r.cover * L)
+        geom = {"depths": depths, "supports": sups, "parts": parts, "span_tags": span_tags,
                 "diam": {n: rs.diameter * L for n, rs in m.rebar_sizes.items()}, "cover": self.cover.model_value() * L,
-                "covers": covers}
-        self.elev.set_data(ln, 0.25, 1 / 3, kl, ul, "", geom, L)
+                "covers": covers, "stirrup_parts": sparts, "stirrup_covers": scovers}
+        self.elev.set_data(sub, 0.25, 1 / 3, kl, ul, "", geom, L)
         self.elev_scroll.update_width()
+        self.overview.set_data(sub.length, [(sp.segment.start - a0, sp.segment.end - a0, span_title(m, sp),
+                                             next((d for a, b, d in depths if a <= sp.segment.start - a0 + 1e-9 <= b),
+                                                  0.5)) for sp in self.spans],
+                               [(st, kind) for st, (kind, _w, _g) in sups.items()])
+        QtCore.QTimer.singleShot(0, self._window_moved)
         sizes = m.rebar_sizes
         km = self.k / L
 
@@ -569,6 +739,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
                     probs.append(f"{'start' if side == 0 else 'end'}: more top bars than the corners at a pinned end "
                                  f"(no moment there by the model) - kept as given")
             t.notes.setText("; ".join(probs))
+            zs = self.stirrup_zones.get(sp.key(), [])
+            rule = dict(STIRRUP_ZONES).get(r.stirrup_zone, r.stirrup_zone)
+            t.stirrup_info.setText("Stirrup zones (" + rule + "): " + ", ".join(
+                f"{ZONE_TITLES[zk].lower() if sp.kind == 'span' else 'cantilever'} {(b - a) * kl:.3g} {ul}"
+                for zk, a, b in zs) + " - the stirrups of each card over its zone; the top bars over theirs (above)")
             t.laps.setText(("Development / class B tension lap lengths (ACI 318-19 25.4.2, 25.5): " +
                             lengths_text(set_lengths(m, "Beam", r, secs), self.k / L, self.ulen, "Beam"))
                            if r.zones else "")
