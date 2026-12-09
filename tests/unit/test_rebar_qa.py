@@ -680,8 +680,9 @@ def test_add_beam_rebar_works_as_assign_and_manage_opens_the_sets(app, request):
         w.deleteLater()
     request.addfinalizer(_close)
     labels = [e[0] for e in menus._concrete_frame_design() if isinstance(e, tuple)]
-    assert labels[2:8] == ["Add Beam Rebar...", "Add Column Rebar...", "Manage Beam Rebar Sets...",
-                           "Manage Column Rebar Sets...", "Rebar Sets Table...", "Show Rebar Sets in Windows"]
+    assert labels[2:9] == ["Add/Edit Beam Rebar...", "Add/Edit Column Rebar...", "Remove Rebar from Selection",
+                           "Manage Beam Rebar Sets...", "Manage Column Rebar Sets...", "Rebar Sets Table...",
+                           "Show Rebar Sets in Windows"]
     opened = []
     w.beam_reinforcement_schedule = lambda select=None: opened.append(("Beam", select))
     w.column_reinforcement_schedule = lambda select=None: opened.append(("Column", select))
@@ -704,3 +705,56 @@ def test_add_beam_rebar_works_as_assign_and_manage_opens_the_sets(app, request):
     c = w.doc.model.frames["C0"].reinforcement
     # (two columns side by side are two places: a set each - the first opens)
     assert c and w.doc.model.frames["C6"].reinforcement not in (None, c) and opened[-1] == ("Column", c)
+
+
+def test_add_edit_asks_for_part_of_a_set_and_remove_takes_the_rebar_off(app, request):
+    """(2026-12-09) Add/Edit on part of a set asks: the set as a whole, or a set of their own
+    (from its bars); Remove Rebar from Selection - the members to be designed, a set left with
+    no member gone."""
+    from structstudio.app.document import Document
+    from structstudio.app.mainwindow import MainWindow
+    m = _model(xs=(0, 6, 12, 18), cols=(0, 6, 12, 18))
+    w = MainWindow(Document(m))
+
+    def _close():
+        w.doc.dirty = False
+        w.close()
+        w.deleteLater()
+    request.addfinalizer(_close)
+    opened, asked = [], []
+    w.beam_reinforcement_schedule = lambda select=None: opened.append(select)
+    w.state.set_selection(["B0", "B6", "B12"])
+    w.add_beam_rebar()
+    s1 = opened[-1]
+    assert all(w.doc.model.frames[n].reinforcement == s1 for n in ("B0", "B6", "B12"))
+    # part of the set: asked; "the set as a whole" - it opens, nothing changes
+    w._rebar_choice = lambda kind, targets, have: (asked.append(have), ("edit", have[0]))[1]
+    w.state.set_selection(["B6"])
+    w.add_beam_rebar()
+    assert asked[-1] == [s1] and opened[-1] == s1 and w.doc.model.frames["B6"].reinforcement == s1
+    # "a set of their own": B6 a new set, from s1's bars
+    w.doc.model.design.beam_reinforcement[s1].zones["mid_int"] = _zone((2, "DB16"), 3)
+    w._rebar_choice = lambda kind, targets, have: ("new", have[0])
+    w.state.set_selection(["B6"])
+    w.add_beam_rebar()
+    s2 = w.doc.model.frames["B6"].reinforcement
+    assert s2 != s1 and opened[-1] == s2
+    assert zone_for(w.doc.model.design.beam_reinforcement[s2], "mid_int").top.total() == 5
+    # cancelled: nothing
+    w._rebar_choice = lambda kind, targets, have: None
+    n = len(opened)
+    w.state.set_selection(["B0", "B6"])
+    w.add_beam_rebar()
+    assert len(opened) == n
+    # Remove: B6 to be designed, its set (no member left) gone; nothing selected - it waits
+    w.state.set_selection(["B6"])
+    w.remove_rebar()
+    assert w.doc.model.frames["B6"].reinforcement is None and s2 not in w.doc.model.design.beam_reinforcement
+    w.state.set_selection([])
+    w.remove_rebar()
+    assert w._pending_assign is not None
+    w.state.set_selection(["B0", "C0"])
+    w.run_pending_assign()
+    assert w.doc.model.frames["B0"].reinforcement is None
+    w.doc.undo()
+    assert w.doc.model.frames["B0"].reinforcement is not None

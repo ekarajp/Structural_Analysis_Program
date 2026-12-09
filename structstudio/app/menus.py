@@ -57,8 +57,9 @@ def _concrete_frame_design():
     items = _frame_design("design.concrete", auto_null=False)
     # (the everyday commands first - Add Rebar works as Assign: pick, Enter; Manage to look
     # through and edit the sets; the rest in a sub-menu)
-    return items[:2] + ["-", ("Add Beam Rebar...", "design.concrete.add_beam"),
-                        ("Add Column Rebar...", "design.concrete.add_column"),
+    return items[:2] + ["-", ("Add/Edit Beam Rebar...", "design.concrete.add_beam"),
+                        ("Add/Edit Column Rebar...", "design.concrete.add_column"),
+                        ("Remove Rebar from Selection", "design.concrete.remove_rebar"),
                         ("Manage Beam Rebar Sets...", "design.concrete.beam_schedule"),
                         ("Manage Column Rebar Sets...", "design.concrete.column_schedule"),
                         ("Rebar Sets Table...", "design.concrete.sets_table"),

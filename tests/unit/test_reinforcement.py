@@ -595,12 +595,12 @@ def test_rebar_sets_from_the_selection_by_right_click(app, request):
     texts = [a.text() for a in acts]
     # (2026-12-09, renamed on purpose: "Add Beam / Column Rebar", as the Design menu - a new set
     # opens for its bars at once)
-    assert "Add Beam Rebar to the 2 beams (their whole spans)..." in texts
-    assert "Add Column Rebar to the 1 column..." in texts
+    assert "Add/Edit Beam Rebar of the 2 beams (their whole spans)..." in texts
+    assert "Add/Edit Column Rebar of the 1 column..." in texts
     assert not any(t.startswith("Edit") for t in texts)
     opened = []
     w.beam_reinforcement_schedule = lambda select=None: opened.append(select)
-    next(f for a, f in acts.items() if a.text().startswith("Add Beam Rebar to the 2 beams"))()
+    next(f for a, f in acts.items() if a.text().startswith("Add/Edit Beam Rebar of the 2 beams"))()
     assert opened == ["BS1"]
     fr = w.doc.model.frames
     assert fr[ln.frames[0]].reinforcement == fr[ln.frames[1]].reinforcement == "BS1"
