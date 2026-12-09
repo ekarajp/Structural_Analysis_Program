@@ -481,12 +481,21 @@ class SpanElevationView(QtWidgets.QWidget):
         # the labels: top bars over the beam, bottom bars and stirrups under it
         y_top_lab = self.ROWS_TOP - 18
         y_bot_lab = yB + stub * s + 4
+        base = p.font()
         for lab in d["labels"]:
             w = X(lab["b"]) - X(lab["a"])
-            t = fm.elidedText(lab["text"], QtCore.Qt.ElideRight, max(8, int(w - 2)))
+            # (a narrow part: a smaller font before anything is cut - cut last, never silently)
+            fnt, t = QtGui.QFont(base), lab["text"]
+            while QtGui.QFontMetricsF(fnt).horizontalAdvance(t) > w - 2 and fnt.pointSizeF() > 6.5:
+                fnt.setPointSizeF(fnt.pointSizeF() - 0.5)
+            p.setFont(fnt)
+            fmx = QtGui.QFontMetrics(fnt)
+            if fmx.horizontalAdvance(t) > w - 2:
+                t = fmx.elidedText(t, QtCore.Qt.ElideRight, max(8, int(w - 2)))
             p.setPen(QtGui.QColor(lab["color"]))
             y = {"top": y_top_lab, "bottom": y_bot_lab, "stirrup": y_bot_lab + 14}[lab["row"]]
             p.drawText(QtCore.QRectF(X(lab["a"]), y, w, 14), QtCore.Qt.AlignCenter, t)
+        p.setFont(base)
         # the sections: a numbered diamond over a dashed cut
         y_mark = y_top_lab - 14
         for c in d["cuts"]:

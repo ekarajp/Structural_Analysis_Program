@@ -658,3 +658,57 @@ def test_tie_legs_are_placed_symmetrically(app):
     v.set_data({"b": 0.4, "h": 0.4}, 4, 4, 8, 0.02, 0.009, 0.04, 3, 4, 1000.0, "mm")
     assert "not symmetric" in v.problem
     v.grab()
+
+
+def _clipped(root):
+    """The texts of ``root`` cut by their boxes: labels, lists (a size list by its name when the
+    box is narrow), number boxes."""
+    out = []
+    for w in root.findChildren(QtWidgets.QWidget):
+        if not w.isVisibleTo(root) or w.width() <= 0:
+            continue
+        fm = w.fontMetrics()
+        if isinstance(w, QtWidgets.QLabel) and not w.wordWrap() and w.text():
+            if fm.horizontalAdvance(w.text()) > w.width() + 2:
+                out.append(w.text())
+        elif isinstance(w, QtWidgets.QComboBox) and w.currentText():
+            opt = QtWidgets.QStyleOptionComboBox()
+            w.initStyleOption(opt)
+            field = w.style().subControlRect(QtWidgets.QStyle.CC_ComboBox, opt,
+                                             QtWidgets.QStyle.SC_ComboBoxEditField, w)
+            txt = w.currentText()
+            if hasattr(w, "set_size") and w.currentData() and fm.horizontalAdvance(txt) + 4 > field.width():
+                txt = w.currentData()  # (a size list: its name in a narrow box)
+            if fm.horizontalAdvance(txt) + 4 > field.width():
+                out.append(txt)
+        elif isinstance(w, QtWidgets.QAbstractSpinBox):
+            le = w.findChild(QtWidgets.QLineEdit)
+            if le is not None and le.text() and fm.horizontalAdvance(le.text()) + 4 > le.width():
+                out.append(le.text())
+    return out
+
+
+def test_no_text_cut_in_the_rebar_windows_on_a_small_screen(app):
+    """(2026-12-09) At 1340 x 700 (a 1366 x 768 screen) every label, list and number box of the
+    beam and column windows shows its text whole."""
+    from structstudio.app.document import Document
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from test_rebar_qa import _stack_model
+    d = BeamRebarDialog(Document(_scene()), ["B6", "B12", "B15"])
+    d.resize(1340, 700)
+    d.show()
+    for i in range(d.tabs.count()):
+        d.tabs.setCurrentIndex(i)
+        d.tab_of[d.spans[i].key()].lengths_btn.setChecked(True)
+        for _ in range(4):
+            app.processEvents()
+        assert _clipped(d) == []
+    d.reject()
+    c = ColumnRebarDialog(Document(_stack_model(3)), ["C0", "U0", "V0"])
+    c.resize(1340, 700)
+    c.show()
+    for _ in range(4):
+        app.processEvents()
+    assert _clipped(c) == []
+    c.reject()

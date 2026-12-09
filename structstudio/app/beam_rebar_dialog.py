@@ -293,6 +293,7 @@ class _SpanTab(QtWidgets.QWidget):
         self.notes.setStyleSheet("color: #b9770e")
         self.laps = QtWidgets.QLabel("")
         self.laps.setWordWrap(True)
+        self.stirrup_info.setVisible(False)  # (the lengths: on the Lengths line's tooltip - the chains show them)
         for w in (self.stirrup_info, self.notes, self.laps):
             col.addWidget(w)
         scroll = QtWidgets.QScrollArea()
@@ -970,6 +971,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
                 return ", ".join(f"{self.numbers[(sp.key(), zk)]}: {(b - a) * kl:.3g}" for zk, a, b in parts)
             t.stirrup_info.setText(f"Lengths [{ul}] (section: length) · top {lens(tops)} · bottom {lens(bots)} · "
                                    f"stirrups {lens(zs)}")
+            t.lengths_btn.setToolTip(t.stirrup_info.text())
             probs = []
             for sec in secs:
                 probs += [f"do not fit - {p}" for p in span_fit_problems(m, r, sec, zone_keys(sp))]

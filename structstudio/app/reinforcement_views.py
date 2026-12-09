@@ -204,7 +204,7 @@ class BeamSectionView(_View):
         p.setFont(f)
         p.setPen(fg)
         p.drawText(QtCore.QRectF(X(-W / 2), Y(h) + 2, W * s, 16), QtCore.Qt.AlignCenter,
-                   f"{_fmt(b * self.k)}" + (f" (flange {_fmt(bf * self.k)})" if tf and bf > b else ""))
+                   f"{_fmt(b * self.k)} {self.unit}" + (f" (flange {_fmt(bf * self.k)})" if tf and bf > b else ""))
         p.save()
         p.translate(X(-W / 2) - 6, Y(h / 2))
         p.rotate(-90)
@@ -214,9 +214,8 @@ class BeamSectionView(_View):
             p.setPen(QtGui.QColor("#c0392b"))
             p.drawText(QtCore.QRectF(r.left(), Y(h) + 18, r.width(), text_h), QtCore.Qt.AlignCenter |
                        QtCore.Qt.TextWordWrap, self.problem)
-        else:
-            p.drawText(QtCore.QRectF(r.left(), Y(h) + 18, r.width(), 16), QtCore.Qt.AlignCenter,
-                       f"[{self.unit}] cover {_fmt(self.cover * self.k)} \u00b7 {getattr(self, 'legs', 2)} legs")
+        # (2026-12-09: no line under the section otherwise - the cover and the legs are in their
+        # own boxes; the unit is on the width)
 
 
 class ColumnSectionView(_View):

@@ -111,6 +111,23 @@ class SizeBox(QtWidgets.QComboBox):
             self.addItem(f"{n}  (Ø {_num(model.rebar_sizes[n].diameter * k)} {unit})", n)
         if not self.count():
             self.addItem("(no bar sizes - Define > Reinforcing Bar Sizes)", "")
+        # (2026-12-09: in a narrow box the name alone - DB16 - the list keeps the diameters)
+        self.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(5)
+
+    def paintEvent(self, _):
+        p = QtWidgets.QStylePainter(self)
+        opt = QtWidgets.QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        field = self.style().subControlRect(QtWidgets.QStyle.CC_ComboBox, opt,
+                                            QtWidgets.QStyle.SC_ComboBoxEditField, self)
+        short, w = False, self.parentWidget()
+        while w is not None and not short:  # (a compact card: every size by its name alike)
+            short, w = bool(w.property("short_sizes")), w.parentWidget()
+        if self.currentData() and (short or self.fontMetrics().horizontalAdvance(opt.currentText) + 4 > field.width()):
+            opt.currentText = self.currentData()
+        p.drawComplexControl(QtWidgets.QStyle.CC_ComboBox, opt)
+        p.drawControl(QtWidgets.QStyle.CE_ComboBoxLabel, opt)
 
     def size(self) -> str:
         return self.currentData() or ""
@@ -1108,6 +1125,13 @@ class _ElevationScroll(QtWidgets.QScrollArea):
         self.update_width()
 
 
+def _hline() -> QtWidgets.QFrame:
+    f = QtWidgets.QFrame()
+    f.setFrameShape(QtWidgets.QFrame.HLine)
+    f.setFrameShadow(QtWidgets.QFrame.Sunken)
+    return f
+
+
 class PositionPanel(QtWidgets.QGroupBox):
     """One column of the beam schedule: the section drawing and the bars at the position."""
 
@@ -1127,6 +1151,7 @@ class PositionPanel(QtWidgets.QGroupBox):
         self.top_stack = LayerStack(m, k, u, "top")
         self.bottom_stack = LayerStack(m, k, u, "bottom")
         if compact:  # (2026-12-09: the drawing beside the bars - a card about half as tall)
+            self.setProperty("short_sizes", True)
             lay.setContentsMargins(6, 4, 6, 4)
             lay.setSpacing(4)
             self.view.setMinimumSize(120, 120)
@@ -1136,7 +1161,13 @@ class PositionPanel(QtWidgets.QGroupBox):
             side = QtWidgets.QVBoxLayout()
             side.setSpacing(2)
             side.addWidget(self.top_stack)
+            side.addWidget(_hline())  # (top | bottom | stirrups: each apart at a glance)
             side.addWidget(self.bottom_stack)
+            side.addWidget(_hline())
+            for st in (self.top_stack, self.bottom_stack):
+                lab = st._form.itemAt(0, QtWidgets.QFormLayout.LabelRole)
+                if lab is not None and lab.widget() is not None:
+                    lab.widget().setStyleSheet("font-weight: bold;")
             body.addLayout(side, 1)
             lay.addLayout(body)
             form = side
@@ -1153,14 +1184,20 @@ class PositionPanel(QtWidgets.QGroupBox):
         self.legs.setRange(2, 8)
         self.legs.setSuffix(" legs")
         self.spacing = LengthBox(m, k, u, 0.05, 0.40, 0.025)
-        if compact:  # (one row: size, legs @ spacing)
-            sp = QtWidgets.QHBoxLayout()
-            sp.addWidget(QtWidgets.QLabel("Stirrups"))
-            sp.addWidget(self.stirrup, 2)
-            sp.addWidget(self.legs, 1)
-            sp.addWidget(QtWidgets.QLabel("@"))
-            sp.addWidget(self.spacing, 1)
-            form.addLayout(sp)
+        if compact:  # (two rows: size and legs, then the spacing - each wide enough to read)
+            g = QtWidgets.QGridLayout()
+            g.setHorizontalSpacing(4)
+            g.setVerticalSpacing(2)
+            stl = QtWidgets.QLabel("Stirrups")
+            stl.setStyleSheet("font-weight: bold;")
+            g.addWidget(stl, 0, 0)
+            g.addWidget(self.stirrup, 0, 1)
+            g.addWidget(self.legs, 0, 2)
+            g.addWidget(QtWidgets.QLabel("@"), 1, 0, QtCore.Qt.AlignRight)
+            g.addWidget(self.spacing, 1, 1, 1, 2)
+            g.setColumnStretch(1, 1)
+            g.setColumnStretch(2, 1)
+            form.addLayout(g)
             form.addStretch(1)
         else:
             form = QtWidgets.QFormLayout()
