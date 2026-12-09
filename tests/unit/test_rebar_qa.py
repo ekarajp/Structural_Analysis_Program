@@ -839,3 +839,97 @@ def test_add_edit_on_several_sets_asks_which_set_and_which_bars(app, request):
     finally:
         RebarChoiceDialog.exec = orig
     assert asked and asked[-1] == [(s3, 1, 1)] and opened[-1] == s3 and fr["B12"].reinforcement is None
+
+
+def test_rebar_set_labels_say_na_for_concrete_members_without_a_set():
+    """(2026-12-09) Show Rebar Sets in Windows: every concrete beam / column is labelled - its set,
+    or N.A when it has none; members of another material get no label."""
+    from structstudio.app.scene import NO_REBAR_SET, build_rebar_set_labels
+    from structstudio.model.reinforcement import is_concrete_frame
+    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    concrete = [n for n, f in m.frames.items() if f.type in ("Beam", "Column") and is_concrete_frame(m, n)]
+    assert concrete and NO_REBAR_SET == "N.A"
+    acts = build_rebar_set_labels(m)
+    assert set(acts) == {"rebar_none"}
+    lab = acts["rebar_none"]
+    hier = lab.GetMapper().GetInputAlgorithm()  # (the label hierarchy over the points and texts)
+    arr = hier.GetInputDataObject(0, 0).GetPointData().GetAbstractArray("labels")
+    assert arr.GetNumberOfValues() == len(concrete)
+    assert {arr.GetValue(i) for i in range(arr.GetNumberOfValues())} == {"N.A"}
+    # only the frames asked for
+    assert build_rebar_set_labels(m, frames=set()) == {}
+
+
+def test_rebar_set_windows_show_and_change_the_members_section_and_make_a_new_one(app):
+    """(2026-12-09) The beam window names the section of the set's beams and gives another to all
+    of them (on OK - a change of the model); New Section... makes one the project lacks (from the
+    one shown) and gives it; the column window does the same for the storey picked."""
+    from structstudio.app.document import Document
+    from structstudio.app import reinforcement_dialogs as rd
+    from structstudio.app import section_manager as sm
+    m = _model()
+    m.add_frame_section(FrameSection("B30x70", material="C28", shape="Rectangular", t3=0.7, t2=0.3))
+    m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03,
+                                                           {"mid": _zone(), "interior": _zone(), "end": _zone()},
+                                                           corner_top="DB16", corner_bottom="DB16")
+    m.design.column_reinforcement["CS1"] = ColumnReinforcement("CS1", "SD40", "SR24", 0.04, "DB20", 3, 3, 8, "RB9",
+                                                               2, 2, 0.15)
+    for n in ("B0", "B6"):
+        m.frames[n].reinforcement = "BS1"
+    m.frames["C0"].reinforcement = "CS1"
+    doc = Document(m)
+    d = rd.BeamScheduleDialog(doc, select="BS1")
+    assert d.beam_section.currentData() == "B30x60" and "2 beam(s) now" in d.beam_section_note.text()
+    assert d.beam_section.findData("C40") < 0  # (a column size not offered for beams)
+    d.beam_section.setCurrentIndex(d.beam_section.findData("B30x70"))
+    d._beam_section_chosen()
+    assert d.section_changes == {"B0": "B30x70", "B6": "B30x70"} and "changed here from B30x60" in \
+        d.beam_section_note.text()
+    assert doc.model.frames["B0"].section == "B30x60"  # (not before OK)
+    # New Section...: the form starts from the section shown; its section is stored and given
+    seen = {}
+
+    def fake_exec(self):
+        seen["start"] = (self.sec.t3, self.sec.t2, self.name.text())
+        out = copy.deepcopy(self.sec)
+        out.t3, out.name = 0.8, "B30x80"
+        out.update_properties()
+        self.result_section = out
+        return QtWidgets.QDialog.Accepted
+    orig = sm.ShapeSectionDialog.exec
+    sm.ShapeSectionDialog.exec = fake_exec
+    try:
+        d._beam_new_section()
+    finally:
+        sm.ShapeSectionDialog.exec = orig
+    assert seen["start"][:2] == (0.7, 0.3) and seen["start"][2] != "B30x70"
+    assert "B30x80" in doc.model.frame_sections and d.section_changes == {"B0": "B30x80", "B6": "B30x80"}
+    assert d.beam_section.currentData() == "B30x80"
+    d.accept()
+    assert [doc.model.frames[n].section for n in ("B0", "B6")] == ["B30x80", "B30x80"]
+    assert doc.model.frames["B0"].reinforcement == "BS1"
+    # back to the old section: no change kept
+    d = rd.BeamScheduleDialog(doc, select="BS1")
+    d.beam_section.setCurrentIndex(d.beam_section.findData("B30x80"))
+    d._beam_section_chosen()
+    assert d.section_changes == {}
+    d.reject()
+    # the column window: the storey's section named; New Section... gives this storey a new size
+    c = rd.ColumnScheduleDialog(doc, select="CS1")
+    assert "section C40" in c.storey_label.text()
+
+    def col_exec(self):
+        out = copy.deepcopy(self.sec)
+        out.t3 = out.t2 = 0.5
+        out.name = "C50"
+        out.update_properties()
+        self.result_section = out
+        return QtWidgets.QDialog.Accepted
+    sm.ShapeSectionDialog.exec = col_exec
+    try:
+        c._storey_new_section()
+    finally:
+        sm.ShapeSectionDialog.exec = orig
+    assert c.section_changes == {"C0": "C50"} and "changed here from C40" in c.storey_label.text()
+    c.accept()
+    assert doc.model.frames["C0"].section == "C50" and doc.model.frames["C6"].section == "C40"

@@ -582,6 +582,20 @@ class _ScheduleDialog(QtWidgets.QDialog):
         """Sections to draw, those of the frames with the mark first."""
         raise NotImplementedError
 
+    def _section_of(self, frame: str) -> str:
+        """A member's frame section as edited here (given on OK)."""
+        return self.section_changes.get(frame, self.model.frames[frame].section)
+
+    def _new_section(self, base: Optional[str], key: str) -> Optional[str]:
+        """New Section...: a frame section made here, from a form started from ``base`` (stored
+        in the model at once - its own undo step); its name, or None."""
+        from .section_manager import new_section_like
+        try:
+            return new_section_like(self.doc, self, base, key)
+        except Exception as exc:  # (a locked reference, the analysis running ...)
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
+            return None
+
     # --- sections --------------------------------------------------------------------
     def _fill_sections(self, name: str):
         self.section_box.blockSignals(True)
@@ -749,7 +763,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         except ValueError:
             pass
         # (every concrete of the set's members: the one that controls named)
-        secs = sorted({self.model.frames[n].section for n in self._users(self._current)}, key=_natural)
+        secs = sorted({self._section_of(n) for n in self._users(self._current)}, key=_natural)
         if not secs and self.section_box.currentText():
             secs = [self.section_box.currentText()]
         k = self.k / self.model.units.factor("length")  # m -> shown
@@ -1100,7 +1114,7 @@ class BeamScheduleDialog(_ScheduleDialog):
                     continue
                 for f in ln.segment_frames(k):
                     if f in users:
-                        out.setdefault(p, []).append(m.frames[f].section)
+                        out.setdefault(p, []).append(self._section_of(f))
             if out and ln.frames[0] == key:
                 break
 
@@ -1139,6 +1153,25 @@ class BeamScheduleDialog(_ScheduleDialog):
                                  "off: a long line keeps a readable scale and scrolls sideways")
         info.addWidget(self.fit_line)
         self.body.addLayout(info)
+        # the section of the set's beams: shown, changed here (on OK - a change of the model), or
+        # a new one made here for a size the project lacks
+        srow = QtWidgets.QHBoxLayout()
+        srow.addWidget(QtWidgets.QLabel("Section of its beams"))
+        self.beam_section = QtWidgets.QComboBox()
+        self.beam_section.setMinimumWidth(180)
+        self.beam_section.setToolTip("The frame section of every beam of this rebar set: another one given here "
+                                     "changes the model on OK (the analysis is run again)")
+        srow.addWidget(self.beam_section)
+        self.new_section_btn = QtWidgets.QPushButton("New Section...")
+        self.new_section_btn.setToolTip("Make a frame section the project lacks (starting from the one shown) and "
+                                        "give it to the beams of this rebar set")
+        srow.addWidget(self.new_section_btn)
+        self.beam_section_note = QtWidgets.QLabel("")
+        self.beam_section_note.setWordWrap(True)
+        srow.addWidget(self.beam_section_note, 1)
+        self.body.addLayout(srow)
+        self.beam_section.activated.connect(self._beam_section_chosen)
+        self.new_section_btn.clicked.connect(self._beam_new_section)
         corners = QtWidgets.QHBoxLayout()
         corners.addWidget(QtWidgets.QLabel("Corner bars, the same along the whole set (they hold the stirrups):"
                                            "   top 2 ×"))
@@ -1183,7 +1216,8 @@ class BeamScheduleDialog(_ScheduleDialog):
 
     def set_editable(self, on):
         super().set_editable(on)
-        for w in [getattr(self, n, None) for n in ("line_box", "end_zone", "support_zone")] + \
+        for w in [getattr(self, n, None) for n in ("line_box", "end_zone", "support_zone", "beam_section",
+                                                   "new_section_btn")] + \
                 list(getattr(self, "panels", {}).values()):
             if w is not None:
                 w.setEnabled(on)
@@ -1303,7 +1337,7 @@ class BeamScheduleDialog(_ScheduleDialog):
             if spans:
                 lo, hi = min(spans), max(spans)
                 what += f", L {self._len_text(lo)}" + (f"-{self._len_text(hi)}" if hi - lo > 1e-9 else "") + f" {ul}"
-            secs = sorted({frames[f].section for i in mine for f in ln.segment_frames(i)}, key=_natural)
+            secs = sorted({self._section_of(f) for i in mine for f in ln.segment_frames(i)}, key=_natural)
             what += (", " + ", ".join(secs)) if secs else ""
             self.line_box.addItem(f"{t}  ({ln.story or ''}: {what})", ln.frames[0])
             all_spans += spans
@@ -1359,6 +1393,64 @@ class BeamScheduleDialog(_ScheduleDialog):
         for box, v in ((self.end_zone, r.end_zone), (self.support_zone, r.support_zone)):
             i = min(range(box.count()), key=lambda j: abs(box.itemData(j) - v))
             box.setCurrentIndex(i)
+        self._fill_beam_section(r.name)
+
+    def _fill_beam_section(self, name: str):
+        """The section of the set's beams (as edited here): one - shown and changeable; several -
+        named, one may be given to all; no beam yet - nothing to change."""
+        users = self._users(name)
+        now = sorted({self._section_of(u) for u in users}, key=_natural)
+        cb = self.beam_section
+        cb.blockSignals(True)
+        cb.clear()
+        if len(now) > 1:
+            cb.addItem(f"(several: {', '.join(now)})", None)
+        for sn in sorted(set(self.sections_for(name)) | set(now), key=_natural):
+            cb.addItem(sn, sn)
+        if len(now) == 1:
+            cb.setCurrentIndex(cb.findData(now[0]))
+        cb.blockSignals(False)
+        on = bool(users) and self.lock.isEnabled()
+        cb.setEnabled(on)
+        self.new_section_btn.setEnabled(on)
+        changed = [u for u in users if u in self.section_changes]
+        if not users:
+            note = "the rebar set has no beam yet: its section is that of the beams it is given to"
+        elif changed:
+            was = sorted({self.model.frames[u].section for u in changed}, key=_natural)
+            note = (f"changed here from {', '.join(was)} ({len(changed)} beam(s)): on OK the model changes and "
+                    f"the analysis is run again")
+        else:
+            note = f"{len(users)} beam(s) now" + (" - choosing one gives it to all of them" if len(now) > 1 else "")
+        self.beam_section_note.setText(note)
+        self.beam_section_note.setStyleSheet("color: #b9770e" if changed else "")
+
+    def _beam_section_chosen(self, _i=None):
+        sec = self.beam_section.currentData()
+        if not sec or self._current is None:
+            return
+        self._give_beam_section(sec)
+
+    def _give_beam_section(self, sec: str):
+        """Every beam of the set shown gets frame section ``sec`` (on OK); the window redrawn."""
+        if self._current is None or sec not in self.model.frame_sections or not self._commit_form():
+            return
+        for u in self._users(self._current):
+            if sec == self.model.frames[u].section:
+                self.section_changes.pop(u, None)
+            else:
+                self.section_changes[u] = sec
+        name, self._current = self._current, None
+        self._select(name)
+
+    def _beam_new_section(self):
+        users = self._users(self._current) if self._current else []
+        base = self.beam_section.currentData() or (self._section_of(users[0]) if users else None)
+        key = "Concrete Tee" if getattr(self.model.frame_sections.get(base), "shape", "") == "Concrete Tee" \
+            else "Rectangular"
+        sec = self._new_section(base, key)
+        if sec:
+            self._give_beam_section(sec)
 
     def _copy_chosen(self, lead, index):
         pn = self.cards.get(lead)
@@ -1464,7 +1556,7 @@ class BeamScheduleDialog(_ScheduleDialog):
         depths = []
         if not typical:
             for f in line.frames:
-                sec = m.frame_sections.get(m.frames[f].section) if f in m.frames else None
+                sec = m.frame_sections.get(self._section_of(f)) if f in m.frames else None
                 d = sec.t3 * L if sec is not None and sec.t3 else depth
                 a, b = line.frame_stations(f)
                 depths.append((a, b, d))
@@ -1649,7 +1741,13 @@ class ColumnScheduleDialog(_ScheduleDialog):
         self.storey_set = QtWidgets.QComboBox()
         self.storey_set.setToolTip("The rebar set of this storey: its own (a new set, starting from the bars "
                                    "shown), the set of the storey below or above, or none (to be designed)")
-        sf.addRow("Section", self.storey_section)
+        srow = QtWidgets.QHBoxLayout()
+        srow.addWidget(self.storey_section, 1)
+        self.new_section_btn = QtWidgets.QPushButton("New Section...")
+        self.new_section_btn.setToolTip("Make a column section the project lacks (starting from this storey's) and "
+                                        "give it to this storey")
+        srow.addWidget(self.new_section_btn)
+        sf.addRow("Section", srow)
         sf.addRow("Rebar set", self.storey_set)
         sl.addLayout(sf)
         self.stack_note = QtWidgets.QLabel("")
@@ -1659,6 +1757,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
         row.addWidget(sbox, 1)
         self.stack_view.picked.connect(self._storey_picked)
         self.storey_section.activated.connect(self._storey_section_chosen)
+        self.new_section_btn.clicked.connect(self._storey_new_section)
         self.storey_set.activated.connect(self._storey_set_chosen)
         left = QtWidgets.QVBoxLayout()
         box = QtWidgets.QGroupBox("Longitudinal bars")
@@ -1784,9 +1883,6 @@ class ColumnScheduleDialog(_ScheduleDialog):
             return next((g for g in stacks if pick in g), stacks[0])
         return max(stacks, key=lambda g: len(set(g) & set(users)))
 
-    def _section_of(self, frame: str) -> str:
-        return self.section_changes.get(frame, self.model.frames[frame].section)
-
     def _storey_data(self, stack: List[str]) -> List[dict]:
         m = self.model
         L = m.units.factor("length")
@@ -1845,7 +1941,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
 
     def _fill_storey(self, data, cur):
         on = 0 <= cur < len(data) and self.lock.isEnabled()
-        for w in (self.storey_section, self.storey_set):
+        for w in (self.storey_section, self.storey_set, self.new_section_btn):
             w.setEnabled(on)
         self.storey_section.blockSignals(True)
         self.storey_set.blockSignals(True)
@@ -1857,7 +1953,9 @@ class ColumnScheduleDialog(_ScheduleDialog):
             self.storey_set.blockSignals(False)
             return
         d = data[cur]
-        self.storey_label.setText(f"Storey {d['story'] or '?'}: column {d['frame']}")
+        was = self.model.frames[d["frame"]].section if d["frame"] in self.model.frames else d["section"]
+        self.storey_label.setText(f"Storey {d['story'] or '?'}: column {d['frame']}, section {d['section']}" +
+                                  (f" (changed here from {was})" if d["section"] != was else ""))
         cands = _concrete_sections(self.model, ("Rectangular", "Circular"))
         for sname in sorted(set(cands) | {d["section"]}, key=_natural):
             self.storey_section.addItem(sname)
@@ -1911,6 +2009,20 @@ class ColumnScheduleDialog(_ScheduleDialog):
             self.section_box.addItem(sec)
         self.section_box.setCurrentText(sec)  # (the section drawn: the storey's new size)
         self.redraw()
+
+    def _storey_new_section(self):
+        n = getattr(self, "_stack_frame", None)
+        if not n or n not in self.model.frames:
+            return
+        base = self._section_of(n)
+        key = "Circular" if getattr(self.model.frame_sections.get(base), "shape", "") == "Circular" else "Rectangular"
+        sec = self._new_section(base, key)
+        if not sec:
+            return
+        if self.storey_section.findText(sec) < 0:
+            self.storey_section.addItem(sec)
+        self.storey_section.setCurrentText(sec)
+        self._storey_section_chosen()
 
     def _storey_set_chosen(self, _i=None):
         n = self._stack_frame

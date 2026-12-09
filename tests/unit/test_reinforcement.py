@@ -1078,9 +1078,10 @@ def test_rebar_sets_table_export_laps_and_labels_in_the_windows(app, tmp_path):
         assert rd.export_rebar_table(m, p) == 2 and os.path.getsize(p) > 0
     with open(str(tmp_path / "t.csv"), encoding="utf-8-sig") as fh:
         assert fh.readline().startswith("Kind,Rebar set,Tag,Status")
-    # on the members: the locked set's beams in one label actor, none for the unlocked set (no place)
+    # on the members: the locked set's beams in one label actor, none for the unlocked set (no place);
+    # (2026-12-09) the concrete members with no set: "N.A" in a label actor of their own
     acts = build_rebar_set_labels(m)
-    assert set(acts) == {"rebar_locked"}
+    assert set(acts) - {"rebar_none"} == {"rebar_locked"}
     m.frames["C0"].reinforcement = "CS1" if "C0" in m.frames else None
     m.design.beam_reinforcement["BS1"].locked = False
     assert "rebar_unlocked" in build_rebar_set_labels(m)

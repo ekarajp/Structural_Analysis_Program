@@ -2165,34 +2165,41 @@ def build_label_actor(model: Model, frames: Optional[set] = None, labels_on: boo
 
 REBAR_LOCKED_COLOR = (0.12, 0.47, 0.71)  # locked: checked with its bars
 REBAR_UNLOCKED_COLOR = (0.85, 0.37, 0.01)  # unlocked: designed anew
+REBAR_NONE_COLOR = (0.50, 0.50, 0.50)  # a concrete member with no rebar set
+NO_REBAR_SET = "N.A"
 
 
 def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None) -> Dict[str, vtk.vtkProp]:
-    """The rebar set of each concrete beam / column with one (its tag after it), at a third
-    of the member (clear of the frame labels at the middle): locked sets blue, unlocked ones
-    (bars kept aside, to be designed) orange.  {"rebar_locked": actor, "rebar_unlocked": actor} - those with labels."""
+    """The rebar set of each concrete beam / column (its tag after it), at a third of the member
+    (clear of the frame labels at the middle): locked sets blue, unlocked ones (bars kept aside,
+    to be designed) orange, a concrete member with no set "N.A" in grey.  {"rebar_locked":
+    actor, "rebar_unlocked": actor, "rebar_none": actor} - those with labels."""
+    from ..model.reinforcement import is_concrete_frame
     design = model.design
     out = {}
-    pos = {True: [], False: []}
-    txt = {True: [], False: []}
+    pos = {True: [], False: [], None: []}
+    txt = {True: [], False: [], None: []}
     for f in model.frames.values():
-        if not f.reinforcement or (frames is not None and f.name not in frames):
+        if f.type not in ("Beam", "Column") or (frames is not None and f.name not in frames):
             continue
         table = design.column_reinforcement if f.type == "Column" else design.beam_reinforcement
-        r = table.get(f.reinforcement)
-        if r is None:
-            continue
+        r = table.get(f.reinforcement) if f.reinforcement else None
+        if r is None and not is_concrete_frame(model, f.name):
+            continue  # (steel and other members carry no rebar set: no label)
         a, b = model.points[f.point_i].xyz, model.points[f.point_j].xyz
         if clip is not None:
             seen = clip.seg(a, b)
             if seen is None:
                 continue
             a, b = seen
-        pos[bool(r.locked)].append(tuple(a[k] + (b[k] - a[k]) / 3.0 for k in range(3)))
-        txt[bool(r.locked)].append(f.reinforcement + (f" ({r.label})" if r.label else "") + ("" if r.locked else " [u]"))
-    for locked, key, col in ((True, "rebar_locked", REBAR_LOCKED_COLOR), (False, "rebar_unlocked", REBAR_UNLOCKED_COLOR)):
-        if pos[locked]:
-            out[key] = _text_labels(_points_of(pos[locked]), _strings(txt[locked]), col, _text_pt(0), bold=True)
+        k = None if r is None else bool(r.locked)
+        pos[k].append(tuple(a[i] + (b[i] - a[i]) / 3.0 for i in range(3)))
+        txt[k].append(NO_REBAR_SET if r is None else
+                      f.reinforcement + (f" ({r.label})" if r.label else "") + ("" if r.locked else " [u]"))
+    for k, key, col in ((True, "rebar_locked", REBAR_LOCKED_COLOR), (False, "rebar_unlocked", REBAR_UNLOCKED_COLOR),
+                        (None, "rebar_none", REBAR_NONE_COLOR)):
+        if pos[k]:
+            out[key] = _text_labels(_points_of(pos[k]), _strings(txt[k]), col, _text_pt(0), bold=k is not None)
     return out
 
 

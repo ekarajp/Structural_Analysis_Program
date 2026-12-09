@@ -1808,3 +1808,33 @@ class FrameSectionsDialog(QtWidgets.QDialog):
                 m.frame_sections[s.name] = s
         self.doc.edit(edit)
         self.refresh(select=[s.name for s in secs])
+
+
+def new_section_like(doc: Document, parent, base: Optional[str], key: str = "Rectangular") -> Optional[str]:
+    """A new frame section made from a form started from ``base`` (a copy of it, named by its
+    sizes as they are changed) - or, when ``base`` is not a parametric section, from a new
+    ``key`` shape of the first concrete: stored in the model (one undo step); its name, or None
+    when cancelled.  For the rebar sets windows: a size the project lacks, made where it is
+    needed."""
+    m = doc.model
+    names = list(m.frame_sections)
+    src = m.frame_sections.get(base) if base else None
+    if src is not None and shape_of(src) is not None and not src.nonprismatic and not src.geometry:
+        sec = copy.deepcopy(src)
+    else:
+        v = si_dims(key, {}, m.units)
+        sec = FrameSection.from_shape(key, suggest_name(key, {k: (x or 0) * m.units.factor("length")
+                                                              for k, x in v.items()}, names),
+                                      material_for(m, "Concrete"), **v)
+    sec.name = unique_name(sec.name, names)
+    d = ShapeSectionDialog(m, sec, parent, existing=names, new=True)
+    d.setWindowTitle(d.windowTitle() + " - new section")
+    if d.exec() != QtWidgets.QDialog.Accepted:
+        return None
+    out = getattr(d, "result_section", None)
+    if out is None:
+        return None
+    if out.name in m.frame_sections:
+        out.name = unique_name(out.name, list(m.frame_sections))
+    doc.edit(lambda mm: mm.frame_sections.__setitem__(out.name, out))
+    return out.name
