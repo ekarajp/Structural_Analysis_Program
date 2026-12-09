@@ -1045,16 +1045,28 @@ class ColumnStackView(_View):
                 pxm = (ya - yb_) / max(hgt, 1e-9)
                 stations = []
                 sp, se, le = s["tie_sp"], s["tie_sp_end"], s["end_len"]
+                lt = s.get("end_len_top", le)  # (the closer ties at the top: their own length)
                 if sp > 0:
                     z = 0.05
                     while z < hgt - 1e-9:
-                        near_end = se > 0 and (z < le or z > hgt - le)
+                        near_end = se > 0 and (z < le or z > hgt - lt)
                         stations.append(z)
                         z += se if near_end else sp
                 step = max(1, math.ceil(len(stations) / max((ya - yb_) / 4.0, 1)))
                 for z in stations[::step]:
                     y = ya - z * pxm
                     p.drawLine(QtCore.QPointF(xc - w / 2 + off - 2, y), QtCore.QPointF(xc + w / 2 - off + 2, y))
+                if se > 0:  # (the closer zones' lengths: a dimension beside each end)
+                    xd = xc + w / 2 + 6  # (right of the column: the levels are written on the left)
+                    p.setPen(_pen(c, 0.9))
+                    for y0, y1, ln in ((ya, ya - le * pxm, le), (yb_ + lt * pxm, yb_, lt)):
+                        p.drawLine(QtCore.QPointF(xd, y0), QtCore.QPointF(xd, y1))
+                        for yy in (y0, y1):
+                            p.drawLine(QtCore.QPointF(xd - 3, yy), QtCore.QPointF(xd + 3, yy))
+                        t = _fmt(ln * self.k)
+                        tw = fm.horizontalAdvance(t)
+                        p.drawText(QtCore.QRectF(xd + 5, (y0 + y1) / 2 - 7, tw + 2, 14),
+                                   QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, t)
             else:
                 p.setPen(_pen(dim, 1.0, QtCore.Qt.DashLine))
                 p.drawLine(QtCore.QPointF(xc, ya), QtCore.QPointF(xc, yb_))
@@ -1086,6 +1098,18 @@ class ColumnStackView(_View):
             z = self.storeys[0]["z0"] if i == 0 else self.storeys[i - 1]["z1"]
             name = "base" if i == 0 else (self.storeys[i - 1]["story"] or "")
             p.drawText(QtCore.QPointF(r.left() + 6, y - 3), f"{name}  {z * self.k:+.2f}")
+        # (2026-12-09) each storey's height: a dimension left of the columns, the value beside it
+        xh = xc - wmax_px / 2 - 16
+        for i, s in enumerate(self.storeys):
+            ya, yb_ = ys[i], ys[i + 1]
+            p.setPen(_pen(fg, 0.9))
+            p.drawLine(QtCore.QPointF(xh, ya), QtCore.QPointF(xh, yb_))
+            for yy in (ya, yb_):
+                p.drawLine(QtCore.QPointF(xh - 4, yy + 4), QtCore.QPointF(xh + 4, yy - 4))
+            t = f"H {(s['z1'] - s['z0']) * self.k:.2f}"
+            tw = fm.horizontalAdvance(t)
+            p.drawText(QtCore.QRectF(xh - tw - 6, (ya + yb_) / 2 - 7, tw + 2, 14),
+                       QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, t)
         p.setPen(dim)
         p.drawText(QtCore.QRectF(r.left() + 4, r.bottom() - 16, r.width() - 8, 14), QtCore.Qt.AlignLeft,
                    f"[{self.unit}]")

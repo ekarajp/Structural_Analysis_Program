@@ -742,8 +742,8 @@ def test_seismic_detailing_switch(app):
     col = next(n for n, f in m.frames.items() if f.type == "Column")
     m.frames[col].rebar = ColumnRebar(long_material="SD40", tie_material="SR24", cover=0.04, bar_size="DB20",
                                       tie_size="RB9", bars_2=3, bars_3=3, tie_spacing=0.10)
-    se, le = column_end_ties(m, col, m.frames[col].rebar)
-    assert se == pytest.approx(0.10) and le == pytest.approx(0.45)
+    se, lb, lt = column_end_ties(m, col, m.frames[col].rebar)
+    assert se == pytest.approx(0.10) and lb == pytest.approx(0.45) and lt == pytest.approx(0.45)  # (lo)
     assert "ends @100 over 450" in next(r for r in column_rows(m) if r["column"] == col)["bars"]
     # the window: a new span's support stirrups at the limit (rounded down to 25 mm)
     doc = Document(m)
@@ -759,10 +759,47 @@ def test_seismic_detailing_switch(app):
     assert not seismic_on(doc.model)
     sp = _span(doc.model, "B0")
     assert [z for z, *_r in stirrup_layout(doc.model, sp, read_span(doc.model, sp))] == ["start", "mid", "end"]
-    assert column_end_ties(doc.model, col, doc.model.frames[col].rebar) == (0.0, 0.0)
+    assert column_end_ties(doc.model, col, doc.model.frames[col].rebar) == (0.0, 0.0, 0.0)
     assert not [p_ for p_ in span_problems(doc.model) + column_problems(doc.model)
                 if p_[1] == "REBAR_SEISMIC_SPACING"]
     d = BeamRebarDialog(doc, ["B6"])
     t = d.tab_of[d.spans[0].key()]
     assert "stirrups" not in t.lengths_btn.text()
     d.reject()
+
+
+
+def test_column_closer_ties_bottom_and_top(app):
+    """(2026-12-09) The closer ties' length at each end: lo by default (Standard), or the bottom's
+    and the top's own - drawn beside each end, checked against lo; files before 2.12: the one
+    length at both ends."""
+    from structstudio.app.document import Document
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.model.column_rebar import column_rows, end_length_lo
+    from structstudio.model.model import Model
+    from structstudio.model.seismic import column_end_ties, column_seismic_problems
+    from test_rebar_qa import _stack_model
+    m = _stack_model(3)
+    doc = Document(m)
+    d = ColumnRebarDialog(doc, ["C0", "U0", "V0"])
+    t = d.tab_of["U0"]
+    lo = end_length_lo(m, "U0")
+    assert t.end_std.isChecked() and not t.end_length.isEnabled()
+    assert t.end_length.model_value() == pytest.approx(lo) and t.end_length_top.model_value() == pytest.approx(lo)
+    t.end_std.setChecked(False)
+    t.end_length.set_model_value(0.6)
+    t.end_length_top.set_model_value(0.3)
+    r = d.column_value("U0")
+    assert (r.end_length, r.end_length_top) == (pytest.approx(0.6), pytest.approx(0.3))
+    assert any("at the top over 300 < lo" in p for p in column_seismic_problems(m, "U0", r))
+    d.accept()
+    rr = doc.model.frames["U0"].rebar
+    assert column_end_ties(doc.model, "U0", rr)[1:] == (pytest.approx(0.6), pytest.approx(0.3))
+    assert "over 600 bottom / 300 top" in next(x for x in column_rows(doc.model) if x["column"] == "U0")["bars"]
+    # a file before 2.12: one length at both ends
+    data = doc.model.to_dict()
+    data["schema_version"] = "2.11"
+    data_r = data["frames"]["U0"]["rebar"]
+    data_r.pop("end_length_top", None)
+    m2 = Model.from_dict(data)
+    assert m2.frames["U0"].rebar.end_length_top == pytest.approx(0.6)

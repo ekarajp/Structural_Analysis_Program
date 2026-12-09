@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
+
+from .base import q
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .reinforcement import (ColumnReinforcement, column_stacks, fit_problems, is_concrete_frame, lengths_text,
@@ -28,6 +30,9 @@ class ColumnRebar(ColumnReinforcement):
 
     name: str = ""
     cover_own: bool = False  # the cover overridden here (else the project's: rebar_defaults)
+    # (2026-12-09) the closer ties' length at the top end (``end_length``: at the bottom); 0 at
+    # either - lo, the standard (ACI 318-19 18.7.5.1 / 18.4.3.3)
+    end_length_top: float = q("length", 0.0)
 
 
 COLUMN_REBAR_TYPES = (ColumnRebar,)
@@ -181,7 +186,8 @@ def _signature(r: ColumnReinforcement, circular: bool) -> tuple:
     bars = (r.bars_total,) if circular else (r.bars_2, r.bars_3)
     return (r.long_material, r.tie_material, round(r.cover, 9), round(r.aggregate, 9), r.bar_size) + bars + \
         (r.tie_size, r.tie_legs_2, r.tie_legs_3, round(r.tie_spacing, 9), round(r.tie_spacing_end, 9),
-         round(r.end_length, 9) if r.tie_spacing_end else 0.0)
+         round(r.end_length, 9) if r.tie_spacing_end else 0.0,
+         round(getattr(r, "end_length_top", 0.0), 9) if r.tie_spacing_end else 0.0)
 
 
 # ------------------------------------------------------------------------- copying the bars
@@ -291,9 +297,10 @@ def column_rows(model) -> List[dict]:
         lay = (f"{nb} around" if circ else f"{nb} = {r.bars_2} on each local-2 face x {r.bars_3} on each local-3 face")
         legs = "" if circ else f" {r.tie_legs_2}x{r.tie_legs_3} legs (local 2 x 3)"
         from .seismic import column_end_ties
-        se, le = column_end_ties(model, n, r)  # (the closer ties at the ends: seismic detailing)
+        se, lb, lt = column_end_ties(model, n, r)  # (the closer ties at the ends: seismic detailing)
+        over = f"{lb * mm:.0f}" if abs(lb - lt) < 1e-9 else f"{lb * mm:.0f} bottom / {lt * mm:.0f} top"
         bars = (f"{nb}-{r.bar_size} ({lay}); ties {r.tie_size}{legs} @{r.tie_spacing * mm:.0f}" +
-                (f", ends @{se * mm:.0f} over {le * mm:.0f}" if se else "") +
+                (f", ends @{se * mm:.0f} over {over}" if se else "") +
                 f"; cover {r.cover * mm:.0f}; {r.long_material or '-'} / {r.tie_material or '-'} [mm]")
         rows.append({"kind": "Column", "column": n, "frames": [n], "tag": r.label, "locked": bool(r.locked),
                      "story": str(f.story or ""), "sections": f.section, "bars": bars,

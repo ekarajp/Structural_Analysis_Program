@@ -143,19 +143,20 @@ def column_limits(model, frame: str, r):
     return column_end_limit(model, b_min, db, td, hx, fy), column_mid_limit(model, db), end_length_lo(model, frame)
 
 
-def column_end_ties(model, frame: str, r) -> Tuple[float, float]:
-    """(end spacing, end length) the column's ties have (model units): seismic detailing on -
-    its own, or the frame's limit (rounded down to 25 mm) over lo where not given; off - none."""
+def column_end_ties(model, frame: str, r) -> Tuple[float, float, float]:
+    """(end spacing, length at the bottom, length at the top) the column's closer ties have (model
+    units): seismic detailing on - its own, or the frame's limit (rounded down to 25 mm) where not
+    given, over lo at an end whose length is not given (the standard); off - none."""
     if r is None or not seismic_on(model):
-        return 0.0, 0.0
+        return 0.0, 0.0, 0.0
+    from .column_rebar import end_length_lo
     L = model.units.factor("length")
-    se, le = r.tie_spacing_end, r.end_length
-    lim = column_limits(model, frame, r)
+    se = r.tie_spacing_end
     if not se:
+        lim = column_limits(model, frame, r)
         se = round_down(lim[0][0]) / L if lim else 0.10 / L
-    if not le:
-        le = lim[2] if lim else 0.45 / L
-    return se, le
+    lo = end_length_lo(model, frame)
+    return se, (r.end_length or lo), (getattr(r, "end_length_top", 0.0) or lo)
 
 
 def column_seismic_problems(model, frame: str, r) -> List[str]:
@@ -168,13 +169,14 @@ def column_seismic_problems(model, frame: str, r) -> List[str]:
         return []
     L = model.units.factor("length")
     (s_end, c_end), mid, lo = lim
-    se, le = column_end_ties(model, frame, r)
+    se, lb, lt = column_end_ties(model, frame, r)
     out = []
     if se * L > s_end + 1e-6:
         out.append(f"ties at the ends @{_mm(se * L)} > {_mm(s_end)} mm ({c_end})")
-    if le + 1e-9 < lo:
-        clause = "ACI 318-19 18.4.3.3" if frame_kind(model) == "intermediate" else "ACI 318-19 18.7.5.1"
-        out.append(f"end length {_mm(le * L)} < lo {_mm(lo * L)} mm ({clause})")
+    clause = "ACI 318-19 18.4.3.3" if frame_kind(model) == "intermediate" else "ACI 318-19 18.7.5.1"
+    for where, le in (("bottom", lb), ("top", lt)):
+        if le + 1e-9 < lo:
+            out.append(f"closer ties at the {where} over {_mm(le * L)} < lo {_mm(lo * L)} mm ({clause})")
     if mid is not None and r.tie_spacing * L > mid[0] + 1e-6:
         out.append(f"ties @{_mm(r.tie_spacing * L)} > {_mm(mid[0])} mm beyond lo ({mid[1]})")
     return out

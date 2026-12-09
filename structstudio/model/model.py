@@ -32,7 +32,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.11"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.12"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -52,6 +52,8 @@ SCHEMA_VERSION = "2.11"  # 2.1: area loads are load panels made from the areas (
 #      other than the default is the member's own
 # 2.10: master sections and sections the same as one (SpanRebar.masters / same_as)
 # 2.11: seismic detailing switch and frame (ConcreteFramePrefs.seismic / seismic_frame)
+# 2.12: a column's closer ties at the top end apart (ColumnRebar.end_length_top; end_length the
+#      bottom's) - files before: the one length at both ends
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
     """Write ``text`` to ``path`` so that a failure part way (disk full, the drive
@@ -2121,6 +2123,11 @@ class Model:
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 9):
             from .rebar_defaults import mark_own_covers
             mark_own_covers(m)
+        if _version_tuple(data.get("schema_version", "1.0")) < (2, 12):  # (one length: both ends)
+            for f in m.frames.values():
+                r = getattr(f, "rebar", None)
+                if hasattr(r, "end_length_top") and r.end_length and not r.end_length_top:
+                    r.end_length_top = r.end_length
         m.migrated_rebar_sections = []
         if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
             from .reinforcement import migrate_beam_sections

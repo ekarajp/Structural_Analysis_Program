@@ -105,13 +105,24 @@ class _ColumnTab(QtWidgets.QWidget):
         tl.addRow("Legs", lg)
         er = QtWidgets.QHBoxLayout()
         er.addWidget(self.closer)
+        er.addWidget(QtWidgets.QLabel("@"))
         er.addWidget(self.tie_spacing_end, 1)
-        er.addWidget(QtWidgets.QLabel("over"))
-        er.addWidget(self.end_length, 1)
-        er.addWidget(self.lo_btn)
         self.tie_spacing_end.setToolTip("Tie spacing at the ends")
-        self.end_length.setToolTip("Length at each end")
         tl.addRow("Ends", er)
+        # (2026-12-09: the closer ties' length at the bottom and at the top - lo, the standard, or
+        # each one's own)
+        self.end_length_top = LengthBox(m, k, u, 0.10, 3.0, 0.05)
+        self.end_std = QtWidgets.QCheckBox("Standard (lo)")
+        self.lo_btn.setVisible(False)
+        lr = QtWidgets.QHBoxLayout()
+        lr.addWidget(QtWidgets.QLabel("bottom"))
+        lr.addWidget(self.end_length, 1)
+        lr.addWidget(QtWidgets.QLabel("top"))
+        lr.addWidget(self.end_length_top, 1)
+        lr.addWidget(self.end_std)
+        self.end_length.setToolTip("Closer ties from the bottom")
+        self.end_length_top.setToolTip("Closer ties from the top")
+        tl.addRow("Over", lr)
         left.addWidget(tb)
         trow = QtWidgets.QHBoxLayout()
         self.tag = QtWidgets.QLineEdit(r.label or "")
@@ -145,8 +156,9 @@ class _ColumnTab(QtWidgets.QWidget):
             sp.valueChanged.connect(dialog.redraw)
         for cb in (self.bar_size, self.tie_size):
             cb.currentIndexChanged.connect(dialog.redraw)
-        for w in (self.tie_spacing, self.tie_spacing_end, self.end_length):
+        for w in (self.tie_spacing, self.tie_spacing_end, self.end_length, self.end_length_top):
             w.valueChanged.connect(dialog.redraw)
+        self.end_std.toggled.connect(self._std)
         self.lo_btn.clicked.connect(self._lo)
         self.section.activated.connect(lambda *_: dialog._section_chosen(self))
         self.new_section_btn.clicked.connect(lambda: dialog._new_section(self))
@@ -154,6 +166,22 @@ class _ColumnTab(QtWidgets.QWidget):
 
     def _lo(self):
         self.end_length.set_model_value(end_length_lo(self.dialog.model, self.frame))
+
+    def _std(self, on: bool):
+        """Standard: both ends over lo (shown, not edited); else each end's own length."""
+        lo = end_length_lo(self.dialog.model, self.frame)
+        if on:
+            for w in (self.end_length, self.end_length_top):
+                w.blockSignals(True)
+                w.set_model_value(lo)
+                w.blockSignals(False)
+        live = seismic_on(self.dialog.model)
+        for w in (self.end_length, self.end_length_top):
+            w.setEnabled(live and not on)
+        self.end_std.setToolTip(f"lo = {lo * self.dialog.k:.0f} {self.dialog.ulen}" if self.dialog.ulen == "mm"
+                                else f"lo = {lo * self.dialog.k:.3g} {self.dialog.ulen}")
+        if not getattr(self, "_setting", False):
+            self.dialog.redraw()
 
     def set_value(self, r: ColumnRebar):
         L = self.dialog.model.units.factor("length")
@@ -169,14 +197,20 @@ class _ColumnTab(QtWidgets.QWidget):
         # where not given; off, none - Design > Concrete Frame Design > Preferences)
         m = self.dialog.model
         on = seismic_on(m)
-        se, le = column_end_ties(m, self.frame, r)
+        se, lb, lt = column_end_ties(m, self.frame, r)
+        lo = end_length_lo(m, self.frame)
         self.closer.setChecked(on)
         self.closer.setEnabled(False)
         self.closer.setToolTip("Seismic detailing: Concrete Frame Design > Preferences")
         self.tie_spacing_end.set_model_value(se or 0.10 / L)
-        self.end_length.set_model_value(le or end_length_lo(m, self.frame))
-        for w in (self.tie_spacing_end, self.end_length, self.lo_btn):
-            w.setEnabled(on)
+        self.end_length.set_model_value(lb or lo)
+        self.end_length_top.set_model_value(lt or lo)
+        self.tie_spacing_end.setEnabled(on)
+        self.end_std.setEnabled(on)
+        self._setting = True
+        self.end_std.setChecked(not r.end_length and not getattr(r, "end_length_top", 0.0))
+        self._std(self.end_std.isChecked())
+        self._setting = False
 
     def read(self, r: ColumnRebar):
         """The bars of this tab into ``r``."""
@@ -185,9 +219,13 @@ class _ColumnTab(QtWidgets.QWidget):
         r.tie_legs_2, r.tie_legs_3 = self.legs_2.value(), self.legs_3.value()
         r.tie_spacing = self.tie_spacing.model_value()
         if seismic_on(self.dialog.model):
-            r.tie_spacing_end, r.end_length = self.tie_spacing_end.model_value(), self.end_length.model_value()
+            r.tie_spacing_end = self.tie_spacing_end.model_value()
+            if self.end_std.isChecked():  # (lo at both ends: kept as the standard, not a length)
+                r.end_length = r.end_length_top = 0.0
+            else:
+                r.end_length, r.end_length_top = self.end_length.model_value(), self.end_length_top.model_value()
         else:
-            r.tie_spacing_end, r.end_length = 0.0, 0.0
+            r.tie_spacing_end, r.end_length, r.end_length_top = 0.0, 0.0, 0.0
         r.label = self.tag.text().strip()
         r.tag_locked = bool(r.label) and self.tag_lock.isChecked()
 
@@ -422,15 +460,15 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             mine = n in self.tab_of
             r = self.column_value(n) if mine else own_bars(fr)
             bars = ties = ""
-            db = sp = se = le = td = 0.0
+            db = sp = se = le = le_top = td = 0.0
             name = ""
             if r is not None:
                 nb = r.bars_total if circ else r.bar_count()
                 bars = f"{nb}-{r.bar_size}" + ("" if r.locked else "  (unlocked)")
                 db = sizes[r.bar_size].diameter * L if r.bar_size in sizes else 0.02
                 td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
-                se_, le_ = column_end_ties(m, n, r)  # (the closer ties at the ends: seismic detailing)
-                sp, se, le = r.tie_spacing * L, se_ * L, le_ * L
+                se_, lb_, lt_ = column_end_ties(m, n, r)  # (the closer ties at the ends: seismic detailing)
+                sp, se, le, le_top = r.tie_spacing * L, se_ * L, lb_ * L, lt_ * L
                 ties = f"ties {r.tie_size} @ {_num(sp * kk)}" + (f", ends @ {_num(se * kk)}" if se else "") + \
                     f" {self.ulen}"
                 name = r.label or "rebar (no tag)"
@@ -441,7 +479,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                          "set": name, "label": "", "bars": bars, "ties": ties, "mine": mine,
                          "color": colors.get(key, "#7f8c8d"), "db": db,
                          "cover": (r.cover if r is not None else 0.04 / L) * L, "tie_sp": sp, "tie_sp_end": se,
-                         "end_len": le, "tie_d": td})
+                         "end_len": le, "end_len_top": le_top, "tie_d": td})
         cur_tab = self.tabs.currentWidget()
         cur = self.stack.index(cur_tab.frame) if cur_tab is not None else -1
         self.stack_view.set_data(data, cur, self.du.label(None, "length"), self.du.factor(None, "length") / L)
