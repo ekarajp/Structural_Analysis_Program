@@ -176,13 +176,13 @@ class BarRow(QtWidgets.QWidget):
             if i == 0:
                 self.add_btn = QtWidgets.QToolButton()
                 self.add_btn.setText("+")
-                self.add_btn.setToolTip("Add a group of bars of another size to this layer (as 4-DB20 + 1-DB16)")
+                self.add_btn.setToolTip("Add another bar size (4-DB20 + 1-DB16)")
                 self.add_btn.clicked.connect(self.add_group)
                 h.addWidget(self.add_btn)
             else:
                 rm = QtWidgets.QToolButton()
                 rm.setText("×")
-                rm.setToolTip("Take this group away")
+                rm.setToolTip("Remove")
                 rm.clicked.connect(lambda _=False, j=i: self.remove_group(j))
                 h.addWidget(rm)
             line.setVisible(i < self._shown)
@@ -219,7 +219,7 @@ class BarRow(QtWidgets.QWidget):
             self.count.blockSignals(True)
             self.count.setValue(2)
             self.count.blockSignals(False)
-            self.count.setToolTip("The 2 corner bars (they hold the stirrups: always there; their size is yours)")
+            self.count.setToolTip("2 corner bars (size free)")
         self._sync()
 
     def add_group(self):
@@ -307,7 +307,7 @@ class LayerStack(QtWidgets.QWidget):
     def _ensure(self, n: int):
         for i in range(len(self.rows), min(n, self.MAX_ROWS)):
             row = BarRow(*self._args)
-            lab = QtWidgets.QLabel("  1st (at the face)" if i == 0 else f"  {_ordinal(i + 1)}")
+            lab = QtWidgets.QLabel("  1st" if i == 0 else f"  {_ordinal(i + 1)}")
             self._form.addRow(lab, row)
             if self.rows:  # (a layer made now: the size of the one before it, not the smallest)
                 row.size.blockSignals(True)
@@ -1146,7 +1146,7 @@ class PositionPanel(QtWidgets.QGroupBox):
         lay.addLayout(form)
         # copy every value of another section of the schedule
         self.copy_from = QtWidgets.QComboBox()
-        self.copy_from.setToolTip("Take the bars of another section (copied: the two stay sections of their own)")
+        self.copy_from.setToolTip("Copy bars from another section")
         lay.addWidget(self.copy_from)
         lay.addStretch(1)
         for w in (self.top_stack, self.bottom_stack):
@@ -2218,12 +2218,13 @@ NEW_SET = "(new rebar set)"
 
 def default_set(model, kind: str, name: str):
     """A rebar set with the bars a schedule starts from (the project's usual sizes)."""
+    from ..model.rebar_defaults import default_cover
     mats = rebar_materials(model)
     L = model.units.factor("length")
     tie_mat = next((m for m in mats if "SR" in m), mats[0] if mats else "")
     if kind == "Column":
         return ColumnReinforcement(name, long_material=mats[0] if mats else "", tie_material=tie_mat,
-                                   cover=0.04 / L, bar_size=_first(model, "DB20", "#6", "H20", "D19"),
+                                   cover=default_cover(model, "Column"), bar_size=_first(model, "DB20", "#6", "H20", "D19"),
                                    bars_2=3, bars_3=3, bars_total=8,
                                    tie_size=_first(model, "RB9", "DB10", "#3", "H10", "D10"),
                                    tie_spacing=0.15 / L)
@@ -2231,7 +2232,7 @@ def default_set(model, kind: str, name: str):
     zones = {p: BeamZone(top=BarLayer(2, long_), bottom=BarLayer(2, long_), stirrup_size=tie, stirrup_legs=2,
                          stirrup_spacing=0.15 / L) for p in BEAM_POSITIONS}
     return BeamReinforcement(name, long_material=mats[0] if mats else "", tie_material=tie_mat,
-                             cover=0.03 / L, zones=zones, corner_top=long_, corner_bottom=long_)
+                             cover=default_cover(model, "Beam"), zones=zones, corner_top=long_, corner_bottom=long_)
 
 
 def column_targets(model, names: List[str], spread: str = "stack") -> List[str]:

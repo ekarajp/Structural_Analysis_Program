@@ -459,10 +459,7 @@ class SpanElevationView(QtWidgets.QWidget):
                     if h:
                         y = Y1(st) - bar["off"] * s - inset
                         p.drawLine(QtCore.QPointF(X(st), y), QtCore.QPointF(X(st), y - hook))
-            if bar["inset"]:  # (the ends of bars that stop in the span: short ticks)
-                for st in (a, b):
-                    y = (yb0 + bar["off"] * s + inset) if bar["top"] else (Y1(st) - bar["off"] * s - inset)
-                    p.drawLine(QtCore.QPointF(X(st), y - 2.5), QtCore.QPointF(X(st), y + 2.5))
+            # (a straight bar that stops in the span: its line simply ends - no tick or stroke)
         p.restore()
         # the labels: top bars over the beam, bottom bars and stirrups under it
         y_top_lab = self.ROWS_TOP - 18
@@ -517,8 +514,7 @@ class SpanElevationView(QtWidgets.QWidget):
                 if fm.horizontalAdvance(t) + 4 <= w:
                     p.drawText(QtCore.QRectF(X(a), y - 16, w, 14), QtCore.Qt.AlignCenter, t)
         p.setPen(dim)
-        legend = (f"Lengths in {self.ul}; chains: top bars (above), spans, bottom bars, stirrup zones (below); "
-                  f"drawn to scale")
+        legend = f"[{self.ul}]"
         p.drawText(QtCore.QRectF(6, self.height() - 16, self.width() - 12, 14), QtCore.Qt.AlignLeft, legend)
 
 

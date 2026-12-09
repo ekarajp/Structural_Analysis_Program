@@ -27,6 +27,7 @@ class ColumnRebar(ColumnReinforcement):
     """A column's own bars and ties (the fields of :class:`ColumnReinforcement`; no name)."""
 
     name: str = ""
+    cover_own: bool = False  # the cover overridden here (else the project's: rebar_defaults)
 
 
 COLUMN_REBAR_TYPES = (ColumnRebar,)
@@ -124,15 +125,13 @@ def offset_notes(model, below: str, above: str, below_sec: str, above_sec: str, 
             continue
         shown = abs(d) / L * k
         if d < 0:
-            out.append(f"column {above} above is larger ({axis}: faces {shown:.3g} {unit} out): its bars need "
-                       f"dowels from this column, lapped")
+            out.append(f"{above} above larger by {shown:.3g} {unit} ({axis}): dowels from here")
         elif mm < 75 - 1e-6:
-            out.append(f"column {above} above is set back {shown:.3g} {unit} ({axis}): the bars bent over at no "
-                       f"more than 1 in 6 (rise {6 * shown:.3g} {unit}) below the floor, ties within 150 mm of the "
-                       f"bends (ACI 318-19 10.7.4.1, 10.7.6.4)")
+            out.append(f"{above} above set back {shown:.3g} {unit} ({axis}): bars bent 1 in 6 (rise {6 * shown:.3g} "
+                       f"{unit}), ties within 150 mm of bends (ACI 318-19 10.7.4.1, 10.7.6.4)")
         else:
-            out.append(f"column {above} above is set back {shown:.3g} {unit} ({axis}; 75 mm or more): the bars "
-                       f"stop at the floor and separate dowels lap with the bars above (ACI 318-19 10.7.4.2)")
+            out.append(f"{above} above set back {shown:.3g} {unit} ({axis}, \u2265 75 mm): bars stop, dowels "
+                       f"(ACI 318-19 10.7.4.2)")
     return out
 
 
@@ -315,4 +314,6 @@ def convert_column_sets(model) -> dict:
             out["columns"] += 1
         f.reinforcement = None
     table.clear()
+    from .rebar_defaults import mark_own_covers
+    mark_own_covers(model, {n for n, f in model.frames.items() if isinstance(f.rebar, ColumnRebar)})
     return out

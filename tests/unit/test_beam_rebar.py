@@ -43,8 +43,8 @@ def test_what_each_end_of_a_span_is_comes_from_the_structure():
     s0, s6, s12 = _span(m, "B0"), _span(m, "B6"), _span(m, "B12")
     e0 = end_info(m, s0)
     assert [e["kind"] for e in e0] == [MOMENT, MOMENT]
-    assert e0[0]["why"] == "built into column C0" and "goes on over the support into the next span B6" in e0[1]["why"]
-    assert "into the cantilever B12" in end_info(m, s6)[1]["why"]
+    assert e0[0]["why"] == "built into column C0" and e0[1]["why"] == "continues into B6"
+    assert end_info(m, s6)[1]["why"] == "continues into cantilever B12"
     assert [e["kind"] for e in end_info(m, s12)] == [MOMENT, FREE]
     # the zones: L/4 from the end support, L/3 of the longer span over a support the beam goes on
     # over, the greater of L/3 and the cantilever's length at the cantilever's support
@@ -76,7 +76,7 @@ def test_a_pinned_support_a_fixed_one_and_a_girder():
     for n, a, b in (("CA", "GA0", "GA"), ("CB", "GB0", "GB")):
         m.frames[n] = Frame(n, a, b, "C40", type="Column", story="S1")
     e = end_info(m, _span(m, "B0"))
-    assert e[0]["kind"] == PINNED and "pinned support at P0" in e[0]["why"]
+    assert e[0]["kind"] == PINNED and e[0]["why"] == "pinned support P0"
     assert e[1]["kind"] == PINNED and "rests on girder G" in e[1]["why"]
     # the rotation about the axis the beam bends about held: fixed
     m.points["P0"].restraints = (True, True, True, False, True, False)  # (beam along x: bends about y)
@@ -132,11 +132,11 @@ def test_the_window_shares_the_bars_over_a_support_and_carries_them_on(app):
     t = d.tab_of[d.spans[0].key()]
     assert t.panels["end"].top_stack.value()[0].total() == 3  # (new: from the span beyond, over the support)
     d.redraw()
-    assert "start - takes moment: built into column C0" in t.ends.text() and not hasattr(t, "kind_boxes")
+    assert "start moment (built into column C0)" in t.ends.text() and not hasattr(t, "kind_boxes")
     t.panels["end"].top_stack.set_value([BarLayer.of((2, "DB16"), (2, "DB20"))], "DB16")
     t.panels["end"].changed.emit()
     d.redraw()
-    assert "Span B6 (3-DB16 now)" in d.notes.text()  # (the span beyond, not shown: on OK)
+    assert "Span B6 (now 3-DB16)" in d.notes.text()  # (the span beyond, not shown: on OK)
     d.accept()
     assert read_span(doc.model, _span(doc.model, "B0")).zones["end"].top.text() == "2-DB16 + 2-DB20"
     assert read_span(doc.model, s6).zones["start"].top.text() == "2-DB16 + 2-DB20"  # (carried on)
@@ -408,6 +408,76 @@ def test_the_elevation_shows_the_structure_as_it_is(app):
     app.processEvents()
     assert not d3.overview.isVisible()
     d3.reject()
+    # (2026-12-09) the overview has the grid lines; the spans picked all in view: no overview
+    d = BeamRebarDialog(doc, ["B6", "B12", "B15"])
+    assert [n for _st, n in d.overview.grids] == ["B", "C", "D"]
+    d.resize(1400, 1000)
+    d.show()
+    for _ in range(4):
+        app.processEvents()
+    x0, k = d.elev.x_map
+    assert (18.0 - 6.0) * k <= d.elev_scroll.viewport().width() - 8 and not d.overview.isVisible()
+    bar = d.elev_scroll.horizontalScrollBar()
+    assert bar.value() <= x0 + 6.0 * k and x0 + 18.0 * k <= bar.value() + d.elev_scroll.viewport().width()
+    d.reject()
+
+
+def test_rebar_cover_follows_the_project_unless_overridden(app):
+    """(2026-12-09) The cover is the project's (Design > Concrete Frame Design > Preferences) - a
+    beam span or a column follows it unless overridden in its Rebar window; files before 2.9: a
+    cover other than the default is the member's own."""
+    from structstudio.app.document import Document
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog
+    from structstudio.app.concrete_prefs_dialog import ConcretePrefsDialog
+    from structstudio.model.column_rebar import ColumnRebar
+    from structstudio.model.model import Model
+    from structstudio.model.rebar_defaults import default_cover
+    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    col = next(n for n, f in m.frames.items() if f.type == "Column")
+    m.frames[col].rebar = ColumnRebar(long_material="SD40", tie_material="SR24", cover=0.04, bar_size="DB16",
+                                      tie_size="RB9")
+    write_span(m, _span(m, "B0"), _bars())
+    write_span(m, _span(m, "B6"), _bars())
+    assert default_cover(m, "Beam") == pytest.approx(0.03) and default_cover(m, "Column") == pytest.approx(0.04)
+    doc = Document(m)
+    p = ConcretePrefsDialog(doc)
+    p.beam.set_model_value(0.04)
+    p.column.set_model_value(0.05)
+    p.accept()
+    assert read_span(doc.model, _span(doc.model, "B0")).cover == pytest.approx(0.04)
+    assert doc.model.frames[col].rebar.cover == pytest.approx(0.05)
+    # the window: the project's cover, greyed - overridden for B0 only
+    d = BeamRebarDialog(doc, ["B0"])
+    assert not d.cover.isEnabled() and d.cover.model_value() == pytest.approx(0.04)
+    d.cover_own.setChecked(True)
+    d.cover.set_model_value(0.035)
+    d.accept()
+    r0 = read_span(doc.model, _span(doc.model, "B0"))
+    assert r0.cover_own and r0.cover == pytest.approx(0.035)
+    p = ConcretePrefsDialog(doc)
+    p.beam.set_model_value(0.045)
+    p.accept()
+    assert read_span(doc.model, _span(doc.model, "B0")).cover == pytest.approx(0.035)  # (its own)
+    assert read_span(doc.model, _span(doc.model, "B6")).cover == pytest.approx(0.045)
+    # unticked again: back to the project's
+    d = BeamRebarDialog(doc, ["B0"])
+    assert d.cover_own.isChecked()
+    d.cover_own.setChecked(False)
+    assert d.cover.model_value() == pytest.approx(0.045)
+    d.accept()
+    r0 = read_span(doc.model, _span(doc.model, "B0"))
+    assert not r0.cover_own and r0.cover == pytest.approx(0.045)
+    # a file before 2.9: a cover other than the default is the member's own
+    m2 = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    write_span(m2, _span(m2, "B0"), _bars())
+    b6 = _bars()
+    b6.cover = 0.035
+    write_span(m2, _span(m2, "B6"), b6)
+    data = m2.to_dict()
+    data["schema_version"] = "2.8"
+    m3 = Model.from_dict(data)
+    assert not read_span(m3, _span(m3, "B0")).cover_own and read_span(m3, _span(m3, "B6")).cover_own
+
 
 
 def test_a_column_smaller_above_bends_or_dowels_its_bars():
@@ -423,7 +493,7 @@ def test_a_column_smaller_above_bends_or_dowels_its_bars():
     bent = offset_notes(m, "C0", "U0", "C40", "C35", 1000.0, "mm")
     assert len(bent) == 1 and "set back 25 mm (both sides)" in bent[0] and "1 in 6 (rise 150 mm)" in bent[0]
     dowel = offset_notes(m, "C0", "U0", "C40", "C25", 1000.0, "mm")
-    assert "75 mm or more" in dowel[0] and "10.7.4.2" in dowel[0]
+    assert "\u2265 75 mm" in dowel[0] and "10.7.4.2" in dowel[0]
     assert "larger" in offset_notes(m, "C0", "U0", "C40", "C50", 1000.0, "mm")[0]
     assert offset_notes(m, "C0", "U0", "C40", "C40", 1000.0, "mm") == []
 

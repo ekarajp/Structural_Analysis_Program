@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Optional
+
+from .base import q
 
 from .reinforcement import BeamReinforcement, ColumnReinforcement
 
@@ -38,7 +40,18 @@ class SlabDesignModelPrefs:
 
 
 @dataclass
+class ConcreteFramePrefs:
+    """Design > Concrete Frame Design > View/Revise Preferences: the project's rebar defaults.
+    ``beam_cover`` / ``column_cover``: clear cover to the stirrups / ties (None: 30 / 40 mm -
+    :data:`~structstudio.model.rebar_defaults.DEFAULT_COVER`)."""
+
+    beam_cover: Optional[float] = q("length", None)
+    column_cover: Optional[float] = q("length", None)
+
+
+@dataclass
 class DesignPreferences:
+    concrete_frame: ConcreteFramePrefs = field(default_factory=ConcreteFramePrefs)
     slab_column_drift: SlabColumnDriftPrefs = field(default_factory=SlabColumnDriftPrefs)
     slab_model: SlabDesignModelPrefs = field(default_factory=SlabDesignModelPrefs)
     # reinforcement marks of the beam / column schedules (model.reinforcement); assigned to

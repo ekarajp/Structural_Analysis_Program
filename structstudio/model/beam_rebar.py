@@ -33,24 +33,22 @@ from .reinforcement import (BeamZone, MIN_CLEAR, clear_rule, corner_sizes, layer
 
 SPAN_ZONES = ("start", "mid", "end")
 ZONE_TITLES = {"start": "Start support", "mid": "Midspan", "end": "End support"}
-CANTILEVER_TITLE = "Cantilever (its whole length)"
+CANTILEVER_TITLE = "Cantilever"
 MOMENT, PINNED, FREE = "moment", "pinned", "free"
-KIND_TITLES = {MOMENT: "takes moment", PINNED: "pinned (no moment)", FREE: "free end"}
+KIND_TITLES = {MOMENT: "moment", PINNED: "pinned", FREE: "free"}
 # the closer stirrups at the supports: a zone of their own, apart from how far the top bars reach
-STIRRUP_ZONES = [("2h", "2h from the support face (ACI 318-19 18.6.4.1)"), ("L/4", "L/4 from the support"),
-                 ("L/5", "L/5 from the support"), ("L/3", "L/3 from the support"),
-                 ("bars", "as far as the top bars reach"), ("custom", "a length of your own")]
+STIRRUP_ZONES = [("2h", "2h from face (ACI 18.6.4.1)"), ("L/4", "L/4"), ("L/5", "L/5"), ("L/3", "L/3"),
+                 ("bars", "= top bars"), ("custom", "Custom")]
 STIRRUP_FRACTION = {"L/4": 0.25, "L/5": 0.2, "L/3": 1.0 / 3.0}
 # how far the top bars over a support reach into the span (from the support's centre line): by
 # the typical details (``auto``), a part of the span, or a length of your own
-REACH_RULES = [("auto", "typical (L/4 at an end, L/3 of the longer span where it goes on)"),
-               ("L/4", "L/4"), ("0.3L", "0.3 L"), ("L/3", "L/3"), ("L/5", "L/5"), ("custom", "a length of your own")]
+REACH_RULES = [("auto", "Typical (L/4 end, L/3 interior)"),
+               ("L/4", "L/4"), ("0.3L", "0.3L"), ("L/3", "L/3"), ("L/5", "L/5"), ("custom", "Custom")]
 REACH_FRACTION = {"L/4": 0.25, "0.3L": 0.3, "L/3": 1.0 / 3.0, "L/5": 0.2}
 # where the extra bottom bars of the midspan stop: a part of the span from each support, as
 # far as the top bars reach (as drawn before), or a length of your own
-BOTTOM_CUT_RULES = [("L/8", "L/8 from each support"), ("0.15L", "0.15 L from each support"),
-                    ("L/5", "L/5 from each support"), ("L/10", "L/10 from each support"),
-                    ("top", "where the top bars stop"), ("custom", "a length of your own")]
+BOTTOM_CUT_RULES = [("L/8", "L/8"), ("0.15L", "0.15L"), ("L/5", "L/5"), ("L/10", "L/10"),
+                    ("top", "= top bars"), ("custom", "Custom")]
 BOTTOM_FRACTION = {"L/8": 0.125, "0.15L": 0.15, "L/5": 0.2, "L/10": 0.1}
 # ACI 318-19 9.7.3.8.1: at least 1/3 of the largest positive moment bars run on along the bottom
 # into a simple support, 1/4 into the other supports
@@ -72,6 +70,7 @@ class SpanRebar:
     tie_material: str = ""
     cover: float = q("length", 0.0)
     aggregate: float = q("length", 0.0)  # nominal maximum aggregate size (0: 20 mm assumed)
+    cover_own: bool = False  # the cover overridden here (else the project's: rebar_defaults)
     corner_top: str = ""
     corner_bottom: str = ""
     zones: Dict[str, BeamZone] = field(default_factory=dict)
@@ -268,7 +267,7 @@ def end_info(model, span: Span, r: Optional[SpanRebar] = None) -> List[dict]:
         s = sup.get(round(station, 9))
         info = {"support": s, "next": None}
         if s is None:
-            info.update(kind=FREE, why="the free end of the cantilever", auto=FREE, auto_why="the free end")
+            info.update(kind=FREE, why="cantilever tip", auto=FREE, auto_why="cantilever tip")
             out.append(info)
             continue
         f = frames[0] if side == 0 else frames[-1]
@@ -278,25 +277,25 @@ def end_info(model, span: Span, r: Optional[SpanRebar] = None) -> List[dict]:
             abs((ln.segments[j].end if side == 0 else ln.segments[j].start) - station) < 1e-9 else None
         info["next"] = nxt
         if g.kind == "cantilever":
-            kind, why = MOMENT, "the support of the cantilever (it holds it)"
+            kind, why = MOMENT, "cantilever support"
         elif _released(model.frames[f], point):
-            kind, why = PINNED, f"the end of {f} is released for moment (M3)"
+            kind, why = PINNED, f"{f} released for moment (M3)"
         elif nxt is not None and not _released(model.frames[(nxt.frames[-1] if side == 0 else nxt.frames[0])], point):
             kind = MOMENT
-            why = ("the beam goes on over the support into the cantilever " if nxt.kind == "cantilever" else
-                   "the beam goes on over the support into the next span ") + nxt.frames[0 if side == 1 else -1]
+            why = ("continues into cantilever " if nxt.kind == "cantilever" else
+                   "continues into ") + nxt.frames[0 if side == 1 else -1]
         elif s.kind in ("column", "wall"):
             what, name = _what_holds(model, point, mine)
             kind, why = MOMENT, (f"built into {what} {name}" if name else f"built into a {s.kind}")
         elif s.kind == "restraint":
             if _rotation_fixed(model, ln, point):
-                kind, why = MOMENT, f"a fixed support at {point}"
+                kind, why = MOMENT, f"fixed support {point}"
             else:
-                kind, why = PINNED, f"a pinned support at {point} (its rotation is free)"
+                kind, why = PINNED, f"pinned support {point}"
         else:
             gname = _girder_at(model, point, mine)
-            kind, why = PINNED, (f"rests on girder {gname}: taken as a simple support (the girder's torsion "
-                                 f"is not counted on)" if gname else "rests on a beam: taken as a simple support")
+            kind, why = PINNED, (f"rests on girder {gname} (simple support)" if gname
+                                 else "rests on a beam (simple support)")
         # (from the model only - its releases, restraints and supports; set there, not here)
         info.update(auto=kind, auto_why=why, kind=kind, why=why)
         out.append(info)
@@ -426,8 +425,8 @@ def span_fit_problems(model, r: SpanRebar, section: str, keys=None, titles=None)
         ok, room = layers_room(shape["h"], cover, d(z.stirrup_size), [max(b.diameters(d)) for b in tl if b.total()],
                                [max(b.diameters(d)) for b in bl if b.total()])
         if not ok:
-            out.append(f"{section}: {title} - {len(tl)} top + {len(bl)} bottom layers do not fit in the depth - "
-                       f"{float(f'{-room * 1000:.3g}'):g} mm too many (clear gaps of max(db, 25 mm))")
+            out.append(f"{section}: {title} - layers do not fit in the depth "
+                       f"({float(f'{-room * 1000:.3g}'):g} mm over)")
         for side, lst in (("top", tl), ("bottom", bl)):
             for i, layer in enumerate(lst):
                 if not layer.total():
@@ -782,6 +781,8 @@ def convert_beam_sets(model) -> dict:
     for name in list(table):
         if name not in kept:
             del table[name]
+    from .rebar_defaults import mark_own_covers
+    mark_own_covers(model, done)  # (a set's cover other than the project's: the beams' own)
     return out
 
 

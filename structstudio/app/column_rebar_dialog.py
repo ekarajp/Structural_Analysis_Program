@@ -15,6 +15,7 @@ from PySide6 import QtCore, QtWidgets
 
 from ..display_units import DisplayUnits
 from ..model.column_rebar import ColumnRebar, end_length_lo, offset_notes, own_bars, pick_columns
+from ..model.rebar_defaults import default_cover
 from ..model.reinforcement import fit_problems, lengths_text, set_lengths
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
                                     default_set, rebar_materials)
@@ -43,11 +44,9 @@ class _ColumnTab(QtWidgets.QWidget):
         left = QtWidgets.QVBoxLayout()
         srow = QtWidgets.QHBoxLayout()
         self.section = QtWidgets.QComboBox()
-        self.section.setToolTip("This column's section: another one given here changes the model on OK (the analysis "
-                                "is run again)")
+        self.section.setToolTip("Changes the model on OK")
         self.new_section_btn = QtWidgets.QPushButton("New Section...")
-        self.new_section_btn.setToolTip("Make a column section the project lacks (starting from this one) and give it "
-                                        "to this column")
+        self.new_section_btn.setToolTip("New section from this one, for this column")
         srow.addWidget(QtWidgets.QLabel("Section"))
         srow.addWidget(self.section, 1)
         srow.addWidget(self.new_section_btn)
@@ -62,10 +61,10 @@ class _ColumnTab(QtWidgets.QWidget):
         self.bars_total.setRange(4, 60)
         self.total = QtWidgets.QLabel("")
         fl.addRow("Bar size", self.bar_size)
-        fl.addRow("Rectangular: bars on each face along local 2", self.bars_2)
-        fl.addRow("Rectangular: bars on each face along local 3", self.bars_3)
-        fl.addRow("Circular: bars around", self.bars_total)
-        fl.addRow("Bars in all", self.total)
+        fl.addRow("Bars per face, local 2", self.bars_2)
+        fl.addRow("Bars per face, local 3", self.bars_3)
+        fl.addRow("Bars (circular)", self.bars_total)
+        fl.addRow("Total", self.total)
         left.addWidget(box)
         tb = QtWidgets.QGroupBox("Ties")
         tl = QtWidgets.QFormLayout(tb)
@@ -74,36 +73,35 @@ class _ColumnTab(QtWidgets.QWidget):
         for sp in (self.legs_2, self.legs_3):
             sp.setRange(2, 12)
         self.tie_spacing = LengthBox(m, k, u, 0.05, 0.40, 0.025)
-        self.closer = QtWidgets.QCheckBox("Closer spacing at the ends")
+        self.closer = QtWidgets.QCheckBox("Closer at ends")
         self.tie_spacing_end = LengthBox(m, k, u, 0.05, 0.40, 0.025)
         self.end_length = LengthBox(m, k, u, 0.10, 3.0, 0.05)
-        self.lo_btn = QtWidgets.QPushButton("lo (ACI 318-19 18.7.5.1)")
-        self.lo_btn.setToolTip("The length of the closer ties at each end: the larger of the column's depth, 1/6 of "
-                               "its clear height and 450 mm (ACI 318-19 18.7.5.1, special moment frames)")
+        self.lo_btn = QtWidgets.QPushButton("= lo")
+        self.lo_btn.setToolTip("lo = max(h, clear height/6, 450 mm) (ACI 318-19 18.7.5.1)")
         tl.addRow("Tie size", self.tie_size)
-        tl.addRow("Legs along local 2", self.legs_2)
-        tl.addRow("Legs along local 3", self.legs_3)
+        tl.addRow("Legs, local 2", self.legs_2)
+        tl.addRow("Legs, local 3", self.legs_3)
         tl.addRow("Spacing", self.tie_spacing)
         tl.addRow(self.closer)
-        tl.addRow("  spacing at the ends", self.tie_spacing_end)
+        tl.addRow("  end spacing", self.tie_spacing_end)
         er = QtWidgets.QHBoxLayout()
         er.addWidget(self.end_length, 1)
         er.addWidget(self.lo_btn)
-        tl.addRow("  over a length at each end", er)
+        tl.addRow("  end length", er)
         left.addWidget(tb)
         trow = QtWidgets.QHBoxLayout()
         self.tag = QtWidgets.QLineEdit(r.label or "")
         self.tag.setMaxLength(20)
-        self.tag.setPlaceholderText("none - Auto Tag can name it")
+        self.tag.setPlaceholderText("Auto Tag")
         self.tag_lock = QtWidgets.QCheckBox("Lock tag")
         self.tag_lock.setChecked(bool(r.tag_locked))
         self.tag.textEdited.connect(lambda t: self.tag_lock.setChecked(bool(t)))
-        trow.addWidget(QtWidgets.QLabel("Tag (drawings)"))
+        trow.addWidget(QtWidgets.QLabel("Tag"))
         trow.addWidget(self.tag, 1)
         trow.addWidget(self.tag_lock)
         left.addLayout(trow)
-        self.same_below = QtWidgets.QPushButton("Same bars as the column below")
-        self.same_below.setToolTip("Take the bars and ties of the column one storey down (copied)")
+        self.same_below = QtWidgets.QPushButton("Same as below")
+        self.same_below.setToolTip("Copy bars and ties from the column below")
         left.addWidget(self.same_below)
         self.notes = QtWidgets.QLabel("")
         self.notes.setWordWrap(True)
@@ -202,7 +200,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         head.setWordWrap(True)
         lay.addWidget(head)
         if self.left_out:
-            note = QtWidgets.QLabel(f"Left out (not a concrete column of the stack): {', '.join(self.left_out[:8])}")
+            note = QtWidgets.QLabel(f"Skipped (not a concrete column of the stack): {', '.join(self.left_out[:8])}")
             note.setWordWrap(True)
             lay.addWidget(note)
         grid = QtWidgets.QGridLayout()
@@ -214,20 +212,33 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 cb.setCurrentText(v)
             cb.setEnabled(bool(mats))
         self.cover = LengthBox(m, self.k, self.ulen, 0.015, 0.10, 0.005)
-        self.cover.set_model_value(first.cover or 0.04 / m.units.factor("length"))
+        # (the project's cover unless overridden: Design > Concrete Frame Design > Preferences)
+        self._project_cover = default_cover(m, "Column")
+        self.cover_own = QtWidgets.QCheckBox("Override")
+        self.cover_own.setToolTip("Off: the project cover (Concrete Frame Design > Preferences)")
+        self.cover_own.setChecked(bool(first.cover_own))
+        self.cover.set_model_value(first.cover if first.cover_own and first.cover else self._project_cover)
+        self.cover.setEnabled(bool(first.cover_own))
+        self.cover_w = QtWidgets.QWidget()
+        cl = QtWidgets.QHBoxLayout(self.cover_w)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.addWidget(self.cover)
+        cl.addWidget(self.cover_own)
         self.aggregate = LengthBox(m, self.k, self.ulen, 0.0, 0.05, 0.005)
-        self.aggregate.setSpecialValueText("20 (assumed)" if self.ulen == "mm" else "not given (20 mm)")
+        self.aggregate.setSpecialValueText("20 (assumed)" if self.ulen == "mm" else "20 mm (assumed)")
         self.aggregate.set_model_value(first.aggregate)
-        self.lock = QtWidgets.QRadioButton("Locked (bars given)")
-        self.unlock = QtWidgets.QRadioButton("Unlocked (to be designed, bars kept aside)")
+        self.lock = QtWidgets.QRadioButton("Locked")
+        self.unlock = QtWidgets.QRadioButton("Unlocked (to be designed)")
+        self.cover.setToolTip("Clear cover to the ties")
+        self.aggregate.setToolTip("Max aggregate size")
         (self.lock if first.locked else self.unlock).setChecked(True)
         grid.addWidget(QtWidgets.QLabel("Longitudinal bars"), 0, 0)
         grid.addWidget(self.long_mat, 0, 1)
         grid.addWidget(QtWidgets.QLabel("Ties"), 1, 0)
         grid.addWidget(self.tie_mat, 1, 1)
-        grid.addWidget(QtWidgets.QLabel("Clear cover to the ties"), 0, 2)
-        grid.addWidget(self.cover, 0, 3)
-        grid.addWidget(QtWidgets.QLabel("Max aggregate"), 1, 2)
+        grid.addWidget(QtWidgets.QLabel("Cover"), 0, 2)
+        grid.addWidget(self.cover_w, 0, 3)
+        grid.addWidget(QtWidgets.QLabel("Aggregate"), 1, 2)
         grid.addWidget(self.aggregate, 1, 3)
         st = QtWidgets.QHBoxLayout()
         st.addWidget(self.lock)
@@ -238,7 +249,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         grid.setColumnStretch(5, 1)
         lay.addLayout(grid)
         body = QtWidgets.QHBoxLayout()
-        sbox = QtWidgets.QGroupBox("Column stack, base to top (click a storey)")
+        sbox = QtWidgets.QGroupBox("Stack (click a storey)")
         sl = QtWidgets.QVBoxLayout(sbox)
         self.stack_view = ColumnStackView()
         sc = QtWidgets.QScrollArea()
@@ -255,8 +266,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             self.tabs.addTab(t, f"{n} ({m.frames[n].story or '-'})")
         body.addWidget(self.tabs, 5)
         lay.addLayout(body, 1)
-        foot = QtWidgets.QLabel(f"Locked: these bars are given to the columns; unlocked: to be designed. "
-                                f"{NO_CHECK[0].upper()}{NO_CHECK[1:]}. Changing the bars keeps the analysis results.")
+        foot = QtWidgets.QLabel(f"{NO_CHECK[0].upper()}{NO_CHECK[1:]}.")
         foot.setWordWrap(True)
         lay.addWidget(foot)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -269,16 +279,23 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         self.tabs.currentChanged.connect(lambda *_: self.redraw())
         for w in (self.cover, self.aggregate):
             w.valueChanged.connect(self.redraw)
+        self.cover_own.toggled.connect(self._cover_own_toggled)
+        self.cover_own.toggled.connect(self.redraw)
         self._first = self._common()
         self._loading = False
         _fit_to_screen(self, 1300, 880)
         self.redraw()
 
     # ------------------------------------------------------------------- values
+    def _cover_own_toggled(self, on: bool):
+        self.cover.setEnabled(on)
+        if not on:
+            self.cover.set_model_value(self._project_cover)
+
     def _common(self) -> dict:
         return {"long_material": self.long_mat.currentText(), "tie_material": self.tie_mat.currentText(),
                 "cover": self.cover.model_value(), "aggregate": self.aggregate.model_value(),
-                "locked": self.lock.isChecked()}
+                "cover_own": self.cover_own.isChecked(), "locked": self.lock.isChecked()}
 
     def _section_of(self, frame: str) -> str:
         return self.section_changes.get(frame, self.model.frames[frame].section)
@@ -294,6 +311,8 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 continue
             if v != first[key] or len(self.columns) == 1:
                 setattr(r, key, v)
+        if not r.cover_own:  # (the project's cover)
+            r.cover = self._project_cover
         self.tab_of[n].read(r)
         return r
 
@@ -342,7 +361,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         below = self.stack[i - 1]
         r = self.column_value(below) if below in self.tab_of else own_bars(self.model.frames[below])
         if r is None:
-            t.notes.setText(f"The column below ({below}) has no bars")
+            t.notes.setText(f"{below} below has no bars")
             return
         label, locked = t.tag.text(), t.tag_lock.isChecked()
         t.set_value(r)
@@ -378,7 +397,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             name = ""
             if r is not None:
                 nb = r.bars_total if circ else r.bar_count()
-                bars = f"{nb}-{r.bar_size}" + ("" if r.locked else "  (unlocked: kept aside)")
+                bars = f"{nb}-{r.bar_size}" + ("" if r.locked else "  (unlocked)")
                 db = sizes[r.bar_size].diameter * L if r.bar_size in sizes else 0.02
                 td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
                 sp, se, le = r.tie_spacing * L, r.tie_spacing_end * L, r.end_length * L
@@ -419,19 +438,18 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 below = self.column_value(self.stack[i - 1]) if self.stack[i - 1] in self.tab_of else \
                     own_bars(m.frames[self.stack[i - 1]])
                 if below is not None and below.bar_size != r.bar_size:
-                    probs.append(f"the column below has {below.bar_size} bars, this one {r.bar_size}: a lap of two "
-                                 f"sizes at the floor - the larger of ld of the larger bar and the lap of the smaller "
-                                 f"(ACI 318-19 25.5.1.4)")
+                    probs.append(f"lap of two sizes at the floor ({below.bar_size} below, {r.bar_size} here): "
+                                 f"ACI 318-19 25.5.1.4")
             if i + 1 < len(self.stack):  # (the column above smaller: ACI 318-19 10.7.4)
                 for line in offset_notes(m, n, self.stack[i + 1], self._section_of(n),
                                          self._section_of(self.stack[i + 1]), self.k, self.ulen):
                     probs.append(line)
             if r.tie_spacing_end and r.end_length + 1e-9 < end_length_lo(m, n) and t.closer.isChecked():
                 lo = end_length_lo(m, n) * self.k
-                probs.append(f"the closer ties reach {_num(r.end_length * self.k)} {self.ulen} from each end, less than "
-                             f"lo = {_num(lo)} {self.ulen} (ACI 318-19 18.7.5.1, special moment frames)")
+                probs.append(f"end length {_num(r.end_length * self.k)} < lo {_num(lo)} {self.ulen} "
+                             f"(ACI 318-19 18.7.5.1)")
             t.notes.setText("; ".join(probs))
-            t.laps.setText("Development / class B tension lap lengths (ACI 318-19 25.4.2, 25.5): " +
+            t.laps.setText("ld / lap class B (ACI 318-19 25.4, 25.5): " +
                            lengths_text(set_lengths(m, "Column", r, [secname]), kk, self.ulen, "Column"))
 
     # ------------------------------------------------------------------- OK

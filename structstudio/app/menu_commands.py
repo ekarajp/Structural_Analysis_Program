@@ -191,6 +191,7 @@ class MenuCommandsMixin:
             "design.concrete.beam_schedule": self.beam_reinforcement_schedule,
             "design.concrete.column_schedule": self.column_reinforcement_schedule,
             "design.concrete.assign_beam": lambda: self.assign_reinforcement("Beam"),
+            "design.concrete.prefs": self.concrete_frame_prefs,
             "design.concrete.add_beam": self.add_beam_rebar,
             "design.concrete.copy_beam": self.copy_beam_rebar,
             "design.concrete.copy_column": self.copy_column_rebar,
@@ -389,6 +390,11 @@ class MenuCommandsMixin:
         from .reinforcement_dialogs import ColumnScheduleDialog
         ColumnScheduleDialog(self.doc, self, select).exec()
 
+    def concrete_frame_prefs(self):
+        """Design > Concrete Frame Design > View/Revise Preferences: the project's rebar cover."""
+        from .concrete_prefs_dialog import ConcretePrefsDialog
+        ConcretePrefsDialog(self.doc, self).exec()
+
     def add_beam_rebar(self):
         """Design > Concrete Frame Design > Add/Edit Beam Rebar: as Assign - the beams selected (or,
         nothing selected, picked then Enter / right-click), then the bars of their spans (one
@@ -429,8 +435,7 @@ class MenuCommandsMixin:
         spans, _lost = spans_of(m, beams) if beams else ([], [])
         if len(spans) != 1 or read_span(m, spans[0]) is None:
             QtWidgets.QMessageBox.information(
-                self, "Copy Beam Rebar", "Select the beam to copy from - one span with bars (Add/Edit Beam Rebar "
-                "gives them) - then Copy Beam Rebar, and pick the beams to copy to")
+                self, "Copy Beam Rebar", "Select one span with bars to copy from")
             return
         src = spans[0]
         self.state.set_selection([])
@@ -443,7 +448,7 @@ class MenuCommandsMixin:
         src = spans_of(m, [source_frame])[0]
         targets = [n for n in self.state.frames if n in m.frames and m.frames[n].type == "Beam"]
         if not src or not targets:
-            self.state.status.emit("Copy Beam Rebar: no beam picked - nothing copied")
+            self.state.status.emit("Copy Beam Rebar: nothing picked")
             return
         spans, _lost = spans_of(m, targets)
         res = {}
@@ -455,15 +460,15 @@ class MenuCommandsMixin:
                     model.frames[f].reinforcement = None
         self.doc.edit_design(change, "design")
         done, skipped = res.get("done", []), res.get("skipped", [])
-        parts = [f"{len(done)} span(s) took the bars of {span_title(m, src[0])}"]
+        parts = [f"{len(done)} span(s) copied from {span_title(m, src[0])}"]
         flipped = [span_title(m, t) for t, fl, _d in done if fl]
         if flipped:
-            parts.append(f"mirrored (their ends match so): {', '.join(flipped[:6])}")
+            parts.append(f"mirrored: {', '.join(flipped[:6])}")
         diff = [f"{span_title(m, t)}: {'; '.join(d)}" for t, _fl, d in done if d]
         if diff:
-            parts.append("ends that differ from the source's - check their top bars: " + " | ".join(diff[:6]))
+            parts.append("check top bars (ends differ): " + " | ".join(diff[:6]))
         if skipped:
-            parts.append("not copied - " + "; ".join(f"{span_title(m, t)}: {why}" for t, why in skipped[:6]))
+            parts.append("skipped: " + "; ".join(f"{span_title(m, t)} ({why})" for t, why in skipped[:6]))
         msg = "; ".join(parts)
         if diff or skipped:
             self.doc.note("Copy Beam Rebar: " + msg, "warning" if skipped else "info")
@@ -511,8 +516,7 @@ class MenuCommandsMixin:
         cols = [n for n in self.state.frames if n in m.frames and m.frames[n].type == "Column"]
         if len(cols) != 1 or own_bars(m.frames[cols[0]]) is None:
             QtWidgets.QMessageBox.information(
-                self, "Copy Column Rebar", "Select the column to copy from - one column with bars (Add/Edit Column "
-                "Rebar gives them) - then Copy Column Rebar, and pick the columns to copy to")
+                self, "Copy Column Rebar", "Select one column with bars to copy from")
             return
         src = cols[0]
         self.state.set_selection([])
@@ -527,9 +531,9 @@ class MenuCommandsMixin:
             res.update(copy_to_columns(model, source, targets))
         self.doc.edit_design(change, "design")
         done, skipped = res.get("done", []), res.get("skipped", [])
-        msg = f"{len(done)} column(s) took the bars of {source}"
+        msg = f"{len(done)} column(s) copied from {source}"
         if skipped:
-            msg += "; not copied - " + "; ".join(f"{n}: {why}" for n, why in skipped[:6])
+            msg += "; skipped: " + "; ".join(f"{n} ({why})" for n, why in skipped[:6])
             self.doc.note("Copy Column Rebar: " + msg, "warning")
         self.state.status.emit(msg)
 
@@ -552,7 +556,7 @@ class MenuCommandsMixin:
             elif f is not None and f.reinforcement:
                 groups["Column" if f.type == "Column" else "Beam"].append(n)
         if not (groups["Beam"] or groups["Column"] or beams or cols):
-            self.state.status.emit("Remove Rebar: none of the selected members has bars or a rebar set")
+            self.state.status.emit("Remove Rebar: no bars on the selection")
             return
         said = []
         if beams:  # (a beam's own bars: off its whole span)
@@ -630,14 +634,13 @@ class MenuCommandsMixin:
                 continue
             what = f"{len(names)} {kind.lower()}{'s' if len(names) > 1 else ''}"
 
-            out[sub.addAction(f"Add/Edit {kind} Rebar of the {what}" + (" (their whole spans)" if kind == "Beam" else "")
-                              + "...")] = (lambda kind=kind, names=names: (self.state.set_selection(names),
+            out[sub.addAction(f"Add/Edit {kind} Rebar ({what})...")] = (lambda kind=kind, names=names: (self.state.set_selection(names),
                                                                              self.add_rebar(kind)))
             if kind == "Beam":
-                out[sub.addAction("Copy Beam Rebar of this span to other beams...")] = \
+                out[sub.addAction("Copy Beam Rebar...")] = \
                     (lambda names=names: (self.state.set_selection(names), self.copy_beam_rebar()))
             else:
-                out[sub.addAction("Copy Column Rebar of this column to other columns...")] = \
+                out[sub.addAction("Copy Column Rebar...")] = \
                     (lambda names=names: (self.state.set_selection(names[:1]), self.copy_column_rebar()))
         if any(m.frames[n].reinforcement or getattr(m.frames[n], "rebar", None) is not None
                for names in groups.values() for n in names):
@@ -649,7 +652,7 @@ class MenuCommandsMixin:
             out[sub.addAction("Remove their rebar (to be designed)")] = \
                 lambda names=groups["Beam"] + groups["Column"]: (self.state.set_selection(names), self.remove_rebar())
             out[sub.addAction("Lock their rebar (bars given)")] = lambda: lock(True)
-            out[sub.addAction("Unlock their rebar (bars kept aside, to be designed)")] = lambda: lock(False)
+            out[sub.addAction("Unlock Rebar (to be designed)")] = lambda: lock(False)
         return out
 
     def assign_reinforcement(self, kind: str):
@@ -729,19 +732,16 @@ class MenuCommandsMixin:
         from .forms import FormDialog
         d = self.doc.model.design
         if not (d.beam_reinforcement or d.column_reinforcement or self._beams_with_bars()):
-            self.state.status.emit("There are no beam bars or rebar sets yet (Add/Edit Beam / Column Rebar)")
+            self.state.status.emit("No rebar yet")
             return
         kinds = {"Beams and columns": ("Beam", "Column"), "Beams": ("Beam",), "Columns": ("Column",)}
         f = FormDialog("Auto Tag Beams and Columns", [
             ("kinds", "Tag", "Beams and columns", {"choices": list(kinds)}),
             ("beam", "Beam tags start with", "B"),
             ("column", "Column tags start with", "C"),
-            ("floor", "A run for each floor, the floor number in front (2B1, 2B2 ... 3B1)", False),
-            ("first", "Floor number of the base level (the beams of the 1st story's top: the next)", 1),
-        ], self, note="The tags are the names in the drawings and reports - not used by the analysis or design. "
-                      "Sets with the same details (section sizes and bars) share a tag; the tags run from the "
-                      "smallest section to the largest. Locked tags are kept (and given to the sets with the "
-                      "same details); unlock one in the rebar sets to let it be named again.")
+            ("floor", "Floor number in front (2B1, 2B2 ... 3B1)", False),
+            ("first", "Floor number of the base level", 1),
+        ], self, note="Same section and bars: same tag. Locked tags are kept.")
         if not f.exec():
             return
         v = f.values()
@@ -787,8 +787,7 @@ class MenuCommandsMixin:
         Design data: the analysis results are kept."""
         d = self.doc.model.design
         if not (d.beam_reinforcement or d.column_reinforcement or self._beams_with_bars()):
-            self.state.status.emit("There are no beam bars or rebar sets (Design > Concrete Frame Design > "
-                                   "Add/Edit Beam / Column Rebar)")
+            self.state.status.emit("No rebar yet")
             return
         names = None
         beams = self._beams_with_bars()
@@ -798,7 +797,7 @@ class MenuCommandsMixin:
                      for n in frames if n in self.doc.model.frames and self.doc.model.frames[n].reinforcement}
             beams = [n for n in frames if n in beams]
             if not names and not beams:
-                self.state.status.emit("Select beams with bars or columns with a rebar set first")
+                self.state.status.emit("Select members with rebar first")
                 return
         n = [0]
         from ..model.beam_rebar import read_span, spans_of, write_span
@@ -826,10 +825,8 @@ class MenuCommandsMixin:
                     n[0] += 1
         self.doc.edit_design(change, "design")
         word = "locked" if locked else "unlocked"
-        what = "given the bars of their sets" if locked else "to be designed (their bars kept aside)"
         which = "of the selection " if selected else ""
-        self.state.status.emit(f"{n[0]} rebar set(s) / beam span(s) {which}{word}: their beams and columns are "
-                               f"{what}" if n[0] else f"Every rebar set and beam span {which}is already {word}")
+        self.state.status.emit(f"Rebar {which}{word}: {n[0]}" if n[0] else f"Rebar {which}already {word}")
 
     def _beams_with_bars(self) -> list:
         """The beams and columns with their own bars."""
@@ -845,7 +842,7 @@ class MenuCommandsMixin:
         from .reinforcement_dialogs import RebarSetsTableDialog
         d = self.doc.model.design
         if not (d.beam_reinforcement or d.column_reinforcement or self._beams_with_bars()):
-            self.state.status.emit("There are no beam bars or rebar sets yet (Add/Edit Beam / Column Rebar)")
+            self.state.status.emit("No rebar yet")
             return
         RebarSetsTableDialog(self).exec()
 
@@ -854,9 +851,7 @@ class MenuCommandsMixin:
         concrete beam / column written on it in every window, locked / unlocked in two colours."""
         on = not any(v.display_options.rebar_sets for v in self.views.viewports)
         self.views.set_option_all("rebar_sets", on)
-        self.state.status.emit("Rebar sets shown on the members: blue locked (bars given), "
-                               "orange [u] unlocked (bars kept aside) - Display Options > Labels" if on else
-                               "Rebar sets no longer shown on the members")
+        self.state.status.emit("Rebar shown: blue locked, orange [u] unlocked" if on else "Rebar hidden")
 
     # --------------------------------------------------------------- File
     def close_model(self):

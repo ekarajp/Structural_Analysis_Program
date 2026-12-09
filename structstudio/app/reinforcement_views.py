@@ -97,14 +97,13 @@ class BeamSectionView(_View):
                 if not ok:
                     side, row = _layer_of(name)
                     where = side if row == 0 else f"{side} {'2nd' if row == 1 else str(row + 1) + 'th'} layer"
-                    return (f"{where}: {n} bars do not fit - clear gap {_fmt(max(gap, 0) * 1000)} mm < "
-                            f"{_fmt(need * 1000)} mm ({clear_rule('Beam', self.agg)})")
+                    return (f"{where}: {n} bars do not fit (clear gap {_fmt(max(gap, 0) * 1000)} mm < "
+                            f"{_fmt(need * 1000)} mm, {clear_rule('Beam', self.agg)})")
         tops = [e[2] for e in self.layers if e[1] and e[2] and _layer_of(e[0])[0] == "top"]
         bots = [e[2] for e in self.layers if e[1] and e[2] and _layer_of(e[0])[0] == "bottom"]
         ok, room = layers_room(self.shape["h"], self.cover, self.tie_d, tops, bots)
         if not ok:
-            return (f"{len(tops)} top + {len(bots)} bottom layers do not fit in the depth "
-                    f"({_fmt(-room * 1000)} mm too many)")
+            return f"layers do not fit in the depth ({_fmt(-room * 1000)} mm over)"
         return ""
 
     def paintEvent(self, _):
@@ -241,15 +240,15 @@ class ColumnSectionView(_View):
         rule = clear_rule("Column", self.agg)
         if "d" in self.shape:  # (the straight gap between neighbouring bars: as the model check)
             ok, gap, need = ring_fit(self.shape["d"], self.cover, self.tie_d, self.n_round, self.db, self.agg)
-            return "" if ok else (f"{self.n_round} bars do not fit around - clear gap {_fmt(max(gap, 0) * 1000)} mm"
-                                  f" < {_fmt(need * 1000)} mm ({rule})")
+            return "" if ok else (f"{self.n_round} bars do not fit around (clear gap {_fmt(max(gap, 0) * 1000)} mm"
+                                  f" < {_fmt(need * 1000)} mm, {rule})")
         for n, w, face in ((self.n2, self.shape["h"], "local 2 faces"), (self.n3, self.shape["b"], "local 3 faces")):
             ok, gap, need = bar_fit(w, self.cover, self.tie_d, n, self.db, "Column", self.agg)
             if not ok:
-                return (f"{face}: {n} bars do not fit - clear gap {_fmt(max(gap, 0) * 1000)} mm < "
-                        f"{_fmt(need * 1000)} mm ({rule})")
+                return (f"{face}: {n} bars do not fit (clear gap {_fmt(max(gap, 0) * 1000)} mm < "
+                        f"{_fmt(need * 1000)} mm, {rule})")
         if self.legs2 > self.n3 or self.legs3 > self.n2:
-            return "more tie legs than bars to hold on that face"
+            return "more tie legs than bars on a face"
         return ""
 
     def paintEvent(self, _):
@@ -819,8 +818,7 @@ class BeamElevationView(_View):
                             QtGui.QColor(tie_col), above=False)
         # legend and a scale bar (the drawing is to scale in both directions)
         y_leg = min(r.bottom() - 14, y_last + 22)
-        legend = (f"Lengths in {self.ul}; bar sizes and stirrup spacings (mm) of each part above and below" +
-                  ("; the stirrup zones on the lowest line" if g.get("stirrup_parts") else "") + "; drawn to scale")
+        legend = f"[{self.ul}]"
         p.setPen(dim)
         p.drawText(QtCore.QRectF(r.left() + 6, y_leg, r.width() - 12, 14), QtCore.Qt.AlignLeft, legend)
         px_per_unit = tm * s / self.kl if self.kl else 0.0  # px per shown length unit
@@ -1025,5 +1023,5 @@ class ColumnStackView(_View):
             p.drawText(QtCore.QPointF(r.left() + 6, y - 3), f"{name}  {z * self.k:+.2f}")
         p.setPen(dim)
         p.drawText(QtCore.QRectF(r.left() + 4, r.bottom() - 16, r.width() - 8, 14), QtCore.Qt.AlignLeft,
-                   f"levels in {self.unit}; click a storey")
+                   f"[{self.unit}]")
         p.end()

@@ -595,16 +595,17 @@ def test_rebar_sets_from_the_selection_by_right_click(app, request):
     texts = [a.text() for a in acts]
     # (2026-12-09, on purpose: a beam's bars are its own, span by span - Add/Edit Beam Rebar opens
     # the window on the spans; Copy Beam Rebar; no beam rebar set any more)
-    assert "Add/Edit Beam Rebar of the 2 beams (their whole spans)..." in texts
-    assert "Copy Beam Rebar of this span to other beams..." in texts
-    assert "Add/Edit Column Rebar of the 1 column..." in texts
+    # (2026-12-09, on purpose: shorter wording)
+    assert "Add/Edit Beam Rebar (2 beams)..." in texts
+    assert "Copy Beam Rebar..." in texts
+    assert "Add/Edit Column Rebar (1 column)..." in texts
     assert not any(t.startswith("Edit") or t.startswith("Assign Beam") for t in texts)
     from structstudio.app import beam_rebar_dialog as brd
     seen = []
     orig = brd.BeamRebarDialog.exec
     brd.BeamRebarDialog.exec = lambda self: (seen.append([sp.frames for sp in self.spans]), self.accept(), 1)[2]
     try:
-        next(f for a, f in acts.items() if a.text().startswith("Add/Edit Beam Rebar of the 2 beams"))()
+        next(f for a, f in acts.items() if a.text().startswith("Add/Edit Beam Rebar (2 beams)"))()
     finally:
         brd.BeamRebarDialog.exec = orig
     fr = w.doc.model.frames

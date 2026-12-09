@@ -23,7 +23,7 @@ from .objects import (Area, AreaLoad, DesignStrip, LabelRules, Diaphragm, Frame,
                       LineSpring, PanelLoad, PanelLoadCase, Point, PointLoad, Story, Tendon, TendonLoad,
                       TendonPoint, Tower, FREE)
 from .properties import FrameModifiers, FrameSection, Material, RebarSize, ShellModifiers, ShellSection
-from .design import DesignPreferences, SlabColumnDriftPrefs, SlabDesignModelPrefs
+from .design import ConcreteFramePrefs, DesignPreferences, SlabColumnDriftPrefs, SlabDesignModelPrefs
 from .beam_rebar import REBAR_SPAN_TYPES
 from .column_rebar import COLUMN_REBAR_TYPES
 from .reinforcement import REINFORCEMENT_TYPES
@@ -32,7 +32,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.8"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.9"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -47,6 +47,9 @@ SCHEMA_VERSION = "2.8"  # 2.1: area loads are load panels made from the areas (P
 # 2.8: a beam's bars are a property of the beam (Frame.rebar, span by span); the beam rebar sets
 #      of a file are turned into them when it is opened in the program (Document.open); a column's
 #      bars likewise (ColumnRebar), its column rebar sets turned into them
+# 2.9: the project's rebar cover (DesignPreferences.concrete_frame); a member's bars follow it
+#      unless their cover is their own (SpanRebar / ColumnRebar.cover_own) - older files: a cover
+#      other than the default is the member's own
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
     """Write ``text`` to ``path`` so that a failure part way (disk full, the drive
@@ -115,7 +118,7 @@ _TYPE_REGISTRY = {
         FrameLoad, AreaLoad, Story, Tower, GridLine, GridSystem, Diaphragm, Group, LineSpring, LoadPattern, MassSource,
         ResponseSpectrumFunction, TimeHistoryFunction, LinearStaticCase, ModalCase, ResponseSpectrumCase,
         PDeltaCase, LinearBucklingCase, ComboItem, LoadCombination, SpectrumLoad,
-        DesignPreferences, SlabColumnDriftPrefs, SlabDesignModelPrefs, CadReference,
+        DesignPreferences, ConcreteFramePrefs, SlabColumnDriftPrefs, SlabDesignModelPrefs, CadReference,
     ) + NONLINEAR_TYPES + REINFORCEMENT_TYPES + REBAR_SPAN_TYPES + COLUMN_REBAR_TYPES
 }
 
@@ -2113,6 +2116,9 @@ class Model:
                 (m.design.beam_reinforcement or m.design.column_reinforcement):
             from .reinforcement import split_shared_sets
             m.split_rebar_sets = split_shared_sets(m)
+        if _version_tuple(data.get("schema_version", "1.0")) < (2, 9):
+            from .rebar_defaults import mark_own_covers
+            mark_own_covers(m)
         m.migrated_rebar_sections = []
         if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
             from .reinforcement import migrate_beam_sections

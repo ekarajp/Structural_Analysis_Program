@@ -474,12 +474,8 @@ def clear_need(db: float, kind: str = "Beam", aggregate: float = 0.0) -> float:
 
 
 def clear_rule(kind: str = "Beam", aggregate: float = 0.0) -> str:
-    """The rule of :func:`clear_need` in words (for the messages and the table)."""
-    agg = aggregate if aggregate and aggregate > 0 else AGGREGATE_ASSUMED
-    a = f"{agg * 1000:g} mm aggregate{'' if aggregate and aggregate > 0 else ' assumed'}"
-    if kind == "Column":
-        return f"ACI 318-19 25.2.3: max(40 mm, 1.5 db, 4/3 dagg), {a}"
-    return f"ACI 318-19 25.2.1: max(25 mm, db, 4/3 dagg), {a}"
+    """The rule of :func:`clear_need`, short (for the messages): its clause."""
+    return "ACI 318-19 25.2.3" if kind == "Column" else "ACI 318-19 25.2.1"
 
 
 def layer_xs(width: float, cover: float, tie_d: float, dbs: List[float]) -> List[float]:
@@ -1209,19 +1205,16 @@ def development(db: float, fy: float, fc: float, top: bool = False, cover_clear:
             why.append(f"clear cover {cover_clear * 1000:.0f} mm < db {db * 1000:.0f} mm")
         if spacing_clear < db - 1e-9:
             why.append(f"clear gap {spacing_clear * 1000:.0f} mm < db {db * 1000:.0f} mm")
-        out["notes"].append("simplified 25.4.2.3 not applicable (" + ", ".join(why) +
-                            f"): general equation 25.4.2.4, Ktr = 0, cb = {cb * 1000:.0f} mm")
+        out["notes"].append(", ".join(why) + f": 25.4.2.4 (Ktr = 0, cb = {cb * 1000:.0f} mm)")
     else:
         ld = fy * psi_t * psi_g / ((2.1 if small else 1.7) * lam * sq) * db
         out["method"] = "25.4.2.3"
-        out["notes"].append("simplified 25.4.2.3: clear cover and clear gap >= db" +
-                            ("" if known else " assumed (not known here)") +
-                            ", stirrups / ties at least the code minimum along ld assumed")
+        if not known:  # (the bars' cover and gaps not known here: the simplified rule taken)
+            out["notes"].append("25.4.2.3 (cover, gap >= db assumed)")
     out["ld_calc"] = ld
     out["ld"] = max(ld, 0.300)
     if db > LAP_MAX_DB:
-        out["lap_note"] = (f"no tension lap splice for bars larger than No. 36 (#11) - db {db * 1000:.0f} mm "
-                           f"(ACI 318-19 25.5.1.1): mechanical or welded splices")
+        out["lap_note"] = f"no lap above No. 36 (25.5.1.1): mechanical or welded splice"
     else:
         out["lap"] = max(1.3 * ld, 0.300)  # (1.3 x ld as computed, then the 300 mm - 25.5.2.1)
     return out
