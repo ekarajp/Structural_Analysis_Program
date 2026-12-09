@@ -157,12 +157,12 @@ class BeamSectionView(_View):
         # stirrup
         c, td = self.cover, self.tie_d
         p.setPen(_pen("#555" if bg.lightness() > 128 else "#bbb", max(1.0, td * s)))
-        p.drawRoundedRect(QtCore.QRectF(X(-b / 2 + c + td / 2), Y(c + td / 2), (b - 2 * c - td) * s,
-                                        (h - 2 * c - td) * s), 3, 3)
         t1 = self._first_dias("top")
-        if t1:  # (the stirrup's 135-degree hooks, at a top corner bar)
-            xc0 = layer_xs(b, c, td, t1)[0]
-            _hoop_hook(p, X(xc0), Y(c + td + t1[0] / 2), (t1[0] / 2 + td / 2) * s, _tail_px(td, s))
+        b1 = self._first_dias("bottom")
+        rc = _bend_px(min((t1 or [0.02])[0], (b1 or [0.02])[0]) / 2 + td / 2, td, s)  # (round the corner bars)
+        x_l, y_t = X(-b / 2 + c + td / 2), Y(c + td / 2)
+        p.drawRoundedRect(QtCore.QRectF(x_l, y_t, (b - 2 * c - td) * s, (h - 2 * c - td) * s), rc, rc)
+        _hoop_hook(p, x_l + rc, y_t + rc, rc, _tail_px(td, s))  # (the stirrup's 135-degree hooks)
         # the stirrup's inner legs (legs - 2), as they are bent: a single leg hooked 135 degrees
         # around a middle bar of the 1st top layer and one of the 1st bottom layer below it
         # (leg_bars) - none drawn where there are no such bars (said under the section)
@@ -172,7 +172,8 @@ class BeamSectionView(_View):
             xs1 = layer_xs(b, c, td, t1) if t1 else [0.0]
             for xt, xb, dt, db_ in pick_legs(leg_bars(b, c, td, t1, b1), inner, xs1[0], xs1[-1]):
                 _crosstie(p, X(xt), Y(c + td + dt / 2), X(xb), Y(h - c - td - db_ / 2),
-                          (dt / 2 + td / 2) * s, (db_ / 2 + td / 2) * s, _tail_px(td, s))
+                          (dt / 2 + td / 2) * s, (db_ / 2 + td / 2) * s,
+                          _bend_px(max(dt, db_) / 2 + td / 2, td, s), _tail_px(td, s))
         # bars
         p.setPen(_pen(fg, 0.8))
         p.setBrush(QtGui.QColor(self.color))
@@ -298,11 +299,12 @@ class ColumnSectionView(_View):
             p.drawRect(QtCore.QRectF(cx - b * s / 2, cy - h * s / 2, b * s, h * s))
             p.setBrush(QtCore.Qt.NoBrush)
             p.setPen(tie_pen)
-            p.drawRoundedRect(QtCore.QRectF(cx - (b / 2 - c - td / 2) * s, cy - (h / 2 - c - td / 2) * s,
-                                            (b - 2 * c - td) * s, (h - 2 * c - td) * s), 3, 3)
+            rcol = _bend_px(db / 2 + td / 2, td, s)  # (bent round the corner bars)
+            x_l, y_t = cx - (b / 2 - c - td / 2) * s, cy - (h / 2 - c - td / 2) * s
+            p.drawRoundedRect(QtCore.QRectF(x_l, y_t, (b - 2 * c - td) * s, (h - 2 * c - td) * s), rcol, rcol)
             x0, y0 = b / 2 - c - td - db / 2, h / 2 - c - td - db / 2
             R, tail = (db / 2 + td / 2) * s, _tail_px(td, s)
-            _hoop_hook(p, cx - x0 * s, cy - y0 * s, R, tail)
+            _hoop_hook(p, x_l + rcol, y_t + rcol, rcol, tail)
             xs = [-x0 + 2 * x0 * i / (self.n3 - 1) for i in range(self.n3)]  # along local 3 (width)
             ys = [-y0 + 2 * y0 * i / (self.n2 - 1) for i in range(self.n2)]  # along local 2 (depth)
             pts = set()
@@ -315,10 +317,10 @@ class ColumnSectionView(_View):
             # symmetrically (spread_legs)
             for i in _inner(self.n3, self.legs2):  # legs across the depth, at bars along the width
                 x = cx + xs[i] * s
-                _crosstie(p, x, cy - y0 * s, x, cy + y0 * s, R, R, tail)
+                _crosstie(p, x, cy - y0 * s, x, cy + y0 * s, R, R, rcol, tail)
             for i in _inner(self.n2, self.legs3):  # legs across the width, at bars up the depth
                 y = cy + ys[i] * s
-                _crosstie(p, cx - x0 * s, y, cx + x0 * s, y, R, R, tail)
+                _crosstie(p, cx - x0 * s, y, cx + x0 * s, y, R, R, rcol, tail)
         if not circle:  # the local axes: 2 up the depth, 3 across the width
             ax, ay = r.left() + 14, r.bottom() - 54
             p.setPen(_pen(fg, 1.2))
@@ -372,9 +374,16 @@ def _tail_px(td: float, s: float) -> float:
     return max(3.0, 4 * td * s)
 
 
-def _crosstie(p, ax, ay, bx, by, ra, rb, tail):
-    """A single leg from bar A to bar B (screen px), hooked 135 degrees around each: the leg up
-    the bars' side, the hook's end turned back into the core at 45 degrees (the pen as set)."""
+def _bend_px(r0: float, td: float, s: float) -> float:
+    """A tie's bend radius to its centre line (px): the bar it holds (``r0`` = db/2 + td/2) or the
+    least bend - inside diameter 4 tie diameters (ACI 318-19 Table 25.3.2) - the larger."""
+    return max(r0, 2.5 * td) * s
+
+
+def _crosstie(p, ax, ay, bx, by, ra, rb, R, tail):
+    """A single leg from bar A to bar B (bar centres, screen px), hooked 135 degrees around each:
+    the bar inside the bend (``ra`` / ``rb``: its radius + half the tie's; ``R`` the bend's), the leg
+    down the bars' side, the hook's end turned back into the core at 45 degrees (the pen as set)."""
     dx, dy = bx - ax, by - ay
     L = math.hypot(dx, dy)
     if L <= 0:
@@ -382,9 +391,10 @@ def _crosstie(p, ax, ay, bx, by, ra, rb, tail):
     p.save()
     p.translate(ax, ay)
     p.rotate(math.degrees(math.atan2(-dx, dy)))  # (local y from A to B)
-    p.drawLine(QtCore.QPointF(-ra, 0), QtCore.QPointF(-rb, L))
+    ya, yb = R - ra, L - (R - rb)  # (the bends' centres: each bar against the inside of its bend)
+    p.drawLine(QtCore.QPointF(-R, ya), QtCore.QPointF(-R, yb))
     k = 0.7071
-    for yc, R, span, sgn in ((0.0, ra, -135, 1), (L, rb, 135, -1)):
+    for yc, span, sgn in ((ya, -135, 1), (yb, 135, -1)):
         p.drawArc(QtCore.QRectF(-R, yc - R, 2 * R, 2 * R), 180 * 16, span * 16)
         ex, ey = R * k, yc - sgn * R * k
         p.drawLine(QtCore.QPointF(ex, ey), QtCore.QPointF(ex + tail * k, ey + sgn * tail * k))
@@ -392,11 +402,16 @@ def _crosstie(p, ax, ay, bx, by, ra, rb, tail):
 
 
 def _hoop_hook(p, x, y, R, tail):
-    """A closed hoop's two 135-degree hooks at its top-left corner bar (x, y px): both ends turned
-    into the core at 45 degrees."""
+    """A closed hoop's two 135-degree hooks at its top-left corner (x, y: the centre of the corner's
+    bend, px; R the bend's radius to the tie's centre line): the end along the top bent round the bar's far side, the
+    end up the side bent over its top - each through 135 degrees, then straight on into the core
+    at 45 degrees, the two ends side by side."""
     k = 0.7071
-    for ox, oy in ((R, -R * 0.35), (-R * 0.35, R)):
-        p.drawLine(QtCore.QPointF(x + ox, y + oy), QtCore.QPointF(x + ox + tail * k, y + oy + tail * k))
+    rect = QtCore.QRectF(x - R, y - R, 2 * R, 2 * R)
+    p.drawArc(rect, 90 * 16, 135 * 16)  # (the top end: over the left, down to 225 degrees)
+    p.drawLine(QtCore.QPointF(x - R * k, y + R * k), QtCore.QPointF(x - R * k + tail * k, y + R * k + tail * k))
+    p.drawArc(rect, 180 * 16, -135 * 16)  # (the side end: over the top, round to 45 degrees)
+    p.drawLine(QtCore.QPointF(x + R * k, y - R * k), QtCore.QPointF(x + R * k + tail * k, y - R * k + tail * k))
 
 
 # ---------------------------------------------------------------------------- elevation
