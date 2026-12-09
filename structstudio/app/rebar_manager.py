@@ -214,7 +214,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
                 from ..model.reinforcement import rename_rebar_size
                 m.rebar_sizes = sizes
                 for o, n in renames.items():  # (renamed only: the sets keep their bars)
-                    rename_rebar_size(m.design, o, n)
+                    rename_rebar_size(m.design, o, n, m.frames)
             self.doc.edit(change)
         self.accept()
 

@@ -216,6 +216,9 @@ class Frame:
     # concrete design: the reinforcement mark of the beam / column schedule (Design > Concrete
     # Frame Design) - checked with those bars; None = designed
     reinforcement: Optional[str] = None
+    # a beam's bars (2026-12-09): those of the whole span it is in, along this frame (start: the
+    # support at its I end) - model.beam_rebar.SpanRebar; None = to be designed
+    rebar: Optional[object] = None
 
     def __post_init__(self):
         # keep dataclass annotations light: import here to avoid cycles

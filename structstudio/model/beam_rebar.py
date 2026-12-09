@@ -1,0 +1,698 @@
+"""The bars of a concrete beam, as a property of the beam itself (Design > Concrete Frame Design >
+Beam Rebar, 2026-12-09).
+
+A beam's bars are given span by span: a *span* is the part of a beam line between two supports,
+a *cantilever* the part beyond the last one (:mod:`structstudio.model.beam_lines`).  Each frame
+of a span carries the bars of the whole span (``Frame.rebar``, a :class:`SpanRebar`) - one
+frame for most spans, several when a span is drawn in pieces; the data is kept along the frame's
+own direction (``start``: the support at the frame's I end), so a frame drawn the other way
+carries it mirrored, and a copied frame takes its bars with it.
+
+A span has three zones - the start support, the midspan and the end support (a cantilever: one,
+its whole length) - each a :class:`BeamZone` (top and bottom layers, stirrups).  What each end
+of a span is follows from the structure (:func:`end_info`): a support that takes moment (the
+beam goes on over it, is built into a column or wall, or sits on a fixed support) or a pinned
+end (the beam's end released, a pinned support, or a girder carrying it - its torsion not
+counted on); the user may set it otherwise.  The top bars at a support that takes moment reach
+into the span by the typical details' rules; over a support where the beam goes on they are one
+set of bars with the next span's (a support's two sides are checked to agree).
+
+There are no rebar sets for beams any more: the *tag* (``label``) is a beam's name in the
+drawings, shared by the spans with the same details (Auto Tag) or typed.
+"""
+from __future__ import annotations
+
+import copy
+import math
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from .base import q
+from .reinforcement import (BeamZone, MIN_CLEAR, clear_rule, corner_sizes, layer_fit, layers_room, missing_data,
+                            section_shape, set_lengths, lengths_text, zone_for)
+
+SPAN_ZONES = ("start", "mid", "end")
+ZONE_TITLES = {"start": "Start support", "mid": "Midspan", "end": "End support"}
+CANTILEVER_TITLE = "Cantilever (its whole length)"
+MOMENT, PINNED, FREE = "moment", "pinned", "free"
+KIND_TITLES = {MOMENT: "takes moment", PINNED: "pinned (no moment)", FREE: "free end"}
+# ACI 318-19 9.7.3.8.1: at least 1/3 of the largest positive moment bars run on along the bottom
+# into a simple support, 1/4 into the other supports
+BOTTOM_INTO_PINNED, BOTTOM_INTO_MOMENT = 1.0 / 3.0, 1.0 / 4.0
+
+
+@dataclass
+class SpanRebar:
+    """The bars of one span (or cantilever) of a beam line, along the frame that carries it.
+
+    ``zones``: "start", "mid", "end" (a cantilever: "mid" only).  ``end_zone`` / ``support_zone``:
+    how far the top bars reach from a support into the span, as a fraction of the span (the
+    typical details: 0.25 L from a support at the end of the line, L/3 of the longer span from
+    a support the beam goes on over).  ``start_kind`` / ``end_kind``: "" - as the structure
+    gives it, or "moment" / "pinned" set by the user.  ``locked``: the bars are given (checked
+    with them); unlocked - the span is to be designed, its bars kept aside."""
+
+    long_material: str = ""
+    tie_material: str = ""
+    cover: float = q("length", 0.0)
+    aggregate: float = q("length", 0.0)  # nominal maximum aggregate size (0: 20 mm assumed)
+    corner_top: str = ""
+    corner_bottom: str = ""
+    zones: Dict[str, BeamZone] = field(default_factory=dict)
+    end_zone: float = 0.25
+    support_zone: float = 1.0 / 3.0
+    start_kind: str = ""
+    end_kind: str = ""
+    locked: bool = True
+    label: str = ""  # the tag: the beam's name in the drawings and reports
+    tag_locked: bool = False
+
+    def zone(self, key: str) -> BeamZone:
+        z = self.zones.get(key)
+        if z is None:
+            z = self.zones[key] = BeamZone()
+        return z
+
+    def flipped(self) -> "SpanRebar":
+        """The same bars seen from the other end (start and end swapped)."""
+        r = copy.deepcopy(self)
+        z = dict(r.zones)
+        r.zones = {}
+        for k, v in z.items():
+            r.zones[{"start": "end", "end": "start"}.get(k, k)] = v
+        r.start_kind, r.end_kind = self.end_kind, self.start_kind
+        return r
+
+    def signature(self) -> tuple:
+        """What the bars are (for comparing the details of two spans)."""
+        return (self.long_material, self.tie_material, round(self.cover, 9), round(self.aggregate, 9),
+                tuple(corner_sizes(self)),
+                tuple((k, self.zones[k].signature()) for k in sorted(self.zones) if not self.zones[k].is_empty()),
+                round(self.end_zone, 9), round(self.support_zone, 9))
+
+
+REBAR_SPAN_TYPES = (SpanRebar,)
+
+
+# ------------------------------------------------------------------------------- spans
+@dataclass
+class Span:
+    """Segment ``index`` of beam line ``line``: its frames, kind (span | cantilever) and length."""
+
+    line: object
+    index: int
+
+    @property
+    def segment(self):
+        return self.line.segments[self.index]
+
+    @property
+    def kind(self) -> str:
+        return self.segment.kind
+
+    @property
+    def frames(self) -> List[str]:
+        return self.line.segment_frames(self.index)
+
+    @property
+    def length(self) -> float:
+        return self.segment.length
+
+    def key(self) -> tuple:
+        return (self.line.frames[0], self.index)
+
+
+def spans_of(model, frames: Sequence[str], lines=None) -> Tuple[List[Span], List[str]]:
+    """The spans holding ``frames`` (each once, in line order) and the frames that are in none
+    (not a beam, or a beam line with no support)."""
+    from .beam_lines import beam_lines
+    lines = beam_lines(model, frames) if lines is None else lines
+    out, seen, lost = [], set(), []
+    by_frame = {}
+    for ln in lines:
+        for f in ln.frames:
+            by_frame[f] = ln
+    for f in frames:
+        ln = by_frame.get(f)
+        k = ln.segment_index(f) if ln is not None else -1
+        if k < 0:
+            lost.append(f)
+            continue
+        if (id(ln), k) not in seen:
+            seen.add((id(ln), k))
+            out.append(Span(ln, k))
+    order = {id(ln): i for i, ln in enumerate(lines)}
+    out.sort(key=lambda s: (order.get(id(s.line), 0), s.index))
+    return out, lost
+
+
+def _forward(model, line, frame: str) -> bool:
+    i = line.frames.index(frame)
+    return model.frames[frame].point_i == line.points[i]
+
+
+def read_span(model, span: Span) -> Optional[SpanRebar]:
+    """The bars of ``span`` along its line (from its first frame with bars), or None."""
+    for f in span.frames:
+        r = getattr(model.frames[f], "rebar", None)
+        if r is not None:
+            return copy.deepcopy(r) if _forward(model, span.line, f) else r.flipped()
+    return None
+
+
+def write_span(model, span: Span, r: Optional[SpanRebar]) -> None:
+    """Every frame of ``span`` carries ``r`` (given along the line; None: no bars - designed)."""
+    for f in span.frames:
+        fr = model.frames[f]
+        if r is None:
+            fr.rebar = None
+        else:
+            fr.rebar = copy.deepcopy(r) if _forward(model, span.line, f) else r.flipped()
+
+
+def span_title(model, span: Span) -> str:
+    fr = span.frames
+    name = fr[0] if len(fr) == 1 else f"{fr[0]} ... {fr[-1]}"
+    return ("Cantilever " if span.kind == "cantilever" else "Span ") + name
+
+
+# ---------------------------------------------------------------- what each end of a span is
+def _released(fr, point: str) -> bool:
+    """The beam's end at ``point`` is released for its major moment (M3, no spring)."""
+    if fr.point_i == point:
+        rel, spring = fr.releases_i, fr.fixity_i_rot
+    elif fr.point_j == point:
+        rel, spring = fr.releases_j, fr.fixity_j_rot
+    else:
+        return False
+    return bool(rel and len(rel) > 5 and rel[5]) and not (spring and len(spring) > 2 and spring[2] > 0)
+
+
+def _what_holds(model, point: str, line_frames) -> Tuple[str, str]:
+    """(kind, name) of a column / wall at ``point`` - for the reason given."""
+    for n, f in model.frames.items():
+        if f.type == "Column" and point in (f.point_i, f.point_j):
+            return "column", n
+    for n, a in model.areas.items():
+        if a.type == "Wall" and point in a.points:
+            return "wall", n
+    return "", ""
+
+
+def _girder_at(model, point: str, line_frames) -> str:
+    for n, f in model.frames.items():
+        if f.type == "Beam" and n not in line_frames and point in (f.point_i, f.point_j):
+            return n
+    return ""
+
+
+def _rotation_fixed(model, line, point: str) -> bool:
+    """A restraint at ``point`` holds the rotation the line bends about (horizontal, across it)."""
+    p = model.points.get(point)
+    r = tuple(p.restraints or ()) if p is not None else ()
+    if len(r) < 5:
+        return False
+    a, b = model.points.get(line.points[0]), model.points.get(line.points[-1])
+    ux, uy = (b.x - a.x, b.y - a.y) if a is not None and b is not None else (1.0, 0.0)
+    n = math.hypot(ux, uy) or 1.0
+    ax, ay = -uy / n, ux / n  # (the axis the beam bends about)
+    return (abs(ax) < 1e-6 or bool(r[3])) and (abs(ay) < 1e-6 or bool(r[4]))
+
+
+def end_info(model, span: Span, r: Optional[SpanRebar] = None) -> List[dict]:
+    """What the two ends of ``span`` are, along its line: [start, end], each {"kind": moment |
+    pinned | free, "why": the reason, "auto": the kind the structure gives, "auto_why",
+    "support": the beam_lines Support or None, "next": the span beyond the support or None}."""
+    ln, k = span.line, span.index
+    g = ln.segments[k]
+    sup = {round(s.station, 9): s for s in ln.supports}
+    frames = span.frames
+    mine = set(ln.frames)
+    out = []
+    for side, station in ((0, g.start), (1, g.end)):
+        s = sup.get(round(station, 9))
+        info = {"support": s, "next": None}
+        if s is None:
+            info.update(kind=FREE, why="the free end of the cantilever", auto=FREE, auto_why="the free end")
+            out.append(info)
+            continue
+        f = frames[0] if side == 0 else frames[-1]
+        point = s.point
+        j = k - 1 if side == 0 else k + 1
+        nxt = Span(ln, j) if 0 <= j < len(ln.segments) and \
+            abs((ln.segments[j].end if side == 0 else ln.segments[j].start) - station) < 1e-9 else None
+        info["next"] = nxt
+        if g.kind == "cantilever":
+            kind, why = MOMENT, "the support of the cantilever (it holds it)"
+        elif _released(model.frames[f], point):
+            kind, why = PINNED, f"the end of {f} is released for moment (M3)"
+        elif nxt is not None and not _released(model.frames[(nxt.frames[-1] if side == 0 else nxt.frames[0])], point):
+            kind = MOMENT
+            why = ("the beam goes on over the support into the cantilever " if nxt.kind == "cantilever" else
+                   "the beam goes on over the support into the next span ") + nxt.frames[0 if side == 1 else -1]
+        elif s.kind in ("column", "wall"):
+            what, name = _what_holds(model, point, mine)
+            kind, why = MOMENT, (f"built into {what} {name}" if name else f"built into a {s.kind}")
+        elif s.kind == "restraint":
+            if _rotation_fixed(model, ln, point):
+                kind, why = MOMENT, f"a fixed support at {point}"
+            else:
+                kind, why = PINNED, f"a pinned support at {point} (its rotation is free)"
+        else:
+            gname = _girder_at(model, point, mine)
+            kind, why = PINNED, (f"rests on girder {gname}: taken as a simple support (the girder's torsion "
+                                 f"is not counted on)" if gname else "rests on a beam: taken as a simple support")
+        info.update(auto=kind, auto_why=why)
+        own = (r.start_kind if side == 0 else r.end_kind) if r is not None else ""
+        if own in (MOMENT, PINNED) and own != kind and g.kind != "cantilever":
+            info.update(kind=own, why=f"set here: {KIND_TITLES[own]} (the model gives: {why})")
+        else:
+            info.update(kind=kind, why=why)
+        out.append(info)
+    return out
+
+
+def zone_layout(model, span: Span, r: Optional[SpanRebar] = None, ends=None) -> List[Tuple[str, float, float]]:
+    """[(zone, start station, end station)] of ``span`` along its line: a cantilever one zone
+    (all of it); a span its start support, midspan and end support - the top bars reaching
+    ``end_zone`` x L from a support at the end of the line or a pinned end, ``support_zone`` x
+    the longer of the two spans from a support the beam goes on over, and the greater of
+    ``support_zone`` x L and the cantilever's length from the support of a cantilever (the two
+    reaches shared in proportion where they would meet)."""
+    g = span.segment
+    if g.kind == "cantilever":
+        return [("mid", g.start, g.end)]
+    ends = ends or end_info(model, span, r)
+    ez = r.end_zone if r is not None else 0.25
+    sz = r.support_zone if r is not None else 1.0 / 3.0
+    L = g.length
+
+    def reach(info):
+        nxt = info["next"]
+        if info["kind"] != MOMENT or nxt is None:
+            return ez * L
+        if nxt.kind == "cantilever":
+            return min(max(sz * L, nxt.length), L)
+        return min(sz * max(L, nxt.length), 0.5 * L)
+    ra, rb = reach(ends[0]), reach(ends[1])
+    if ra + rb > L:
+        ra, rb = L * ra / (ra + rb), L * rb / (ra + rb)
+    out = [("start", g.start, g.start + ra)]
+    if L - ra - rb > 1e-9:
+        out.append(("mid", g.start + ra, g.end - rb))
+    out.append(("end", g.end - rb, g.end))
+    return out
+
+
+def zone_keys(span: Span) -> List[str]:
+    return ["mid"] if span.kind == "cantilever" else list(SPAN_ZONES)
+
+
+def facing_zone(span: Span, side: int) -> str:
+    """The zone of ``span`` at its end ``side`` (0 start, 1 end) - its top bars are the support's."""
+    return "mid" if span.kind == "cantilever" else ("start" if side == 0 else "end")
+
+
+# ---------------------------------------------------------------------------- the checks
+def _area(layers, sizes) -> float:
+    return sum(b.area(sizes) for b in layers)
+
+
+def span_fit_problems(model, r: SpanRebar, section: str, keys=None, titles=None) -> List[str]:
+    """Where the bars of ``r`` do not fit ``section`` (depth: the layers; width: each layer's
+    clear gaps) - one line per zone and layer."""
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    shape = section_shape(model, section)
+    if shape is None or "b" not in shape:
+        return []
+
+    def d(sz):
+        return sizes[sz].diameter * L if sz in sizes else 0.0
+    cover = r.cover * L
+    out = []
+    for key in (keys or [k for k in SPAN_ZONES if k in r.zones]):
+        z = r.zones.get(key)
+        if z is None or z.is_empty():
+            continue
+        title = (titles or {}).get(key, ZONE_TITLES.get(key, key)).lower()
+        tl, bl = z.top_layers(), z.bottom_layers()
+        ok, room = layers_room(shape["h"], cover, d(z.stirrup_size), [max(b.diameters(d)) for b in tl if b.total()],
+                               [max(b.diameters(d)) for b in bl if b.total()])
+        if not ok:
+            out.append(f"{section}: {title} - {len(tl)} top + {len(bl)} bottom layers do not fit in the depth - "
+                       f"{float(f'{-room * 1000:.3g}'):g} mm too many (clear gaps of max(db, 25 mm))")
+        for side, lst in (("top", tl), ("bottom", bl)):
+            for i, layer in enumerate(lst):
+                if not layer.total():
+                    continue
+                fits, gap, need = layer_fit(shape["b"], cover, d(z.stirrup_size), layer.diameters(d), r.aggregate * L)
+                if not fits:
+                    where = side if i == 0 else f"{side} layer {i + 1}"
+                    out.append(f"{section}: {title} {where} {layer.text()} - clear gap "
+                               f"{float(f'{max(gap, 0) * 1000:.3g}'):g} mm < {float(f'{need * 1000:.3g}'):g} mm "
+                               f"({clear_rule('Beam', r.aggregate * L)})")
+    return out
+
+
+def bottom_into_support(model, r: SpanRebar, ends) -> List[str]:
+    """The ends whose bottom bars are fewer than ACI 318-19 9.7.3.8.1 asks of the midspan's
+    (1/3 into a pinned support, 1/4 into one that takes moment) - one line each."""
+    sizes = model.rebar_sizes
+    mid = r.zones.get("mid")
+    if mid is None:
+        return []
+    need_of = _area(mid.bottom_layers(), sizes)
+    out = []
+    for side, key in ((0, "start"), (1, "end")):
+        z = r.zones.get(key)
+        if z is None or not need_of or ends[side]["kind"] == FREE:
+            continue
+        frac = BOTTOM_INTO_PINNED if ends[side]["kind"] == PINNED else BOTTOM_INTO_MOMENT
+        have = _area(z.bottom_layers(), sizes)
+        if have < frac * need_of * (1 - 1e-9):
+            out.append(f"{ZONE_TITLES[key].lower()}: bottom {z.bottom_text() or 'none'} is less than "
+                       f"{'1/3' if frac > 0.3 else '1/4'} of the midspan's {mid.bottom_text()} "
+                       f"(ACI 318-19 9.7.3.8.1: into a {'simple' if frac > 0.3 else 'continuous'} support)")
+    return out
+
+
+def support_mismatch(model, span: Span, r: SpanRebar, ends) -> List[Tuple[str, str]]:
+    """The supports that take moment where the next span's top bars differ from ``span``'s: the
+    top bars over a support are one set of bars - [(the next span's first frame, what)]."""
+    out = []
+    for side in (0, 1):
+        info = ends[side]
+        nxt = info["next"]
+        if info["kind"] != MOMENT or nxt is None:
+            continue
+        o = read_span(model, nxt)
+        if o is None:
+            continue
+        mine = r.zones.get(facing_zone(span, side))
+        theirs = o.zones.get(facing_zone(nxt, 1 - side))
+        a = tuple(b.signature() for b in mine.top_layers()) if mine is not None else ()
+        b = tuple(b.signature() for b in theirs.top_layers()) if theirs is not None else ()
+        if a != b:
+            out.append((nxt.frames[0], f"top bars {mine.top_text() if mine else '-'} here, "
+                                       f"{theirs.top_text() if theirs else '-'} in {span_title(model, nxt)}"))
+    return out
+
+
+def span_problems(model, lines=None) -> List[tuple]:
+    """The problems of the beams' bars: (severity, code, message, [frames]) - bars over a span
+    that differ between its frames, the two sides of a support that differ, bars that do not
+    fit, bottom bars into a support short of ACI 318-19 9.7.3.8.1, data missing, bars on a
+    beam that is not concrete."""
+    from .beam_lines import beam_lines
+    from .reinforcement import is_concrete_frame
+    have = [n for n, f in model.frames.items() if getattr(f, "rebar", None) is not None]
+    if not have:
+        return []
+    out = []
+    for n in have:
+        f = model.frames[n]
+        if f.type != "Beam":
+            out.append(("warning", "REBAR_NOT_BEAM", f"{f.type} {n} carries beam bars: only beams take them "
+                                                    "(Remove Rebar from Selection)", [n]))
+        elif not is_concrete_frame(model, n):
+            out.append(("warning", "REBAR_SET_NOT_CONCRETE", f"Beam {n} carries bars but its section {f.section} is "
+                                                            "not concrete", [n]))
+    lines = beam_lines(model, have) if lines is None else lines
+    spans, lost = spans_of(model, [n for n in have if model.frames[n].type == "Beam"], lines)
+    for n in lost:
+        out.append(("warning", "REBAR_NO_SPAN", f"Beam {n} carries bars but is in no span (its beam line has no "
+                                               "support)", [n]))
+    seen_pairs = set()
+    for sp in spans:
+        frames = sp.frames
+        r = read_span(model, sp)
+        title = span_title(model, sp)
+        # one set of bars over the span: every frame the same
+        sigs = set()
+        for f in frames:
+            x = model.frames[f].rebar
+            if x is None:
+                sigs.add(None)
+            else:
+                sigs.add((x if _forward(model, sp.line, f) else x.flipped()).signature())
+        if len(sigs) > 1:
+            out.append(("warning", "REBAR_SPAN_MISMATCH",
+                        f"{title}: its frames carry different bars (or some none) - a span has one set of bars "
+                        f"(Beam Rebar on the span gives them to all its frames)", frames))
+        if r is None:
+            continue
+        ends = end_info(model, sp, r)
+        lack = missing_data("Beam", r, model.materials)
+        if lack:
+            out.append(("warning", "REBAR_SET_INCOMPLETE", f"{title}: no {', '.join(lack)}", frames))
+        for sz in sorted({s for z in r.zones.values() for s in z.sizes()} | {r.corner_top, r.corner_bottom} - {""}):
+            if sz not in model.rebar_sizes:
+                out.append(("warning", "REBAR_MARK_SIZE", f"{title}: bar size {sz} is not defined (Define > "
+                                                          "Reinforcing Bar Sizes)", frames))
+        for sec in sorted({model.frames[f].section for f in frames}):
+            for p in span_fit_problems(model, r, sec, zone_keys(sp)):
+                out.append(("warning", "REBAR_BARS_DONT_FIT", f"{title}: the bars do not fit - {p}", frames))
+        if sp.kind == "span":
+            for p in bottom_into_support(model, r, ends):
+                out.append(("warning", "REBAR_BOTTOM_INTO_SUPPORT", f"{title}: {p}", frames))
+        for nxt_first, what in support_mismatch(model, sp, r, ends):
+            pair = tuple(sorted((frames[0], nxt_first)))
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            out.append(("warning", "REBAR_SUPPORT_MISMATCH",
+                        f"{title}: over the support the top bars differ from the next span's ({what}) - they "
+                        f"are one set of bars", frames + [nxt_first]))
+    return out
+
+
+# ----------------------------------------------------------------------- copying the bars
+def same_size(model, a: str, b: str) -> bool:
+    """Frame sections ``a`` and ``b`` are of one size (the same shape and dimensions)."""
+    sa, sb = model.frame_sections.get(a), model.frame_sections.get(b)
+    if sa is None or sb is None:
+        return False
+    if a == b:
+        return True
+    dims = ("t3", "t2", "tf", "tw")
+    return sa.shape == sb.shape and all(abs((getattr(sa, d, 0) or 0) - (getattr(sb, d, 0) or 0)) < 1e-9 for d in dims)
+
+
+def copy_to_spans(model, source: Span, targets: Sequence[Span]) -> dict:
+    """The bars of ``source`` given to each of ``targets`` of the same section size - mirrored
+    when its ends match the target's better that way (a continuous end to a continuous end);
+    {"done": [(span, mirrored, [ends that differ])], "skipped": [(span, why)]}."""
+    r = read_span(model, source)
+    out = {"done": [], "skipped": []}
+    if r is None:
+        return out
+    src_sec = model.frames[source.frames[0]].section
+    src_ends = [e["kind"] for e in end_info(model, source, r)]
+    for t in targets:
+        if t.key() == source.key():
+            continue
+        secs = {model.frames[f].section for f in t.frames}
+        if not all(same_size(model, src_sec, s) for s in secs):
+            out["skipped"].append((t, f"another size ({', '.join(sorted(secs))}; the bars are of {src_sec})"))
+            continue
+        if t.kind != source.kind:
+            out["skipped"].append((t, f"a {t.kind}, the bars are of a {source.kind}"))
+            continue
+        auto = [e["auto"] for e in end_info(model, t)]
+        plain = sum(a == b for a, b in zip(src_ends, auto))
+        mirror = sum(a == b for a, b in zip(src_ends[::-1], auto))
+        flip = mirror > plain
+        rr = r.flipped() if flip else copy.deepcopy(r)
+        rr.start_kind = rr.end_kind = ""  # (the target's ends: as its structure gives them)
+        rr.label, rr.tag_locked = "", False
+        write_span(model, t, rr)
+        ends = (src_ends[::-1] if flip else src_ends)
+        diff = [("start" if i == 0 else "end") + f" ({KIND_TITLES[auto[i]]} here, {KIND_TITLES[ends[i]]} in the "
+                                                 f"source)" for i in (0, 1) if ends[i] != auto[i]]
+        out["done"].append((t, flip, diff))
+    return out
+
+
+# ----------------------------------------------------------------------------- the tags
+def auto_tag_spans(model, prefix: str = "B", by_floor: bool = False, first_floor: int = 1,
+                   used: Optional[set] = None) -> int:
+    """The tags of the beams for the drawings: the spans with the same details - one section
+    size, the same ends and the same bars - share one; B1, B2 ... from the smallest section up
+    (then the least steel, then the place); ``by_floor``: a run per floor with its number in
+    front.  Locked tags are kept and given to the spans with the same details.  The number of
+    spans whose tag changed."""
+    from .beam_lines import beam_lines
+    have = [n for n, f in model.frames.items() if getattr(f, "rebar", None) is not None and f.type == "Beam"]
+    if not have:
+        return 0
+    lines = beam_lines(model, have)
+    spans, _lost = spans_of(model, have, lines)
+    stories = sorted(model.stories.values(), key=lambda st: st.elevation)
+    floor_of = {st.name: first_floor + i for i, st in enumerate(stories)}
+    sizes = model.rebar_sizes
+    info = []
+    for sp in spans:
+        r = read_span(model, sp)
+        if r is None:
+            continue
+        sec = model.frame_sections.get(model.frames[sp.frames[0]].section)
+        dims = (sec.shape, round(sec.t3 or 0, 9), round(sec.t2 or 0, 9), round(sec.tw or 0, 9),
+                round(sec.tf or 0, 9)) if sec is not None else ("",)
+        area = (sec.t2 or 0) * (sec.t3 or 0) if sec is not None else 0.0
+        ends = tuple(e["kind"] for e in end_info(model, sp, r))
+        st = model.frames[sp.frames[0]].story
+        floor = floor_of.get(st) if by_floor else None
+        steel = sum(_area(z.top_layers() + z.bottom_layers(), sizes) for z in r.zones.values())
+        p = model.points.get(sp.line.points[0])
+        place = (round(p.z, 6), round(p.y, 6), round(p.x, 6)) if p is not None else (0, 0, 0)
+        # (a span seen from either end is the same detail)
+        sig = min(r.signature() + (ends,), r.flipped().signature() + (ends[::-1],))
+        info.append((sp, r, dims, area, steel, place, floor, (sp.kind,) + sig))
+    info.sort(key=lambda t: (t[6] or 0, t[3], t[2], t[4], t[5]))
+    groups: List[list] = []
+    for t in info:
+        for g in groups:
+            h = g[0]
+            if h[2] == t[2] and h[6] == t[6] and h[7] == t[7]:
+                g.append(t)
+                break
+        else:
+            groups.append([t])
+    used = set(used or ())
+    used |= {t[1].label for t in info if t[1].tag_locked and t[1].label}
+    counters: Dict[str, int] = {}
+    changed = 0
+    for g in groups:
+        locked = [t[1].label for t in g if t[1].tag_locked and t[1].label]
+        if locked:
+            tag = locked[0]
+        else:
+            head = f"{g[0][6]}{prefix}" if g[0][6] is not None else prefix
+            i = counters.get(head, 1)
+            while f"{head}{i}" in used:
+                i += 1
+            tag = f"{head}{i}"
+            counters[head] = i + 1
+            used.add(tag)
+        for sp, r, *_rest in g:
+            if r.tag_locked or r.label == tag:
+                continue
+            r.label = tag
+            write_span(model, sp, r)
+            changed += 1
+    return changed
+
+
+def tag_conflicts(model, lines=None) -> List[Tuple[str, List[str]]]:
+    """Tags given to spans whose details differ: [(tag, [first frame of each span])]."""
+    from .beam_lines import beam_lines
+    have = [n for n, f in model.frames.items() if getattr(f, "rebar", None) is not None and f.type == "Beam"]
+    if not have:
+        return []
+    spans, _ = spans_of(model, have, beam_lines(model, have) if lines is None else lines)
+    by: Dict[str, dict] = {}
+    for sp in spans:
+        r = read_span(model, sp)
+        if r is None or not r.label:
+            continue
+        sec = model.frames[sp.frames[0]].section
+        sig = (sec, min(r.signature(), r.flipped().signature()))
+        by.setdefault(r.label, {}).setdefault(sig, []).append(sp.frames[0])
+    return [(tag, [f for fs in d.values() for f in fs]) for tag, d in sorted(by.items()) if len(d) > 1]
+
+
+# ------------------------------------------------------------- the beams' bars in a table
+def span_rows(model) -> List[dict]:
+    """A row for each span with bars, in line order: kind (Beam), the frames, tag, locked, story,
+    section, length, the two ends, the three zones (top / bottom, stirrups) and the development
+    / lap lengths."""
+    from .beam_lines import beam_lines
+    have = [n for n, f in model.frames.items() if getattr(f, "rebar", None) is not None and f.type == "Beam"]
+    if not have:
+        return []
+    L = model.units.factor("length")
+    spans, _ = spans_of(model, have, beam_lines(model, have))
+    rows = []
+    for sp in spans:
+        r = read_span(model, sp)
+        if r is None:
+            continue
+        ends = end_info(model, sp, r)
+        secs = sorted({model.frames[f].section for f in sp.frames})
+        row = {"kind": "Beam", "span": span_title(model, sp), "frames": sp.frames, "tag": r.label,
+               "locked": bool(r.locked), "story": str(model.frames[sp.frames[0]].story or ""),
+               "sections": ", ".join(secs), "length": sp.length * L,
+               "ends": " / ".join(KIND_TITLES[e["kind"]] for e in ends)}
+        for key in SPAN_ZONES:
+            z = r.zones.get(key) if (sp.kind == "span" or key == "mid") else None
+            if z is None:
+                row[key] = ""
+                continue
+            spc = z.stirrup_spacing * L * 1000.0
+            row[key] = (f"T {z.top_text() or '-'}; B {z.bottom_text() or '-'}; "
+                        f"{z.stirrup_legs}L-{z.stirrup_size}@{spc:.0f}")
+        row["lap"] = lengths_text(set_lengths(model, "Beam", r, secs), 1000.0, "mm", "Beam")
+        rows.append(row)
+    return rows
+
+
+# ---------------------------------------------------- the beam rebar sets of earlier versions
+def convert_beam_sets(model) -> dict:
+    """Beam rebar sets (before 2026-12-09) become the bars of each span they were on: every
+    span of a set gets the set's bars at its positions (its start support, midspan, end
+    support; a cantilever the cantilever's), materials, cover, reaches, status and tag - no bar
+    is changed.  The beams then carry no set and the beam sets are removed.  {"spans": number
+    converted, "sets": [names], "left": [frames of a set in no span - their set kept]}."""
+    from .beam_lines import beam_lines
+    from .reinforcement import segment_tags
+    table = model.design.beam_reinforcement
+    users = [n for n, f in model.frames.items() if f.reinforcement and f.type != "Column"]
+    out = {"spans": 0, "sets": sorted(table), "left": []}
+    if not table and not users:
+        return out
+    lines = beam_lines(model, users) if users else []
+    done = set()
+    for ln in lines:
+        tags = segment_tags(model.frames, ln)
+        parts = ln.zones_of(lambda i: ((table[tags[i]].end_zone, table[tags[i]].support_zone)
+                                       if tags[i] in table else (0.25, 1.0 / 3.0)))
+        for k, g in enumerate(ln.segments):
+            name = tags[k]
+            sr = table.get(name) if name else None
+            sp = Span(ln, k)
+            done |= set(sp.frames)
+            if sr is None:
+                continue
+            r = SpanRebar(long_material=sr.long_material, tie_material=sr.tie_material, cover=sr.cover,
+                          aggregate=sr.aggregate, corner_top=sr.corner_top, corner_bottom=sr.corner_bottom,
+                          end_zone=sr.end_zone, support_zone=sr.support_zone, locked=sr.locked, label=sr.label,
+                          tag_locked=sr.tag_locked)
+            sec = model.frames[sp.frames[0]].section
+            for pos, a, b, kk in parts:
+                if kk != k:
+                    continue
+                z = zone_for(sr, pos, sec)
+                if z is None:
+                    continue
+                if g.kind == "cantilever":
+                    key = "mid"
+                elif pos in ("mid", "mid_int"):
+                    key = "mid"
+                elif abs(a - g.start) < 1e-9:
+                    key = "start"
+                else:
+                    key = "end"
+                r.zones[key] = copy.deepcopy(z)
+            write_span(model, sp, r)
+            out["spans"] += 1
+    for n in users:
+        if n in done:
+            model.frames[n].reinforcement = None
+        else:
+            out["left"].append(n)
+    kept = {model.frames[n].reinforcement for n in out["left"]}
+    for name in list(table):
+        if name not in kept:
+            del table[name]
+    return out

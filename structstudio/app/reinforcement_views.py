@@ -768,7 +768,7 @@ class BeamElevationView(_View):
             if mine:
                 continue
             w = X(b) - X(a)
-            t = f"set {tag}" if tag else "no set (to be designed)"
+            t = str(tag) if tag else "N.A (to be designed)"
             if fm.horizontalAdvance(t) + 14 > w:
                 t = tag or "-"
             bw = min(w - 4, fm.horizontalAdvance(t) + 12)

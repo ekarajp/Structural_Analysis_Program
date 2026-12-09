@@ -38,6 +38,7 @@ DIMENSIONLESS = {
                         "fine_mesh_size_min", "fine_mesh_size_max"},  # (sizes: Model.convert_units)
     "Area": {"angle", "mesh_divisions", "edge_releases"},
     "BeamReinforcement": {"end_zone", "support_zone"},  # fractions of the span
+    "SpanRebar": {"end_zone", "support_zone"},  # fractions of the span (a beam's own bars, 2026-12-09)
     "ComboItem": {"scale"},
     "Frame": {"angle", "rigid_factor", "auto_end_offsets", "display_cardinal",
               "real_axis"},  # (joint names and flags only; its lengths are real_axis_offset_i / _j)

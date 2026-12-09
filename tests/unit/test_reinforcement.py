@@ -593,34 +593,32 @@ def test_rebar_sets_from_the_selection_by_right_click(app, request):
     menu = QtWidgets.QMenu()
     acts = w.rebar_set_actions(menu, ln.frames[0])
     texts = [a.text() for a in acts]
-    # (2026-12-09, renamed on purpose: "Add Beam / Column Rebar", as the Design menu - a new set
-    # opens for its bars at once)
+    # (2026-12-09, on purpose: a beam's bars are its own, span by span - Add/Edit Beam Rebar opens
+    # the window on the spans; Copy Beam Rebar; no beam rebar set any more)
     assert "Add/Edit Beam Rebar of the 2 beams (their whole spans)..." in texts
+    assert "Copy Beam Rebar of this span to other beams..." in texts
     assert "Add/Edit Column Rebar of the 1 column..." in texts
-    assert not any(t.startswith("Edit") for t in texts)
-    opened = []
-    w.beam_reinforcement_schedule = lambda select=None: opened.append(select)
-    next(f for a, f in acts.items() if a.text().startswith("Add/Edit Beam Rebar of the 2 beams"))()
-    assert opened == ["BS1"]
+    assert not any(t.startswith("Edit") or t.startswith("Assign Beam") for t in texts)
+    from structstudio.app import beam_rebar_dialog as brd
+    seen = []
+    orig = brd.BeamRebarDialog.exec
+    brd.BeamRebarDialog.exec = lambda self: (seen.append([sp.frames for sp in self.spans]), self.accept(), 1)[2]
+    try:
+        next(f for a, f in acts.items() if a.text().startswith("Add/Edit Beam Rebar of the 2 beams"))()
+    finally:
+        brd.BeamRebarDialog.exec = orig
     fr = w.doc.model.frames
-    assert fr[ln.frames[0]].reinforcement == fr[ln.frames[1]].reinforcement == "BS1"
-    assert fr[ln.frames[2]].reinforcement is None
+    assert fr[ln.frames[0]].rebar is not None and fr[ln.frames[1]].rebar is not None
+    assert fr[ln.frames[0]].reinforcement is None and not w.doc.model.design.beam_reinforcement
     menu2 = QtWidgets.QMenu()  # (kept: the actions belong to it)
     acts = w.rebar_set_actions(menu2, ln.frames[0])
-    texts = [a.text() for a in acts]
-    assert f"Edit rebar set BS1 of {ln.frames[0]}..." in texts
     next(f for a, f in acts.items() if a.text().startswith("Unlock"))()
-    assert not w.doc.model.design.beam_reinforcement["BS1"].locked
-    # Assign with nothing selected: it waits for the members (Enter / right-click runs it)
+    assert not fr[ln.frames[0]].rebar.locked
+    # Assign (a column set) with nothing selected: it waits for the members (Enter / right-click runs it)
     w.state.set_selection([])
-    w.assign_reinforcement("Beam")
+    w.assign_reinforcement("Column")
     assert w._pending_assign is not None and w._pending_assign[0] == "frame"
     w.cancel_pending_assign()
-    # the schedule opens at a set
-    from structstudio.app.reinforcement_dialogs import BeamScheduleDialog
-    d = BeamScheduleDialog(w.doc, w, "BS1")
-    assert d._current == "BS1"
-    d.reject()
 
 
 def test_any_number_of_layers_up_to_what_the_depth_holds(app):
@@ -1077,7 +1075,8 @@ def test_rebar_sets_table_export_laps_and_labels_in_the_windows(app, tmp_path):
         p = str(tmp_path / f"t{ext}")
         assert rd.export_rebar_table(m, p) == 2 and os.path.getsize(p) > 0
     with open(str(tmp_path / "t.csv"), encoding="utf-8-sig") as fh:
-        assert fh.readline().startswith("Kind,Rebar set,Tag,Status")
+        # (2026-12-09, on purpose: beam spans are rows of the table too)
+        assert fh.readline().startswith("Kind,Rebar set / span,Tag,Status")
     # on the members: the locked set's beams in one label actor, none for the unlocked set (no place);
     # (2026-12-09) the concrete members with no set: "N.A" in a label actor of their own
     acts = build_rebar_set_labels(m)

@@ -2170,7 +2170,8 @@ NO_REBAR_SET = "N.A"
 
 
 def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None) -> Dict[str, vtk.vtkProp]:
-    """The rebar set of each concrete beam / column (its tag after it), at a third of the member
+    """The rebar set of each concrete beam / column (its tag after it; a beam with its own bars:
+    its tag, or "rebar" without one), at a third of the member
     (clear of the frame labels at the middle): locked sets blue, unlocked ones (bars kept aside,
     to be designed) orange, a concrete member with no set "N.A" in grey.  {"rebar_locked":
     actor, "rebar_unlocked": actor, "rebar_none": actor} - those with labels."""
@@ -2182,8 +2183,9 @@ def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None
     for f in model.frames.values():
         if f.type not in ("Beam", "Column") or (frames is not None and f.name not in frames):
             continue
+        own = getattr(f, "rebar", None) if f.type == "Beam" else None  # (a beam's own bars)
         table = design.column_reinforcement if f.type == "Column" else design.beam_reinforcement
-        r = table.get(f.reinforcement) if f.reinforcement else None
+        r = own if own is not None else (table.get(f.reinforcement) if f.reinforcement else None)
         if r is None and not is_concrete_frame(model, f.name):
             continue  # (steel and other members carry no rebar set: no label)
         a, b = model.points[f.point_i].xyz, model.points[f.point_j].xyz
@@ -2194,8 +2196,12 @@ def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None
             a, b = seen
         k = None if r is None else bool(r.locked)
         pos[k].append(tuple(a[i] + (b[i] - a[i]) / 3.0 for i in range(3)))
-        txt[k].append(NO_REBAR_SET if r is None else
-                      f.reinforcement + (f" ({r.label})" if r.label else "") + ("" if r.locked else " [u]"))
+        if r is None:
+            txt[k].append(NO_REBAR_SET)
+        elif own is not None:  # (a beam's own bars: its tag, or that it has bars)
+            txt[k].append((r.label or "rebar") + ("" if r.locked else " [u]"))
+        else:
+            txt[k].append(f.reinforcement + (f" ({r.label})" if r.label else "") + ("" if r.locked else " [u]"))
     for k, key, col in ((True, "rebar_locked", REBAR_LOCKED_COLOR), (False, "rebar_unlocked", REBAR_UNLOCKED_COLOR),
                         (None, "rebar_none", REBAR_NONE_COLOR)):
         if pos[k]:

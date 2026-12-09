@@ -664,14 +664,23 @@ def test_add_and_copy_pick_the_members_in_the_model_as_assign_does(app, request)
     assert len(w.doc.model.design.beam_reinforcement) == n and told and "No concrete beam" in told[0]
 
 
-def test_add_beam_rebar_works_as_assign_and_manage_opens_the_sets(app, request):
-    """(2026-12-09) Design > Concrete Frame Design: Add Beam / Column Rebar - the members
-    selected first, or picked after (Enter / right-click) - then the window on their bars; the
-    members of just one set open it; Manage ... Rebar Sets look through all."""
+def _stack_model(storeys=3):
+    """_model with the columns at x = 0 and 6 going up ``storeys`` storeys (C, U, V ...)."""
+    m = _model(xs=(0, 6), cols=(0, 6))
+    names = ["C", "U", "V", "W"]
+    for x in (0, 6):
+        below = f"P{x}"
+        for k in range(1, storeys):
+            top = f"R{x}_{k}"
+            m.points[top] = Point(top, x, 0, 3 * (k + 1))
+            m.frames[f"{names[k]}{x}"] = Frame(f"{names[k]}{x}", below, top, "C40", type="Column", story=f"S{k + 1}")
+            below = top
+    return m
+
+
+def _window(request, m):
     from structstudio.app.document import Document
     from structstudio.app.mainwindow import MainWindow
-    from structstudio.app import menus
-    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
     w = MainWindow(Document(m))
 
     def _close():
@@ -679,24 +688,41 @@ def test_add_beam_rebar_works_as_assign_and_manage_opens_the_sets(app, request):
         w.close()
         w.deleteLater()
     request.addfinalizer(_close)
+    return w
+
+
+def test_add_rebar_works_as_assign_beams_by_span_columns_by_set(app, request):
+    """(2026-12-09) Design > Concrete Frame Design: Add/Edit Beam Rebar opens the bars of the
+    selected beams' spans (a property of the beams - no rebar set); Add/Edit Column Rebar - the
+    columns selected first, or picked after (Enter / right-click) - a column rebar set.  (On
+    purpose: the beam part was a beam rebar set until 2026-12-09.)"""
+    from structstudio.app import menus
+    from structstudio.app import beam_rebar_dialog as brd
+    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    w = _window(request, m)
     labels = [e[0] for e in menus._concrete_frame_design() if isinstance(e, tuple)]
-    assert labels[2:9] == ["Add/Edit Beam Rebar...", "Add/Edit Column Rebar...", "Remove Rebar from Selection",
-                           "Manage Beam Rebar Sets...", "Manage Column Rebar Sets...", "Rebar Sets Table...",
-                           "Show Rebar Sets in Windows"]
+    assert labels[2:10] == ["Add/Edit Beam Rebar...", "Copy Beam Rebar to Other Beams...", "Add/Edit Column Rebar...",
+                            "Remove Rebar from Selection", "Manage Column Rebar Sets...", "Rebar Table...",
+                            "Show Rebar in Windows", "More Rebar Commands"]
+    seen = []
+    orig = brd.BeamRebarDialog.exec
+    brd.BeamRebarDialog.exec = lambda self: (seen.append([sp.frames for sp in self.spans]), self.accept(), 1)[2]
+    try:
+        w.state.set_selection(["B0"])
+        w.add_beam_rebar()
+        assert seen[-1] == [["B0"]] and w.doc.model.frames["B0"].rebar is not None
+        assert w.doc.model.frames["B0"].reinforcement is None and not w.doc.model.design.beam_reinforcement
+        # nothing selected: it waits, the beams picked, Enter
+        w.state.set_selection([])
+        w.add_beam_rebar()
+        assert w._pending_assign is not None
+        w.state.set_selection(["B0", "B6"])
+        w.run_pending_assign()
+        assert seen[-1] == [["B0"], ["B6"]] and w.doc.model.frames["B6"].rebar is not None
+    finally:
+        brd.BeamRebarDialog.exec = orig
     opened = []
-    w.beam_reinforcement_schedule = lambda select=None: opened.append(("Beam", select))
     w.column_reinforcement_schedule = lambda select=None: opened.append(("Column", select))
-    # selected first, then Add Beam Rebar
-    w.state.set_selection(["B0"])
-    w.add_beam_rebar()
-    s1 = w.doc.model.frames["B0"].reinforcement
-    assert s1 and opened[-1] == ("Beam", s1)
-    # the members of just that set: Add opens it, no new set
-    n = len(w.doc.model.design.beam_reinforcement)
-    w.state.set_selection(["B0"])
-    w.add_beam_rebar()
-    assert opened[-1] == ("Beam", s1) and len(w.doc.model.design.beam_reinforcement) == n
-    # nothing selected: Add waits, the columns picked, Enter
     w.state.set_selection([])
     w.add_column_rebar()
     assert w._pending_assign is not None
@@ -707,92 +733,77 @@ def test_add_beam_rebar_works_as_assign_and_manage_opens_the_sets(app, request):
     assert c and w.doc.model.frames["C6"].reinforcement not in (None, c) and opened[-1] == ("Column", c)
 
 
-def test_add_edit_asks_for_part_of_a_set_and_remove_takes_the_rebar_off(app, request):
-    """(2026-12-09) Add/Edit on part of a set asks: the set as a whole, or a set of their own
-    (from its bars); Remove Rebar from Selection - the members to be designed, a set left with
-    no member gone."""
-    from structstudio.app.document import Document
-    from structstudio.app.mainwindow import MainWindow
-    m = _model(xs=(0, 6, 12, 18), cols=(0, 6, 12, 18))
-    w = MainWindow(Document(m))
-
-    def _close():
-        w.doc.dirty = False
-        w.close()
-        w.deleteLater()
-    request.addfinalizer(_close)
+def test_add_edit_column_rebar_asks_for_part_of_a_set_and_remove_takes_the_rebar_off(app, request):
+    """(2026-12-09) Add/Edit Column Rebar on part of a set asks: the set as a whole, or a set of
+    their own (from its bars); Remove Rebar from Selection - the members to be designed, a set
+    left with no member gone; a beam's own bars come off its whole span.  (On purpose: on
+    columns - beams have no rebar sets since 2026-12-09.)"""
+    from structstudio.model.beam_rebar import SpanRebar, spans_of, write_span
+    m = _stack_model(3)
+    w = _window(request, m)
     opened, asked = [], []
-    w.beam_reinforcement_schedule = lambda select=None: opened.append(select)
-    w.state.set_selection(["B0", "B6", "B12"])
-    w.add_beam_rebar()
+    w.column_reinforcement_schedule = lambda select=None: opened.append(select)
+    w.state.set_selection(["C0", "U0", "V0"])
+    w.add_column_rebar()
     s1 = opened[-1]
-    assert all(w.doc.model.frames[n].reinforcement == s1 for n in ("B0", "B6", "B12"))
-    # part of the set: asked; "the set as a whole" - it opens, nothing changes
+    assert all(w.doc.model.frames[n].reinforcement == s1 for n in ("C0", "U0", "V0"))
     w._rebar_choice = lambda kind, targets, have: (asked.append(have), ("edit", have[0]))[1]
-    w.state.set_selection(["B6"])
-    w.add_beam_rebar()
-    assert asked[-1] == [s1] and opened[-1] == s1 and w.doc.model.frames["B6"].reinforcement == s1
-    # "a set of their own": B6 a new set, from s1's bars
-    w.doc.model.design.beam_reinforcement[s1].zones["mid_int"] = _zone((2, "DB16"), 3)
+    w.state.set_selection(["U0"])
+    w.add_column_rebar()
+    assert asked[-1] == [s1] and opened[-1] == s1 and w.doc.model.frames["U0"].reinforcement == s1
+    tc = w.doc.model.design.column_reinforcement
+    tc[s1].bar_size = "DB16"
     w._rebar_choice = lambda kind, targets, have: ("new", have[0])
-    w.state.set_selection(["B6"])
-    w.add_beam_rebar()
-    s2 = w.doc.model.frames["B6"].reinforcement
-    assert s2 != s1 and opened[-1] == s2
-    assert zone_for(w.doc.model.design.beam_reinforcement[s2], "mid_int").top.total() == 5
-    # cancelled: nothing
+    w.state.set_selection(["U0"])
+    w.add_column_rebar()
+    s2 = w.doc.model.frames["U0"].reinforcement
+    assert s2 != s1 and opened[-1] == s2 and tc[s2].bar_size == "DB16"
     w._rebar_choice = lambda kind, targets, have: None
     n = len(opened)
-    w.state.set_selection(["B0", "B6"])
-    w.add_beam_rebar()
+    w.state.set_selection(["C0", "U0"])
+    w.add_column_rebar()
     assert len(opened) == n
-    # Remove: B6 to be designed, its set (no member left) gone; nothing selected - it waits
-    w.state.set_selection(["B6"])
+    # Remove: U0 to be designed, its set (no member left) gone; nothing selected - it waits
+    w.state.set_selection(["U0"])
     w.remove_rebar()
-    assert w.doc.model.frames["B6"].reinforcement is None and s2 not in w.doc.model.design.beam_reinforcement
+    assert w.doc.model.frames["U0"].reinforcement is None and s2 not in tc
+    # a beam's own bars: off its whole span
+    sp = spans_of(w.doc.model, ["B0"])[0][0]
+    write_span(w.doc.model, sp, SpanRebar("SD40", "SR24", 0.03, zones={"mid": _zone()}))
     w.state.set_selection([])
     w.remove_rebar()
     assert w._pending_assign is not None
     w.state.set_selection(["B0", "C0"])
     w.run_pending_assign()
-    assert w.doc.model.frames["B0"].reinforcement is None
+    assert w.doc.model.frames["B0"].rebar is None and w.doc.model.frames["C0"].reinforcement is None
     w.doc.undo()
-    assert w.doc.model.frames["B0"].reinforcement is not None
+    assert w.doc.model.frames["C0"].reinforcement is not None
 
 
-def test_add_edit_on_several_sets_asks_which_set_and_which_bars(app, request):
-    """(2026-12-09) Add/Edit on members of several sets (or some with none): RebarChoiceDialog -
-    every set listed with how many of its members are selected; edit the one chosen as a whole,
-    or a set of their own from the bars of the set chosen (or the usual starting bars)."""
-    from structstudio.app.document import Document
-    from structstudio.app.mainwindow import MainWindow
+def test_add_edit_column_rebar_on_several_sets_asks_which_set_and_which_bars(app, request):
+    """(2026-12-09) Add/Edit Column Rebar on columns of several sets (or some with none):
+    RebarChoiceDialog - every set listed with how many of its members are selected; edit the one
+    chosen as a whole, or a set of their own from the bars of the set chosen (or the usual
+    starting bars).  (On purpose: on columns - beams have no rebar sets since 2026-12-09.)"""
     from structstudio.app.reinforcement_dialogs import RebarChoiceDialog, sets_in_selection
-    m = _model(xs=(0, 6, 12, 18), cols=(0, 6, 12, 18))
-    w = MainWindow(Document(m))
-
-    def _close():
-        w.doc.dirty = False
-        w.close()
-        w.deleteLater()
-    request.addfinalizer(_close)
+    m = _stack_model(3)
+    w = _window(request, m)
     opened = []
-    w.beam_reinforcement_schedule = lambda select=None: opened.append(select)
-    w.state.set_selection(["B0", "B6", "B12"])
-    w.add_beam_rebar()
+    w.column_reinforcement_schedule = lambda select=None: opened.append(select)
+    w.state.set_selection(["C0", "U0", "V0"])
+    w.add_column_rebar()
     s1 = opened[-1]
-    # B12 a set of its own: two sets on the line, s1 (B0, B6) and s2 (B12)
     w._rebar_choice = lambda kind, targets, have: ("new", have[0])
-    w.state.set_selection(["B12"])
-    w.add_beam_rebar()
-    s2 = w.doc.model.frames["B12"].reinforcement
+    w.state.set_selection(["V0"])
+    w.add_column_rebar()
+    s2 = w.doc.model.frames["V0"].reinforcement
     assert s2 != s1
-    tb = w.doc.model.design.beam_reinforcement
-    tb[s2].zones["mid_int"] = _zone((2, "DB16"), 4)
+    tc = w.doc.model.design.column_reinforcement
+    tc[s2].bar_size = "DB16"
     fr = w.doc.model.frames
-    # the dialog: every set (more than three too), counts of the selected
-    rows, without = sets_in_selection(w.doc.model, ["B6", "B12"], "Beam")
+    rows, without = sets_in_selection(w.doc.model, ["U0", "V0"], "Column")
     assert rows == [(s1, 1, 2), (s2, 1, 1)] and without == 0
-    dlg = RebarChoiceDialog(w.doc.model, "Beam", ["B6", "B12"], w)
+    dlg = RebarChoiceDialog(w.doc.model, "Column", ["U0", "V0"], w)
     assert dlg.sets.count() == 2 and dlg.source.count() == 3
     assert dlg.choice() == ("new", s1)  # (a set of their own the first guess; ties: the first set)
     dlg.source.setCurrentIndex(1)
@@ -804,7 +815,6 @@ def test_add_edit_on_several_sets_asks_which_set_and_which_bars(app, request):
     dlg.sets.setCurrentRow(1)
     assert dlg.choice() == ("edit", s2)
     dlg.deleteLater()
-    # Add/Edit on B6 + B12: several sets - the dialog's choice is what happens
     real = type(w)._rebar_choice
     picked = {}
 
@@ -812,33 +822,30 @@ def test_add_edit_on_several_sets_asks_which_set_and_which_bars(app, request):
         self.source.setCurrentIndex(1)  # (from the bars of s2)
         picked["rows"] = self.rows
         return QtWidgets.QDialog.Accepted
-    from PySide6 import QtWidgets
     orig = RebarChoiceDialog.exec
     RebarChoiceDialog.exec = fake_exec
     try:
         w._rebar_choice = lambda kind, targets, have: real(w, kind, targets, have)
-        w.state.set_selection(["B6", "B12"])
-        w.add_beam_rebar()
+        w.state.set_selection(["U0", "V0"])
+        w.add_column_rebar()
     finally:
         RebarChoiceDialog.exec = orig
-    s3 = fr["B6"].reinforcement
+    s3 = fr["U0"].reinforcement
     assert [r[0] for r in picked["rows"]] == [s1, s2]
-    assert s3 not in (s1, s2) and fr["B12"].reinforcement == s3 and fr["B0"].reinforcement == s1
-    assert zone_for(tb[s3], "mid_int").top.total() == 6 and opened[-1] == s3
-    assert s2 not in tb  # (no member left)
-    # some with a set, some with none: the dialog too (one set) - edit it as a whole
-    w.state.set_selection(["B12"])
+    assert s3 not in (s1, s2) and fr["V0"].reinforcement == s3 and fr["C0"].reinforcement == s1
+    assert tc[s3].bar_size == "DB16" and opened[-1] == s3 and s2 not in tc
+    w.state.set_selection(["V0"])
     w.remove_rebar()
     asked = []
     RebarChoiceDialog.exec = lambda self: (asked.append(self.rows), self.edit.setChecked(True),
                                            QtWidgets.QDialog.Accepted)[2]
     try:
         w._rebar_choice = lambda kind, targets, have: real(w, kind, targets, have)
-        w.state.set_selection(["B6", "B12"])
-        w.add_beam_rebar()
+        w.state.set_selection(["U0", "V0"])
+        w.add_column_rebar()
     finally:
         RebarChoiceDialog.exec = orig
-    assert asked and asked[-1] == [(s3, 1, 1)] and opened[-1] == s3 and fr["B12"].reinforcement is None
+    assert asked and asked[-1] == [(s3, 1, 1)] and opened[-1] == s3 and fr["V0"].reinforcement is None
 
 
 def test_rebar_set_labels_say_na_for_concrete_members_without_a_set():

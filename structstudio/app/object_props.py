@@ -841,6 +841,14 @@ def selection_summary(model, frames, areas, points):
                 (getattr(model.materials.get(sec.material), "type", "") or "").startswith("Concrete"):
             from ..model.reinforcement import frame_mode
             mode = frame_mode(model, fr)
+            own = getattr(fr, "rebar", None)
+            if fr.type == "Beam" and (own is not None or not fr.reinforcement):
+                z = own.zones.get("mid") if own is not None else None
+                bars = f"; midspan T {z.top_text() or '-'} / B {z.bottom_text() or '-'}" if z is not None else ""
+                tag = f", tag {own.label}" if own is not None and own.label else ""
+                rows.append(("Rebar", "none (designed)" if own is None else
+                             (f"given (checked{tag}){bars}" if mode == "Check" else f"kept aside: designed anew{tag}")))
+                return title, rows
             table = model.design.column_reinforcement if fr.type == "Column" else model.design.beam_reinforcement
             rs = table.get(fr.reinforcement) if fr.reinforcement else None
             lab = f", tag {rs.label}" if rs is not None and rs.label else ""

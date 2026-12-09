@@ -139,7 +139,7 @@ GROUPS: List[Tuple[str, List[Tuple[str, str]]]] = [
                      ("frame_end_letters", "Frame ends: letters i / j (off: arrows only)")]),
     ("Labels", [("joint_labels", "Joint labels"), ("frame_labels", "Frame labels"), ("area_labels", "Area labels"),
                 ("section_names", "Frame section names"),
-                ("rebar_sets", "Rebar sets (tag) of concrete beams / columns: locked / unlocked, N.A = none")]),
+                ("rebar_sets", "Rebar of concrete beams / columns (tag or set): locked / unlocked, N.A = none")]),
     ("Other", [("extrude", "Extrude frames and areas (real sections)"), ("fill_areas", "Fill areas"),
                ("edges", "Show edges"), ("grid_lines", "Grid lines"), ("grid_bubbles", "Grid bubbles (A, B, 1, 2)"),
                ("grid_dimensions", "Grid dimensions (spacings, in plans)"),

@@ -743,6 +743,10 @@ class Document:
                           f"{', '.join(olds)} were given to several places, so each other place got a copy "
                           f"({', '.join(n for _k, _o, n, _f in split)}), with the old name as their tag (the name in "
                           f"the drawings). The file changes when it is saved", "info")
+            if self.model.design.beam_reinforcement or any(
+                    f.reinforcement for f in self.model.frames.values() if f.type != "Column"):
+                from ..model.beam_rebar import convert_beam_sets
+                self.note(beam_sets_note(convert_beam_sets(self.model)), "info")
             if getattr(self.model, "references", None):  # linked drawings that are not there
                 from . import cadref
                 cadref.reload()
@@ -895,3 +899,15 @@ class Document:
     def title(self) -> str:
         name = self.path.split("/")[-1].split("\\")[-1] if self.path else "Untitled"
         return name + (" *" if self.dirty else "")
+
+
+def beam_sets_note(res: dict) -> str:
+    """The message of :func:`structstudio.model.beam_rebar.convert_beam_sets`."""
+    txt = (f"Reinforcement: a beam's bars are a property of the beam now (Beam Rebar), span by span; the beam "
+           f"rebar sets {', '.join(res['sets'][:12])}{' ...' if len(res['sets']) > 12 else ''} were given to "
+           f"the {res['spans']} span(s) they were on - each span has the set's bars at its supports and midspan, "
+           f"its materials, cover, status and tag. No bar was changed")
+    if res["left"]:
+        txt += (f"; {len(res['left'])} beam(s) in no span (a beam line with no support) keep their set: "
+                f"{', '.join(res['left'][:8])}")
+    return txt + ". The file changes when it is saved"

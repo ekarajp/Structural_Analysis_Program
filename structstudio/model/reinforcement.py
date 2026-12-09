@@ -434,6 +434,9 @@ def free_mark(table: dict, prefix: str) -> str:
 
 def frame_mode(model, frame) -> str:
     """Check (with the bars of its tag) or Design, for a beam / column."""
+    own = getattr(frame, "rebar", None)  # (a beam's own bars)
+    if own is not None:
+        return "Check" if own.locked else "Design"
     mark = getattr(frame, "reinforcement", None)
     if not mark:
         return "Design"
@@ -1413,9 +1416,10 @@ def rebar_set_rows(model) -> List[dict]:
 _SIZE_FIELDS = ("size", "extra_size", "stirrup_size", "corner_top", "corner_bottom", "bar_size", "tie_size")
 
 
-def rename_rebar_size(design, old: str, new: str) -> int:
-    """Every reference of the rebar sets to bar size ``old`` renamed ``new`` (Define >
-    Reinforcing Bar Sizes renames a size: the sets keep their bars); the references changed."""
+def rename_rebar_size(design, old: str, new: str, frames=None) -> int:
+    """Every reference of the rebar sets (and of the beams' own bars, ``frames`` given) to bar
+    size ``old`` renamed ``new`` (Define > Reinforcing Bar Sizes renames a size: the sets and
+    beams keep their bars); the references changed."""
     import dataclasses
     n = 0
 
@@ -1436,6 +1440,8 @@ def rename_rebar_size(design, old: str, new: str) -> int:
                 walk(list(v.values()) if isinstance(v, dict) else v)
     for table in (design.beam_reinforcement, design.column_reinforcement):
         walk(list(table.values()))
+    if frames is not None:
+        walk([f.rebar for f in frames.values() if getattr(f, "rebar", None) is not None])
     return n
 
 

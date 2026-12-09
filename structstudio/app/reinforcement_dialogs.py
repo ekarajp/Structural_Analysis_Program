@@ -981,6 +981,68 @@ def _users_first(model, users: List[str], candidates: List[str], kind: str) -> L
     return out + [s for s in sorted(candidates, key=_natural) if s not in out and s not in other]
 
 
+def support_geometry(model, line) -> dict:
+    """{station: (kind, width along the line m, girder depth m)} of the supports of a beam
+    line - a column's width cut along the line, a wall's thickness or a girder's width over the
+    sine of their angle."""
+    import math
+    m = model
+    L = m.units.factor("length")
+    ux = uy = 0.0
+    if len(line.points) > 1 and line.points[0] in m.points and line.points[-1] in m.points:
+        a, b = m.points[line.points[0]], m.points[line.points[-1]]
+        n = math.hypot(b.x - a.x, b.y - a.y) or 1.0
+        ux, uy = (b.x - a.x) / n, (b.y - a.y) / n
+    sups = {}
+    for sp in line.supports:
+        w, gd = 0.30, 0.0
+        if sp.point in m.points:
+            for fr in m.frames.values():
+                if sp.point not in (fr.point_i, fr.point_j):
+                    continue
+                sec = m.frame_sections.get(fr.section)
+                if sec is None or not sec.t3:
+                    continue
+                if fr.type == "Column" and sp.kind == "column":
+                    if sec.shape == "Circular":
+                        w = sec.t3 * L
+                    else:  # vertical column: local 2 is X turned by the angle
+                        ang = math.radians(fr.angle or 0.0)
+                        c = abs(math.cos(ang) * ux + math.sin(ang) * uy)
+                        w = (sec.t3 * c + (sec.t2 or sec.t3) * math.sqrt(max(0.0, 1 - c * c))) * L
+                    break
+                if fr.type == "Beam" and sp.kind == "beam" and fr.name not in line.frames:
+                    # (a girder at an angle: its width cut along this line, w / sin)
+                    pa, pb = m.points.get(fr.point_i), m.points.get(fr.point_j)
+                    sn = 1.0
+                    if pa is not None and pb is not None:
+                        gx, gy = pb.x - pa.x, pb.y - pa.y
+                        gn = math.hypot(gx, gy) or 1.0
+                        sn = max(abs(ux * gy / gn - uy * gx / gn), 0.2)
+                    w, gd = (sec.t2 or 0.3) * L / sn, sec.t3 * L
+                    break
+        elif sp.kind == "column":
+            w = 0.40
+        if sp.kind == "wall":  # (a wall: its thickness cut along this line, t / sin)
+            w = 0.25
+            for ar in m.areas.values():
+                if ar.type != "Wall" or sp.point not in ar.points:
+                    continue
+                ss = m.shell_sections.get(ar.section)
+                pts = [m.points[q_] for q_ in ar.points if q_ in m.points]
+                hor = [(b_.x - a_.x, b_.y - a_.y) for a_, b_ in zip(pts, pts[1:] + pts[:1])
+                       if math.hypot(b_.x - a_.x, b_.y - a_.y) > 1e-9]
+                if ss is None or not ss.thickness or not hor:
+                    continue
+                gx, gy = max(hor, key=lambda v: math.hypot(*v))
+                gn = math.hypot(gx, gy)
+                sn = max(abs(ux * gy / gn - uy * gx / gn), 0.2)
+                w = ss.thickness * L / sn
+                break
+        sups[round(sp.station, 9)] = (sp.kind, w, gd)
+    return sups
+
+
 # ------------------------------------------------------------------------------- beams
 class _ElevationScroll(QtWidgets.QScrollArea):
     """The beam elevation in a sideways scroll: a long line keeps a readable scale."""
@@ -1071,7 +1133,9 @@ class PositionPanel(QtWidgets.QGroupBox):
 
 
 class BeamScheduleDialog(_ScheduleDialog):
-    """Design > Concrete Frame Design > Beam Reinforcement Schedule: the elevation of a beam
+    """(Not on the menus since 2026-12-09: a beam's bars are a property of the beam, span by span -
+    :mod:`structstudio.app.beam_rebar_dialog`; kept with the column window's shared base until the
+    columns move too.)  The beam rebar sets window: the elevation of a beam
     line with the length each section's bars cover, and a column for each of the sections of the
     typical beam details its beams have (1 midspan of an end span, 2 interior support, 3 midspan
     of an interior span, 4 support next to a cantilever with the cantilever, 5 end support) -
@@ -1560,58 +1624,7 @@ class BeamScheduleDialog(_ScheduleDialog):
                 d = sec.t3 * L if sec is not None and sec.t3 else depth
                 a, b = line.frame_stations(f)
                 depths.append((a, b, d))
-        ux = uy = 0.0
-        if len(line.points) > 1 and line.points[0] in m.points and line.points[-1] in m.points:
-            a, b = m.points[line.points[0]], m.points[line.points[-1]]
-            n = math.hypot(b.x - a.x, b.y - a.y) or 1.0
-            ux, uy = (b.x - a.x) / n, (b.y - a.y) / n
-        sups = {}
-        for sp in line.supports:
-            w, gd = 0.30, 0.0
-            if sp.point in m.points:
-                for fr in m.frames.values():
-                    if sp.point not in (fr.point_i, fr.point_j):
-                        continue
-                    sec = m.frame_sections.get(fr.section)
-                    if sec is None or not sec.t3:
-                        continue
-                    if fr.type == "Column" and sp.kind == "column":
-                        if sec.shape == "Circular":
-                            w = sec.t3 * L
-                        else:  # vertical column: local 2 is X turned by the angle
-                            ang = math.radians(fr.angle or 0.0)
-                            c = abs(math.cos(ang) * ux + math.sin(ang) * uy)
-                            w = (sec.t3 * c + (sec.t2 or sec.t3) * math.sqrt(max(0.0, 1 - c * c))) * L
-                        break
-                    if fr.type == "Beam" and sp.kind == "beam" and fr.name not in line.frames:
-                        # (a girder at an angle: its width cut along this line, w / sin)
-                        pa, pb = m.points.get(fr.point_i), m.points.get(fr.point_j)
-                        sn = 1.0
-                        if pa is not None and pb is not None:
-                            gx, gy = pb.x - pa.x, pb.y - pa.y
-                            gn = math.hypot(gx, gy) or 1.0
-                            sn = max(abs(ux * gy / gn - uy * gx / gn), 0.2)
-                        w, gd = (sec.t2 or 0.3) * L / sn, sec.t3 * L
-                        break
-            elif sp.kind == "column":
-                w = 0.40
-            if sp.kind == "wall":  # (a wall: its thickness cut along this line, t / sin)
-                w = 0.25
-                for ar in m.areas.values():
-                    if ar.type != "Wall" or sp.point not in ar.points:
-                        continue
-                    ss = m.shell_sections.get(ar.section)
-                    pts = [m.points[q_] for q_ in ar.points if q_ in m.points]
-                    hor = [(b_.x - a_.x, b_.y - a_.y) for a_, b_ in zip(pts, pts[1:] + pts[:1])
-                           if math.hypot(b_.x - a_.x, b_.y - a_.y) > 1e-9]
-                    if ss is None or not ss.thickness or not hor:
-                        continue
-                    gx, gy = max(hor, key=lambda v: math.hypot(*v))
-                    gn = math.hypot(gx, gy)
-                    sn = max(abs(ux * gy / gn - uy * gx / gn), 0.2)
-                    w = ss.thickness * L / sn
-                    break
-            sups[round(sp.station, 9)] = (sp.kind, w, gd)
+        sups = support_geometry(m, line)
         zones = {p: self.panels[p].value() for p in self.shown}
         diam = {n: rs.diameter * L for n, rs in m.rebar_sizes.items()}
         # the tag of each span: this tag (as edited), another one (as kept) or none
@@ -2289,18 +2302,39 @@ def assign_marks(doc, names: List[str], kind: str, mark: Optional[str], whole_li
 
 
 # ------------------------------------------------------------------------ the sets table
-TABLE_COLUMNS = [("kind", "Kind"), ("set", "Rebar set"), ("tag", "Tag"), ("status", "Status"),
+TABLE_COLUMNS = [("kind", "Kind"), ("set", "Rebar set / span"), ("tag", "Tag"), ("status", "Status"),
                  ("check", "Strength check"),
                  ("stories", "Stories"), ("members", "Members"), ("sections", "Sections")] + \
+                [("length", "Span"), ("ends", "Ends (start / end)"), ("start", "Start support"), ("mid", "Midspan"),
+                 ("end", "End support")] + \
                 [(f"s{i + 1}", f"{i + 1} {POSITION_TITLES[p]}") for i, p in enumerate(BEAM_POSITIONS)] + \
                 [("bars", "Column bars / ties"), ("lap", "Development / class B lap (ACI 318-19), controlling")]
 
 
-def rebar_table_rows(model) -> List[List[str]]:
-    """The rebar sets table as text rows (the columns of :data:`TABLE_COLUMNS`)."""
+def rebar_table_rows(model, frames_out: Optional[list] = None) -> List[List[str]]:
+    """The rebar table as text rows (the columns of :data:`TABLE_COLUMNS`): each beam span with
+    bars (a beam's own bars, 2026-12-09), then each rebar set.  ``frames_out``: filled with the
+    frames of each row (a span's) or None (a set's)."""
+    from ..model.beam_rebar import span_rows
     from ..model.reinforcement import rebar_set_rows
     out = []
+    du = DisplayUnits.of(model)
+    kl, ul = du.factor(None, "length"), du.label(None, "length")
+    L = model.units.factor("length")
+    for r in span_rows(model):
+        r = dict(r)
+        r["set"] = r["span"]
+        r["status"] = "locked - bars given" if r["locked"] else "unlocked - bars kept aside, to be designed"
+        r["check"] = "not run"
+        r["stories"] = r["story"]
+        r["members"] = str(len(r["frames"]))
+        r["length"] = f"{_num(r['length'] / L * kl)} {ul}"
+        if frames_out is not None:
+            frames_out.append(list(r["frames"]))
+        out.append([str(r.get(k, "")) for k, _t in TABLE_COLUMNS])
     for r in rebar_set_rows(model):
+        if frames_out is not None:
+            frames_out.append(None)
         r = dict(r)
         r["status"] = "locked - bars given" if r["locked"] else "unlocked - bars kept aside, to be designed"
         r["check"] = "not run"  # (no concrete frame design yet: nothing is checked)
@@ -2357,7 +2391,7 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         super().__init__(parent or window)
         self.window_ = window
         self.model = window.doc.model
-        self.setWindowTitle("Rebar Sets Table")
+        self.setWindowTitle("Rebar Table")
         _fit_to_screen(self, 1320, 600)
         lay = QtWidgets.QVBoxLayout(self)
         self.table = QtWidgets.QTableWidget(0, len(TABLE_COLUMNS))
@@ -2365,7 +2399,8 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSortingEnabled(False)
-        self.rows = rebar_table_rows(self.model)
+        self.row_frames: list = []
+        self.rows = rebar_table_rows(self.model, self.row_frames)
         self.table.setRowCount(len(self.rows))
         unlocked = QtGui.QColor("#d35400")
         from ..model.reinforcement import label_conflicts
@@ -2383,8 +2418,9 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         for j in range(self.table.columnCount()):
             self.table.setColumnWidth(j, min(self.table.columnWidth(j), 320))
         lay.addWidget(self.table, 1)
-        note = QtWidgets.QLabel(f"{len(self.rows)} rebar set(s). Bars: T top, B bottom (layers / , groups +), "
-                                "stirrups legs-size@spacing (mm). Double-click a row to open the set.")
+        note = QtWidgets.QLabel(f"{len(self.rows)} row(s): each beam span with bars, each column rebar set. Bars: T "
+                                "top, B bottom (layers / , groups +), stirrups legs-size@spacing (mm). Double-click a "
+                                "row to open it.")
         note.setWordWrap(True)
         lay.addWidget(note)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
@@ -2412,8 +2448,8 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         except ImportError:
             filt = "CSV (*.csv)"
         base = os.path.splitext(getattr(self.window_.doc, "path", None) or "rebar sets")[0]
-        path, chosen = QtWidgets.QFileDialog.getSaveFileName(self, "Export Rebar Sets Table",
-                                                             base + " - rebar sets" + (".xlsx" if "xlsx" in filt else ".csv"),
+        path, chosen = QtWidgets.QFileDialog.getSaveFileName(self, "Export Rebar Table",
+                                                             base + " - rebar" + (".xlsx" if "xlsx" in filt else ".csv"),
                                                              filt)
         if not path:
             return
@@ -2424,9 +2460,18 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         except Exception as exc:  # (a file open elsewhere ...)
             QtWidgets.QMessageBox.warning(self, "Export", f"Could not write {path}: {exc}")
             return
-        QtWidgets.QMessageBox.information(self, "Export", f"{n} rebar set(s) written to {path}")
+        QtWidgets.QMessageBox.information(self, "Export", f"{n} row(s) written to {path}")
 
     def _open(self, row, _col):
+        frames = self.row_frames[row] if row < len(self.row_frames) else None
+        if frames:  # (a beam span: its window)
+            from .beam_rebar_dialog import BeamRebarDialog
+            self.accept()
+            try:
+                BeamRebarDialog(self.window_.doc, frames, self.window_).exec()
+            except ValueError as exc:
+                QtWidgets.QMessageBox.information(self.window_, "Beam Rebar", str(exc))
+            return
         kind, name = self.rows[row][0], self.rows[row][1]
         hook = getattr(self.window_, "beam_reinforcement_schedule" if kind == "Beam" else
                        "column_reinforcement_schedule", None)
