@@ -407,6 +407,10 @@ def test_the_elevation_shows_the_structure_as_it_is(app):
     d3.fit_line.setChecked(True)
     app.processEvents()
     assert not d3.overview.isVisible()
+    d3.fit_line.setChecked(False)  # (2026-12-09: back - the overview again)
+    for _ in range(4):
+        app.processEvents()
+    assert d3.overview.isVisible()
     d3.reject()
     # (2026-12-09) the overview has the grid lines; the spans picked all in view: no overview
     d = BeamRebarDialog(doc, ["B6", "B12", "B15"])
@@ -526,3 +530,129 @@ def test_the_column_window_shows_the_stack_and_takes_the_column_below(app):
     assert "C7" in {arr.GetValue(i) for i in range(arr.GetNumberOfValues())}
     doc.undo()
     assert doc.model.frames["U0"].section == "C40" and doc.model.frames["U0"].rebar is None
+
+
+def test_master_sections_and_sections_the_same_as_one(app):
+    """(2026-12-09) A section can be a master; another can be the same as a master (its bars
+    follow it, not edited there); over a support the other side still follows (one set of bars),
+    a section whose bars that changes is no longer the same (told); kept with the bars, and a
+    span not shown follows its master on OK."""
+    from structstudio.app.document import Document
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog
+    m = _model(xs=(0, 6, 12, 18), cols=(0, 6, 12, 18))
+    doc = Document(m)
+    d = BeamRebarDialog(doc, ["B0", "B6", "B12"])
+    k0, k6, k12 = (sp.key() for sp in d.spans)
+    t0 = d.tab_of[k0]
+    t0.panels["mid"].master_box.setChecked(True)
+    t0.panels["end"].master_box.setChecked(True)
+    d.tabs.setCurrentIndex(2)
+    t12 = d.tab_of[k12]
+    cb = t12.panels["mid"].same_box
+    assert [cb.itemText(i) for i in range(cb.count())] == ["Own bars", "Same as 2", "Same as 3"]
+    cb.setCurrentIndex(1)
+    d._same_chosen(t12, "mid")
+    assert not t12.panels["mid"].top_stack.isEnabled() and not t12.panels["mid"].master_box.isEnabled()
+    # the master edited: the section the same as it follows
+    t0.panels["mid"].bottom_stack.set_value([BarLayer.of((2, "DB16"), (2, "DB20"))], "DB16")
+    t0.panels["mid"].changed.emit()
+    assert t12.panels["mid"].value().bottom.text() == "2-DB16 + 2-DB20"
+    # a support section the same as a support master: both supports follow, with the other sides
+    cb = t12.panels["start"].same_box
+    cb.setCurrentIndex(cb.findData(d._ref_of[(k0, "end")]))
+    d._same_chosen(t12, "start")
+    t0.panels["end"].top_stack.set_value([BarLayer.of((2, "DB16"), (2, "DB12"))], "DB16")
+    t0.panels["end"].changed.emit()
+    assert d.work[k6].zones["start"].top.text() == "2-DB16 + 2-DB12"  # (over the support: one set)
+    assert t12.panels["start"].value().top.text() == "2-DB16 + 2-DB12"  # (the same as the master)
+    assert d.work[k6].zones["end"].top.text() == "2-DB16 + 2-DB12"  # (and over its support)
+    d.accept()
+    r12 = read_span(doc.model, _span(doc.model, "B12"))
+    r0 = read_span(doc.model, _span(doc.model, "B0"))
+    assert sorted(r0.masters) == ["end", "mid"] and set(r12.same_as) == {"mid", "start"}
+    # the span with the master alone: the one not shown follows on OK
+    d = BeamRebarDialog(doc, ["B0"])
+    t0 = d.tab_of[d.spans[0].key()]
+    t0.panels["mid"].bottom_stack.set_value([BarLayer.of((3, "DB20"))], "DB16")
+    t0.panels["mid"].changed.emit()
+    d.accept()
+    assert read_span(doc.model, _span(doc.model, "B12")).zones["mid"].bottom.text() == "3-DB20"
+    # shown alone: the link to the master not shown, the bars not edited here
+    d = BeamRebarDialog(doc, ["B12"])
+    t12 = d.tab_of[d.spans[0].key()]
+    assert t12.panels["mid"].same_box.currentText() == "Same as Span B0 mid"
+    assert not t12.panels["mid"].bottom_stack.isEnabled()
+    d.reject()
+    # the other side of a support changed: no longer the same as the master (told)
+    d = BeamRebarDialog(doc, ["B0", "B6", "B12"])
+    k0, k6, k12 = (sp.key() for sp in d.spans)
+    d.tabs.setCurrentIndex(1)
+    t6 = d.tab_of[k6]
+    t6.panels["end"].top_stack.set_value([BarLayer.of((4, "DB16"))], "DB16")
+    t6.panels["end"].changed.emit()
+    d.redraw()
+    assert (k12, "start") not in d.links and "No longer same as master" in d.notes.text()
+    # a master unticked: the sections the same as it keep their bars, their own again
+    d.tab_of[k0].panels["mid"].master_box.setChecked(False)
+    assert (k12, "mid") not in d.links
+    d.accept()
+    assert read_span(doc.model, _span(doc.model, "B12")).same_as == {}
+
+
+def test_corner_count_locked_keeps_every_bar(app):
+    """(2026-12-09) A layer given as one group of 3 with the corner count locked: 2 corners + 1, no
+    bar lost."""
+    from structstudio.app.reinforcement_dialogs import BarRow
+    m = _model()
+    row = BarRow(m, 1000.0, "mm")
+    row.lock_count()
+    row.set_value(BarLayer.of((3, "DB20")), "DB16")
+    assert row.value().total() == 3
+
+
+def test_inner_stirrup_legs_hang_on_middle_bars_top_and_bottom(app):
+    """(2026-12-09) An inner leg is a single leg hooked around a middle bar of the 1st top layer
+    and one of the 1st bottom layer below it: 3 legs need such a pair, else said (window, Check
+    Model); the legs box allows only as many as there are pairs."""
+    from structstudio.app.document import Document
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog
+    from structstudio.model.beam_rebar import span_problems
+    from structstudio.model.reinforcement import leg_bars, legs_problem
+    b, c, td = 0.3, 0.03, 0.009
+    assert len(leg_bars(b, c, td, [0.016] * 3, [0.016] * 3)) == 1  # (the middle bars, one above the other)
+    assert leg_bars(b, c, td, [0.016] * 3, [0.016] * 2) == []  # (no middle bar below)
+    assert leg_bars(b, c, td, [0.016] * 4, [0.016] * 3) == []  # (not one above the other)
+    assert legs_problem(3, []) and not legs_problem(2, []) and not legs_problem(3, [(0, 0, 0.016, 0.016)])
+    m = _model()
+    r = _bars()
+    r.zones["mid"].stirrup_legs = 3
+    write_span(m, _span(m, "B0"), r)
+    assert any(p[1] == "REBAR_STIRRUP_LEGS" for p in span_problems(m))
+    d = BeamRebarDialog(Document(m), ["B0"])
+    t = d.tab_of[d.spans[0].key()]
+    pn = t.panels["mid"]
+    d.redraw()
+    assert "3 legs need 1 middle bar" in pn.view.problem and "middle bar" in t.notes.text()
+    pn.top_stack.set_value([BarLayer.of((2, "DB16"), (1, "DB16"))], "DB16")
+    pn.bottom_stack.set_value([BarLayer.of((2, "DB16"), (1, "DB16"))], "DB16")
+    pn.changed.emit()
+    d.redraw()
+    assert pn.view.problem == "" and pn.legs.maximum() == 3
+    pn.view.grab()  # (drawn: the inner leg hooked on the middle bars)
+    d.reject()
+
+
+def test_tie_legs_are_placed_symmetrically(app):
+    """(2026-12-09) Inner legs (beam stirrups, column ties) spread evenly between the outer legs
+    onto the nearest middle bars - symmetric; an odd number of inner legs with no middle bar is
+    said."""
+    from structstudio.app.reinforcement_views import ColumnSectionView, _inner
+    from structstudio.model.reinforcement import spread_legs
+    assert _inner(5, 4) == [1, 3] and _inner(5, 3) == [2] and _inner(6, 4) == [2, 3] and _inner(5, 5) == [1, 2, 3]
+    assert not spread_legs([1.0, 2.0], 0.0, 3.0, 1)[1]  # (4 bars, 3 legs: no middle bar)
+    v = ColumnSectionView()
+    v.set_data({"b": 0.4, "h": 0.4}, 5, 5, 8, 0.02, 0.009, 0.04, 4, 3, 1000.0, "mm")
+    assert v.problem == ""
+    v.set_data({"b": 0.4, "h": 0.4}, 4, 4, 8, 0.02, 0.009, 0.04, 3, 4, 1000.0, "mm")
+    assert "not symmetric" in v.problem
+    v.grab()

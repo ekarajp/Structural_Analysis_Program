@@ -94,6 +94,12 @@ class SpanRebar:
     end_reach_len: float = q("length", 0.0)
     bottom_cut: str = "L/8"
     bottom_cut_len: float = q("length", 0.0)
+    # (2026-12-09) master sections and the sections that are the same as one: ``masters`` the
+    # zones (keys as the zones') that others may follow; ``same_as`` zone -> "frame:zone" of
+    # the master, that zone named as the master frame's own (start = its I end) - so it reads
+    # the same whichever way either frame is drawn
+    masters: List[str] = field(default_factory=list)
+    same_as: Dict[str, str] = field(default_factory=dict)
 
     def zone(self, key: str) -> BeamZone:
         z = self.zones.get(key)
@@ -111,6 +117,8 @@ class SpanRebar:
         r.start_kind, r.end_kind = self.end_kind, self.start_kind
         r.start_reach, r.end_reach = self.end_reach, self.start_reach
         r.start_reach_len, r.end_reach_len = self.end_reach_len, self.start_reach_len
+        r.masters = [_FLIP.get(k, k) for k in self.masters]
+        r.same_as = {_FLIP.get(k, k): v for k, v in self.same_as.items()}  # (the master's own: as is)
         return r
 
     def signature(self) -> tuple:
@@ -183,6 +191,56 @@ def spans_of(model, frames: Sequence[str], lines=None) -> Tuple[List[Span], List
 def _forward(model, line, frame: str) -> bool:
     i = line.frames.index(frame)
     return model.frames[frame].point_i == line.points[i]
+
+
+_FLIP = {"start": "end", "end": "start"}
+
+
+def zone_ref(model, span: Span, zk: str) -> str:
+    """The name of zone ``zk`` (along the line) of ``span`` as a master: "frame:zone", the zone
+    as its first frame's own."""
+    f = span.frames[0]
+    return f"{f}:{zk if _forward(model, span.line, f) else _FLIP.get(zk, zk)}"
+
+
+def resolve_ref(model, line, ref: str):
+    """(span, zone along ``line``) a master's name points at on ``line``, or None."""
+    f, _, zk = str(ref).partition(":")
+    if f not in getattr(line, "frames", []) or not zk:
+        return None
+    for i in range(len(line.segments)):
+        sp = Span(line, i)
+        if f in sp.frames:
+            return sp, (zk if _forward(model, line, f) else _FLIP.get(zk, zk))
+    return None
+
+
+def follow_masters(model, line) -> List[str]:
+    """Every span of ``line`` whose section is the same as a master takes the master's bars; a
+    link to a section that is no longer a master is dropped (the bars kept).  The spans changed
+    (titles)."""
+    changed = []
+    for i in range(len(line.segments)):
+        sp = Span(line, i)
+        r = read_span(model, sp)
+        if r is None or not r.same_as:
+            continue
+        hit = False
+        for zk, ref in list(r.same_as.items()):
+            got = resolve_ref(model, line, ref)
+            mr = read_span(model, got[0]) if got else None
+            if got is None or mr is None or got[1] not in mr.masters or got[1] not in mr.zones:
+                del r.same_as[zk]
+                hit = True
+                continue
+            want = mr.zones[got[1]]
+            if zk not in r.zones or r.zones[zk].signature() != want.signature():
+                r.zones[zk] = copy.deepcopy(want)
+                hit = True
+        if hit:
+            write_span(model, sp, r)
+            changed.append(span_title(model, sp))
+    return changed
 
 
 def read_span(model, span: Span) -> Optional[SpanRebar]:
@@ -440,6 +498,33 @@ def span_fit_problems(model, r: SpanRebar, section: str, keys=None, titles=None)
     return out
 
 
+def span_leg_problems(model, r: SpanRebar, section: str, keys=None) -> List[str]:
+    """(2026-12-09) The zones whose stirrup has more legs than middle bars to hang them on (the
+    1st top and bottom layers, one above the other: ``leg_bars``)."""
+    from .reinforcement import layer_xs, leg_bars, legs_problem
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    shape = section_shape(model, section)
+    if shape is None or "b" not in shape:
+        return []
+
+    def d(sz):
+        return sizes[sz].diameter * L if sz in sizes else 0.0
+    out = []
+    for key in (keys or [k for k in SPAN_ZONES if k in r.zones]):
+        z = r.zones.get(key)
+        if z is None or z.is_empty() or z.stirrup_legs <= 2:
+            continue
+        tl, bl = z.top_layers(), z.bottom_layers()
+        t1 = tl[0].diameters(d) if tl else []
+        pairs = leg_bars(shape["b"], r.cover * L, d(z.stirrup_size), t1, bl[0].diameters(d) if bl else [])
+        xs1 = layer_xs(shape["b"], r.cover * L, d(z.stirrup_size), t1) if t1 else [0.0]
+        p = legs_problem(z.stirrup_legs, pairs, xs1[0], xs1[-1])
+        if p:
+            out.append(f"{section}: {ZONE_TITLES.get(key, key).lower()} - {p}")
+    return out
+
+
 def bottom_into_support(model, r: SpanRebar, ends) -> List[str]:
     """The ends whose bottom bars are fewer than ACI 318-19 9.7.3.8.1 asks of the midspan's
     (1/3 into a pinned support, 1/4 into one that takes moment) - one line each."""
@@ -538,6 +623,8 @@ def span_problems(model, lines=None) -> List[tuple]:
         for sec in sorted({model.frames[f].section for f in frames}):
             for p in span_fit_problems(model, r, sec, zone_keys(sp)):
                 out.append(("warning", "REBAR_BARS_DONT_FIT", f"{title}: the bars do not fit - {p}", frames))
+            for p in span_leg_problems(model, r, sec, zone_keys(sp)):
+                out.append(("warning", "REBAR_STIRRUP_LEGS", f"{title}: {p}", frames))
         if sp.kind == "span":
             for p in bottom_into_support(model, r, ends):
                 out.append(("warning", "REBAR_BOTTOM_INTO_SUPPORT", f"{title}: {p}", frames))
@@ -589,6 +676,7 @@ def copy_to_spans(model, source: Span, targets: Sequence[Span]) -> dict:
         mirror = sum(a == b for a, b in zip(src_ends[::-1], auto))
         flip = mirror > plain
         rr = r.flipped() if flip else copy.deepcopy(r)
+        rr.masters, rr.same_as = [], {}  # (masters and links are of the source's own line)
         rr.start_kind = rr.end_kind = ""  # (the ends: as the target's structure gives them)
         rr.label, rr.tag_locked = "", False
         write_span(model, t, rr)

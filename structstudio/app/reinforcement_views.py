@@ -11,7 +11,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.beam_lines import BeamLine, Segment, Support
 from ..model.reinforcement import (BEAM_POSITIONS, MIN_CLEAR, POSITION_TITLES, bar_fit, clear_rule,  # noqa: F401
-                                   layer_fit, layer_gap, layer_xs, layers_room, ring_fit)
+                                   layer_fit, layer_gap, layer_xs, layers_room, leg_bars, legs_problem, pick_legs,
+                                   ring_fit, spread_legs)
 
 # a colour for each schedule position (the same in the elevation and the section titles)
 POSITION_COLORS = {"end": "#d35400", "mid": "#2471a3", "interior": "#c0392b", "cant_supp": "#7d3c98",
@@ -85,6 +86,12 @@ class BeamSectionView(_View):
         self.problem = self._check()
         self.update()
 
+    def _first_dias(self, side: str) -> List[float]:
+        e = next((e for e in self.layers if e[0] == side and e[1] and e[2]), None)
+        if e is None:
+            return []
+        return list(e[3]) if len(e) > 3 else [e[2]] * e[1]
+
     def _check(self) -> str:
         if not self.shape:
             return ""
@@ -104,7 +111,10 @@ class BeamSectionView(_View):
         ok, room = layers_room(self.shape["h"], self.cover, self.tie_d, tops, bots)
         if not ok:
             return f"layers do not fit in the depth ({_fmt(-room * 1000)} mm over)"
-        return ""
+        t1 = self._first_dias("top")
+        xs1 = layer_xs(b, self.cover, self.tie_d, t1) if t1 else [0.0]
+        return legs_problem(getattr(self, "legs", 2), leg_bars(b, self.cover, self.tie_d, t1, self._first_dias("bottom")),
+                            xs1[0], xs1[-1])
 
     def paintEvent(self, _):
         p = QtGui.QPainter(self)
@@ -149,22 +159,20 @@ class BeamSectionView(_View):
         p.setPen(_pen("#555" if bg.lightness() > 128 else "#bbb", max(1.0, td * s)))
         p.drawRoundedRect(QtCore.QRectF(X(-b / 2 + c + td / 2), Y(c + td / 2), (b - 2 * c - td) * s,
                                         (h - 2 * c - td) * s), 3, 3)
-        # the stirrup's inner legs (legs - 2): at the top layer's inner bars where there are
-        # enough, else evenly across - their places are the detailer's; the count is the set's
+        t1 = self._first_dias("top")
+        if t1:  # (the stirrup's 135-degree hooks, at a top corner bar)
+            xc0 = layer_xs(b, c, td, t1)[0]
+            _hoop_hook(p, X(xc0), Y(c + td + t1[0] / 2), (t1[0] / 2 + td / 2) * s, _tail_px(td, s))
+        # the stirrup's inner legs (legs - 2), as they are bent: a single leg hooked 135 degrees
+        # around a middle bar of the 1st top layer and one of the 1st bottom layer below it
+        # (leg_bars) - none drawn where there are no such bars (said under the section)
         inner = max(getattr(self, "legs", 2) - 2, 0)
         if inner:
-            top1 = next((e for e in self.layers if e[0] == "top" and e[1]), None)
-            xs1 = layer_xs(b, c, td, top1[3] if top1 and len(top1) > 3 else ([top1[2]] * top1[1] if top1 else []))
-            mid = xs1[1:-1]
-            if len(mid) >= inner:
-                pick = [mid[round(i * (len(mid) - 1) / max(inner - 1, 1))] for i in range(inner)] if inner > 1 \
-                    else [mid[len(mid) // 2]]
-            else:
-                lo_, hi_ = -b / 2 + c + td / 2, b / 2 - c - td / 2
-                pick = [lo_ + (hi_ - lo_) * (i + 1) / (inner + 1) for i in range(inner)]
-            p.setPen(_pen(fg, max(1.0, td * s)))
-            for x in pick:
-                p.drawLine(QtCore.QPointF(X(x), Y(c + td / 2)), QtCore.QPointF(X(x), Y(h - c - td / 2)))
+            t1, b1 = self._first_dias("top"), self._first_dias("bottom")
+            xs1 = layer_xs(b, c, td, t1) if t1 else [0.0]
+            for xt, xb, dt, db_ in pick_legs(leg_bars(b, c, td, t1, b1), inner, xs1[0], xs1[-1]):
+                _crosstie(p, X(xt), Y(c + td + dt / 2), X(xb), Y(h - c - td - db_ / 2),
+                          (dt / 2 + td / 2) * s, (db_ / 2 + td / 2) * s, _tail_px(td, s))
         # bars
         p.setPen(_pen(fg, 0.8))
         p.setBrush(QtGui.QColor(self.color))
@@ -249,6 +257,9 @@ class ColumnSectionView(_View):
                         f"{_fmt(need * 1000)} mm, {rule})")
         if self.legs2 > self.n3 or self.legs3 > self.n2:
             return "more tie legs than bars on a face"
+        for n, legs, axis in ((self.n3, self.legs2, "local 2"), (self.n2, self.legs3, "local 3")):
+            if not _inner_symmetric(n, legs):
+                return f"{legs} legs along {axis} not symmetric (no middle bar)"
         return ""
 
     def paintEvent(self, _):
@@ -290,6 +301,8 @@ class ColumnSectionView(_View):
             p.drawRoundedRect(QtCore.QRectF(cx - (b / 2 - c - td / 2) * s, cy - (h / 2 - c - td / 2) * s,
                                             (b - 2 * c - td) * s, (h - 2 * c - td) * s), 3, 3)
             x0, y0 = b / 2 - c - td - db / 2, h / 2 - c - td - db / 2
+            R, tail = (db / 2 + td / 2) * s, _tail_px(td, s)
+            _hoop_hook(p, cx - x0 * s, cy - y0 * s, R, tail)
             xs = [-x0 + 2 * x0 * i / (self.n3 - 1) for i in range(self.n3)]  # along local 3 (width)
             ys = [-y0 + 2 * y0 * i / (self.n2 - 1) for i in range(self.n2)]  # along local 2 (depth)
             pts = set()
@@ -298,14 +311,14 @@ class ColumnSectionView(_View):
             for y in ys:
                 pts |= {(round(-x0, 9), round(y, 9)), (round(x0, 9), round(y, 9))}
             bars = [(cx + x * s, cy + y * s) for x, y in sorted(pts)]
-            # inner tie legs (straight cross ties through the middle bars)
-            p.setPen(_pen(tie_pen.color(), max(1.0, td * s * 0.8), QtCore.Qt.DashLine))
+            # inner tie legs: crossties hooked 135 degrees around a bar on each face, placed
+            # symmetrically (spread_legs)
             for i in _inner(self.n3, self.legs2):  # legs across the depth, at bars along the width
                 x = cx + xs[i] * s
-                p.drawLine(QtCore.QPointF(x, cy - y0 * s), QtCore.QPointF(x, cy + y0 * s))
-            for i in _inner(self.n2, self.legs3):
+                _crosstie(p, x, cy - y0 * s, x, cy + y0 * s, R, R, tail)
+            for i in _inner(self.n2, self.legs3):  # legs across the width, at bars up the depth
                 y = cy + ys[i] * s
-                p.drawLine(QtCore.QPointF(cx - x0 * s, y), QtCore.QPointF(cx + x0 * s, y))
+                _crosstie(p, cx - x0 * s, y, cx + x0 * s, y, R, R, tail)
         if not circle:  # the local axes: 2 up the depth, 3 across the width
             ax, ay = r.left() + 14, r.bottom() - 54
             p.setPen(_pen(fg, 1.2))
@@ -337,14 +350,53 @@ class ColumnSectionView(_View):
 
 
 def _inner(n_bars: int, legs: int) -> List[int]:
-    """Indices of the middle bars that inner tie legs hold (legs - 2 of them, spread out)."""
+    """Indices of the middle bars that inner tie legs hold (legs - 2 of them), spread
+    symmetrically (`spread_legs` on the bar indices)."""
     extra = max(0, min(legs, n_bars) - 2)
     if extra <= 0 or n_bars <= 2:
         return []
-    inner = list(range(1, n_bars - 1))
-    if extra >= len(inner):
-        return inner
-    return [inner[round((len(inner) - 1) * (i + 0.5) / extra - 0.5)] for i in range(extra)]
+    idx, _sym = spread_legs([float(i) for i in range(1, n_bars - 1)], 0.0, float(n_bars - 1), extra)
+    return [i + 1 for i in idx]
+
+
+def _inner_symmetric(n_bars: int, legs: int) -> bool:
+    extra = max(0, min(legs, n_bars) - 2)
+    if extra <= 0 or n_bars <= 2:
+        return True
+    return spread_legs([float(i) for i in range(1, n_bars - 1)], 0.0, float(n_bars - 1), extra)[1]
+
+
+def _tail_px(td: float, s: float) -> float:
+    """A hook's straight end as drawn: short (4 tie diameters, at least 3 px) - it shows the hook
+    without crowding the section."""
+    return max(3.0, 4 * td * s)
+
+
+def _crosstie(p, ax, ay, bx, by, ra, rb, tail):
+    """A single leg from bar A to bar B (screen px), hooked 135 degrees around each: the leg up
+    the bars' side, the hook's end turned back into the core at 45 degrees (the pen as set)."""
+    dx, dy = bx - ax, by - ay
+    L = math.hypot(dx, dy)
+    if L <= 0:
+        return
+    p.save()
+    p.translate(ax, ay)
+    p.rotate(math.degrees(math.atan2(-dx, dy)))  # (local y from A to B)
+    p.drawLine(QtCore.QPointF(-ra, 0), QtCore.QPointF(-rb, L))
+    k = 0.7071
+    for yc, R, span, sgn in ((0.0, ra, -135, 1), (L, rb, 135, -1)):
+        p.drawArc(QtCore.QRectF(-R, yc - R, 2 * R, 2 * R), 180 * 16, span * 16)
+        ex, ey = R * k, yc - sgn * R * k
+        p.drawLine(QtCore.QPointF(ex, ey), QtCore.QPointF(ex + tail * k, ey + sgn * tail * k))
+    p.restore()
+
+
+def _hoop_hook(p, x, y, R, tail):
+    """A closed hoop's two 135-degree hooks at its top-left corner bar (x, y px): both ends turned
+    into the core at 45 degrees."""
+    k = 0.7071
+    for ox, oy in ((R, -R * 0.35), (-R * 0.35, R)):
+        p.drawLine(QtCore.QPointF(x + ox, y + oy), QtCore.QPointF(x + ox + tail * k, y + oy + tail * k))
 
 
 # ---------------------------------------------------------------------------- elevation

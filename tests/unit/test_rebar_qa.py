@@ -448,23 +448,25 @@ def test_W04_one_tag_on_two_details_is_found_and_a_copy_does_not_take_the_tag(ap
 def test_RB_B03_stirrup_legs_shown_in_the_section_and_the_elevation(app):
     from structstudio.app.document import Document
     m = _model()
-    z = BeamZone(top=BarLayer(6, "DB16"), bottom=BarLayer(4, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
+    # (2026-12-09, on purpose: an inner leg hangs on a middle bar top and bottom - 5 bars each side,
+    # 3 middle pairs: up to 5 legs)
+    z = BeamZone(top=BarLayer(5, "DB16"), bottom=BarLayer(5, "DB16"), stirrup_size="RB9", stirrup_spacing=0.15)
     m.design.beam_reinforcement["BS1"] = BeamReinforcement("BS1", "SD40", "SR24", 0.03,
                                                            {p: copy.deepcopy(z) for p in ("end", "mid", "interior")})
     m.frames["B0"].reinforcement = "BS1"
     doc = Document(m)
     imgs = {}
-    for legs in (2, 4, 6):
+    for legs in (2, 3, 5):
         for zz in doc.model.design.beam_reinforcement["BS1"].zones.values():
             zz.stirrup_legs = legs
         d = _elevation(doc, "BS1")
         v = d.panels["mid"].view
-        assert v.legs == legs
+        assert v.legs == legs and v.problem == ""
         imgs[legs] = v.grab().toImage()
         d.reject()
-    assert imgs[2] != imgs[4] != imgs[6] and imgs[2] != imgs[6]
+    assert imgs[2] != imgs[3] != imgs[5] and imgs[2] != imgs[5]
     r2 = _reopen(doc.model).design.beam_reinforcement["BS1"]
-    assert r2.zones["mid"].stirrup_legs == 6
+    assert r2.zones["mid"].stirrup_legs == 5
 
 
 def test_RB_B01_B02_the_drawing_and_the_check_lay_the_bars_alike():

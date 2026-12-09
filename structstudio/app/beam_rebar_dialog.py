@@ -22,10 +22,11 @@ from ..display_units import DisplayUnits
 from ..model.beam_lines import beam_lines
 from ..model.beam_rebar import (BOTTOM_CUT_RULES, CANTILEVER_TITLE, KIND_TITLES, MOMENT, PINNED, REACH_RULES,
                                 SPAN_ZONES, STIRRUP_ZONES, ZONE_TITLES, Span, SpanRebar, bottom_into_support,
-                                bottom_layout, end_info, facing_zone, read_span, span_fit_problems, span_title,
-                                spans_of, stirrup_layout, write_span, zone_keys, zone_layout)
+                                bottom_layout, end_info, facing_zone, follow_masters, read_span, resolve_ref,
+                                span_fit_problems, span_leg_problems, span_title, spans_of, stirrup_layout, write_span, zone_keys,
+                                zone_layout, zone_ref)
 from ..model.rebar_defaults import default_cover
-from ..model.reinforcement import BeamZone, apply_corners, is_concrete_frame, lengths_text, max_layers, set_lengths
+from ..model.reinforcement import BeamZone, leg_bars, apply_corners, is_concrete_frame, lengths_text, max_layers, set_lengths
 from .beam_elevation import ElevationScroll, SpanElevationView, build_drawing, zone_color
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, PositionPanel, _concrete_sections, _first, _fit_to_screen,
                                     _natural, default_set, rebar_materials, support_geometry)
@@ -193,11 +194,13 @@ class _SpanTab(QtWidgets.QWidget):
         self.tag = QtWidgets.QLineEdit(r.label or "")
         self.tag.setMaxLength(20)
         self.tag.setPlaceholderText("Auto Tag")
-        row.addWidget(self.tag, 1)
+        self.tag.setMaximumWidth(120)
+        row.addWidget(self.tag)
         self.tag_lock = QtWidgets.QCheckBox("Lock tag")
         self.tag_lock.setChecked(bool(r.tag_locked))
         self.tag.textEdited.connect(lambda t: self.tag_lock.setChecked(bool(t)))
         row.addWidget(self.tag_lock)
+        row.addStretch(1)
         lay.addLayout(row)
         self.ends = QtWidgets.QLabel("")
         self.ends.setWordWrap(True)
@@ -250,6 +253,16 @@ class _SpanTab(QtWidgets.QWidget):
             pn.set_value(r.zones.get(zk) or BeamZone(), dialog._long_default, dialog._tie_default,
                          dialog._sp_default)
             pn.changed.connect(lambda zk=zk: dialog._panel_changed(self, zk))
+            link = QtWidgets.QHBoxLayout()
+            pn.master_box = QtWidgets.QCheckBox("Master")
+            pn.master_box.setToolTip("Other sections can be the same as this one")
+            pn.same_box = QtWidgets.QComboBox()
+            pn.same_box.setToolTip("Same bars as a master section (follows it)")
+            link.addWidget(pn.master_box)
+            link.addWidget(pn.same_box, 1)
+            pn.layout().insertLayout(0, link)
+            pn.master_box.toggled.connect(lambda on, zk=zk: dialog._master_toggled(self, zk, on))
+            pn.same_box.activated.connect(lambda *_a, zk=zk: dialog._same_chosen(self, zk))
             cards.addWidget(pn, 1)
             self.panels[zk] = pn
         for pn in self.panels.values():
@@ -331,6 +344,20 @@ class BeamRebarDialog(QtWidgets.QDialog):
             apply_corners(r)
             self.work[sp.key()] = r
         self.ends = {sp.key(): end_info(m, sp) for sp in self.spans}
+        # master sections and the sections the same as one (by the master's name: zone_ref)
+        self._span_of = {sp.key(): sp for sp in self.spans}
+        self._ref_of = {(sp.key(), zk): zone_ref(m, sp, zk) for sp in self.spans for zk in zone_keys(sp)}
+        self._key_of_ref = {v: k for k, v in self._ref_of.items()}
+        self.masters = {(sp.key(), zk) for sp in self.spans for zk in self.work[sp.key()].masters
+                        if (sp.key(), zk) in self._ref_of}
+        self.links: Dict[tuple, str] = {}
+        for sp in self.spans:
+            for zk, ref in self.work[sp.key()].same_as.items():
+                tgt = self._key_of_ref.get(ref)
+                if (sp.key(), zk) in self._ref_of and (tgt is None or tgt in self.masters) and \
+                        (sp.key(), zk) not in self.masters:
+                    self.links[(sp.key(), zk)] = ref
+        self._unlinked: List[tuple] = []
         # a span without bars starts, over a support that takes moment, from the top bars the
         # span beyond has there (one set of bars over a support)
         for sp in self.spans:
@@ -481,6 +508,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
             self.tab_of[sp.key()] = t
             self._holders[sp.key()].layout().addWidget(t)
             self._fill_section(t)
+            self._refresh_links([t])
         return t
 
     def _tab_changed(self, i: int):
@@ -530,34 +558,144 @@ class BeamRebarDialog(QtWidgets.QDialog):
         t = self.tab_of.get(sp.key())
         if t is not None:
             t.read(r)
+        r.masters = [zk for zk in zone_keys(sp) if (sp.key(), zk) in self.masters]
+        r.same_as = {zk: ref for (k, zk), ref in self.links.items() if k == sp.key()}
         return r
 
     # ------------------------------------------------------------------- one set of bars over a support
+    # ------------------------------------------------------------------- a section's bars changed
+    def _zone_get(self, key) -> BeamZone:
+        spk, zk = key
+        t = self.tab_of.get(spk)
+        if t is not None:
+            return t.panels[zk].value()
+        return copy.deepcopy(self.work[spk].zones.get(zk) or BeamZone())
+
+    def _zone_set(self, key, z: BeamZone, top_only: bool = False):
+        spk, zk = key
+        t = self.tab_of.get(spk)
+        was, self._syncing = self._syncing, True
+        try:
+            if t is not None:
+                pn = t.panels[zk]
+                if top_only:
+                    pn.top_stack.set_value(copy.deepcopy(z.top_layers()), self._long_default)
+                else:
+                    pn.set_value(copy.deepcopy(z), self._long_default, self._tie_default, self._sp_default)
+            else:
+                zz = self.work[spk].zone(zk)
+                if top_only:
+                    zz.set_layers(copy.deepcopy(z.top_layers()), zz.bottom_layers())
+                else:
+                    self.work[spk].zones[zk] = copy.deepcopy(z)
+        finally:
+            self._syncing = was
+
     def _panel_changed(self, tab: _SpanTab, zk: str):
         if self._loading or self._syncing or getattr(tab, "_loading", False):
             return
-        sp = tab.span
-        sides = [s_ for s_ in (0, 1) if self.ends[sp.key()][s_]["kind"] == MOMENT
-                 and facing_zone(sp, s_) == zk] if sp.kind == "span" else \
-            [s_ for s_ in (0, 1) if self.ends[sp.key()][s_]["kind"] == MOMENT]
-        src = tab.panels[zk].top_stack.value()
-        self._syncing = True
+        self._changed((tab.span.key(), zk), set(), True)
+        self._refresh_links()
+        self.schedule_redraw()
+
+    def _changed(self, key, seen: set, direct: bool = False):
+        """Section ``key`` changed: the sections the same as it (a master) follow; over a support
+        that takes moment the other side's top bars follow (one set of bars) - a section the same
+        as a master whose bars that changes is no longer the same (told)."""
+        if key in seen:
+            return
+        seen.add(key)
+        spk, zk = key
+        z = self._zone_get(key)
+        if not direct and key in self.links:
+            tgt = self._key_of_ref.get(self.links[key])
+            if tgt is None or self._zone_get(tgt).signature() != z.signature():
+                del self.links[key]
+                self._unlinked.append(key)
+        if key in self.masters:
+            ref = self._ref_of[key]
+            for k2, r2 in list(self.links.items()):
+                if r2 == ref and k2 not in seen:
+                    self._zone_set(k2, z)
+                    self._changed(k2, seen)
+        sp = self._span_of[spk]
+        ends = self.ends[spk]
+        sides = [s_ for s_ in (0, 1) if ends[s_]["kind"] == MOMENT and
+                 (sp.kind != "span" or facing_zone(sp, s_) == zk)]
+        src = [b.signature() for b in z.top_layers()]
+        for side in sides:
+            nxt = ends[side]["next"]
+            if nxt is None or nxt.key() not in self.work:
+                continue  # (a span beyond the ones shown: on OK)
+            ok = (nxt.key(), facing_zone(nxt, 1 - side))
+            if [b.signature() for b in self._zone_get(ok).top_layers()] != src:
+                self._zone_set(ok, z, top_only=True)
+                self._changed(ok, seen)
+
+    # ------------------------------------------------------------------- master sections
+    def _refresh_links(self, tabs=None):
+        """The Master boxes and Same as lists of the cards (the masters shown by their numbers)."""
+        m = self.model
+        masters = sorted(self.masters, key=lambda k: self.numbers[k])
+        was, self._syncing = self._syncing, True
         try:
-            for side in sides:
-                nxt = self.ends[sp.key()][side]["next"]
-                if nxt is None or nxt.key() not in self.work:
-                    continue  # (a span beyond the ones shown: on OK)
-                other_zone = facing_zone(nxt, 1 - side)
-                ot = self.tab_of.get(nxt.key())
-                if ot is not None:
-                    pn = ot.panels[other_zone]
-                    if [b.signature() for b in pn.top_stack.value()] != [b.signature() for b in src]:
-                        pn.top_stack.set_value(copy.deepcopy(src), self._long_default)
-                else:
-                    z = self.work[nxt.key()].zone(other_zone)
-                    z.set_layers(copy.deepcopy(src), z.bottom_layers())
+            for t in (tabs or list(self.tab_of.values())):
+                for zk, pn in t.panels.items():
+                    key = (t.span.key(), zk)
+                    linked, master = key in self.links, key in self.masters
+                    pn.master_box.blockSignals(True)
+                    pn.master_box.setChecked(master)
+                    pn.master_box.setEnabled(not linked)
+                    pn.master_box.blockSignals(False)
+                    cb = pn.same_box
+                    cb.blockSignals(True)
+                    cb.clear()
+                    cb.addItem("Own bars", None)
+                    for mk in masters:
+                        if mk != key:
+                            cb.addItem(f"Same as {self.numbers[mk]}", self._ref_of[mk])
+                    ref = self.links.get(key)
+                    if ref and cb.findData(ref) < 0:  # (a master on a span not shown)
+                        got = resolve_ref(m, self.line, ref)
+                        cb.addItem(f"Same as {span_title(m, got[0])} {got[1]}" if got else f"Same as {ref}", ref)
+                    cb.setCurrentIndex(cb.findData(ref) if ref else 0)
+                    cb.setEnabled(not master and cb.count() > 1)
+                    cb.blockSignals(False)
+                    for w in (pn.top_stack, pn.bottom_stack, pn.stirrup, pn.legs, pn.spacing):
+                        w.setEnabled(not linked)
         finally:
-            self._syncing = False
+            self._syncing = was
+
+    def _master_toggled(self, tab: _SpanTab, zk: str, on: bool):
+        if self._loading or self._syncing:
+            return
+        key = (tab.span.key(), zk)
+        if on:
+            self.masters.add(key)
+        else:
+            self.masters.discard(key)
+            ref = self._ref_of[key]
+            for k2 in [k for k, r in self.links.items() if r == ref]:
+                del self.links[k2]  # (their bars kept, their own again)
+        self._refresh_links()
+        self.schedule_redraw()
+
+    def _same_chosen(self, tab: _SpanTab, zk: str):
+        if self._loading or self._syncing:
+            return
+        key = (tab.span.key(), zk)
+        ref = tab.panels[zk].same_box.currentData()
+        if not ref:
+            self.links.pop(key, None)
+        else:
+            self.links[key] = ref
+            tgt = self._key_of_ref.get(ref)
+            if tgt is not None:
+                self._zone_set(key, self._zone_get(tgt))
+                self._changed(key, {tgt}, True)
+            if key in self._unlinked:
+                self._unlinked.remove(key)
+        self._refresh_links()
         self.schedule_redraw()
 
     def _beyond(self, values) -> List[tuple]:
@@ -640,7 +778,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
     def _fit_toggled(self, on):
         self.elev.fit = on
         self.elev_scroll.update_width()
-        self._window_moved()
+        QtCore.QTimer.singleShot(0, self._window_moved)  # (once the view has its new width)
 
     def _first_sizes(self):
         total = sum(self.split.sizes())
@@ -650,7 +788,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
 
     def _window_moved(self, *_):
         bar = self.elev_scroll.horizontalScrollBar()
-        x0, k = self.elev.x_map
+        x0, k = self.elev.current_map()
         vw = self.elev_scroll.viewport().width()
         # (the overview only when the spans selected do not all fit in the view)
         extent = (self.spans[-1].segment.end - self.spans[0].segment.start) * k
@@ -667,7 +805,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.overview.set_window((bar.value() - x0) / k - a0, (bar.value() + vw - x0) / k - a0)
 
     def _go_to(self, station: float):
-        x0, k = self.elev.x_map
+        x0, k = self.elev.current_map()
         bar = self.elev_scroll.horizontalScrollBar()
         bar.setValue(int(x0 + (station + self.spans[0].segment.start) * k - self.elev_scroll.viewport().width() / 2))
 
@@ -739,6 +877,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
                           for i, b in enumerate(lst)]
                 pn.view.agg = r.aggregate * L
                 pn.view.set_data(shp, layers, cover, td, km, self.ulen, zone_color(sp, zk), z.stirrup_legs)
+                if shp:  # (inner legs only where middle bars top and bottom can take them)
+                    room = 2 + len(leg_bars(shp["b"], cover, td, pn.view._first_dias("top"),
+                                            pn.view._first_dias("bottom")))
+                    pn.legs.setMaximum(max(room, pn.legs.value()))
+                    pn.legs.setToolTip("More than 2: a middle bar top and bottom for each extra leg")
                 if shp:
                     tl = [max(b.diameters(dmap)) for b in z.top_layers() if b.total()]
                     bl = [max(b.diameters(dmap)) for b in z.bottom_layers() if b.total()]
@@ -756,15 +899,22 @@ class BeamRebarDialog(QtWidgets.QDialog):
             probs = []
             for sec in secs:
                 probs += [f"do not fit - {p}" for p in span_fit_problems(m, r, sec, zone_keys(sp))]
+                probs += span_leg_problems(m, r, sec, zone_keys(sp))
             if sp.kind == "span":
                 probs += bottom_into_support(m, r, ends)
             t.notes.setText("; ".join(probs))
             t.laps.setText(("ld / lap class B (ACI 318-19 25.4, 25.5): " +
                             lengths_text(set_lengths(m, "Beam", r, secs), km, self.ulen, "Beam")) if r.zones else "")
         beyond = self._beyond(values)
-        self.notes.setText(("On OK the support top bars also go to: " + "; ".join(
-                                f"{span_title(m, nxt)} (now {theirs.top_text() if theirs else '-'})"
-                                for nxt, _zk, _src, theirs in beyond)) if beyond else "")
+        notes = []
+        if beyond:
+            notes.append("On OK the support top bars also go to: " + "; ".join(
+                f"{span_title(m, nxt)} (now {theirs.top_text() if theirs else '-'})"
+                for nxt, _zk, _src, theirs in beyond))
+        unl = [str(self.numbers[k]) for k in self._unlinked if k not in self.links]
+        if unl:
+            notes.append(f"No longer same as master (support bars): section {', '.join(unl)}")
+        self.notes.setText(" · ".join(notes))
 
     # ------------------------------------------------------------------- OK
     def accept(self):
@@ -772,6 +922,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
         sections = dict(self.section_changes)
         spans = list(self.spans)
         beyond = self._beyond(values)
+        line = self.line
+        followed = []
 
         def change(model):
             for sp in spans:
@@ -788,6 +940,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
                 z = o.zone(zk)
                 z.set_layers(copy.deepcopy(src), z.bottom_layers())
                 write_span(model, nxt, o)
+            followed[:] = follow_masters(model, line)  # (spans not shown the same as a master here)
         try:
             if sections:
                 self.doc.edit(change, "model")
@@ -799,4 +952,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.carried = [span_title(self.model, nxt) for nxt, *_r in beyond]
         if self.carried:
             self.doc.note(f"Beam rebar: support top bars also given to {', '.join(self.carried)}", "info")
+        shown = {span_title(self.model, sp) for sp in spans}
+        if [t for t in followed if t not in shown]:
+            self.doc.note(f"Beam rebar: same as master - {', '.join(t for t in followed if t not in shown)}", "info")
         super().accept()

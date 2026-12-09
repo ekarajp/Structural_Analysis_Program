@@ -290,6 +290,17 @@ class SpanElevationView(QtWidgets.QWidget):
             return viewport_w
         return int(Lm * s_h + 60)
 
+    def current_map(self):
+        """(x of station 0, px per station) at the view's present size - what the next paint
+        draws (``x_map`` is the last paint's)."""
+        if not self.d:
+            return self.x_map
+        lo = self.d["range"][0]
+        tm = self.d["to_m"]
+        Lm, _h, _s, s_w, s_h = self._metrics(self.width(), self.height())
+        s = min(s_w, s_h)
+        return 30 + (self.width() - 60 - Lm * s) / 2 - lo * tm * s, tm * s
+
     def mousePressEvent(self, ev):
         x0, k = self.x_map
         if k > 0:

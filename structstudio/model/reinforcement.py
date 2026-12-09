@@ -496,6 +496,77 @@ def layer_xs(width: float, cover: float, tie_d: float, dbs: List[float]) -> List
     return out
 
 
+LEG_TOL = 0.010  # m: how far off one above the other a top and a bottom bar may be for a leg
+
+
+def leg_bars(width: float, cover: float, tie_d: float, top_dias: List[float], bottom_dias: List[float]):
+    """(2026-12-09) Where a stirrup's inner legs can hang: [(x top bar, x bottom bar, db top, db
+    bottom)] - the middle bars (not the corners) of the 1st top and 1st bottom layers one above
+    the other (within half their diameters + 10 mm).  An inner leg is a single leg hooked around
+    one of each, so a stirrup has at most 2 + len(...) legs."""
+    if len(top_dias) < 3 or len(bottom_dias) < 3:
+        return []
+    xt = layer_xs(width, cover, tie_d, list(top_dias))[1:-1]
+    xb = layer_xs(width, cover, tie_d, list(bottom_dias))[1:-1]
+    dt, dbs = list(top_dias)[1:-1], list(bottom_dias)[1:-1]
+    out, used = [], set()
+    for x, d in zip(xt, dt):
+        near = [(abs(x - x2), j) for j, (x2, d2) in enumerate(zip(xb, dbs))
+                if j not in used and abs(x - x2) <= (d + d2) / 2 + LEG_TOL]
+        if near:
+            j = min(near)[1]
+            used.add(j)
+            out.append((x, xb[j], d, dbs[j]))
+    return out
+
+
+def spread_legs(cands: List[float], lo: float, hi: float, inner: int):
+    """(indices of ``cands``, symmetric) - ``inner`` of the places ``cands`` (the middle bars, by
+    their x) for the inner legs: each nearest to the legs spread evenly between the outer legs
+    at ``lo`` and ``hi``; not symmetric when a leg falls half way between two bars (an odd
+    number of inner legs with no middle bar)."""
+    if inner <= 0 or not cands:
+        return [], True
+    used, sym = [], True
+    for j in range(1, inner + 1):
+        t = lo + (hi - lo) * j / (inner + 1)
+        d = sorted((abs(x - t), i) for i, x in enumerate(cands) if i not in used)
+        if not d:
+            break
+        if len(d) > 1 and abs(d[0][0] - d[1][0]) < 1e-9:
+            sym = False
+        used.append(d[0][1])
+    mid = (lo + hi) / 2
+    xs = sorted(round(cands[i] - mid, 6) for i in used)
+    if xs != sorted(-x for x in xs):
+        sym = False
+    return sorted(used), sym
+
+
+def pick_legs(pairs, inner: int, lo: float = None, hi: float = None):
+    """``inner`` of the places :func:`leg_bars` gives, spread across symmetrically (``lo`` /
+    ``hi``: the outer legs; by default the outermost places)."""
+    if inner <= 0 or not pairs:
+        return []
+    xs = [(a + b) / 2 for a, b, *_r in pairs]
+    lo = min(xs) if lo is None else lo
+    hi = max(xs) if hi is None else hi
+    idx, _sym = spread_legs(xs, lo, hi, inner)
+    return [pairs[i] for i in idx]
+
+
+def legs_problem(legs: int, pairs, lo: float = None, hi: float = None) -> str:
+    """The stirrup's inner legs with no middle bars top and bottom to hang on, or not symmetric
+    (`spread_legs`), said ('' none)."""
+    inner = max(int(legs or 0) - 2, 0)
+    if inner > len(pairs):
+        return f"{legs} legs need {inner} middle bar{'s' if inner > 1 else ''} top and bottom, one above the other"
+    if inner and lo is not None:
+        if not spread_legs([(a + b) / 2 for a, b, *_r in pairs], lo, hi, inner)[1]:
+            return f"{legs} legs not symmetric (no middle bar)"
+    return ""
+
+
 def bar_fit(width: float, cover: float, tie_d: float, n: int, db: float, kind: str = "Beam",
             aggregate: float = 0.0):
     """(fits, clear gap, least gap) of ``n`` bars of diameter ``db`` in one row across
@@ -625,6 +696,11 @@ def fit_problems(model, r, sections, positions=None) -> List[str]:
         if r.tie_legs_2 > r.bars_3 or r.tie_legs_3 > r.bars_2:  # (a leg needs a bar to hold)
             out.append(f"{sec}: ties {r.tie_legs_2} x {r.tie_legs_3} legs - more legs than bars to hold "
                        f"({r.bars_3} x {r.bars_2} bars on the faces)")
+        for n, legs, axis in ((r.bars_3, r.tie_legs_2, "local 2"), (r.bars_2, r.tie_legs_3, "local 3")):
+            extra = max(0, min(legs, n) - 2)  # (2026-12-09: inner ties placed symmetrically)
+            if extra and n > 2 and not spread_legs([float(i) for i in range(1, n - 1)], 0.0, float(n - 1),
+                                                    extra)[1]:
+                out.append(f"{sec}: {legs} tie legs along {axis} not symmetric (no middle bar)")
     return out
 
 

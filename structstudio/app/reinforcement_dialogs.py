@@ -273,6 +273,8 @@ class BarRow(QtWidgets.QWidget):
         gs = [(b.count, b.size or default_size)] + [g for g in b.groups()[1 if b.count and b.size else 0:]]
         if not (b.count and b.size):
             gs = [(0, default_size)] + b.groups()
+        if getattr(self, "_count_locked", False) and gs[0][0] > 2:  # (corners locked: 2 + the rest, none lost)
+            gs = [(2, gs[0][1]), (gs[0][0] - 2, gs[0][1])] + gs[1:]
         self._fill(gs[:self.MAX_GROUPS])
 
 
