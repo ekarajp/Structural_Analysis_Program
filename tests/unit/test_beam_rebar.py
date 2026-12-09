@@ -138,7 +138,8 @@ def test_the_window_shares_the_bars_over_a_support_and_carries_them_on(app):
     t.panels["end"].top_stack.set_value([BarLayer.of((2, "DB16"), (2, "DB20"))], "DB16")
     t.panels["end"].changed.emit()
     d.redraw()
-    assert "Span B6 (now 3-DB16)" in d.notes.text()  # (the span beyond, not shown: on OK)
+    # (2026-12-09, on purpose: the window's Checks panel holds the notes)
+    assert any(x.startswith("B6: support top bars also given on OK (now 3-DB16)") for x in d.checks.texts())
     d.accept()
     assert read_span(doc.model, _span(doc.model, "B0")).zones["end"].top.text() == "2-DB16 + 2-DB20"
     assert read_span(doc.model, s6).zones["start"].top.text() == "2-DB16 + 2-DB20"  # (carried on)
@@ -593,7 +594,7 @@ def test_master_sections_and_sections_the_same_as_one(app):
     t6.panels["end"].top_stack.set_value([BarLayer.of((4, "DB16"))], "DB16")
     t6.panels["end"].changed.emit()
     d.redraw()
-    assert (k12, "start") not in d.links and "No longer same as master" in d.notes.text()
+    assert (k12, "start") not in d.links and any("no longer same as master" in x for x in d.checks.texts())
     # a master unticked: the sections the same as it keep their bars, their own again
     d.tab_of[k0].panels["mid"].master_box.setChecked(False)
     assert (k12, "mid") not in d.links
@@ -634,7 +635,8 @@ def test_inner_stirrup_legs_hang_on_middle_bars_top_and_bottom(app):
     t = d.tab_of[d.spans[0].key()]
     pn = t.panels["mid"]
     d.redraw()
-    assert "3 legs need 1 middle bar" in pn.view.problem and "middle bar" in t.notes.text()
+    assert "3 legs need 1 middle bar" in pn.view.problem
+    assert any(x.startswith("B0 · 2: ") and "3 legs need 1 middle bar" in x for x in d.checks.texts())
     pn.top_stack.set_value([BarLayer.of((2, "DB16"), (1, "DB16"))], "DB16")
     pn.bottom_stack.set_value([BarLayer.of((2, "DB16"), (1, "DB16"))], "DB16")
     pn.changed.emit()
@@ -803,3 +805,46 @@ def test_column_closer_ties_bottom_and_top(app):
     data_r.pop("end_length_top", None)
     m2 = Model.from_dict(data)
     assert m2.frames["U0"].rebar.end_length_top == pytest.approx(0.6)
+
+
+def test_checks_panel_of_the_rebar_windows(app):
+    """(2026-12-09) The Rebar windows' Checks: each problem with where, what and the clause apart
+    (warnings; detailing notes as notes), one line folded, a row clicked shows its member."""
+    from structstudio.app.checks_panel import INFO, WARNING, split_clause
+    from structstudio.app.document import Document
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from test_rebar_qa import _stack_model
+    assert split_clause("ties @150 > 120 mm beyond lo (ACI 318-19 18.7.5.5)") == \
+        ("ties @150 > 120 mm beyond lo", "ACI 318-19 18.7.5.5")
+    assert split_clause("lap of two sizes (DB16 below, DB20 here): ACI 318-19 25.5.1.4") == \
+        ("lap of two sizes (DB16 below, DB20 here)", "ACI 318-19 25.5.1.4")
+    # beam: a support's stirrups wider than seismic detailing allows
+    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    write_span(m, _span(m, "B0"), _bars())
+    write_span(m, _span(m, "B6"), _bars())
+    d = BeamRebarDialog(Document(m), ["B0", "B6"])
+    d.redraw()
+    rows = d.checks.items
+    hit = next(x for x in rows if x["where"] == "B6 · 4")
+    assert hit["severity"] == WARNING and hit["clause"] == "ACI 318-19 18.6.4.4" and "stirrups @150 > 96" in hit["text"]
+    assert d.checks.summary_text().startswith(f"{len([x for x in rows if x['severity'] == WARNING])} problems")
+    d.checks._clicked(d.checks.table.topLevelItem(rows.index(hit)), 0)
+    assert d.tabs.currentIndex() == 1
+    d.checks.btn.setChecked(True)
+    assert d.checks.table.isVisibleTo(d.checks)
+    d.reject()
+    # column: the seismic spacing a warning, the lap of two sizes a note
+    m2 = _stack_model(3)
+    c = ColumnRebarDialog(Document(m2), ["C0", "U0", "V0"])
+    t = c.tab_of["U0"]
+    t.bar_size.set_size("DB16")
+    c.redraw()
+    rows = c.checks.items
+    assert any(x["where"].startswith("U0") and x["clause"] == "ACI 318-19 18.7.5.5" and x["severity"] == WARNING
+               for x in rows)
+    lap = next(x for x in rows if "lap of two sizes" in x["text"])
+    assert lap["severity"] == INFO and lap["clause"] == "ACI 318-19 25.5.1.4"
+    c.checks._clicked(c.checks.table.topLevelItem(rows.index(lap)), 0)
+    assert c.tabs.currentWidget() is c.tab_of[lap["target"]]
+    c.reject()

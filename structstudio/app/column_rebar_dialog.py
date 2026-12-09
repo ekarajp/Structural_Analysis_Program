@@ -16,6 +16,7 @@ from PySide6 import QtCore, QtWidgets
 from ..display_units import DisplayUnits
 from ..model.column_rebar import ColumnRebar, end_length_lo, offset_notes, own_bars, pick_columns
 from ..model.rebar_defaults import default_cover
+from .checks_panel import INFO, ChecksPanel, item as check_item
 from ..model.seismic import column_end_ties, column_seismic_problems, seismic_on
 from ..model.reinforcement import fit_problems, lengths_text, set_lengths
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
@@ -140,11 +141,7 @@ class _ColumnTab(QtWidgets.QWidget):
         self.same_below = QtWidgets.QPushButton("Same as below")
         self.same_below.setToolTip("Copy bars and ties from the column below")
         left.addWidget(self.same_below)
-        self.notes = QtWidgets.QLabel("")
-        self.notes.setWordWrap(True)
-        self.notes.setStyleSheet("color: #b9770e")
-        left.addWidget(self.notes)
-        self.laps = QtWidgets.QLabel("")
+        self.laps = QtWidgets.QLabel("")  # (the problems: the window's Checks panel)
         self.laps.setWordWrap(True)
         left.addWidget(self.laps)
         left.addStretch(1)
@@ -330,7 +327,29 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             self.tab_of[n] = t
             self.tabs.addTab(t, f"{n} ({m.frames[n].story or '-'})")
         body.addWidget(self.tabs, 5)
-        lay.addLayout(body, 1)
+        # (2026-12-09) the checks: what is wrong, where, and the clause - one line folded
+        store = getattr(parent, "settings_store", None)
+        self._store = store() if callable(store) else None
+        open_ = self._store is not None and str(self._store.value("column_rebar/checks_open", "false")).lower() \
+            in ("1", "true")
+        self.checks = ChecksPanel(open_=open_)
+        self.checks.picked.connect(lambda n: self.tabs.setCurrentWidget(self.tab_of[n]) if n in self.tab_of else None)
+        split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        body_w = QtWidgets.QWidget()
+        body_w.setLayout(body)
+        body.setContentsMargins(0, 0, 0, 0)
+        split.addWidget(body_w)
+        split.addWidget(self.checks)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 0)
+        split.setChildrenCollapsible(False)
+        def fit_checks(*_):
+            if sum(split.sizes()) > 0:
+                h = self.checks.preferred_height()
+                split.setSizes([max(200, sum(split.sizes()) - h), h])
+        self.checks.toggled.connect(fit_checks)
+        self.checks.height_changed.connect(fit_checks)
+        lay.addWidget(split, 1)
         foot = QtWidgets.QLabel(f"{NO_CHECK[0].upper()}{NO_CHECK[1:]}.")
         foot.setEnabled(False)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -428,7 +447,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         below = self.stack[i - 1]
         r = self.column_value(below) if below in self.tab_of else own_bars(self.model.frames[below])
         if r is None:
-            t.notes.setText(f"{below} below has no bars")
+            QtWidgets.QMessageBox.information(self, self.windowTitle(), f"{below} below has no bars")
             return
         label, locked = t.tag.text(), t.tag_lock.isChecked()
         t.set_value(r)
@@ -501,22 +520,41 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             t.view.agg = r.aggregate * L
             t.view.set_data(shape, r.bars_2, r.bars_3, r.bars_total, db, td, r.cover * L, r.tie_legs_2, r.tie_legs_3,
                             kk, self.ulen)
-            probs = [f"do not fit - {p}" for p in fit_problems(m, r, [secname])]
+            t.laps.setText("ld / lap class B (ACI 318-19 25.4, 25.5): " +
+                           lengths_text(set_lengths(m, "Column", r, [secname]), kk, self.ulen, "Column"))
+
+        self.checks.set_items(self._check_items())
+
+    def _check_items(self) -> list:
+        """The columns' problems (warnings) and the detailing notes at their floors (notes)."""
+        m = self.model
+        out = []
+        for n in reversed(self.columns):  # (the top storey first, as the tabs read)
+            if n not in self.tab_of:
+                continue
+            r = self.column_value(n)
+            where = f"{n} ({m.frames[n].story or '-'})"
+            for p in fit_problems(m, r, [self._section_of(n)]):
+                out.append(check_item(where, f"do not fit - {p}", n))
+            for p in column_seismic_problems(m, n, r):  # (seismic detailing: the spacing, lo)
+                out.append(check_item(where, p, n))
             i = self.stack.index(n)
             if i > 0:  # (the bars of the column below: they lap with these at the floor)
                 below = self.column_value(self.stack[i - 1]) if self.stack[i - 1] in self.tab_of else \
                     own_bars(m.frames[self.stack[i - 1]])
                 if below is not None and below.bar_size != r.bar_size:
-                    probs.append(f"lap of two sizes at the floor ({below.bar_size} below, {r.bar_size} here): "
-                                 f"ACI 318-19 25.5.1.4")
+                    out.append(check_item(where, f"lap of two sizes at the floor ({below.bar_size} below, "
+                                                 f"{r.bar_size} here): ACI 318-19 25.5.1.4", n, INFO))
             if i + 1 < len(self.stack):  # (the column above smaller: ACI 318-19 10.7.4)
                 for line in offset_notes(m, n, self.stack[i + 1], self._section_of(n),
                                          self._section_of(self.stack[i + 1]), self.k, self.ulen):
-                    probs.append(line)
-            probs += column_seismic_problems(m, n, r)  # (seismic detailing: the spacing, lo)
-            t.notes.setText("; ".join(probs))
-            t.laps.setText("ld / lap class B (ACI 318-19 25.4, 25.5): " +
-                           lengths_text(set_lengths(m, "Column", r, [secname]), kk, self.ulen, "Column"))
+                    out.append(check_item(where, line, n, INFO))
+        return out
+
+    def done(self, r):
+        if self._store is not None:
+            self._store.setValue("column_rebar/checks_open", bool(self.checks.is_open()))
+        super().done(r)
 
     # ------------------------------------------------------------------- OK
     def accept(self):

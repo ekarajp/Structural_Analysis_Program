@@ -99,14 +99,14 @@ def beam_zone_limits(model, r, section: str, zk: str):
     return beam_end_limit(model, d, min(dias), td, _fy_mpa(model, r.long_material))
 
 
-def span_seismic_problems(model, span, r, section: str) -> List[str]:
+def span_seismic_problems(model, span, r, section: str, keys=None) -> List[str]:
     """The span's stirrups farther apart than the frame chosen allows (seismic detailing on)."""
     if not seismic_on(model) or r is None:
         return []
     from .beam_rebar import ZONE_TITLES, zone_keys
     L = model.units.factor("length")
     out = []
-    for zk in zone_keys(span):
+    for zk in (keys or zone_keys(span)):
         lim = beam_zone_limits(model, r, section, zk)
         z = r.zones.get(zk)
         if lim is None or z is None:

@@ -26,6 +26,7 @@ from ..model.beam_rebar import (BOTTOM_CUT_RULES, CANTILEVER_TITLE, KIND_TITLES,
                                 span_fit_problems, span_leg_problems, span_title, spans_of, stirrup_layout, write_span, zone_keys,
                                 zone_layout, zone_ref)
 from ..model.rebar_defaults import default_cover
+from .checks_panel import INFO, ChecksPanel, item as check_item
 from ..model.seismic import beam_zone_limits, frame_kind, round_down, seismic_on, span_seismic_problems
 from ..model.reinforcement import BeamZone, leg_bars, apply_corners, is_concrete_frame, lengths_text, max_layers, set_lengths
 from .beam_elevation import ElevationScroll, SpanElevationView, build_drawing, zone_color
@@ -292,13 +293,10 @@ class _SpanTab(QtWidgets.QWidget):
             pn.view.group = [q.view for q in self.panels.values()]
         self.stirrup_info = QtWidgets.QLabel("")
         self.stirrup_info.setWordWrap(True)
-        self.notes = QtWidgets.QLabel("")
-        self.notes.setWordWrap(True)
-        self.notes.setStyleSheet("color: #b9770e")
-        self.laps = QtWidgets.QLabel("")
+        self.laps = QtWidgets.QLabel("")  # (the problems: the window's Checks panel)
         self.laps.setWordWrap(True)
         self.stirrup_info.setVisible(False)  # (the lengths: on the Lengths line's tooltip - the chains show them)
-        for w in (self.stirrup_info, self.notes, self.laps):
+        for w in (self.stirrup_info, self.laps):
             col.addWidget(w)
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
@@ -533,14 +531,17 @@ class BeamRebarDialog(QtWidgets.QDialog):
             secs = sorted({m.frames[f_].section for f_ in sp.frames}, key=_natural)
             self.tabs.addTab(holder, f"{span_title(m, sp)} ({', '.join(secs)})")
         self.split.addWidget(self.tabs)
+        # (2026-12-09) the checks: what is wrong, where, and the clause - one line folded
+        self.checks = ChecksPanel(open_=self._setting("checks_open", False, bool))
+        self.checks.picked.connect(self._check_picked)
+        self.checks.toggled.connect(self._checks_toggled)
+        self.checks.height_changed.connect(lambda: self._checks_toggled(True))
+        self.split.addWidget(self.checks)
         self.split.setStretchFactor(0, 0)
         self.split.setStretchFactor(1, 1)
+        self.split.setStretchFactor(2, 0)
         self.split.setChildrenCollapsible(False)
         lay.addWidget(self.split, 1)
-        self.notes = QtWidgets.QLabel("")
-        self.notes.setWordWrap(True)
-        self.notes.setStyleSheet("color: #b9770e")
-        lay.addWidget(self.notes)
         foot = QtWidgets.QLabel(f"{NO_CHECK[0].upper()}{NO_CHECK[1:]}.")
         foot.setEnabled(False)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -869,6 +870,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         if sum(sizes) > 0:
             self._store.setValue("beam_rebar/elevation_share", sizes[0] / sum(sizes))
         self._store.setValue("beam_rebar/lengths_open", bool(self._lengths_open))
+        self._store.setValue("beam_rebar/checks_open", bool(self.checks.is_open()))
 
     def done(self, r):
         self._keep_settings()
@@ -880,7 +882,81 @@ class BeamRebarDialog(QtWidgets.QDialog):
         if total > 0:
             share = min(0.75, max(0.2, self._setting("elevation_share", 0.45)))
             top = max(240, int(total * share))
-            self.split.setSizes([top, max(1, total - top)])
+            chk = self._checks_height()
+            self.split.setSizes([top, max(1, total - top - chk), chk])
+
+    def _checks_height(self) -> int:
+        return self.checks.preferred_height()
+
+    def _checks_toggled(self, _on: bool):
+        sizes = self.split.sizes()
+        if len(sizes) == 3 and sum(sizes) > 0:
+            chk = self._checks_height()
+            sizes[1] = max(120, sizes[1] + sizes[2] - chk)
+            sizes[2] = chk
+            self.split.setSizes(sizes)
+
+    def _check_picked(self, target):
+        """A check's row clicked: its span's tab, its section card in view."""
+        key, zk = target if isinstance(target, tuple) and len(target) == 2 else (target, None)
+        idx = next((i for i, sp in enumerate(self.spans) if sp.key() == key), None)
+        if idx is None:
+            return
+        self.tabs.setCurrentIndex(idx)
+        t = self._tab(self.spans[idx])
+        pn = t.panels.get(zk) if zk else None
+        if pn is not None:
+            pn.setFocus()
+            pn.spacing.setFocus()
+
+    def _check_items(self, values) -> list:
+        """Every span's problems (not only the tabs opened), each tied to its section card."""
+        m = self.model
+        L = m.units.factor("length")
+        kl, ul = self.du.factor(None, "length"), self.du.label(None, "length")
+        half = {round(st, 9): (w / 2 / L if kind != "restraint" else 0.0)
+                for st, (kind, w, _gd) in self.supports.items()}
+        by_title = {ZONE_TITLES[k].lower(): k for k in ZONE_TITLES}
+        out = []
+        for sp in self.spans:
+            r = values[sp.key()]
+            ends = self.ends[sp.key()]
+            secs = sorted({self._section_of(f) for f in sp.frames}, key=_natural)
+            name = span_title(m, sp).replace("Span ", "")
+
+            def where(zk):
+                n = self.numbers.get((sp.key(), zk))
+                return f"{name} · {n}" if n else name
+            for zk in zone_keys(sp):
+                for sec in secs:
+                    pre = f"{sec}: "
+                    for p in (span_fit_problems(m, r, sec, [zk]) + span_leg_problems(m, r, sec, [zk]) +
+                              span_seismic_problems(m, sp, r, sec, [zk])):
+                        out.append(check_item(where(zk), p[len(pre):] if p.startswith(pre) else p, (sp.key(), zk)))
+            if sp.kind == "span":
+                for p in bottom_into_support(m, r, ends):
+                    zk = next((k for t_, k in by_title.items() if p.startswith(t_)), "mid")
+                    out.append(check_item(where(zk), p, (sp.key(), zk)))
+                shp = self._shape(secs[0]) if secs else None
+                g = sp.segment
+                faces = (half.get(round(g.start, 9), 0.0), half.get(round(g.end, 9), 0.0))
+                if seismic_on(m) and shp:  # (the closer stirrups over at least 2h)
+                    h2 = 2 * shp["h"] / L
+                    for zk, a, b in stirrup_layout(m, sp, r, faces, ends):
+                        face = faces[0] if zk == "start" else faces[1] if zk == "end" else None
+                        if face is not None and (b - a) - face + 1e-9 < h2:
+                            clause = "18.4.2.4" if frame_kind(m) == "intermediate" else "18.6.4.1"
+                            out.append(check_item(where(zk), f"closer stirrups over {(b - a - face) * kl:.3g} < "
+                                                  f"2h = {h2 * kl:.3g} {ul} (ACI 318-19 {clause})", (sp.key(), zk)))
+        for nxt, zk, _src, theirs in self._beyond(values):
+            out.append(check_item(span_title(m, nxt).replace("Span ", ""),
+                                  f"support top bars also given on OK (now {theirs.top_text() if theirs else '-'})",
+                                  None, INFO))
+        for k in self._unlinked:
+            if k not in self.links:
+                out.append(check_item(f"{span_title(m, self._span_of[k[0]]).replace('Span ', '')} · "
+                                      f"{self.numbers[k]}", "no longer same as master (support bars)", k, INFO))
+        return out
 
     def _window_moved(self, *_):
         bar = self.elev_scroll.horizontalScrollBar()
@@ -986,15 +1062,6 @@ class BeamRebarDialog(QtWidgets.QDialog):
                     pn.bottom_stack.set_limit(max_layers(shp["h"], cover, td, bl or [0.02], tl))
             faces = (half.get(round(g.start, 9), 0.0), half.get(round(g.end, 9), 0.0))
             zs = stirrup_layout(m, sp, r, faces, ends)
-            seismic_short = []
-            if seismic_on(m) and sp.kind == "span" and shp:  # (the closer stirrups over at least 2h)
-                h2 = 2 * shp["h"] / L
-                for zk, a, b in zs:
-                    face = faces[0] if zk == "start" else faces[1] if zk == "end" else None
-                    if face is not None and (b - a) - face + 1e-9 < h2:
-                        seismic_short.append(f"section {self.numbers[(sp.key(), zk)]}: closer stirrups over "
-                                             f"{(b - a - face) * kl:.3g} < 2h = {h2 * kl:.3g} {ul} "
-                                             f"(ACI 318-19 {'18.4.2.4' if frame_kind(m) == 'intermediate' else '18.6.4.1'})")
             for zk, pn in t.panels.items():  # (the limit beside each spacing)
                 lim = beam_zone_limits(m, r, secs[0], zk) if secs and seismic_on(m) else None
                 pn.spacing.setToolTip(f"Seismic: at most {lim[0] * 1000:.0f} mm ({lim[1]})" if lim else "")
@@ -1006,27 +1073,9 @@ class BeamRebarDialog(QtWidgets.QDialog):
             t.stirrup_info.setText(f"Lengths [{ul}] (section: length) · top {lens(tops)} · bottom {lens(bots)} · "
                                    f"stirrups {lens(zs)}")
             t.lengths_btn.setToolTip(t.stirrup_info.text())
-            probs = []
-            for sec in secs:
-                probs += [f"do not fit - {p}" for p in span_fit_problems(m, r, sec, zone_keys(sp))]
-                probs += span_leg_problems(m, r, sec, zone_keys(sp))
-                probs += span_seismic_problems(m, sp, r, sec)
-            if sp.kind == "span":
-                probs += bottom_into_support(m, r, ends)
-            probs += seismic_short
-            t.notes.setText("; ".join(probs))
             t.laps.setText(("ld / lap class B (ACI 318-19 25.4, 25.5): " +
                             lengths_text(set_lengths(m, "Beam", r, secs), km, self.ulen, "Beam")) if r.zones else "")
-        beyond = self._beyond(values)
-        notes = []
-        if beyond:
-            notes.append("On OK the support top bars also go to: " + "; ".join(
-                f"{span_title(m, nxt)} (now {theirs.top_text() if theirs else '-'})"
-                for nxt, _zk, _src, theirs in beyond))
-        unl = [str(self.numbers[k]) for k in self._unlinked if k not in self.links]
-        if unl:
-            notes.append(f"No longer same as master (support bars): section {', '.join(unl)}")
-        self.notes.setText(" · ".join(notes))
+        self.checks.set_items(self._check_items(values))
 
     # ------------------------------------------------------------------- OK
     def accept(self):
