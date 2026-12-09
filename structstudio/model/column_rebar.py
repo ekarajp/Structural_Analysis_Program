@@ -160,6 +160,9 @@ def column_problems(model) -> List[tuple]:
                                                           "Reinforcing Bar Sizes)", [n]))
         for p in fit_problems(model, r, [f.section]):
             out.append(("warning", "REBAR_BARS_DONT_FIT", f"Column {n}: the bars do not fit - {p}", [n]))
+        from .seismic import column_seismic_problems
+        for p in column_seismic_problems(model, n, r):
+            out.append(("warning", "REBAR_SEISMIC_SPACING", f"Column {n}: {p}", [n]))
     return out
 
 
@@ -287,8 +290,10 @@ def column_rows(model) -> List[dict]:
         mm = L * 1000.0
         lay = (f"{nb} around" if circ else f"{nb} = {r.bars_2} on each local-2 face x {r.bars_3} on each local-3 face")
         legs = "" if circ else f" {r.tie_legs_2}x{r.tie_legs_3} legs (local 2 x 3)"
+        from .seismic import column_end_ties
+        se, le = column_end_ties(model, n, r)  # (the closer ties at the ends: seismic detailing)
         bars = (f"{nb}-{r.bar_size} ({lay}); ties {r.tie_size}{legs} @{r.tie_spacing * mm:.0f}" +
-                (f", ends @{r.tie_spacing_end * mm:.0f} over {r.end_length * mm:.0f}" if r.tie_spacing_end else "") +
+                (f", ends @{se * mm:.0f} over {le * mm:.0f}" if se else "") +
                 f"; cover {r.cover * mm:.0f}; {r.long_material or '-'} / {r.tie_material or '-'} [mm]")
         rows.append({"kind": "Column", "column": n, "frames": [n], "tag": r.label, "locked": bool(r.locked),
                      "story": str(f.story or ""), "sections": f.section, "bars": bars,

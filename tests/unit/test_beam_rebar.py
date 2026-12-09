@@ -712,3 +712,57 @@ def test_no_text_cut_in_the_rebar_windows_on_a_small_screen(app):
         app.processEvents()
     assert _clipped(c) == []
     c.reject()
+
+
+def test_seismic_detailing_switch(app):
+    """(2026-12-09) One switch (Concrete Frame Design > Preferences): on - beams' closer stirrups
+    over 2h, columns' closer ties over lo, at most the spacing ACI 318-19 allows (special: 18.6.4.4,
+    18.7.5.3, 18.7.5.5; intermediate: 18.4.2.4, 18.4.3.3), said by Check Model; off - none."""
+    from structstudio.app.document import Document
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog
+    from structstudio.app.concrete_prefs_dialog import ConcretePrefsDialog
+    from structstudio.model.beam_rebar import span_problems, stirrup_layout
+    from structstudio.model.column_rebar import ColumnRebar, column_problems, column_rows
+    from structstudio.model.seismic import beam_end_limit, column_end_limit, column_end_ties, seismic_on
+    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    assert seismic_on(m)
+    # the limits: special beam d/4, 6 db, 150 mm; special column so between 100 and 150 mm
+    assert beam_end_limit(m, 0.55, 0.016, 0.009, 400.0)[0] == pytest.approx(0.096)
+    assert beam_end_limit(m, 0.40, 0.025, 0.009, 400.0)[0] == pytest.approx(0.100)
+    assert column_end_limit(m, 0.4, 0.020, 0.009, 0.15, 400.0)[0] == pytest.approx(0.100)
+    m.design.concrete_frame.seismic_frame = "intermediate"
+    assert beam_end_limit(m, 0.55, 0.016, 0.009, 400.0)[0] == pytest.approx(0.128)  # (8 db)
+    assert column_end_limit(m, 0.4, 0.020, 0.009, 0.15, 400.0)[0] == pytest.approx(0.160)  # (8 db)
+    m.design.concrete_frame.seismic_frame = "special"
+    # a beam: the support stirrups at 150 > 96 mm (DB16, special) - said
+    write_span(m, _span(m, "B0"), _bars())
+    codes = [p for p in span_problems(m) if p[1] == "REBAR_SEISMIC_SPACING"]
+    assert codes and "18.6.4.4" in codes[0][2]
+    # a column: closer ties at the ends where none given - the limit over lo
+    col = next(n for n, f in m.frames.items() if f.type == "Column")
+    m.frames[col].rebar = ColumnRebar(long_material="SD40", tie_material="SR24", cover=0.04, bar_size="DB20",
+                                      tie_size="RB9", bars_2=3, bars_3=3, tie_spacing=0.10)
+    se, le = column_end_ties(m, col, m.frames[col].rebar)
+    assert se == pytest.approx(0.10) and le == pytest.approx(0.45)
+    assert "ends @100 over 450" in next(r for r in column_rows(m) if r["column"] == col)["bars"]
+    # the window: a new span's support stirrups at the limit (rounded down to 25 mm)
+    doc = Document(m)
+    d = BeamRebarDialog(doc, ["B6"])
+    t = d.tab_of[d.spans[0].key()]
+    assert t.panels["start"].spacing.model_value() == pytest.approx(0.075)  # (96 mm -> 75)
+    assert "Seismic: at most 96 mm" in t.panels["start"].spacing.toolTip()
+    d.reject()
+    # off: no closer zone (each section's stirrups over its own zone), no closer column ties
+    p = ConcretePrefsDialog(doc)
+    p.seismic.setChecked(False)
+    p.accept()
+    assert not seismic_on(doc.model)
+    sp = _span(doc.model, "B0")
+    assert [z for z, *_r in stirrup_layout(doc.model, sp, read_span(doc.model, sp))] == ["start", "mid", "end"]
+    assert column_end_ties(doc.model, col, doc.model.frames[col].rebar) == (0.0, 0.0)
+    assert not [p_ for p_ in span_problems(doc.model) + column_problems(doc.model)
+                if p_[1] == "REBAR_SEISMIC_SPACING"]
+    d = BeamRebarDialog(doc, ["B6"])
+    t = d.tab_of[d.spans[0].key()]
+    assert "stirrups" not in t.lengths_btn.text()
+    d.reject()

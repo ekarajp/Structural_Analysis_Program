@@ -26,6 +26,7 @@ from ..model.beam_rebar import (BOTTOM_CUT_RULES, CANTILEVER_TITLE, KIND_TITLES,
                                 span_fit_problems, span_leg_problems, span_title, spans_of, stirrup_layout, write_span, zone_keys,
                                 zone_layout, zone_ref)
 from ..model.rebar_defaults import default_cover
+from ..model.seismic import beam_zone_limits, frame_kind, round_down, seismic_on, span_seismic_problems
 from ..model.reinforcement import BeamZone, leg_bars, apply_corners, is_concrete_frame, lengths_text, max_layers, set_lengths
 from .beam_elevation import ElevationScroll, SpanElevationView, build_drawing, zone_color
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, PositionPanel, _concrete_sections, _first, _fit_to_screen,
@@ -232,6 +233,9 @@ class _SpanTab(QtWidgets.QWidget):
                 ("Top bars, end", self.reach_end, self.reach_end_len),
                 ("Bottom extra bars cut", self.bottom_cut, self.bottom_cut_len),
                 ("Support stirrups", self.stirrup_zone, self.stirrup_len)]
+        self._seismic = seismic_on(m)
+        if not self._seismic:  # (no closer zone: each section's stirrups over its own zone)
+            rows = rows[:3]
         if span.kind == "cantilever":
             rows = []  # (one zone, its whole length: no reach, cut-off or closer stirrups to set)
         for i, (t, cb, box) in enumerate(rows):
@@ -321,8 +325,8 @@ class _SpanTab(QtWidgets.QWidget):
             return cb.currentText().split(" (")[0]
         parts = [txt(self.reach_start, self.reach_start_len), txt(self.reach_end, self.reach_end_len)]
         top = parts[0] if parts[0] == parts[1] else f"{parts[0]} / {parts[1]}"
-        self.lengths_btn.setText(f"Lengths: top {top} · bottom cut {txt(self.bottom_cut, self.bottom_cut_len)}"
-                                 f" · stirrups {txt(self.stirrup_zone, self.stirrup_len)}")
+        stir = f" · stirrups {txt(self.stirrup_zone, self.stirrup_len)}" if getattr(self, "_seismic", True) else ""
+        self.lengths_btn.setText(f"Lengths: top {top} · bottom cut {txt(self.bottom_cut, self.bottom_cut_len)}{stir}")
 
     def _rules(self, *_):
         for cb, box in ((self.reach_start, self.reach_start_len), (self.reach_end, self.reach_end_len),
@@ -414,6 +418,19 @@ class BeamRebarDialog(QtWidgets.QDialog):
                     z.set_layers(copy.deepcopy(theirs.top_layers()), z.bottom_layers())
             apply_corners(r)
         # the sections, numbered along the spans shown
+        # a new span with seismic detailing on: its support stirrups at the frame's limit
+        # (rounded down to 25 mm) - the midspan's as usual
+        if seismic_on(m):
+            Lm = m.units.factor("length")
+            for sp in self.spans:
+                if sp.key() not in fresh:
+                    continue
+                r = self.work[sp.key()]
+                for zk in [k for k in zone_keys(sp) if k != "mid" or sp.kind == "cantilever"]:
+                    lim = beam_zone_limits(m, r, m.frames[sp.frames[0]].section, zk)
+                    if lim is not None and r.zones.get(zk) is not None:
+                        r.zones[zk].stirrup_spacing = min(r.zones[zk].stirrup_spacing or 1e9,
+                                                          round_down(lim[0]) / Lm)
         self.numbers: Dict[tuple, int] = {}
         n = 0
         for sp in self.spans:
@@ -441,6 +458,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
         head.setWordWrap(True)
         head_row = QtWidgets.QHBoxLayout()
         head_row.addWidget(head, 1)
+        seis = QtWidgets.QLabel(f"Seismic: {frame_kind(m)} frame" if seismic_on(m) else "Non-seismic")
+        seis.setEnabled(False)
+        seis.setToolTip("Concrete Frame Design > Preferences")
+        head_row.addWidget(seis)
+        head_row.addSpacing(12)
         self.fit_line = QtWidgets.QCheckBox("Fit width")
         self.fit_line.setToolTip("The elevation fitted to the window's width")
         head_row.addWidget(self.fit_line)
@@ -964,6 +986,18 @@ class BeamRebarDialog(QtWidgets.QDialog):
                     pn.bottom_stack.set_limit(max_layers(shp["h"], cover, td, bl or [0.02], tl))
             faces = (half.get(round(g.start, 9), 0.0), half.get(round(g.end, 9), 0.0))
             zs = stirrup_layout(m, sp, r, faces, ends)
+            seismic_short = []
+            if seismic_on(m) and sp.kind == "span" and shp:  # (the closer stirrups over at least 2h)
+                h2 = 2 * shp["h"] / L
+                for zk, a, b in zs:
+                    face = faces[0] if zk == "start" else faces[1] if zk == "end" else None
+                    if face is not None and (b - a) - face + 1e-9 < h2:
+                        seismic_short.append(f"section {self.numbers[(sp.key(), zk)]}: closer stirrups over "
+                                             f"{(b - a - face) * kl:.3g} < 2h = {h2 * kl:.3g} {ul} "
+                                             f"(ACI 318-19 {'18.4.2.4' if frame_kind(m) == 'intermediate' else '18.6.4.1'})")
+            for zk, pn in t.panels.items():  # (the limit beside each spacing)
+                lim = beam_zone_limits(m, r, secs[0], zk) if secs and seismic_on(m) else None
+                pn.spacing.setToolTip(f"Seismic: at most {lim[0] * 1000:.0f} mm ({lim[1]})" if lim else "")
             tops = zone_layout(m, sp, r, ends)
             bots = bottom_layout(m, sp, r, ends)
 
@@ -976,8 +1010,10 @@ class BeamRebarDialog(QtWidgets.QDialog):
             for sec in secs:
                 probs += [f"do not fit - {p}" for p in span_fit_problems(m, r, sec, zone_keys(sp))]
                 probs += span_leg_problems(m, r, sec, zone_keys(sp))
+                probs += span_seismic_problems(m, sp, r, sec)
             if sp.kind == "span":
                 probs += bottom_into_support(m, r, ends)
+            probs += seismic_short
             t.notes.setText("; ".join(probs))
             t.laps.setText(("ld / lap class B (ACI 318-19 25.4, 25.5): " +
                             lengths_text(set_lengths(m, "Beam", r, secs), km, self.ulen, "Beam")) if r.zones else "")

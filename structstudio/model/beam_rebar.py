@@ -410,6 +410,9 @@ def stirrup_layout(model, span: Span, r: Optional[SpanRebar] = None, faces=(0.0,
     g = span.segment
     if g.kind == "cantilever":
         return [("mid", g.start, g.end)]
+    from .seismic import seismic_on
+    if not seismic_on(model):  # (no seismic detailing: each section's stirrups over its own zone)
+        return zone_layout(model, span, r, ends)
     rule = r.stirrup_zone if r is not None else "2h"
     if rule not in STIRRUP_FRACTION and rule not in ("2h", "custom"):
         return zone_layout(model, span, r, ends)
@@ -625,6 +628,9 @@ def span_problems(model, lines=None) -> List[tuple]:
                 out.append(("warning", "REBAR_BARS_DONT_FIT", f"{title}: the bars do not fit - {p}", frames))
             for p in span_leg_problems(model, r, sec, zone_keys(sp)):
                 out.append(("warning", "REBAR_STIRRUP_LEGS", f"{title}: {p}", frames))
+            from .seismic import span_seismic_problems
+            for p in span_seismic_problems(model, sp, r, sec):
+                out.append(("warning", "REBAR_SEISMIC_SPACING", f"{title}: {p}", frames))
         if sp.kind == "span":
             for p in bottom_into_support(model, r, ends):
                 out.append(("warning", "REBAR_BOTTOM_INTO_SUPPORT", f"{title}: {p}", frames))

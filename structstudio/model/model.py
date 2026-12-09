@@ -32,7 +32,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.10"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.11"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -51,6 +51,7 @@ SCHEMA_VERSION = "2.10"  # 2.1: area loads are load panels made from the areas (
 #      unless their cover is their own (SpanRebar / ColumnRebar.cover_own) - older files: a cover
 #      other than the default is the member's own
 # 2.10: master sections and sections the same as one (SpanRebar.masters / same_as)
+# 2.11: seismic detailing switch and frame (ConcreteFramePrefs.seismic / seismic_frame)
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
     """Write ``text`` to ``path`` so that a failure part way (disk full, the drive

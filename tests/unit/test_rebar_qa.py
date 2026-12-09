@@ -772,7 +772,8 @@ def test_column_rebar_window_one_stack_copy_and_remove(app, request):
     assert [r["column"] for r in column_rows(doc.model)] == ["C0", "C6"]
     assert auto_tag_columns(doc.model) == 2 and own_bars(doc.model.frames["C0"]).label == "C1" == \
         own_bars(doc.model.frames["C6"]).label
-    assert not column_problems(doc.model)
+    # (2026-12-09, on purpose: seismic detailing on by default - its spacing warnings are tested apart)
+    assert not [p for p in column_problems(doc.model) if p[1] != "REBAR_SEISMIC_SPACING"]
     own_bars(doc.model.frames["C6"]).bars_2 = 12
     assert "REBAR_BARS_DONT_FIT" in {c for _s, c, _m, _f in column_problems(doc.model)}
     w.state.set_selection(["C6"])
