@@ -1,0 +1,545 @@
+"""The elevation of the spans shown in the Beam Rebar window (2026-12-09): drawn to one scale
+both ways, as a beam detail in a drawing.
+
+:func:`build_drawing` works out what to draw from the model and the bars being edited - the
+beam and the supports as they are (a column below and / or above, a wall, a girder cut, a
+restraint; a column standing on the beam), the grid lines crossing it, the spans beyond the
+ones shown (faded, cut off with break lines), every bar as it runs (the corner bars through the
+span, the top bars over a support reaching their own length into each side, the midspan's
+bottom bars between their cut-offs, hooks at the end supports and the tip of a cantilever),
+the stirrups at their spacing over their own zones, numbered sections and dimension chains.
+:class:`SpanElevationView` draws it."""
+from __future__ import annotations
+
+import copy
+import math
+from typing import Dict, List, Optional
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from ..model.beam_rebar import (FREE, MOMENT, Span, bottom_layout, end_info, grid_crossings, read_span,
+                                stirrup_layout, zone_layout)
+from ..model.reinforcement import layer_gap
+from .reinforcement_views import _fmt, _pen
+
+ZONE_COLORS = {"start": "#d35400", "mid": "#2471a3", "end": "#c0392b", "cant": "#7d3c98"}
+
+
+def zone_color(span: Span, zk: str) -> str:
+    return ZONE_COLORS["cant"] if span.kind == "cantilever" else ZONE_COLORS[zk]
+
+
+def _layers_offsets(layers, diam, cover, dt):
+    """[(layer, depth of its axis from the face m, largest bar m)] at the least clear gaps."""
+    out, reach, last = [], cover + dt, 0.0
+    for layer in layers:
+        gs = layer.groups()
+        if not gs:
+            continue
+        dmax = max(diam.get(sz, 0.016) for _n, sz in gs)
+        if last:
+            reach += layer_gap(last, dmax)
+        out.append((layer, reach + dmax / 2, dmax))
+        reach += dmax
+        last = dmax
+    return out
+
+
+def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], section_of, current_key=None,
+                  numbers: Optional[Dict[tuple, int]] = None, supports=None) -> dict:
+    """What the elevation draws (stations in line units; sizes in m).  ``values``: the bars of
+    the spans shown, by span key (the others' from the model); ``section_of``: a frame's
+    section as edited; ``numbers``: (span key, zone) -> section number; ``supports``: the
+    support geometry {station: (kind, width m, girder depth m)}."""
+    m = model
+    L = m.units.factor("length")
+    diam = {n: rs.diameter * L for n, rs in m.rebar_sizes.items()}
+    numbers = numbers or {}
+    keys = {sp.key() for sp in shown}
+    a0, b0 = shown[0].segment.start, shown[-1].segment.end
+    segs = line.segments
+    i0, i1 = shown[0].index, shown[-1].index
+    lo, hi = a0, b0
+    ctx = 2.5 / L  # (the spans beyond: at most 2.5 m of them, 45 % of a shorter one)
+    if i0 > 0:
+        lo = max(segs[i0 - 1].start, a0 - min(ctx, segs[i0 - 1].length * 0.45))
+    elif a0 > 1e-9:
+        lo = 0.0
+    if i1 < len(segs) - 1:
+        hi = min(segs[i1 + 1].end, b0 + min(ctx, segs[i1 + 1].length * 0.45))
+    elif line.length - b0 > 1e-9:
+        hi = line.length
+    out = {"range": (lo, hi), "to_m": L, "depths": [], "supports": [], "planted": [], "grids": [], "spans": [],
+           "bars": [], "stirrups": [], "cuts": [], "labels": [], "chains": []}
+    # the beam, piece by piece (each frame at its depth)
+    for f in line.frames:
+        fa, fb = line.frame_stations(f)
+        if fb < lo - 1e-9 or fa > hi + 1e-9:
+            continue
+        sec = m.frame_sections.get(section_of(f))
+        out["depths"].append((max(fa, lo), min(fb, hi), (sec.t3 * L) if sec is not None and sec.t3 else 0.5))
+    # the supports as they are: a column below and / or above, a wall, a girder, a restraint
+    sups = supports or {}
+    upper, lower = {}, {}
+    for f in m.frames.values():
+        if f.type != "Column":
+            continue
+        pa, pb = m.points.get(f.point_i), m.points.get(f.point_j)
+        if pa is None or pb is None:
+            continue
+        top, bot = (f.point_j, f.point_i) if pb.z >= pa.z else (f.point_i, f.point_j)
+        sec = m.frame_sections.get(f.section)
+        w = ((sec.t3 if getattr(sec, "shape", "") == "Circular" else (sec.t2 or sec.t3)) or 0.4) * L if sec else 0.4
+        upper.setdefault(top, w)  # (a column ending here from below)
+        lower.setdefault(bot, w)  # (a column starting here, going up)
+    walls_above = set()
+    for a in m.areas.values():
+        if a.type == "Wall":
+            zs = [m.points[p].z for p in a.points if p in m.points]
+            for p in a.points:
+                if p in m.points and zs and max(zs) > m.points[p].z + 1e-9:
+                    walls_above.add(p)
+    sup_at = {round(s.station, 9): s for s in line.supports}
+    for st, (kind, w, gd) in sups.items():
+        if st < lo - 1e-9 or st > hi + 1e-9:
+            continue
+        p = sup_at.get(round(st, 9))
+        pt = p.point if p is not None else None
+        below = kind in ("column", "wall") and (pt in upper or kind == "wall")
+        above = (pt in lower) or (kind == "wall" and pt in walls_above)
+        out["supports"].append({"st": st, "kind": kind, "w": w, "gd": gd, "below": below, "above": above,
+                                "w_above": lower.get(pt, w)})
+    # columns standing on the beam (not supports: loads on it)
+    sup_pts = {s.point for s in line.supports}
+    for k, pt in enumerate(line.points):
+        st = line.stations[k]
+        if pt in lower and pt not in sup_pts and lo - 1e-9 <= st <= hi + 1e-9:
+            out["planted"].append({"st": st, "w": lower[pt]})
+    out["grids"] = [(st, name) for st, name in grid_crossings(m, line) if lo - 1e-9 <= st <= hi + 1e-9]
+    # the spans: theirs, the ones shown, the one picked
+    faces = {round(st, 9): (w / 2 / L if kind != "restraint" else 0.0) for st, (kind, w, _gd) in sups.items()}
+    top_bounds, bot_bounds, sti_bounds = set(), set(), set()
+    for k, g in enumerate(segs):
+        if g.end < lo - 1e-9 or g.start > hi + 1e-9:
+            continue
+        sp = Span(line, k)
+        mine = sp.key() in keys
+        r = values.get(sp.key()) if mine else read_span(m, sp)
+        out["spans"].append({"a": g.start, "b": g.end, "mine": mine, "current": sp.key() == current_key,
+                             "label": (r.label or "") if r is not None else None, "kind": g.kind})
+        if r is None:
+            continue
+        ends = end_info(m, sp, r)
+        L_ = g.length
+        cover = r.cover * L
+        sec = m.frame_sections.get(section_of(sp.frames[0]))
+        top_parts = zone_layout(m, sp, r, ends)
+        bot_parts = bottom_layout(m, sp, r, ends)
+        sti_parts = stirrup_layout(m, sp, r, (faces.get(round(g.start, 9), 0.0), faces.get(round(g.end, 9), 0.0)),
+                                   ends)
+
+        def end_of(st, side, top_side):
+            """(the station a bar ends at, hooked?) at the span end ``st``: into the far face of
+            an end support (less the cover) with a hook; at the tip of a cantilever, the cover
+            off the end (top bars hooked down); else on at the support's centre."""
+            info = ends[0] if abs(st - g.start) < 1e-9 else ends[1] if abs(st - g.end) < 1e-9 else None
+            if info is None:
+                return st, False
+            if info["kind"] == FREE:
+                return st + side * (-cover / L), top_side
+            at_line_end = abs(st) < 1e-9 or abs(st - line.length) < 1e-9
+            if at_line_end or (info["next"] is None):
+                w = sups.get(round(st, 9), ("", 0.0, 0.0))[1]
+                return st + side * max(w / 2 - cover, 0.0) / L, True
+            return st, False
+
+        for top_side, parts, layers_of in ((True, top_parts, lambda z: z.top_layers()),
+                                           (False, bot_parts, lambda z: z.bottom_layers())):
+            for zk, a, b in parts:
+                z = r.zones.get(zk)
+                if z is None:
+                    continue
+                dt = diam.get(z.stirrup_size, 0.009)
+                for li, (layer, off, dmax) in enumerate(_layers_offsets(layers_of(z), diam, cover, dt)):
+                    gs = layer.groups()
+                    a_, hook_a = end_of(a, -1, top_side)
+                    b_, hook_b = end_of(b, 1, top_side)
+                    if li == 0:
+                        out["bars"].append({"a": a_, "b": b_, "top": top_side, "off": off,
+                                            "db": diam.get(gs[0][1], 0.016), "inset": False, "mine": mine,
+                                            "hook_a": hook_a, "hook_b": hook_b, "zone": zk})
+                        if len(gs) > 1:
+                            out["bars"].append({"a": a_, "b": b_, "top": top_side, "off": off,
+                                                "db": max(diam.get(sz, 0.016) for _n, sz in gs[1:]), "inset": True,
+                                                "mine": mine, "hook_a": hook_a, "hook_b": hook_b, "zone": zk})
+                    else:
+                        out["bars"].append({"a": a_, "b": b_, "top": top_side, "off": off, "db": dmax,
+                                            "inset": False, "mine": mine, "hook_a": hook_a, "hook_b": hook_b,
+                                            "zone": zk})
+                if mine:
+                    text = (z.top_text() if top_side else z.bottom_text()) or "-"
+                    out["labels"].append({"a": a, "b": b, "row": "top" if top_side else "bottom", "text": text,
+                                          "color": zone_color(sp, zk)})
+                    (top_bounds if top_side else bot_bounds).update({round(a, 9), round(b, 9)})
+        # the stirrups: from 50 mm off a support's face to 50 mm off the other, each at the
+        # spacing of the zone it starts in (the last one 50 mm off the face)
+        s_lo = g.start + (faces.get(round(g.start, 9), 0.0) + 0.05 / L if ends[0]["kind"] != FREE else 0.05 / L)
+        s_hi = g.end - (faces.get(round(g.end, 9), 0.0) + 0.05 / L if ends[1]["kind"] != FREE else 0.05 / L)
+
+        def zone_at(st):
+            for zk, a, b in sti_parts:
+                if a - 1e-9 <= st <= b + 1e-9:
+                    return zk, r.zones.get(zk)
+            return None, None
+        st = s_lo
+        stations = []
+        guard = 0
+        while st <= s_hi + 1e-9 and guard < 5000:
+            guard += 1
+            zk, z = zone_at(st)
+            if z is None or not z.stirrup_size or z.stirrup_spacing <= 0:
+                nxt = min([a for _k, a, _b in sti_parts if a > st + 1e-9] or [s_hi + 1])
+                st = nxt
+                continue
+            stations.append((st, z))
+            st += z.stirrup_spacing
+        if stations and s_hi - stations[-1][0] > 1e-6:
+            zk, z = zone_at(s_hi)
+            if z is not None and z.stirrup_size and z.stirrup_spacing > 0:
+                stations.append((s_hi, z))
+        for st_, z in stations:
+            out["stirrups"].append({"st": st_, "mine": mine, "cover": cover, "dt": diam.get(z.stirrup_size, 0.009),
+                                    "spacing": z.stirrup_spacing})
+        if mine:
+            for zk, a, b in sti_parts:
+                z = r.zones.get(zk)
+                if z is not None and z.stirrup_size:
+                    legs = f"{z.stirrup_legs}L-" if z.stirrup_legs and z.stirrup_legs != 2 else ""
+                    out["labels"].append({"a": a, "b": b, "row": "stirrup", "color": zone_color(sp, zk),
+                                          "text": f"{legs}{z.stirrup_size}@{_fmt(z.stirrup_spacing * L * 1000)}"})
+                sti_bounds.update({round(a, 9), round(b, 9)})
+            # the sections: a cut in each zone (at a support: between it and where its bars stop)
+            for zk in ([("mid")] if sp.kind == "cantilever" else ["start", "mid", "end"]):
+                if sp.kind == "cantilever":
+                    st_c = (g.start + g.end) / 2
+                elif zk == "mid":
+                    st_c = (g.start + g.end) / 2
+                else:
+                    tp = next(b - a for k_, a, b in top_parts if k_ == zk)
+                    bp = next(b - a for k_, a, b in bot_parts if k_ == zk)
+                    face = faces.get(round(g.start if zk == "start" else g.end, 9), 0.0)
+                    d_ = face + max(min(tp, bp) - face, 0.0) / 2
+                    st_c = g.start + d_ if zk == "start" else g.end - d_
+                out["cuts"].append({"st": st_c, "num": numbers.get((sp.key(), zk), 0), "color": zone_color(sp, zk)})
+    # the dimension chains: the top bars' reaches, the spans, the bottom bars, the stirrups
+    def chain(bounds, where, color):
+        b = sorted(bounds)
+        if len(b) > 1:
+            out["chains"].append({"stations": b, "texts": [(y - x) for x, y in zip(b, b[1:])], "where": where,
+                                  "color": color})
+    chain(top_bounds, "top", None)
+    sb = sorted({round(s["a"], 9) for s in out["spans"]} | {round(s["b"], 9) for s in out["spans"]})
+    if len(sb) > 1:
+        out["chains"].append({"stations": sb, "texts": [(y - x) for x, y in zip(sb, sb[1:])], "where": "spans",
+                              "color": None})
+    chain(bot_bounds, "bottom", None)
+    chain(sti_bounds, "stirrups", "#7f8790")
+    return out
+
+
+class SpanElevationView(QtWidgets.QWidget):
+    """Draws :func:`build_drawing` - to one scale both ways (as large as the height allows, or
+    the whole range in the width: ``fit``); a long one is wider than the window (scrolled)."""
+
+    picked = QtCore.Signal(float)  # (a click: the station under it)
+
+    ROWS_TOP = 92  # px over the beam's column stubs: grid bubbles, the top bars' chain, the cuts, labels
+    ROWS_BOTTOM = 130  # px under them: bottom bars, stirrups, the chains, the legend
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(240)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        self.d: dict = {}
+        self.kl, self.ul = 1.0, "m"
+        self.fit = False
+        self.x_map = (0.0, 1.0)
+
+    def set_data(self, d: dict, kl: float, ul: str):
+        self.d, self.kl, self.ul = d, kl, ul
+        self.update()
+
+    # --- scale
+    def _metrics(self, width, height):
+        d = self.d
+        lo, hi = d.get("range", (0.0, 1.0))
+        tm = d.get("to_m", 1.0)
+        Lm = max((hi - lo) * tm, 1e-6)
+        hmax = max([dd for *_x, dd in d.get("depths", [])] or [0.5])
+        stub = max(0.5, 0.8 * hmax)
+        avail_h = height - self.ROWS_TOP - self.ROWS_BOTTOM - 8
+        s_h = max(avail_h / (hmax + 2 * stub), 5.0)
+        s_w = (width - 60) / Lm
+        return Lm, hmax, stub, s_w, s_h
+
+    def content_width(self, viewport_w: int, height: int) -> int:
+        if not self.d or self.fit:
+            return viewport_w
+        Lm, _h, _s, s_w, s_h = self._metrics(viewport_w, height)
+        if s_w >= 0.9 * s_h:
+            return viewport_w
+        return int(Lm * s_h + 60)
+
+    def mousePressEvent(self, ev):
+        x0, k = self.x_map
+        if k > 0:
+            self.picked.emit((ev.position().x() - x0) / k)
+        super().mousePressEvent(ev)
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        pal = self.palette()
+        bg = pal.color(QtGui.QPalette.Base)
+        fg = pal.color(QtGui.QPalette.Text)
+        dark = bg.lightness() < 128
+        concrete = QtGui.QColor(70, 74, 80) if dark else QtGui.QColor(226, 226, 220)
+        r = self.rect()
+        p.fillRect(r, bg)
+        d = self.d
+        if not d:
+            return
+        f = p.font()
+        f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
+        p.setFont(f)
+        fm = p.fontMetrics()
+        dim = QtGui.QColor(fg)
+        dim.setAlpha(170)
+        faint = QtGui.QColor(fg)
+        faint.setAlpha(70)
+        lo, hi = d["range"]
+        tm = d["to_m"]
+        Lm, hmax, stub, s_w, s_h = self._metrics(self.width(), self.height())
+        s = min(s_w, s_h)
+        x0 = 30 + (self.width() - 60 - Lm * s) / 2 - lo * tm * s
+
+        def X(st):
+            return x0 + st * tm * s
+        self.x_map = (x0, tm * s)
+        yb0 = self.ROWS_TOP + stub * s
+        depths = d["depths"]
+
+        def depth_at(st):
+            for a, b, dd in depths:
+                if a - 1e-9 <= st <= b + 1e-9:
+                    return dd
+            return hmax
+
+        def Y1(st):
+            return yb0 + depth_at(st) * s
+        yB = yb0 + hmax * s
+        # the span picked: a band behind it
+        for sp in d["spans"]:
+            if sp["current"]:
+                band = QtGui.QColor(pal.color(QtGui.QPalette.Highlight))
+                band.setAlpha(40)
+                p.fillRect(QtCore.QRectF(X(max(sp["a"], lo)), yb0 - stub * s - 26, X(min(sp["b"], hi)) -
+                                         X(max(sp["a"], lo)), (hmax + 2 * stub) * s + 52), band)
+        # the grid lines: across the drawing, their bubbles at the top
+        for st, name in d["grids"]:
+            x = X(st)
+            p.setPen(_pen(dim, 0.8, QtCore.Qt.DashDotLine))
+            p.drawLine(QtCore.QPointF(x, 22), QtCore.QPointF(x, yB + stub * s + 6))
+            rad = max(9.0, fm.horizontalAdvance(name) / 2 + 4)
+            p.setPen(_pen(fg, 1.0))
+            p.setBrush(bg)
+            p.drawEllipse(QtCore.QPointF(x, 12), rad, 10)
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawText(QtCore.QRectF(x - rad, 2, 2 * rad, 20), QtCore.Qt.AlignCenter, name)
+        # concrete: the beam pieces, the columns below / above, walls; a column on the beam
+        body = QtGui.QPainterPath()
+        body.setFillRule(QtCore.Qt.WindingFill)  # (overlaps filled, not cut out)
+        for a, b, dd in depths:
+            body.addRect(QtCore.QRectF(X(a), yb0, (b - a) * tm * s, dd * s))
+        breaks = []
+        for su in d["supports"]:
+            x, w = X(su["st"]), su["w"] * s
+            if su["kind"] in ("column", "wall"):
+                if su["below"]:
+                    body.addRect(QtCore.QRectF(x - w / 2, yb0, w, (hmax + stub) * s))
+                    breaks.append((x, w, yB + stub * s))
+                if su["above"]:
+                    wa = su["w_above"] * s
+                    body.addRect(QtCore.QRectF(x - wa / 2, yb0 - stub * s, wa, stub * s + 1))
+                    breaks.append((x, wa, yb0 - stub * s))
+        for pl in d["planted"]:
+            x, w = X(pl["st"]), pl["w"] * s
+            body.addRect(QtCore.QRectF(x - w / 2, yb0 - stub * s, w, stub * s + 1))
+            breaks.append((x, w, yb0 - stub * s))
+        body = body.simplified()
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(concrete)
+        p.drawPath(body)
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.setPen(_pen(fg, 1.3))
+        p.drawPath(body)
+        for x, w, y in breaks:  # (the column goes on: a break line across it)
+            p.setPen(_pen(bg, 3.0))
+            p.drawLine(QtCore.QPointF(x - w / 2 + 1, y), QtCore.QPointF(x + w / 2 - 1, y))
+            p.setPen(_pen(fg, 1.0))
+            p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x - w / 2 - 5, y), QtCore.QPointF(x - 3, y),
+                                            QtCore.QPointF(x - 1, y - 4), QtCore.QPointF(x + 1, y + 4),
+                                            QtCore.QPointF(x + 3, y), QtCore.QPointF(x + w / 2 + 5, y)]))
+        for su in d["supports"]:
+            x = X(su["st"])
+            if su["kind"] == "beam":  # (a girder carrying the line, cut: hatched)
+                rc = QtCore.QRectF(x - su["w"] * s / 2, yb0, su["w"] * s, max(su["gd"], depth_at(su["st"])) * s)
+                p.setBrush(QtGui.QBrush(dim, QtCore.Qt.BDiagPattern))
+                p.setPen(_pen(fg, 1.2))
+                p.drawRect(rc)
+                p.setBrush(QtCore.Qt.NoBrush)
+            elif su["kind"] == "restraint":
+                yy = Y1(su["st"])
+                p.setPen(_pen(fg, 1.2))
+                p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, yy), QtCore.QPointF(x - 9, yy + 14),
+                                               QtCore.QPointF(x + 9, yy + 14)]))
+        # the beam cut off where the drawing stops (the spans beyond go on)
+        for st, edge in ((lo, -1), (hi, 1)):
+            cut = any(sp["a"] < st - 1e-9 for sp in d["spans"]) if edge < 0 else \
+                any(sp["b"] > st + 1e-9 for sp in d["spans"])
+            if cut:
+                x = X(st)
+                p.setPen(_pen(bg, 3.0))
+                p.drawLine(QtCore.QPointF(x, yb0 - 1), QtCore.QPointF(x, Y1(st) + 1))
+                p.setPen(_pen(fg, 1.0))
+                yy, hh = yb0, Y1(st) - yb0
+                p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x, yy - 5), QtCore.QPointF(x, yy + hh * 0.4),
+                                                QtCore.QPointF(x - 4, yy + hh * 0.45), QtCore.QPointF(x + 4, yy + hh * 0.55),
+                                                QtCore.QPointF(x, yy + hh * 0.6), QtCore.QPointF(x, yy + hh + 5)]))
+        # the stirrups
+        tie_col = QtGui.QColor("#9aa3ab" if dark else "#7f8790")
+        for t in d["stirrups"]:
+            if not (lo - 1e-9 <= t["st"] <= hi + 1e-9):
+                continue
+            if t["spacing"] * tm * s < 2.5 and t["mine"]:
+                if int(round((t["st"] - lo) * tm * s)) % 3:
+                    continue  # (closer than the screen can show: thinned)
+            xx = X(t["st"])
+            p.setPen(_pen(tie_col if t["mine"] else faint, max(0.7, t["dt"] * s)))
+            p.drawLine(QtCore.QPointF(xx, yb0 + (t["cover"] + t["dt"] / 2) * s),
+                       QtCore.QPointF(xx, Y1(t["st"]) - (t["cover"] + t["dt"] / 2) * s))
+        # the bars as they run
+        bar_col = QtGui.QColor("#e74c3c" if dark else "#c0392b")
+        bar_other = QtGui.QColor(bar_col)
+        bar_other.setAlpha(80)
+        p.save()
+        p.setClipRect(QtCore.QRectF(X(lo) - 2, 0, X(hi) - X(lo) + 4, self.height()))
+        for bar in d["bars"]:
+            col = bar_col if bar["mine"] else bar_other
+            inset = max(3.0, 0.5 * bar["db"] * s + 2) if bar["inset"] else 0.0
+            p.setPen(_pen(col, max(1.4, bar["db"] * s)))
+            a, b = bar["a"], bar["b"]
+            if bar["top"]:
+                y = yb0 + bar["off"] * s + inset
+                p.drawLine(QtCore.QPointF(X(a), y), QtCore.QPointF(X(b), y))
+                hook = 12 * bar["db"] * s
+                for st, h in ((a, bar["hook_a"]), (b, bar["hook_b"])):
+                    if h:
+                        p.drawLine(QtCore.QPointF(X(st), y), QtCore.QPointF(X(st), y + hook))
+            else:
+                # (along the soffit: each depth piece)
+                for pa, pb, dd in depths:
+                    qa, qb = max(a, pa), min(b, pb)
+                    if qb <= qa + 1e-12:
+                        continue
+                    y = yb0 + dd * s - bar["off"] * s - inset
+                    p.drawLine(QtCore.QPointF(X(qa), y), QtCore.QPointF(X(qb), y))
+                hook = 12 * bar["db"] * s
+                for st, h in ((a, bar["hook_a"]), (b, bar["hook_b"])):
+                    if h:
+                        y = Y1(st) - bar["off"] * s - inset
+                        p.drawLine(QtCore.QPointF(X(st), y), QtCore.QPointF(X(st), y - hook))
+            if bar["inset"]:  # (the ends of bars that stop in the span: short ticks)
+                for st in (a, b):
+                    y = (yb0 + bar["off"] * s + inset) if bar["top"] else (Y1(st) - bar["off"] * s - inset)
+                    p.drawLine(QtCore.QPointF(X(st), y - 2.5), QtCore.QPointF(X(st), y + 2.5))
+        p.restore()
+        # the labels: top bars over the beam, bottom bars and stirrups under it
+        y_top_lab = self.ROWS_TOP - 18
+        y_bot_lab = yB + stub * s + 4
+        for lab in d["labels"]:
+            w = X(lab["b"]) - X(lab["a"])
+            t = fm.elidedText(lab["text"], QtCore.Qt.ElideRight, max(8, int(w - 2)))
+            p.setPen(QtGui.QColor(lab["color"]))
+            y = {"top": y_top_lab, "bottom": y_bot_lab, "stirrup": y_bot_lab + 14}[lab["row"]]
+            p.drawText(QtCore.QRectF(X(lab["a"]), y, w, 14), QtCore.Qt.AlignCenter, t)
+        # the sections: a numbered diamond over a dashed cut
+        y_mark = y_top_lab - 14
+        for c in d["cuts"]:
+            xm = X(c["st"])
+            col = QtGui.QColor(c["color"])
+            p.setPen(_pen(col, 0.9, QtCore.Qt.DashLine))
+            p.drawLine(QtCore.QPointF(xm, y_mark + 9), QtCore.QPointF(xm, Y1(c["st"]) + 4))
+            p.setPen(_pen(col, 1.3))
+            p.setBrush(QtGui.QColor(bg))
+            p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(xm, y_mark - 9), QtCore.QPointF(xm + 10, y_mark),
+                                           QtCore.QPointF(xm, y_mark + 9), QtCore.QPointF(xm - 10, y_mark)]))
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawText(QtCore.QRectF(xm - 10, y_mark - 9, 20, 18), QtCore.Qt.AlignCenter, str(c["num"]))
+        # the spans beyond: their tag (or N.A) in a box
+        for sp in d["spans"]:
+            if sp["mine"]:
+                continue
+            a, b = max(sp["a"], lo), min(sp["b"], hi)
+            w = X(b) - X(a)
+            t = sp["label"] if sp["label"] else ("rebar (no tag)" if sp["label"] == "" else "N.A")
+            bw = min(w - 4, fm.horizontalAdvance(t) + 12)
+            if bw > 10:
+                rc = QtCore.QRectF(X((a + b) / 2) - bw / 2, y_mark - 8, bw, 16)
+                p.setPen(_pen(dim, 1.0, QtCore.Qt.DashLine))
+                p.drawRoundedRect(rc, 4, 4)
+                p.setPen(dim)
+                p.drawText(rc, QtCore.Qt.AlignCenter, fm.elidedText(t, QtCore.Qt.ElideRight, int(bw - 4)))
+        # the dimension chains
+        rows = {"top": y_mark - 18, "spans": y_bot_lab + 50, "bottom": y_bot_lab + 74, "stirrups": y_bot_lab + 98}
+        for ch in d["chains"]:
+            y = rows[ch["where"]]
+            col = QtGui.QColor(ch["color"]) if ch["color"] else dim
+            st_ = [min(max(x, lo), hi) for x in ch["stations"]]
+            p.setPen(_pen(col, 0.8))
+            p.drawLine(QtCore.QPointF(X(st_[0]) - 6, y), QtCore.QPointF(X(st_[-1]) + 6, y))
+            for x in st_:
+                p.drawLine(QtCore.QPointF(X(x) - 3.5, y + 3.5), QtCore.QPointF(X(x) + 3.5, y - 3.5))
+                p.drawLine(QtCore.QPointF(X(x), y - 6), QtCore.QPointF(X(x), y + 6))
+            for (a, b), v in zip(zip(st_, st_[1:]), ch["texts"]):
+                w = X(b) - X(a)
+                t = ("L = " if ch["where"] == "spans" else "") + _fmt(v * self.kl)
+                if fm.horizontalAdvance(t) + 4 <= w:
+                    p.drawText(QtCore.QRectF(X(a), y - 16, w, 14), QtCore.Qt.AlignCenter, t)
+        p.setPen(dim)
+        legend = (f"Lengths in {self.ul}; chains: top bars (above), spans, bottom bars, stirrup zones (below); "
+                  f"drawn to scale")
+        p.drawText(QtCore.QRectF(6, self.height() - 16, self.width() - 12, 14), QtCore.Qt.AlignLeft, legend)
+
+
+class ElevationScroll(QtWidgets.QScrollArea):
+    """The elevation in a sideways scroll: wider than the window when it is long."""
+
+    def __init__(self, view: SpanElevationView, parent=None):
+        super().__init__(parent)
+        self.view = view
+        self.setWidget(view)
+        self.setWidgetResizable(True)
+        self.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+
+    def update_width(self):
+        vw = self.viewport().width()
+        vh = self.height() - self.horizontalScrollBar().sizeHint().height() - 2
+        need = self.view.content_width(vw, vh)
+        self.view.setMinimumWidth(need if need > vw else 0)
+        self.view.update()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.update_width()

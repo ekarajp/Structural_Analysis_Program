@@ -55,11 +55,12 @@ def test_what_each_end_of_a_span_is_comes_from_the_structure():
     m.frames["B6"].releases_i = (False, False, False, False, False, True)
     assert end_info(m, s6)[0]["kind"] == PINNED and "released for moment" in end_info(m, s6)[0]["why"]
     assert end_info(m, s0)[1]["kind"] == MOMENT and "built into column C6" in end_info(m, s0)[1]["why"]
-    # set by the user: kept, the structure's answer said
+    # (2026-12-09, on purpose: the ends come from the model only - a kind kept in the bars of an
+    # earlier version is not used; the model's releases and restraints are changed instead)
     r = _bars()
     r.start_kind = PINNED
     e = end_info(m, s0, r)[0]
-    assert e["kind"] == PINNED and e["auto"] == MOMENT and e["why"].startswith("set here")
+    assert e["kind"] == MOMENT and e["why"] == "built into column C0"
 
 
 def test_a_pinned_support_a_fixed_one_and_a_girder():
@@ -116,6 +117,10 @@ def test_spans_picked_must_be_one_line_one_after_the_other(app):
 
 
 def test_the_window_shares_the_bars_over_a_support_and_carries_them_on(app):
+    """(2026-12-09) Over a support that takes moment the top bars of the two sides are one set of
+    bars: a new span starts from the span beyond; edited on one side, the other follows (a tab
+    not opened yet too); a span beyond the ones shown takes them on OK - always, so the two
+    sides never differ.  The ends are shown from the model, not set here."""
     from structstudio.app.document import Document
     from structstudio.app.beam_rebar_dialog import BeamRebarDialog
     m = _model(xs=(0, 6, 12, 18), cols=(0, 6, 12, 18))
@@ -123,46 +128,52 @@ def test_the_window_shares_the_bars_over_a_support_and_carries_them_on(app):
     s6 = _span(m, "B6")
     write_span(m, s6, _bars(top_start=(3, "DB16")))
     d = BeamRebarDialog(doc, ["B0"])
-    t = d.tab_of[d.spans[0].key()]
-    assert t.panels["end"].top_stack.value()[0].total() == 3  # (new: from the span beyond, over the support)
-    d.reject()
-    write_span(m, s6, _bars())
-    d = BeamRebarDialog(doc, ["B0"])
     assert [sp.frames for sp in d.spans] == [["B0"]] and d.tabs.count() == 1
     t = d.tab_of[d.spans[0].key()]
-    assert "built into column C0" in t.kind_why[0].text()
+    assert t.panels["end"].top_stack.value()[0].total() == 3  # (new: from the span beyond, over the support)
+    d.redraw()
+    assert "start - takes moment: built into column C0" in t.ends.text() and not hasattr(t, "kind_boxes")
     t.panels["end"].top_stack.set_value([BarLayer.of((2, "DB16"), (2, "DB20"))], "DB16")
     t.panels["end"].changed.emit()
-    assert "has top bars 2-DB16 over its support" in d.notes.text()  # (the span beyond, not shown)
-    t.kind_boxes[0].setCurrentIndex(t.kind_boxes[0].findData(PINNED))
+    d.redraw()
+    assert "Span B6 (3-DB16 now)" in d.notes.text()  # (the span beyond, not shown: on OK)
     d.accept()
-    r0 = read_span(doc.model, _span(doc.model, "B0"))
-    assert r0.zones["end"].top.text() == "2-DB16 + 2-DB20" and r0.start_kind == PINNED
+    assert read_span(doc.model, _span(doc.model, "B0")).zones["end"].top.text() == "2-DB16 + 2-DB20"
     assert read_span(doc.model, s6).zones["start"].top.text() == "2-DB16 + 2-DB20"  # (carried on)
+    assert not [p for p in span_problems(doc.model) if p[1] == "REBAR_SUPPORT_MISMATCH"]
     doc.undo()
-    assert read_span(doc.model, s6).zones["start"].top.text() == "2-DB16"
-    # two spans shown: the support between them is one set of bars
+    assert read_span(doc.model, s6).zones["start"].top.text() == "3-DB16"
+    # two spans shown: the support between them one set of bars - the second tab not opened yet
     d = BeamRebarDialog(doc, ["B0", "B6"])
-    t0, t6 = (d.tab_of[sp.key()] for sp in d.spans)
-    t6.panels["start"].top_stack.set_value([BarLayer.of((2, "DB16"), (1, "DB20"))], "DB16")
+    k0, k6 = (sp.key() for sp in d.spans)
+    assert k6 not in d.tab_of  # (made when first opened)
+    t0 = d.tab_of[k0]
+    t0.panels["end"].top_stack.set_value([BarLayer.of((2, "DB16"), (1, "DB20"))], "DB16")
+    t0.panels["end"].changed.emit()
+    assert d.work[k6].zones["start"].top.text() == "2-DB16 + 1-DB20"
+    d.tabs.setCurrentIndex(1)
+    t6 = d.tab_of[k6]
+    assert t6.panels["start"].top_stack.value()[0].text() == "2-DB16 + 1-DB20"
+    t6.panels["start"].top_stack.set_value([BarLayer.of((2, "DB16"), (2, "DB12"))], "DB16")
     t6.panels["start"].changed.emit()
-    assert t0.panels["end"].top_stack.value()[0].text() == "2-DB16 + 1-DB20"
-    d.carry.setChecked(False)
+    assert t0.panels["end"].top_stack.value()[0].text() == "2-DB16 + 2-DB12"
+    # the corner bars: always 2 (the count fixed), of any size
+    t6.panels["mid"].top_stack.rows[0].size.set_size("DB20")
+    t6.panels["mid"].top_stack.rows[0].count.setValue(4)
+    assert not t6.panels["mid"].top_stack.rows[0].count.isEnabled()
+    assert t6.panels["mid"].value().top.groups()[0] == (2, "DB20")
+    # the lengths of a span's own: a custom reach, the bottom bars' cut-off
+    t6.reach_end.setCurrentIndex(t6.reach_end.findData("custom"))
+    t6.reach_end_len.set_model_value(1.8)
+    t6.bottom_cut.setCurrentIndex(t6.bottom_cut.findData("L/5"))
     d.accept()
-    assert read_span(doc.model, _span(doc.model, "B12")) is None  # (none there: nothing carried)
-    assert not span_problems(doc.model)
-    # a span without bars starts from the top bars the span beyond has over the support; the
-    # span beyond is changed only where the bars were changed here (a cantilever keeps its own)
-    s12 = _span(doc.model, "B12")
-    write_span(doc.model, s12, _bars(top_start=(5, "DB16")))
-    d = BeamRebarDialog(doc, ["B12"])
-    d.accept()
-    assert read_span(doc.model, s12).zones["start"].top.total() == 5
-    d = BeamRebarDialog(doc, ["B6"])
-    t6 = d.tab_of[d.spans[0].key()]
-    assert "not changed here: left as they are" in d.notes.text()
-    d.accept()
-    assert read_span(doc.model, s12).zones["start"].top.total() == 5
+    r6 = read_span(doc.model, _span(doc.model, "B6"))
+    assert r6.end_reach == "custom" and r6.end_reach_len == pytest.approx(1.8) and r6.bottom_cut == "L/5"
+    assert zone_layout(doc.model, _span(doc.model, "B6"), r6)[-1] == ("end", pytest.approx(10.2), 12.0)
+    from structstudio.model.beam_rebar import bottom_layout
+    assert bottom_layout(doc.model, _span(doc.model, "B6"), r6)[1] == ("mid", pytest.approx(7.2), pytest.approx(10.8))
+    assert read_span(doc.model, _span(doc.model, "B0")).zones["end"].top.text() == "2-DB16 + 2-DB12"
+    assert not [p for p in span_problems(doc.model) if p[1] == "REBAR_SUPPORT_MISMATCH"]
 
 
 def test_copy_goes_to_the_same_size_mirrored_by_the_ends():
@@ -323,41 +334,98 @@ def test_stirrup_zones_are_apart_from_the_top_bars_reach():
     assert stirrup_layout(m, _span(_model(xs=(0, 6, 9), cols=(0, 6)), "B6"), r) == [("mid", 6.0, 9.0)]
 
 
-def test_the_elevation_shows_the_spans_selected_to_scale_with_an_overview(app):
-    """(2026-12-09) The window draws the spans selected only, to scale as large as its height
-    allows (sideways scroll); an overview of them all with a box round the part shown - only
-    when they do not fit; a click there moves the elevation."""
+def _scene():
+    """Spans on columns (a column on to the floor above at x = 6), the span 12-18 drawn in two
+    pieces with a column standing on it at x = 15, a cantilever to 21, grid lines A-D."""
+    from structstudio.model.objects import GridLine, GridSystem
+    m = _model(xs=(0, 6, 12, 18, 21), cols=(0, 6, 12, 18))
+    m.points["T6"] = Point("T6", 6, 0, 6)
+    m.frames["CU6"] = Frame("CU6", "P6", "T6", "C40", type="Column", story="S2")
+    del m.frames["B12"]
+    m.points["P15"] = Point("P15", 15, 0, 3)
+    m.frames["B12"] = Frame("B12", "P12", "P15", "B30x60", story="S1")
+    m.frames["B15"] = Frame("B15", "P15", "P18", "B30x60", story="S1")
+    m.points["T15"] = Point("T15", 15, 0, 6)
+    m.frames["CP15"] = Frame("CP15", "P15", "T15", "C40", type="Column", story="S2")
+    m.grid_systems["G1"] = GridSystem("G1")
+    for i, x in enumerate((0, 6, 12, 18)):
+        m.grid_lines.append(GridLine("G1", "ABCD"[i], "X", x))
+    m.grid_lines.append(GridLine("G1", "1", "Y", 0))
+    return m
+
+
+def test_the_elevation_shows_the_structure_as_it_is(app):
+    """(2026-12-09) The elevation: the spans selected and some of the ones beyond, to one scale
+    both ways; a column below and / or above as it is, a column standing on a beam (a load, not
+    a support - the span goes on under it), the grid lines crossing, the span picked shaded; a
+    span drawn in pieces is one span (selected whole, else told); the bars as they run."""
     from structstudio.app.document import Document
-    from structstudio.app.beam_rebar_dialog import BeamRebarDialog, sub_line
-    m = _model(xs=(0, 6, 12, 18, 24, 27), cols=(0, 6, 12, 18, 24))
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog
+    from structstudio.model.beam_rebar import grid_crossings
+    m = _scene()
+    sp = _span(m, "B12")
+    assert sp.frames == ["B12", "B15"] and sp.kind == "span"  # (the column at 15 stands on it: no support)
+    assert grid_crossings(m, sp.line) == [(0.0, "A"), (6.0, "B"), (12.0, "C"), (18.0, "D")]
     doc = Document(m)
-    sub, a0 = sub_line(_span(m, "B6").line, [_span(m, "B6"), _span(m, "B12")])
-    assert sub.frames == ["B6", "B12"] and a0 == 6.0 and sub.stations == [0.0, 6.0, 12.0]
-    assert [(g.start, g.end) for g in sub.segments] == [(0.0, 6.0), (6.0, 12.0)] and len(sub.supports) == 3
-    d = BeamRebarDialog(doc, ["B0", "B6", "B12", "B18", "B24"])
-    d.resize(1300, 1000)
-    d.show()
+    with pytest.raises(ValueError, match="one span drawn in 2 pieces"):
+        BeamRebarDialog(doc, ["B12"])
+    d = BeamRebarDialog(doc, ["B6", "B12", "B15"])
+    dd = d.elev.d
+    lo, hi = dd["range"]
+    assert lo == pytest.approx(3.5) and hi == pytest.approx(19.35)  # (2.5 m of the span beyond, 45 % of the cantilever)
+    sups = {round(s_["st"], 6): s_ for s_ in dd["supports"]}
+    assert sups[6.0]["below"] and sups[6.0]["above"] and sups[12.0]["below"] and not sups[12.0]["above"]
+    assert [round(p_["st"], 6) for p_ in dd["planted"]] == [15.0]
+    assert [n for _st, n in dd["grids"]] == ["B", "C", "D"]
+    assert [s_["current"] for s_ in dd["spans"] if s_["mine"]] == [True, False]
+    assert sorted(c["num"] for c in dd["cuts"]) == [1, 2, 3, 4, 5, 6]
+    # the bars: the corner bars through each span, the midspan's bottom bars between their cut-offs
+    mid_bottom = [b_ for b_ in dd["bars"] if b_["mine"] and not b_["top"] and b_["zone"] == "mid"]
+    assert any(abs(b_["a"] - 6.75) < 1e-6 and abs(b_["b"] - 11.25) < 1e-6 for b_ in mid_bottom)  # (L/8 cut-off)
+    d.tabs.setCurrentIndex(1)
+    d.redraw()
+    assert [s_["current"] for s_ in d.elev.d["spans"] if s_["mine"]] == [False, True]
+    d._picked_at(7.0)
+    assert d.tabs.currentIndex() == 0
+    # the end of the line: hooked into the column's far face, less the cover
+    d2 = BeamRebarDialog(doc, ["B0"])
+    tops = [b_ for b_ in d2.elev.d["bars"] if b_["mine"] and b_["top"] and not b_["inset"]]
+    assert any(b_["hook_a"] and b_["a"] == pytest.approx(-0.17) for b_ in tops)  # (0.4/2 - 0.03)
+    d2.reject()
+    # long: wider than the window, the overview shows where
+    m2 = _model(xs=(0, 6, 12, 18, 24, 27), cols=(0, 6, 12, 18, 24))
+    d3 = BeamRebarDialog(Document(m2), ["B0", "B6", "B12", "B18", "B24"])
+    d3.resize(1100, 1000)
+    d3.show()
     for _ in range(4):
         app.processEvents()
-    assert d.elev.line.length == 27.0 and "stirrup_parts" in d.elev.geom
-    x0, k = d.elev.x_map
-    bar = d.elev_scroll.horizontalScrollBar()
-    assert bar.maximum() > 0 and d.overview.isVisible()
-    d._go_to(20.0)
+    assert d3.elev_scroll.horizontalScrollBar().maximum() > 0 and d3.overview.isVisible()
+    d3._go_to(20.0)
     app.processEvents()
-    a, b = d.overview.window
+    a, b = d3.overview.window
     assert a < 20.0 < b
-    d.fit_line.setChecked(True)
+    d3.fit_line.setChecked(True)
     app.processEvents()
-    assert not d.overview.isVisible()
-    d.reject()
-    d = BeamRebarDialog(doc, ["B24"])
-    d.resize(1300, 1000)
-    d.show()
-    for _ in range(4):
-        app.processEvents()
-    assert d.elev.line.frames == ["B24"] and not d.overview.isVisible()
-    d.reject()
+    assert not d3.overview.isVisible()
+    d3.reject()
+
+
+def test_a_column_smaller_above_bends_or_dowels_its_bars():
+    """(2026-12-09) ACI 318-19 10.7.4: a face set back less than 75 mm - the bars bent over at
+    1 in 6 below the floor; 75 mm or more - separate dowels; larger above - dowels."""
+    from structstudio.model.column_rebar import offset_notes
+    from structstudio.model.properties import FrameSection
+    m = _model()
+    for n, b in (("C35", 0.35), ("C25", 0.25), ("C50", 0.5)):
+        sec = FrameSection(n, material="C28", shape="Rectangular", t3=b, t2=b)
+        sec.update_properties()
+        m.add_frame_section(sec)
+    bent = offset_notes(m, "C0", "U0", "C40", "C35", 1000.0, "mm")
+    assert len(bent) == 1 and "set back 25 mm (both sides)" in bent[0] and "1 in 6 (rise 150 mm)" in bent[0]
+    dowel = offset_notes(m, "C0", "U0", "C40", "C25", 1000.0, "mm")
+    assert "75 mm or more" in dowel[0] and "10.7.4.2" in dowel[0]
+    assert "larger" in offset_notes(m, "C0", "U0", "C40", "C50", 1000.0, "mm")[0]
+    assert offset_notes(m, "C0", "U0", "C40", "C40", 1000.0, "mm") == []
 
 
 def test_the_column_window_shows_the_stack_and_takes_the_column_below(app):

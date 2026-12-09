@@ -947,10 +947,35 @@ class ColumnStackView(_View):
             c.setAlpha(alpha)
             off = min((s["cover"] + s.get("tie_d", 0.0) + s["db"] / 2) * sx, w / 3)  # (to the bar's axis)
             lap = 0.0 if i == len(self.storeys) - 1 else min(18.0, (ys[i + 1] - ys[i + 2]) * 0.25)
+            up = self.storeys[i + 1] if i + 1 < len(self.storeys) else None
             if s["bars"]:
                 p.setPen(_pen(c, 2.0))
-                for x in (xc - w / 2 + off, xc + w / 2 - off):
-                    p.drawLine(QtCore.QPointF(x, ya), QtCore.QPointF(x, yb_ - lap))
+                # where the column above is smaller (ACI 318-19 10.7.4): a face set back less than
+                # 75 mm - the bars bent over at 1 in 6 below the floor into the column above; 75 mm
+                # or more - the bars stop at the floor (hooked in) and separate dowels lap with
+                # those above.  Where the column above is larger: dowels for its bars.
+                setback = (s["width"] - up["width"]) / 2 if up is not None else 0.0
+                pxm_v = (ya - yb_) / max(s["z1"] - s["z0"], 1e-9)
+                for side, x in ((-1, xc - w / 2 + off), (1, xc + w / 2 - off)):
+                    if up is None or abs(setback) < 1e-6:
+                        p.drawLine(QtCore.QPointF(x, ya), QtCore.QPointF(x, yb_ - lap))
+                    elif 0 < setback < 0.075 - 1e-9:  # (offset bent)
+                        dx = setback * sx
+                        rise = min(6 * setback * pxm_v, (ya - yb_) * 0.45)
+                        xu = x - side * dx
+                        p.drawLine(QtCore.QPointF(x, ya), QtCore.QPointF(x, yb_ + rise))
+                        p.drawLine(QtCore.QPointF(x, yb_ + rise), QtCore.QPointF(xu, yb_))
+                        p.drawLine(QtCore.QPointF(xu, yb_), QtCore.QPointF(xu, yb_ - lap))
+                    else:  # (stops at the floor, hooked in; separate dowels)
+                        p.drawLine(QtCore.QPointF(x, ya), QtCore.QPointF(x, yb_ + 2))
+                        p.drawLine(QtCore.QPointF(x, yb_ + 2), QtCore.QPointF(x - side * min(10.0, w / 4), yb_ + 2))
+                        xu = xc + side * (up["width"] * sx / 2 - min((up["cover"] + up.get("tie_d", 0.0) +
+                                                                       up["db"] / 2) * sx, up["width"] * sx / 3))
+                        dl = QtGui.QColor(c)
+                        dl.setAlpha(min(255, c.alpha()))
+                        p.setPen(_pen(dl, 1.6, QtCore.Qt.DashLine))
+                        p.drawLine(QtCore.QPointF(xu, yb_ + lap * 1.6), QtCore.QPointF(xu, yb_ - lap))
+                        p.setPen(_pen(c, 2.0))
                 # the ties: at their spacing, closer over the ends (thinned to stay legible)
                 p.setPen(_pen(c, 0.8))
                 hgt = s["z1"] - s["z0"]

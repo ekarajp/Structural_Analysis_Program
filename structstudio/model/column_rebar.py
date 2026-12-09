@@ -91,6 +91,51 @@ def end_length_lo(model, frame: str) -> float:
     return max(side, clear_height(model, frame) / 6.0, LO_MIN / L)
 
 
+def face_setbacks(model, below_sec: str, above_sec: str) -> Tuple[float, float]:
+    """How far the faces of the column above are set back from those below (m), along local 2
+    and local 3 (the two columns on one axis: half the difference of their sides; negative: the
+    column above is larger)."""
+    L = model.units.factor("length")
+    a, b = model.frame_sections.get(below_sec), model.frame_sections.get(above_sec)
+    if a is None or b is None:
+        return 0.0, 0.0
+
+    def sides(s):
+        if s.shape == "Circular":
+            return (s.t3 or 0.0) * L, (s.t3 or 0.0) * L
+        return (s.t2 or 0.0) * L, (s.t3 or 0.0) * L
+    (a2, a3), (b2, b3) = sides(a), sides(b)
+    return (a2 - b2) / 2, (a3 - b3) / 2
+
+
+def offset_notes(model, below: str, above: str, below_sec: str, above_sec: str, k: float, unit: str) -> List[str]:
+    """What ACI 318-19 10.7.4 asks where the column above (``above``) is another size: a face
+    set back less than 75 mm - the bars of the column below bent over at no more than 1 in 6,
+    ties within 150 mm of the bends (10.7.4.1, 10.7.6.4); 75 mm or more - the bars stop at the
+    floor and separate dowels lap with the bars above (10.7.4.2); larger above - dowels for its
+    bars.  ``k``: model length -> ``unit``."""
+    L = model.units.factor("length")
+    out = []
+    d2, d3 = face_setbacks(model, below_sec, above_sec)
+    pairs = [("both sides", d2)] if abs(d2 - d3) < 1e-9 else [("local 2", d2), ("local 3", d3)]
+    for axis, d in pairs:
+        mm = abs(d) * 1000.0
+        if abs(d) < 1e-6:
+            continue
+        shown = abs(d) / L * k
+        if d < 0:
+            out.append(f"column {above} above is larger ({axis}: faces {shown:.3g} {unit} out): its bars need "
+                       f"dowels from this column, lapped")
+        elif mm < 75 - 1e-6:
+            out.append(f"column {above} above is set back {shown:.3g} {unit} ({axis}): the bars bent over at no "
+                       f"more than 1 in 6 (rise {6 * shown:.3g} {unit}) below the floor, ties within 150 mm of the "
+                       f"bends (ACI 318-19 10.7.4.1, 10.7.6.4)")
+        else:
+            out.append(f"column {above} above is set back {shown:.3g} {unit} ({axis}; 75 mm or more): the bars "
+                       f"stop at the floor and separate dowels lap with the bars above (ACI 318-19 10.7.4.2)")
+    return out
+
+
 # ---------------------------------------------------------------------------- the checks
 def column_problems(model) -> List[tuple]:
     """The problems of the columns' own bars: (severity, code, message, [frames])."""

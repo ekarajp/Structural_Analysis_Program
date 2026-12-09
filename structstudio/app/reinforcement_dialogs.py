@@ -137,13 +137,26 @@ class BarRow(QtWidgets.QWidget):
 
     def __init__(self, model, k, unit, parent=None):
         super().__init__(parent)
-        v = QtWidgets.QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(2)
+        self._model, self._k, self._unit = model, k, unit
+        self._v = QtWidgets.QVBoxLayout(self)
+        self._v.setContentsMargins(0, 0, 0, 0)
+        self._v.setSpacing(2)
         self._spins: List[QtWidgets.QSpinBox] = []
         self._sizes: List[SizeBox] = []
         self._lines: List[QtWidgets.QWidget] = []
-        for i in range(self.MAX_GROUPS):
+        self._main_locked = False
+        self._count_locked = False
+        self._shown = 1
+        self._ensure(2)  # (the groups after these made when wanted: a window with many opens quickly)
+        # (the first two groups by name: count / size, extra / extra_size)
+        self.count, self.size = self._spins[0], self._sizes[0]
+        self.extra, self.extra_size = self._spins[1], self._sizes[1]
+        self._sync()
+
+    def _ensure(self, n: int):
+        """Groups 0 .. n-1 made."""
+        model, k, unit = self._model, self._k, self._unit
+        for i in range(len(self._spins), min(n, self.MAX_GROUPS)):
             line = QtWidgets.QWidget()
             h = QtWidgets.QHBoxLayout(line)
             h.setContentsMargins(0, 0, 0, 0)
@@ -172,18 +185,13 @@ class BarRow(QtWidgets.QWidget):
                 rm.setToolTip("Take this group away")
                 rm.clicked.connect(lambda _=False, j=i: self.remove_group(j))
                 h.addWidget(rm)
-            v.addWidget(line)
+            line.setVisible(i < self._shown)
+            self._v.addWidget(line)
             sp.valueChanged.connect(lambda val, j=i: self._count_changed(j, val))
             sz.currentIndexChanged.connect(lambda *_: self.changed.emit())
             self._spins.append(sp)
             self._sizes.append(sz)
             self._lines.append(line)
-        # (the first two groups by name: count / size, extra / extra_size)
-        self.count, self.size = self._spins[0], self._sizes[0]
-        self.extra, self.extra_size = self._spins[1], self._sizes[1]
-        self._main_locked = False
-        self._shown = 1
-        self._sync()
 
     def _count_changed(self, j, val):
         if j and val and j >= self._shown:
@@ -195,16 +203,29 @@ class BarRow(QtWidgets.QWidget):
         self._sync()
 
     def _sync(self, *_):
+        self._ensure(max(2, self._shown))
         for i, (line, sp, sz) in enumerate(zip(self._lines, self._spins, self._sizes)):
             line.setVisible(i < self._shown)
             sz.setEnabled(sp.value() > 0 and not (i == 0 and self._main_locked))
-        self.count.setEnabled(not self._main_locked)
+        if hasattr(self, "count"):
+            self.count.setEnabled(not (self._main_locked or self._count_locked))
         self.add_btn.setEnabled(self._shown < self.MAX_GROUPS)
         self.changed.emit()
+
+    def lock_count(self, on: bool = True):
+        """The first group fixed at 2 bars (the corner bars, there always) - of any size."""
+        self._count_locked = on
+        if on:
+            self.count.blockSignals(True)
+            self.count.setValue(2)
+            self.count.blockSignals(False)
+            self.count.setToolTip("The 2 corner bars (they hold the stirrups: always there; their size is yours)")
+        self._sync()
 
     def add_group(self):
         if self._shown < self.MAX_GROUPS:
             j = self._shown
+            self._ensure(j + 1)
             self._shown += 1
             self._spins[j].blockSignals(True)
             self._spins[j].setValue(1)
@@ -220,6 +241,7 @@ class BarRow(QtWidgets.QWidget):
 
     def _fill(self, vals):
         self._shown = max(1, len(vals))
+        self._ensure(self._shown)
         for i, (sp, sz) in enumerate(zip(self._spins, self._sizes)):
             n, size = vals[i] if i < len(vals) else (0, "")
             sp.blockSignals(True)
@@ -241,8 +263,10 @@ class BarRow(QtWidgets.QWidget):
         self._sync()
 
     def value(self) -> BarLayer:
-        groups = [(sp.value(), sz.size()) for sp, sz in zip(self._spins, self._sizes)
+        groups = [(sp.value(), sz.size()) for sp, sz in list(zip(self._spins, self._sizes))[:self._shown]
                   if sp.value() and sz.size()]
+        if self._count_locked and groups and self._spins[0].value() and groups[0][0] != 2:
+            groups[0] = (2, groups[0][1])
         return BarLayer.of(*groups)
 
     def set_value(self, b: BarLayer, default_size: str):
@@ -273,19 +297,32 @@ class LayerStack(QtWidgets.QWidget):
         head.addWidget(self.n)
         head.addWidget(self.limit_note, 1)
         lay.addRow(side.title(), head)
+        self._form, self._args = lay, (model, k, unit)
         self.rows: List[BarRow] = []
         self.labels: List[QtWidgets.QLabel] = []
-        for i in range(self.MAX_ROWS):
-            row = BarRow(model, k, unit)
-            lab = QtWidgets.QLabel("  1st (at the face)" if i == 0 else f"  {_ordinal(i + 1)}")
-            lay.addRow(lab, row)
-            row.changed.connect(self.changed.emit)
-            self.rows.append(row)
-            self.labels.append(lab)
+        self._ensure(2)  # (the layers after these made when wanted)
         self.n.valueChanged.connect(self._shown)
         self._shown()
 
+    def _ensure(self, n: int):
+        for i in range(len(self.rows), min(n, self.MAX_ROWS)):
+            row = BarRow(*self._args)
+            lab = QtWidgets.QLabel("  1st (at the face)" if i == 0 else f"  {_ordinal(i + 1)}")
+            self._form.addRow(lab, row)
+            if self.rows:  # (a layer made now: the size of the one before it, not the smallest)
+                row.size.blockSignals(True)
+                row.size.set_size(self.rows[-1].size.size())
+                row.size.blockSignals(False)
+            row.changed.connect(self.changed.emit)
+            self.rows.append(row)
+            self.labels.append(lab)
+
+    def lock_corner_count(self, on: bool = True):
+        """The 1st layer's first group: 2 corner bars, always there, of any size."""
+        self.rows[0].lock_count(on)
+
     def _shown(self, *_):
+        self._ensure(self.n.value())
         for i, (row, lab) in enumerate(zip(self.rows, self.labels)):
             row.setVisible(i < self.n.value())
             lab.setVisible(i < self.n.value())
@@ -318,6 +355,7 @@ class LayerStack(QtWidgets.QWidget):
         self.n.setMaximum(max(self.n.maximum(), min(self.MAX_ROWS, n)))
         self.n.setValue(min(self.MAX_ROWS, n))
         self.n.blockSignals(False)
+        self._ensure(n)
         for i, row in enumerate(self.rows):
             row.set_value(layers[i] if i < len(layers) else BarLayer(), default_size)
         self._shown()

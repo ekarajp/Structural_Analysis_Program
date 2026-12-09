@@ -39,8 +39,19 @@ KIND_TITLES = {MOMENT: "takes moment", PINNED: "pinned (no moment)", FREE: "free
 # the closer stirrups at the supports: a zone of their own, apart from how far the top bars reach
 STIRRUP_ZONES = [("2h", "2h from the support face (ACI 318-19 18.6.4.1)"), ("L/4", "L/4 from the support"),
                  ("L/5", "L/5 from the support"), ("L/3", "L/3 from the support"),
-                 ("bars", "as far as the top bars reach")]
+                 ("bars", "as far as the top bars reach"), ("custom", "a length of your own")]
 STIRRUP_FRACTION = {"L/4": 0.25, "L/5": 0.2, "L/3": 1.0 / 3.0}
+# how far the top bars over a support reach into the span (from the support's centre line): by
+# the typical details (``auto``), a part of the span, or a length of your own
+REACH_RULES = [("auto", "typical (L/4 at an end, L/3 of the longer span where it goes on)"),
+               ("L/4", "L/4"), ("0.3L", "0.3 L"), ("L/3", "L/3"), ("L/5", "L/5"), ("custom", "a length of your own")]
+REACH_FRACTION = {"L/4": 0.25, "0.3L": 0.3, "L/3": 1.0 / 3.0, "L/5": 0.2}
+# where the extra bottom bars of the midspan stop: a part of the span from each support, as
+# far as the top bars reach (as drawn before), or a length of your own
+BOTTOM_CUT_RULES = [("L/8", "L/8 from each support"), ("0.15L", "0.15 L from each support"),
+                    ("L/5", "L/5 from each support"), ("L/10", "L/10 from each support"),
+                    ("top", "where the top bars stop"), ("custom", "a length of your own")]
+BOTTOM_FRACTION = {"L/8": 0.125, "0.15L": 0.15, "L/5": 0.2, "L/10": 0.1}
 # ACI 318-19 9.7.3.8.1: at least 1/3 of the largest positive moment bars run on along the bottom
 # into a simple support, 1/4 into the other supports
 BOTTOM_INTO_PINNED, BOTTOM_INTO_MOMENT = 1.0 / 3.0, 1.0 / 4.0
@@ -74,6 +85,16 @@ class SpanRebar:
     # the zones of the stirrups at the supports (each zone's stirrup size, legs and spacing): a
     # rule of :data:`STIRRUP_ZONES` - apart from the reach of the top bars
     stirrup_zone: str = "2h"
+    stirrup_len: float = q("length", 0.0)  # (stirrup_zone "custom": from the support's face)
+    # how far the top bars reach from each support (:data:`REACH_RULES`; "custom": the length,
+    # from the support's centre line) and where the extra bottom bars of the midspan stop
+    # (:data:`BOTTOM_CUT_RULES`)
+    start_reach: str = "auto"
+    start_reach_len: float = q("length", 0.0)
+    end_reach: str = "auto"
+    end_reach_len: float = q("length", 0.0)
+    bottom_cut: str = "L/8"
+    bottom_cut_len: float = q("length", 0.0)
 
     def zone(self, key: str) -> BeamZone:
         z = self.zones.get(key)
@@ -89,6 +110,8 @@ class SpanRebar:
         for k, v in z.items():
             r.zones[{"start": "end", "end": "start"}.get(k, k)] = v
         r.start_kind, r.end_kind = self.end_kind, self.start_kind
+        r.start_reach, r.end_reach = self.end_reach, self.start_reach
+        r.start_reach_len, r.end_reach_len = self.end_reach_len, self.start_reach_len
         return r
 
     def signature(self) -> tuple:
@@ -96,7 +119,11 @@ class SpanRebar:
         return (self.long_material, self.tie_material, round(self.cover, 9), round(self.aggregate, 9),
                 tuple(corner_sizes(self)),
                 tuple((k, self.zones[k].signature()) for k in sorted(self.zones) if not self.zones[k].is_empty()),
-                round(self.end_zone, 9), round(self.support_zone, 9), self.stirrup_zone)
+                round(self.end_zone, 9), round(self.support_zone, 9), self.stirrup_zone,
+                round(self.stirrup_len, 9) if self.stirrup_zone == "custom" else 0.0,
+                self.start_reach, round(self.start_reach_len, 9) if self.start_reach == "custom" else 0.0,
+                self.end_reach, round(self.end_reach_len, 9) if self.end_reach == "custom" else 0.0,
+                self.bottom_cut, round(self.bottom_cut_len, 9) if self.bottom_cut == "custom" else 0.0)
 
 
 REBAR_SPAN_TYPES = (SpanRebar,)
@@ -270,12 +297,8 @@ def end_info(model, span: Span, r: Optional[SpanRebar] = None) -> List[dict]:
             gname = _girder_at(model, point, mine)
             kind, why = PINNED, (f"rests on girder {gname}: taken as a simple support (the girder's torsion "
                                  f"is not counted on)" if gname else "rests on a beam: taken as a simple support")
-        info.update(auto=kind, auto_why=why)
-        own = (r.start_kind if side == 0 else r.end_kind) if r is not None else ""
-        if own in (MOMENT, PINNED) and own != kind and g.kind != "cantilever":
-            info.update(kind=own, why=f"set here: {KIND_TITLES[own]} (the model gives: {why})")
-        else:
-            info.update(kind=kind, why=why)
+        # (from the model only - its releases, restraints and supports; set there, not here)
+        info.update(auto=kind, auto_why=why, kind=kind, why=why)
         out.append(info)
     return out
 
@@ -295,14 +318,22 @@ def zone_layout(model, span: Span, r: Optional[SpanRebar] = None, ends=None) -> 
     sz = r.support_zone if r is not None else 1.0 / 3.0
     L = g.length
 
-    def reach(info):
+    def reach(info, rule="auto", length=0.0):
+        if rule == "custom" and length > 0:
+            return min(length, L)
+        if rule in REACH_FRACTION:
+            return REACH_FRACTION[rule] * L
         nxt = info["next"]
         if info["kind"] != MOMENT or nxt is None:
             return ez * L
         if nxt.kind == "cantilever":
             return min(max(sz * L, nxt.length), L)
         return min(sz * max(L, nxt.length), 0.5 * L)
-    ra, rb = reach(ends[0]), reach(ends[1])
+    if r is not None:
+        ra = reach(ends[0], r.start_reach, r.start_reach_len)
+        rb = reach(ends[1], r.end_reach, r.end_reach_len)
+    else:
+        ra, rb = reach(ends[0]), reach(ends[1])
     if ra + rb > L:
         ra, rb = L * ra / (ra + rb), L * rb / (ra + rb)
     out = [("start", g.start, g.start + ra)]
@@ -323,10 +354,12 @@ def stirrup_layout(model, span: Span, r: Optional[SpanRebar] = None, faces=(0.0,
     if g.kind == "cantilever":
         return [("mid", g.start, g.end)]
     rule = r.stirrup_zone if r is not None else "2h"
-    if rule not in STIRRUP_FRACTION and rule != "2h":
+    if rule not in STIRRUP_FRACTION and rule not in ("2h", "custom"):
         return zone_layout(model, span, r, ends)
     L = g.length
-    if rule == "2h":
+    if rule == "custom":
+        la, lb = faces[0] + r.stirrup_len, faces[1] + r.stirrup_len
+    elif rule == "2h":
         sec = model.frame_sections.get(model.frames[span.frames[0]].section)
         h = (sec.t3 or 0.0) if sec is not None else 0.0
         la, lb = faces[0] + 2 * h, faces[1] + 2 * h
@@ -339,6 +372,22 @@ def stirrup_layout(model, span: Span, r: Optional[SpanRebar] = None, faces=(0.0,
         out.append(("mid", g.start + la, g.end - lb))
     out.append(("end", g.end - lb, g.end))
     return out
+
+
+def bottom_layout(model, span: Span, r: Optional[SpanRebar] = None, ends=None) -> List[Tuple[str, float, float]]:
+    """[(zone, start station, end station)] of the bottom bars of ``span``: the midspan's
+    bottom bars between the cut-offs (``r.bottom_cut`` from each support's centre line), the
+    supports' bottom bars from there to the support - apart from the top bars' reach; a
+    cantilever one zone."""
+    g = span.segment
+    if g.kind == "cantilever":
+        return [("mid", g.start, g.end)]
+    rule = r.bottom_cut if r is not None else "L/8"
+    if rule == "top" or (rule == "custom" and not (r is not None and r.bottom_cut_len > 0)):
+        return zone_layout(model, span, r, ends)
+    L = g.length
+    c = min(r.bottom_cut_len, 0.45 * L) if rule == "custom" else BOTTOM_FRACTION.get(rule, 0.125) * L
+    return [("start", g.start, g.start + c), ("mid", g.start + c, g.end - c), ("end", g.end - c, g.end)]
 
 
 def zone_keys(span: Span) -> List[str]:
@@ -541,7 +590,7 @@ def copy_to_spans(model, source: Span, targets: Sequence[Span]) -> dict:
         mirror = sum(a == b for a, b in zip(src_ends[::-1], auto))
         flip = mirror > plain
         rr = r.flipped() if flip else copy.deepcopy(r)
-        rr.start_kind = rr.end_kind = ""  # (the target's ends: as its structure gives them)
+        rr.start_kind = rr.end_kind = ""  # (the ends: as the target's structure gives them)
         rr.label, rr.tag_locked = "", False
         write_span(model, t, rr)
         ends = (src_ends[::-1] if flip else src_ends)
@@ -704,7 +753,8 @@ def convert_beam_sets(model) -> dict:
             r = SpanRebar(long_material=sr.long_material, tie_material=sr.tie_material, cover=sr.cover,
                           aggregate=sr.aggregate, corner_top=sr.corner_top, corner_bottom=sr.corner_bottom,
                           end_zone=sr.end_zone, support_zone=sr.support_zone, locked=sr.locked, label=sr.label,
-                          tag_locked=sr.tag_locked, stirrup_zone="bars")  # (its stirrups as they were drawn)
+                          tag_locked=sr.tag_locked, stirrup_zone="bars",  # (its stirrups as they were drawn)
+                          bottom_cut="top")  # (and its bottom bars)
             sec = model.frames[sp.frames[0]].section
             for pos, a, b, kk in parts:
                 if kk != k:
@@ -733,3 +783,36 @@ def convert_beam_sets(model) -> dict:
         if name not in kept:
             del table[name]
     return out
+
+
+# --------------------------------------------------------------------- for the elevation
+def grid_crossings(model, line) -> List[Tuple[float, str]]:
+    """[(station, name)] where the model's grid lines cross ``line`` in plan (straight grid
+    lines; the line taken from its first to its last point), in line order."""
+    from .grids import _segment_crossing, grid_geometry
+    pts = [model.points.get(p) for p in line.points]
+    if not pts or pts[0] is None or pts[-1] is None:
+        return []
+    a, b = (pts[0].x, pts[0].y), (pts[-1].x, pts[-1].y)
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    plan = math.hypot(dx, dy)
+    if plan < 1e-9:
+        return []
+    ext = 1e-6 * plan
+    a_, b_ = (a[0] - dx / plan * ext, a[1] - dy / plan * ext), (b[0] + dx / plan * ext, b[1] + dy / plan * ext)
+    out = []
+    for p, q, name, _sys in grid_geometry(model).lines:
+        c = _segment_crossing(a_, b_, p, q)
+        if c is None:
+            continue
+        t = ((c[0] - a[0]) * dx + (c[1] - a[1]) * dy) / (plan * plan)
+        st = max(0.0, min(1.0, t)) * line.length
+        out.append((round(st, 9), name))
+    out.sort()
+    merged = []
+    for st, name in out:  # (two systems' lines at one place: one mark, both names)
+        if merged and abs(merged[-1][0] - st) < 1e-6 * max(1.0, line.length):
+            merged[-1] = (merged[-1][0], merged[-1][1] + "/" + name)
+        else:
+            merged.append((st, name))
+    return merged

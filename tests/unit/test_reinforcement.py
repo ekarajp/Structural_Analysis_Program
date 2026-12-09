@@ -648,7 +648,9 @@ def test_any_number_of_layers_up_to_what_the_depth_holds(app):
     d = rd.BeamScheduleDialog(doc)
     pn = d.panels["mid"]
     assert pn.top_stack.n.value() == 3 and pn.bottom_stack.n.value() == 1
-    assert pn.top_stack.rows[2].value() == BarLayer(2, "DB16") and not pn.top_stack.rows[3].isVisibleTo(pn)
+    # (2026-12-09, on purpose: the layers' rows are made when wanted - a 4th not there, or hidden)
+    assert pn.top_stack.rows[2].value() == BarLayer(2, "DB16") and \
+        (len(pn.top_stack.rows) < 4 or not pn.top_stack.rows[3].isVisibleTo(pn))
     # 600 deep: many layers fit; the limit is shown and kept by the box
     most = pn.top_stack.n.maximum()
     assert most == min(rd.LayerStack.MAX_ROWS, max_layers(0.6, 0.03, 0.009, 0.02, [0.016])) and \

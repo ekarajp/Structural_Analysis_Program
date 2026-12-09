@@ -225,10 +225,17 @@ def beam_lines(model, frames: Optional[Sequence[str]] = None) -> List[BeamLine]:
 def _support_kinds(model) -> Dict[str, str]:
     """Joint -> what holds it up (column / wall / restraint), also through rigid links."""
     kinds: Dict[str, str] = {}
+    pts = model.points
     for f in model.frames.values():
         if f.type == "Column":
-            for p in (f.point_i, f.point_j):
-                kinds.setdefault(p, "column")
+            # (a column holds a beam up where it comes up to it: its upper end - a column only
+            # standing on the beam is a load on it, not a support; a level column: both ends)
+            a, b = pts.get(f.point_i), pts.get(f.point_j)
+            if a is None or b is None or abs(a.z - b.z) < 1e-9:
+                for p in (f.point_i, f.point_j):
+                    kinds.setdefault(p, "column")
+            else:
+                kinds.setdefault(f.point_j if b.z > a.z else f.point_i, "column")
     for a in model.areas.values():
         if a.type == "Wall" and a.section:
             for p in a.points:

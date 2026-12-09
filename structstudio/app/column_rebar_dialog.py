@@ -14,7 +14,7 @@ from typing import Dict, List
 from PySide6 import QtCore, QtWidgets
 
 from ..display_units import DisplayUnits
-from ..model.column_rebar import ColumnRebar, end_length_lo, own_bars, pick_columns
+from ..model.column_rebar import ColumnRebar, end_length_lo, offset_notes, own_bars, pick_columns
 from ..model.reinforcement import fit_problems, lengths_text, set_lengths
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
                                     default_set, rebar_materials)
@@ -422,6 +422,10 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                     probs.append(f"the column below has {below.bar_size} bars, this one {r.bar_size}: a lap of two "
                                  f"sizes at the floor - the larger of ld of the larger bar and the lap of the smaller "
                                  f"(ACI 318-19 25.5.1.4)")
+            if i + 1 < len(self.stack):  # (the column above smaller: ACI 318-19 10.7.4)
+                for line in offset_notes(m, n, self.stack[i + 1], self._section_of(n),
+                                         self._section_of(self.stack[i + 1]), self.k, self.ulen):
+                    probs.append(line)
             if r.tie_spacing_end and r.end_length + 1e-9 < end_length_lo(m, n) and t.closer.isChecked():
                 lo = end_length_lo(m, n) * self.k
                 probs.append(f"the closer ties reach {_num(r.end_length * self.k)} {self.ulen} from each end, less than "
