@@ -422,7 +422,7 @@ class MenuCommandsMixin:
                 set(mark_users(m.frames, have[0], kind)) == set(targets):  # (just one set's members: Edit)
             open_set(have[0])
             return
-        # (part of a set, or of several: which is meant is asked - never guessed)
+        # (part of a set, of several, or some with none: which is meant is asked - never guessed)
         choice = self._rebar_choice(kind, targets, have)
         if choice is None:
             return
@@ -433,24 +433,25 @@ class MenuCommandsMixin:
             self.new_rebar_set_for(kind, s)
 
     def _rebar_choice(self, kind: str, targets, have):
-        """Add/Edit ... Rebar on members that are part of a set (or of several): edit a set as a
-        whole, or a set of their own for the selected (from a set's bars) - ("edit" | "new",
-        set or None), None when cancelled."""
+        """Add/Edit ... Rebar on members that are part of a set: edit the set as a whole, or a set
+        of their own for the selected (from its bars).  Members of several sets, or some with
+        none: RebarChoiceDialog - which set to edit, or which set's bars (or none) a set of their
+        own starts from.  ("edit" | "new", set or None), None when cancelled."""
         from ..model.reinforcement import mark_users
         m = self.doc.model
+        if len(have) > 1 or not all(m.frames[n].reinforcement for n in targets):
+            from .reinforcement_dialogs import RebarChoiceDialog
+            dlg = RebarChoiceDialog(m, kind, list(targets), self)
+            return dlg.choice() if dlg.exec() == QtWidgets.QDialog.Accepted else None
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle(f"Add/Edit {kind} Rebar")
         what = "spans" if kind == "Beam" else "columns"
-        box.setText(f"The selected {len(targets)} {kind.lower()}(s) "
-                    + (f"are part of rebar set {have[0]}" if len(have) == 1 else
-                       f"have rebar sets {', '.join(have)}") + ". What should change?")
-        out = {}
-        for s in have[:3]:
-            n = len(mark_users(m.frames, s, kind))
-            out[box.addButton(f"Edit {s} as a whole ({n} {what})", QtWidgets.QMessageBox.AcceptRole)] = ("edit", s)
-        src = have[0]
-        out[box.addButton(f"A set of their own (from the bars of {src})", QtWidgets.QMessageBox.AcceptRole)] = \
-            ("new", src)
+        s = have[0]
+        box.setText(f"The selected {len(targets)} {kind.lower()}(s) are part of rebar set {s}. What should change?")
+        n = len(mark_users(m.frames, s, kind))
+        out = {box.addButton(f"Edit {s} as a whole ({n} {what})", QtWidgets.QMessageBox.AcceptRole): ("edit", s),
+               box.addButton(f"A set of their own (from the bars of {s})", QtWidgets.QMessageBox.AcceptRole):
+                   ("new", s)}
         box.addButton(QtWidgets.QMessageBox.Cancel)
         box.exec()
         return out.get(box.clickedButton())

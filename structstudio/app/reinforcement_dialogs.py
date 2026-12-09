@@ -2321,3 +2321,73 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         if hook is not None:
             self.accept()
             hook(select=name)
+
+
+def sets_in_selection(model, targets: List[str], kind: str):
+    """Add/Edit ... Rebar on members of several sets: per set (natural order) its name, how many
+    of the selected members carry it and how many members it has in all; and how many of the
+    selected have no set - ([(set, selected, total)], without)."""
+    from ..model.reinforcement import mark_users
+    frames = model.frames
+    have = sorted({frames[n].reinforcement for n in targets if frames[n].reinforcement}, key=_natural)
+    rows = [(s, sum(1 for n in targets if frames[n].reinforcement == s), len(mark_users(frames, s, kind)))
+            for s in have]
+    return rows, sum(1 for n in targets if not frames[n].reinforcement)
+
+
+class RebarChoiceDialog(QtWidgets.QDialog):
+    """Add/Edit ... Rebar when the selected members carry several rebar sets (or some carry none):
+    edit one of the sets as a whole, or a set of their own for the selected - starting from the
+    bars of a set chosen here, or from the usual starting bars of a new set.  ``choice()``: ("edit", set) | ("new", set or
+    None)."""
+
+    def __init__(self, model, kind: str, targets: List[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Add/Edit {kind} Rebar")
+        what = "beam(s), whole spans" if kind == "Beam" else "column(s)"
+        self.rows, without = sets_in_selection(model, targets, kind)
+        lay = QtWidgets.QVBoxLayout(self)
+        text = f"The selected {len(targets)} {what} carry {len(self.rows)} rebar sets"
+        if without:
+            text += f"; {without} of them carry none"
+        lay.addWidget(QtWidgets.QLabel(text + ". What should change?"))
+        self.edit = QtWidgets.QRadioButton("Edit a set as a whole (its members not selected change too):")
+        lay.addWidget(self.edit)
+        self.sets = QtWidgets.QListWidget()
+        for s, sel, total in self.rows:
+            self.sets.addItem(f"{s}  -  {sel} of its {total} member(s) selected")
+        self.sets.setMaximumHeight(min(160, 24 * len(self.rows) + 8))
+        lay.addWidget(self.sets)
+        self.new = QtWidgets.QRadioButton("A set of their own for the selected (they leave their sets)")
+        lay.addWidget(self.new)
+        row = QtWidgets.QHBoxLayout()
+        row.addSpacing(20)
+        row.addWidget(QtWidgets.QLabel("Start from:"))
+        self.source = QtWidgets.QComboBox()
+        for s, sel, total in self.rows:
+            self.source.addItem(f"the bars of {s}", s)
+        self.source.addItem("the usual starting bars (as Add gives a new set)", None)
+        row.addWidget(self.source, 1)
+        lay.addLayout(row)
+        # (the set most of the selected carry is the first guess, in both lists)
+        best = max(range(len(self.rows)), key=lambda i: (self.rows[i][1], -i)) if self.rows else 0
+        self.sets.setCurrentRow(best)
+        self.source.setCurrentIndex(best)
+        self.new.setChecked(True)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.edit.toggled.connect(self._enable)
+        self.sets.itemDoubleClicked.connect(lambda *_: (self.edit.setChecked(True), self.accept()))
+        self._enable()
+
+    def _enable(self):
+        self.sets.setEnabled(self.edit.isChecked())
+        self.source.setEnabled(self.new.isChecked())
+
+    def choice(self):
+        if self.edit.isChecked():
+            i = self.sets.currentRow()
+            return ("edit", self.rows[i][0]) if 0 <= i < len(self.rows) else None
+        return ("new", self.source.currentData())

@@ -758,3 +758,84 @@ def test_add_edit_asks_for_part_of_a_set_and_remove_takes_the_rebar_off(app, req
     assert w.doc.model.frames["B0"].reinforcement is None
     w.doc.undo()
     assert w.doc.model.frames["B0"].reinforcement is not None
+
+
+def test_add_edit_on_several_sets_asks_which_set_and_which_bars(app, request):
+    """(2026-12-09) Add/Edit on members of several sets (or some with none): RebarChoiceDialog -
+    every set listed with how many of its members are selected; edit the one chosen as a whole,
+    or a set of their own from the bars of the set chosen (or the usual starting bars)."""
+    from structstudio.app.document import Document
+    from structstudio.app.mainwindow import MainWindow
+    from structstudio.app.reinforcement_dialogs import RebarChoiceDialog, sets_in_selection
+    m = _model(xs=(0, 6, 12, 18), cols=(0, 6, 12, 18))
+    w = MainWindow(Document(m))
+
+    def _close():
+        w.doc.dirty = False
+        w.close()
+        w.deleteLater()
+    request.addfinalizer(_close)
+    opened = []
+    w.beam_reinforcement_schedule = lambda select=None: opened.append(select)
+    w.state.set_selection(["B0", "B6", "B12"])
+    w.add_beam_rebar()
+    s1 = opened[-1]
+    # B12 a set of its own: two sets on the line, s1 (B0, B6) and s2 (B12)
+    w._rebar_choice = lambda kind, targets, have: ("new", have[0])
+    w.state.set_selection(["B12"])
+    w.add_beam_rebar()
+    s2 = w.doc.model.frames["B12"].reinforcement
+    assert s2 != s1
+    tb = w.doc.model.design.beam_reinforcement
+    tb[s2].zones["mid_int"] = _zone((2, "DB16"), 4)
+    fr = w.doc.model.frames
+    # the dialog: every set (more than three too), counts of the selected
+    rows, without = sets_in_selection(w.doc.model, ["B6", "B12"], "Beam")
+    assert rows == [(s1, 1, 2), (s2, 1, 1)] and without == 0
+    dlg = RebarChoiceDialog(w.doc.model, "Beam", ["B6", "B12"], w)
+    assert dlg.sets.count() == 2 and dlg.source.count() == 3
+    assert dlg.choice() == ("new", s1)  # (a set of their own the first guess; ties: the first set)
+    dlg.source.setCurrentIndex(1)
+    assert dlg.choice() == ("new", s2)
+    dlg.source.setCurrentIndex(2)
+    assert dlg.choice() == ("new", None)
+    dlg.edit.setChecked(True)
+    assert not dlg.source.isEnabled() and dlg.sets.isEnabled()
+    dlg.sets.setCurrentRow(1)
+    assert dlg.choice() == ("edit", s2)
+    dlg.deleteLater()
+    # Add/Edit on B6 + B12: several sets - the dialog's choice is what happens
+    real = type(w)._rebar_choice
+    picked = {}
+
+    def fake_exec(self):
+        self.source.setCurrentIndex(1)  # (from the bars of s2)
+        picked["rows"] = self.rows
+        return QtWidgets.QDialog.Accepted
+    from PySide6 import QtWidgets
+    orig = RebarChoiceDialog.exec
+    RebarChoiceDialog.exec = fake_exec
+    try:
+        w._rebar_choice = lambda kind, targets, have: real(w, kind, targets, have)
+        w.state.set_selection(["B6", "B12"])
+        w.add_beam_rebar()
+    finally:
+        RebarChoiceDialog.exec = orig
+    s3 = fr["B6"].reinforcement
+    assert [r[0] for r in picked["rows"]] == [s1, s2]
+    assert s3 not in (s1, s2) and fr["B12"].reinforcement == s3 and fr["B0"].reinforcement == s1
+    assert zone_for(tb[s3], "mid_int").top.total() == 6 and opened[-1] == s3
+    assert s2 not in tb  # (no member left)
+    # some with a set, some with none: the dialog too (one set) - edit it as a whole
+    w.state.set_selection(["B12"])
+    w.remove_rebar()
+    asked = []
+    RebarChoiceDialog.exec = lambda self: (asked.append(self.rows), self.edit.setChecked(True),
+                                           QtWidgets.QDialog.Accepted)[2]
+    try:
+        w._rebar_choice = lambda kind, targets, have: real(w, kind, targets, have)
+        w.state.set_selection(["B6", "B12"])
+        w.add_beam_rebar()
+    finally:
+        RebarChoiceDialog.exec = orig
+    assert asked and asked[-1] == [(s3, 1, 1)] and opened[-1] == s3 and fr["B12"].reinforcement is None
