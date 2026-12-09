@@ -2183,7 +2183,7 @@ def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None
     for f in model.frames.values():
         if f.type not in ("Beam", "Column") or (frames is not None and f.name not in frames):
             continue
-        own = getattr(f, "rebar", None) if f.type == "Beam" else None  # (a beam's own bars)
+        own = getattr(f, "rebar", None) if f.type in ("Beam", "Column") else None  # (a member's own bars)
         table = design.column_reinforcement if f.type == "Column" else design.beam_reinforcement
         r = own if own is not None else (table.get(f.reinforcement) if f.reinforcement else None)
         if r is None and not is_concrete_frame(model, f.name):

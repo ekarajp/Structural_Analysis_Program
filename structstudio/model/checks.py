@@ -234,8 +234,14 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
     design = model.design
     # the beams' own bars (span by span, 2026-12-09)
     from .beam_rebar import span_problems, tag_conflicts
-    for sev, code, msg, frames in span_problems(model):
+    from .column_rebar import column_problems, column_tag_conflicts
+    for sev, code, msg, frames in span_problems(model) + column_problems(model):
         out.append(GeometryIssue(sev, code, msg, frames=frames))
+    for tag, cols in column_tag_conflicts(model):
+        out.append(GeometryIssue("warning", "REBAR_TAG_CONFLICT",
+                                 f"Column tag {tag} is on columns with different bars or sizes ({', '.join(cols[:8])}): "
+                                 f"one tag in the drawings would stand for two details - give one of them another tag "
+                                 f"(or Auto Tag)", frames=cols))
     for tag, firsts in tag_conflicts(model):
         out.append(GeometryIssue("warning", "REBAR_TAG_CONFLICT",
                                  f"Beam tag {tag} is on spans with different bars or sizes ({', '.join(firsts[:8])}): "

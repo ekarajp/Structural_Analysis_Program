@@ -747,6 +747,10 @@ class Document:
                     f.reinforcement for f in self.model.frames.values() if f.type != "Column"):
                 from ..model.beam_rebar import convert_beam_sets
                 self.note(beam_sets_note(convert_beam_sets(self.model)), "info")
+            if self.model.design.column_reinforcement or any(
+                    f.reinforcement for f in self.model.frames.values() if f.type == "Column"):
+                from ..model.column_rebar import convert_column_sets
+                self.note(column_sets_note(convert_column_sets(self.model)), "info")
             if getattr(self.model, "references", None):  # linked drawings that are not there
                 from . import cadref
                 cadref.reload()
@@ -911,3 +915,11 @@ def beam_sets_note(res: dict) -> str:
         txt += (f"; {len(res['left'])} beam(s) in no span (a beam line with no support) keep their set: "
                 f"{', '.join(res['left'][:8])}")
     return txt + ". The file changes when it is saved"
+
+
+def column_sets_note(res: dict) -> str:
+    """The message of :func:`structstudio.model.column_rebar.convert_column_sets`."""
+    return (f"Reinforcement: a column's bars are a property of the column now (Add/Edit Column Rebar); the column "
+            f"rebar sets {', '.join(res['sets'][:12])}{' ...' if len(res['sets']) > 12 else ''} were given to the "
+            f"{res['columns']} column(s) they were on - their bars, ties, materials, cover, status and tag. No bar "
+            f"was changed. The file changes when it is saved")

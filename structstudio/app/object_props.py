@@ -849,6 +849,14 @@ def selection_summary(model, frames, areas, points):
                 rows.append(("Rebar", "none (designed)" if own is None else
                              (f"given (checked{tag}){bars}" if mode == "Check" else f"kept aside: designed anew{tag}")))
                 return title, rows
+            if fr.type == "Column" and (own is not None or not fr.reinforcement):
+                circ = getattr(sec, "shape", "") == "Circular"
+                bars = (f"; {own.bars_total if circ else own.bar_count()}-{own.bar_size}, ties {own.tie_size}"
+                        if own is not None else "")
+                tag = f", tag {own.label}" if own is not None and own.label else ""
+                rows.append(("Rebar", "none (designed)" if own is None else
+                             (f"given (checked{tag}){bars}" if mode == "Check" else f"kept aside: designed anew{tag}")))
+                return title, rows
             table = model.design.column_reinforcement if fr.type == "Column" else model.design.beam_reinforcement
             rs = table.get(fr.reinforcement) if fr.reinforcement else None
             lab = f", tag {rs.label}" if rs is not None and rs.label else ""

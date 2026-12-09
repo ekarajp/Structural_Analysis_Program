@@ -236,6 +236,10 @@ def test_beam_rebar_sets_of_earlier_versions_become_the_spans_bars(app, tmp_path
                                                            locked=False)
     for n in ("B0", "B6", "B12"):
         m.frames[n].reinforcement = "BS1"
+    from structstudio.model.reinforcement import ColumnReinforcement
+    m.design.column_reinforcement["CS1"] = ColumnReinforcement("CS1", "SD40", "SR24", 0.04, "DB20", 3, 3, 8, "RB9",
+                                                               2, 2, 0.15, label="C2")
+    m.frames["C6"].reinforcement = "CS1"
     p = str(tmp_path / "old.json")
     m.to_json(p)
     doc = Document(Model_empty())
@@ -248,6 +252,10 @@ def test_beam_rebar_sets_of_earlier_versions_become_the_spans_bars(app, tmp_path
     assert list(r12.zones) == ["mid"] and r12.zones["mid"].top.total() == 5
     assert r0.label == "B1" and not r0.locked
     assert any("bars are a property of the beam" in text and "B12" not in text for _lv, text in doc.notes)
+    # (2026-12-09) the column sets too: each column's own bars
+    assert not mm.design.column_reinforcement and mm.frames["C6"].reinforcement is None
+    assert mm.frames["C6"].rebar.bar_size == "DB20" and mm.frames["C6"].rebar.label == "C2"
+    assert any("bars are a property of the column" in text for _lv, text in doc.notes)
 
 
 def Model_empty():
@@ -350,3 +358,33 @@ def test_the_elevation_shows_the_spans_selected_to_scale_with_an_overview(app):
         app.processEvents()
     assert d.elev.line.frames == ["B24"] and not d.overview.isVisible()
     d.reject()
+
+
+def test_the_column_window_shows_the_stack_and_takes_the_column_below(app):
+    """(2026-12-09) The column window draws the whole stack (the columns shown strong, the
+    others with their tag or N.A); Same bars as the column below; a section given here changes
+    the model on OK; the labels in the windows show a column's tag."""
+    from structstudio.app.document import Document
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.app.scene import build_rebar_set_labels
+    from test_rebar_qa import _stack_model
+    m = _stack_model(3)
+    doc = Document(m)
+    d = ColumnRebarDialog(doc, ["C0", "U0"])
+    data = d.stack_view.storeys
+    assert [s_["frame"] for s_ in data] == ["C0", "U0", "V0"] and [s_["mine"] for s_ in data] == [True, True, False]
+    assert data[2]["set"] == ""  # (V0: no bars - N.A)
+    d.tab_of["C0"].bars_2.setValue(5)
+    d._same_below(d.tab_of["U0"])
+    assert d.tab_of["U0"].bars_2.value() == 5
+    d.tab_of["U0"].tag.setText("C7")
+    d._give_section(d.tab_of["U0"], "G40x80")
+    d.accept()
+    fr = doc.model.frames
+    assert fr["U0"].section == "G40x80" and fr["U0"].rebar.bars_2 == 5 and fr["U0"].rebar.label == "C7"
+    acts = build_rebar_set_labels(doc.model)
+    arr = acts["rebar_locked"].GetMapper().GetInputAlgorithm().GetInputDataObject(0, 0).GetPointData() \
+        .GetAbstractArray("labels")
+    assert "C7" in {arr.GetValue(i) for i in range(arr.GetNumberOfValues())}
+    doc.undo()
+    assert doc.model.frames["U0"].section == "C40" and doc.model.frames["U0"].rebar is None

@@ -193,6 +193,7 @@ class MenuCommandsMixin:
             "design.concrete.assign_beam": lambda: self.assign_reinforcement("Beam"),
             "design.concrete.add_beam": self.add_beam_rebar,
             "design.concrete.copy_beam": self.copy_beam_rebar,
+            "design.concrete.copy_column": self.copy_column_rebar,
             "design.concrete.add_column": self.add_column_rebar,
             "design.concrete.remove_rebar": self.remove_rebar,
             "design.concrete.assign_column": lambda: self.assign_reinforcement("Column"),
@@ -469,71 +470,68 @@ class MenuCommandsMixin:
         self.state.status.emit(msg)
 
     def add_column_rebar(self):
-        """Design > Concrete Frame Design > Add/Edit Column Rebar: as Add/Edit Beam Rebar, for columns."""
-        self.add_rebar("Column")
-
-    def add_rebar(self, kind: str):
-        """The bars of the selected concrete beams (their whole spans) or columns: when they are
-        just the members of one rebar set, that set opens; else a new set for them - starting
-        from the bars they share, if they all had one set - and the window on it.  Nothing
-        selected: the command waits for them (Enter or right-click), as Assign does.  Beams: their
-        own bars (Add/Edit Beam Rebar)."""
-        if kind == "Beam":
-            return self.add_beam_rebar()
+        """Design > Concrete Frame Design > Add/Edit Column Rebar: as Assign - the columns selected
+        (or picked then Enter / right-click), then their bars in the window - a property of each
+        column, one above the other in one stack."""
         if not self._need("frame"):
             return
-        from ..model.reinforcement import mark_users
-        from .reinforcement_dialogs import column_targets, expand_to_lines
-        m = self.doc.model
-        names = self._concrete_members(self.state.frames)[kind]
-        if not names:
-            QtWidgets.QMessageBox.information(self, f"Add/Edit {kind} Rebar",
-                                              f"No concrete {kind.lower()} is selected: select {kind.lower()}s "
-                                              f"of a concrete section, then Add/Edit {kind} Rebar")
+        self._convert_column_sets()
+        from .column_rebar_dialog import ColumnRebarDialog
+        try:
+            dlg = ColumnRebarDialog(self.doc, list(self.state.frames), self)
+        except ValueError as exc:
+            QtWidgets.QMessageBox.information(self, "Add/Edit Column Rebar", str(exc))
             return
-        targets = expand_to_lines(m, names, "span") if kind == "Beam" else column_targets(m, names, "column")
-        have = sorted({m.frames[n].reinforcement for n in targets if m.frames[n].reinforcement}, key=_natural_key)
-        open_set = self.beam_reinforcement_schedule if kind == "Beam" else self.column_reinforcement_schedule
-        if not have:  # (no bars yet: Add)
-            self.new_rebar_set_for(kind)
-            return
-        if len(have) == 1 and all(m.frames[n].reinforcement for n in targets) and \
-                set(mark_users(m.frames, have[0], kind)) == set(targets):  # (just one set's members: Edit)
-            open_set(have[0])
-            return
-        # (part of a set, of several, or some with none: which is meant is asked - never guessed)
-        choice = self._rebar_choice(kind, targets, have)
-        if choice is None:
-            return
-        what, s = choice
-        if what == "edit":
-            open_set(s)
-        else:
-            self.new_rebar_set_for(kind, s)
+        dlg.exec()
 
-    def _rebar_choice(self, kind: str, targets, have):
-        """Add/Edit ... Rebar on members that are part of a set: edit the set as a whole, or a set
-        of their own for the selected (from its bars).  Members of several sets, or some with
-        none: RebarChoiceDialog - which set to edit, or which set's bars (or none) a set of their
-        own starts from.  ("edit" | "new", set or None), None when cancelled."""
-        from ..model.reinforcement import mark_users
+    def add_rebar(self, kind: str):
+        """Add/Edit Beam / Column Rebar (the right-click menu's)."""
+        return self.add_beam_rebar() if kind == "Beam" else self.add_column_rebar()
+
+    def _convert_column_sets(self):
+        """Column rebar sets still in the model (made before 2026-12-09, not from a file opened
+        since): each column's own bars - one undo step, told."""
         m = self.doc.model
-        if len(have) > 1 or not all(m.frames[n].reinforcement for n in targets):
-            from .reinforcement_dialogs import RebarChoiceDialog
-            dlg = RebarChoiceDialog(m, kind, list(targets), self)
-            return dlg.choice() if dlg.exec() == QtWidgets.QDialog.Accepted else None
-        box = QtWidgets.QMessageBox(self)
-        box.setWindowTitle(f"Add/Edit {kind} Rebar")
-        what = "spans" if kind == "Beam" else "columns"
-        s = have[0]
-        box.setText(f"The selected {len(targets)} {kind.lower()}(s) are part of rebar set {s}. What should change?")
-        n = len(mark_users(m.frames, s, kind))
-        out = {box.addButton(f"Edit {s} as a whole ({n} {what})", QtWidgets.QMessageBox.AcceptRole): ("edit", s),
-               box.addButton(f"A set of their own (from the bars of {s})", QtWidgets.QMessageBox.AcceptRole):
-                   ("new", s)}
-        box.addButton(QtWidgets.QMessageBox.Cancel)
-        box.exec()
-        return out.get(box.clickedButton())
+        if not (m.design.column_reinforcement or any(f.reinforcement for f in m.frames.values() if f.type == "Column")):
+            return
+        from ..model.column_rebar import convert_column_sets
+        from .document import column_sets_note
+        res = {}
+
+        def change(model):
+            res.update(convert_column_sets(model))
+        self.doc.edit_design(change, "design")
+        self.doc.note(column_sets_note(res).replace(". The file changes when it is saved", " (undoable)"), "info")
+
+    def copy_column_rebar(self):
+        """Design > Concrete Frame Design > Copy Column Rebar: the bars of the selected column given
+        to the columns picked next (Enter / right-click) - those of the same section size."""
+        from ..model.column_rebar import own_bars
+        m = self.doc.model
+        cols = [n for n in self.state.frames if n in m.frames and m.frames[n].type == "Column"]
+        if len(cols) != 1 or own_bars(m.frames[cols[0]]) is None:
+            QtWidgets.QMessageBox.information(
+                self, "Copy Column Rebar", "Select the column to copy from - one column with bars (Add/Edit Column "
+                "Rebar gives them) - then Copy Column Rebar, and pick the columns to copy to")
+            return
+        src = cols[0]
+        self.state.set_selection([])
+        self.begin_pick_for("frame", lambda: self._copy_column_rebar_to(src), f"Copy the bars of column {src}")
+
+    def _copy_column_rebar_to(self, source: str):
+        from ..model.column_rebar import copy_to_columns
+        targets = [n for n in self.state.frames if n in self.doc.model.frames]
+        res = {}
+
+        def change(model):
+            res.update(copy_to_columns(model, source, targets))
+        self.doc.edit_design(change, "design")
+        done, skipped = res.get("done", []), res.get("skipped", [])
+        msg = f"{len(done)} column(s) took the bars of {source}"
+        if skipped:
+            msg += "; not copied - " + "; ".join(f"{n}: {why}" for n, why in skipped[:6])
+            self.doc.note("Copy Column Rebar: " + msg, "warning")
+        self.state.status.emit(msg)
 
     def remove_rebar(self):
         """Design > Concrete Frame Design > Remove Rebar from Selection: the selected beams (their
@@ -544,14 +542,16 @@ class MenuCommandsMixin:
         from .reinforcement_dialogs import assign_sets
         m = self.doc.model
         groups = {"Beam": [], "Column": []}
-        beams = []
+        beams, cols = [], []
         for n in self.state.frames:
             f = m.frames.get(n)
             if f is not None and f.type == "Beam" and getattr(f, "rebar", None) is not None:
                 beams.append(n)
+            elif f is not None and f.type == "Column" and getattr(f, "rebar", None) is not None:
+                cols.append(n)
             elif f is not None and f.reinforcement:
                 groups["Column" if f.type == "Column" else "Beam"].append(n)
-        if not (groups["Beam"] or groups["Column"] or beams):
+        if not (groups["Beam"] or groups["Column"] or beams or cols):
             self.state.status.emit("Remove Rebar: none of the selected members has bars or a rebar set")
             return
         said = []
@@ -567,6 +567,15 @@ class MenuCommandsMixin:
                 said.append(f"{len(spans)} span(s) of beams")
             except (ModelError, ValueError) as exc:
                 QtWidgets.QMessageBox.warning(self, "Remove Beam Rebar", str(exc))
+        if cols:  # (a column's own bars)
+            def change_c(model):
+                for n in cols:
+                    model.frames[n].rebar = None
+            try:
+                self.doc.edit_design(change_c, "design")
+                said.append(f"{len(cols)} column(s)")
+            except (ModelError, ValueError) as exc:
+                QtWidgets.QMessageBox.warning(self, "Remove Column Rebar", str(exc))
         for kind, names in groups.items():
             if names:
                 r = self._try(f"Remove {kind} Rebar", lambda kind=kind, names=names: assign_sets(
@@ -615,7 +624,7 @@ class MenuCommandsMixin:
             return {}
         m = self.doc.model
         out = {}
-        sub = menu.addMenu("Rebar Set")
+        sub = menu.addMenu("Rebar")
         for kind, names in groups.items():
             if not names:
                 continue
@@ -627,18 +636,9 @@ class MenuCommandsMixin:
             if kind == "Beam":
                 out[sub.addAction("Copy Beam Rebar of this span to other beams...")] = \
                     (lambda names=names: (self.state.set_selection(names), self.copy_beam_rebar()))
-                continue
-
-            def assign(kind=kind, names=names):
-                self.state.set_selection(names)
-                self.assign_reinforcement(kind)
-            out[sub.addAction(f"Assign {kind} Rebar Set to the {what}...")] = assign
-        if clicked and clicked in m.frames and m.frames[clicked].reinforcement and m.frames[clicked].type == "Column":
-            f = m.frames[clicked]
-            edit = (lambda s_=f.reinforcement: self.beam_reinforcement_schedule(s_)) if f.type == "Beam" else \
-                (lambda s_=f.reinforcement: self.column_reinforcement_schedule(s_))
-            sub.addSeparator()
-            out[sub.addAction(f"Edit rebar set {f.reinforcement} of {clicked}...")] = edit
+            else:
+                out[sub.addAction("Copy Column Rebar of this column to other columns...")] = \
+                    (lambda names=names: (self.state.set_selection(names[:1]), self.copy_column_rebar()))
         if any(m.frames[n].reinforcement or getattr(m.frames[n], "rebar", None) is not None
                for names in groups.values() for n in names):
             sub.addSeparator()
@@ -648,8 +648,8 @@ class MenuCommandsMixin:
                 self.lock_all_tags(on, selected=True)
             out[sub.addAction("Remove their rebar (to be designed)")] = \
                 lambda names=groups["Beam"] + groups["Column"]: (self.state.set_selection(names), self.remove_rebar())
-            out[sub.addAction("Lock their rebar sets (checked)")] = lambda: lock(True)
-            out[sub.addAction("Unlock their rebar sets (bars kept aside, to be designed)")] = lambda: lock(False)
+            out[sub.addAction("Lock their rebar (bars given)")] = lambda: lock(True)
+            out[sub.addAction("Unlock their rebar (bars kept aside, to be designed)")] = lambda: lock(False)
         return out
 
     def assign_reinforcement(self, kind: str):
@@ -764,11 +764,19 @@ class MenuCommandsMixin:
             from ..model.beam_rebar import auto_tag_spans
             from ..model.reinforcement import auto_tags
             which = kinds[v["kinds"]]
-            sets = tuple(k for k in which if k == "Column" or model.design.beam_reinforcement)
+            sets = tuple(k for k in which if (k == "Column" and model.design.column_reinforcement)
+                         or (k == "Beam" and model.design.beam_reinforcement))
             n[0] = auto_tags(model, sets, {"Beam": clean["beam"], "Column": clean["column"]},
                              bool(v.get("floor")), first) if sets else 0
+            from ..model.column_rebar import auto_tag_columns, own_bars
+            col_tags = {own_bars(f).label for f in model.frames.values()
+                        if f.type == "Column" and own_bars(f) is not None and own_bars(f).label}
+            if "Column" in which:  # (the columns' own bars)
+                n[0] += auto_tag_columns(model, clean["column"], bool(v.get("floor")), first)
+                col_tags = {own_bars(f).label for f in model.frames.values()
+                            if f.type == "Column" and own_bars(f) is not None and own_bars(f).label}
             if "Beam" in which:  # (the beams' own bars, span by span; not a column's tag)
-                used = {r.label for r in model.design.column_reinforcement.values() if r.label}
+                used = {r.label for r in model.design.column_reinforcement.values() if r.label} | col_tags
                 n[0] += auto_tag_spans(model, clean["beam"], bool(v.get("floor")), first, used)
         self.doc.edit_design(change, "design")
         self.state.status.emit(f"{n[0]} rebar set(s) tagged" if n[0] else "The tags were already so")
@@ -794,6 +802,9 @@ class MenuCommandsMixin:
                 return
         n = [0]
         from ..model.beam_rebar import read_span, spans_of, write_span
+        bars = beams
+        beams = [b for b in bars if self.doc.model.frames[b].type == "Beam"]
+        cols = [c for c in bars if self.doc.model.frames[c].type == "Column"]
         spans = spans_of(self.doc.model, beams)[0] if beams else []
 
         def change(model):
@@ -802,6 +813,11 @@ class MenuCommandsMixin:
                     if (names is None or (is_col, name) in names) and r.locked != locked:
                         r.locked = locked
                         n[0] += 1
+            for c in cols:  # (the columns' own bars)
+                r = model.frames[c].rebar
+                if r is not None and r.locked != locked:
+                    r.locked = locked
+                    n[0] += 1
             for sp in spans:  # (the beams' own bars: span by span)
                 r = read_span(model, sp)
                 if r is not None and r.locked != locked:
@@ -816,7 +832,9 @@ class MenuCommandsMixin:
                                f"{what}" if n[0] else f"Every rebar set and beam span {which}is already {word}")
 
     def _beams_with_bars(self) -> list:
-        return [n for n, f in self.doc.model.frames.items() if f.type == "Beam" and getattr(f, "rebar", None) is not None]
+        """The beams and columns with their own bars."""
+        return [n for n, f in self.doc.model.frames.items()
+                if f.type in ("Beam", "Column") and getattr(f, "rebar", None) is not None]
 
     def show_beam_lines(self):
         from .reinforcement_dialogs import BeamLinesDialog

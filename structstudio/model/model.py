@@ -25,6 +25,7 @@ from .objects import (Area, AreaLoad, DesignStrip, LabelRules, Diaphragm, Frame,
 from .properties import FrameModifiers, FrameSection, Material, RebarSize, ShellModifiers, ShellSection
 from .design import DesignPreferences, SlabColumnDriftPrefs, SlabDesignModelPrefs
 from .beam_rebar import REBAR_SPAN_TYPES
+from .column_rebar import COLUMN_REBAR_TYPES
 from .reinforcement import REINFORCEMENT_TYPES
 from .references import Blob, CadReference
 from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, FrameNonlinearProperty,
@@ -44,7 +45,8 @@ SCHEMA_VERSION = "2.8"  # 2.1: area loads are load panels made from the areas (P
 # 2.7: a beam rebar set has the sections 1-5 of the typical beam details only: the bars kept
 #      by size or for the cantilever apart are given sets of their own where they differ
 # 2.8: a beam's bars are a property of the beam (Frame.rebar, span by span); the beam rebar sets
-#      of a file are turned into them when it is opened in the program (Document.open)
+#      of a file are turned into them when it is opened in the program (Document.open); a column's
+#      bars likewise (ColumnRebar), its column rebar sets turned into them
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
     """Write ``text`` to ``path`` so that a failure part way (disk full, the drive
@@ -114,7 +116,7 @@ _TYPE_REGISTRY = {
         ResponseSpectrumFunction, TimeHistoryFunction, LinearStaticCase, ModalCase, ResponseSpectrumCase,
         PDeltaCase, LinearBucklingCase, ComboItem, LoadCombination, SpectrumLoad,
         DesignPreferences, SlabColumnDriftPrefs, SlabDesignModelPrefs, CadReference,
-    ) + NONLINEAR_TYPES + REINFORCEMENT_TYPES + REBAR_SPAN_TYPES
+    ) + NONLINEAR_TYPES + REINFORCEMENT_TYPES + REBAR_SPAN_TYPES + COLUMN_REBAR_TYPES
 }
 
 

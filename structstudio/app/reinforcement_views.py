@@ -974,7 +974,7 @@ class ColumnStackView(_View):
             x0 = xc + wmax_px / 2 + 14
             lines = [(f"{s['story'] or ''}  {s['frame']}   {s['section']}", True),
                      ((f"{s['set']}" + (f"  ·  {s['label']}" if s["label"] else "")) if s["set"]
-                      else "no rebar set (designed)", False),
+                      else "N.A (to be designed)", False),
                      (s["bars"], False), (s["ties"], False)]
             y = yb_ + (ya - yb_) / 2 - 2 * (fm.height() + 1) + fm.ascent()
             for t, bold in lines:

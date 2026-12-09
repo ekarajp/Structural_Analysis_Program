@@ -2332,6 +2332,17 @@ def rebar_table_rows(model, frames_out: Optional[list] = None) -> List[List[str]
         if frames_out is not None:
             frames_out.append(list(r["frames"]))
         out.append([str(r.get(k, "")) for k, _t in TABLE_COLUMNS])
+    from ..model.column_rebar import column_rows
+    for r in column_rows(model):
+        r = dict(r)
+        r["set"] = f"Column {r['column']}"
+        r["status"] = "locked - bars given" if r["locked"] else "unlocked - bars kept aside, to be designed"
+        r["check"] = "not run"
+        r["stories"] = r["story"]
+        r["members"] = "1"
+        if frames_out is not None:
+            frames_out.append(list(r["frames"]))
+        out.append([str(r.get(k, "")) for k, _t in TABLE_COLUMNS])
     for r in rebar_set_rows(model):
         if frames_out is not None:
             frames_out.append(None)
@@ -2418,7 +2429,7 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         for j in range(self.table.columnCount()):
             self.table.setColumnWidth(j, min(self.table.columnWidth(j), 320))
         lay.addWidget(self.table, 1)
-        note = QtWidgets.QLabel(f"{len(self.rows)} row(s): each beam span with bars, each column rebar set. Bars: T "
+        note = QtWidgets.QLabel(f"{len(self.rows)} row(s): each beam span and each column with bars. Bars: T "
                                 "top, B bottom (layers / , groups +), stirrups legs-size@spacing (mm). Double-click a "
                                 "row to open it.")
         note.setWordWrap(True)
@@ -2464,11 +2475,13 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
 
     def _open(self, row, _col):
         frames = self.row_frames[row] if row < len(self.row_frames) else None
-        if frames:  # (a beam span: its window)
+        if frames:  # (a beam span or a column: its window)
             from .beam_rebar_dialog import BeamRebarDialog
+            from .column_rebar_dialog import ColumnRebarDialog
             self.accept()
+            kind = BeamRebarDialog if self.rows[row][0] == "Beam" else ColumnRebarDialog
             try:
-                BeamRebarDialog(self.window_.doc, frames, self.window_).exec()
+                kind(self.window_.doc, frames, self.window_).exec()
             except ValueError as exc:
                 QtWidgets.QMessageBox.information(self.window_, "Beam Rebar", str(exc))
             return
@@ -2479,72 +2492,3 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
             self.accept()
             hook(select=name)
 
-
-def sets_in_selection(model, targets: List[str], kind: str):
-    """Add/Edit ... Rebar on members of several sets: per set (natural order) its name, how many
-    of the selected members carry it and how many members it has in all; and how many of the
-    selected have no set - ([(set, selected, total)], without)."""
-    from ..model.reinforcement import mark_users
-    frames = model.frames
-    have = sorted({frames[n].reinforcement for n in targets if frames[n].reinforcement}, key=_natural)
-    rows = [(s, sum(1 for n in targets if frames[n].reinforcement == s), len(mark_users(frames, s, kind)))
-            for s in have]
-    return rows, sum(1 for n in targets if not frames[n].reinforcement)
-
-
-class RebarChoiceDialog(QtWidgets.QDialog):
-    """Add/Edit ... Rebar when the selected members carry several rebar sets (or some carry none):
-    edit one of the sets as a whole, or a set of their own for the selected - starting from the
-    bars of a set chosen here, or from the usual starting bars of a new set.  ``choice()``: ("edit", set) | ("new", set or
-    None)."""
-
-    def __init__(self, model, kind: str, targets: List[str], parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(f"Add/Edit {kind} Rebar")
-        what = "beam(s), whole spans" if kind == "Beam" else "column(s)"
-        self.rows, without = sets_in_selection(model, targets, kind)
-        lay = QtWidgets.QVBoxLayout(self)
-        text = f"The selected {len(targets)} {what} carry {len(self.rows)} rebar sets"
-        if without:
-            text += f"; {without} of them carry none"
-        lay.addWidget(QtWidgets.QLabel(text + ". What should change?"))
-        self.edit = QtWidgets.QRadioButton("Edit a set as a whole (its members not selected change too):")
-        lay.addWidget(self.edit)
-        self.sets = QtWidgets.QListWidget()
-        for s, sel, total in self.rows:
-            self.sets.addItem(f"{s}  -  {sel} of its {total} member(s) selected")
-        self.sets.setMaximumHeight(min(160, 24 * len(self.rows) + 8))
-        lay.addWidget(self.sets)
-        self.new = QtWidgets.QRadioButton("A set of their own for the selected (they leave their sets)")
-        lay.addWidget(self.new)
-        row = QtWidgets.QHBoxLayout()
-        row.addSpacing(20)
-        row.addWidget(QtWidgets.QLabel("Start from:"))
-        self.source = QtWidgets.QComboBox()
-        for s, sel, total in self.rows:
-            self.source.addItem(f"the bars of {s}", s)
-        self.source.addItem("the usual starting bars (as Add gives a new set)", None)
-        row.addWidget(self.source, 1)
-        lay.addLayout(row)
-        # (the set most of the selected carry is the first guess, in both lists)
-        best = max(range(len(self.rows)), key=lambda i: (self.rows[i][1], -i)) if self.rows else 0
-        self.sets.setCurrentRow(best)
-        self.source.setCurrentIndex(best)
-        self.new.setChecked(True)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay.addWidget(buttons)
-        self.edit.toggled.connect(self._enable)
-        self.sets.itemDoubleClicked.connect(lambda *_: (self.edit.setChecked(True), self.accept()))
-        self._enable()
-
-    def _enable(self):
-        self.sets.setEnabled(self.edit.isChecked())
-        self.source.setEnabled(self.new.isChecked())
-
-    def choice(self):
-        if self.edit.isChecked():
-            i = self.sets.currentRow()
-            return ("edit", self.rows[i][0]) if 0 <= i < len(self.rows) else None
-        return ("new", self.source.currentData())

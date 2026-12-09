@@ -1,0 +1,273 @@
+"""The bars of a concrete column, as a property of the column itself (Design > Concrete Frame
+Design > Add/Edit Column Rebar, 2026-12-09) - as a beam's (:mod:`structstudio.model.beam_rebar`).
+
+Each column (one storey of a column stack) carries its own bars and ties (``Frame.rebar``, a
+:class:`ColumnRebar`): the longitudinal bars (on each face of a rectangle, around a circle), the
+ties (size, legs, spacing, a closer spacing over a length at each end), materials, cover,
+status and tag.  The columns edited together are one after the other in one stack
+(:func:`structstudio.model.reinforcement.column_stacks`).  There are no column rebar sets any
+more: the tag is the column's name in the drawings, shared by the columns with the same details.
+"""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from .reinforcement import (ColumnReinforcement, column_stacks, fit_problems, is_concrete_frame, lengths_text,
+                            missing_data, set_lengths)
+
+# the length of the closer ties at a column's ends: lo of ACI 318-19 18.7.5.1 (special moment
+# frames) - the larger of the column's depth, 1/6 of its clear height and 450 mm
+LO_MIN = 0.450  # m
+
+
+@dataclass
+class ColumnRebar(ColumnReinforcement):
+    """A column's own bars and ties (the fields of :class:`ColumnReinforcement`; no name)."""
+
+    name: str = ""
+
+
+COLUMN_REBAR_TYPES = (ColumnRebar,)
+
+
+def own_bars(frame) -> Optional[ColumnRebar]:
+    r = getattr(frame, "rebar", None)
+    return r if isinstance(r, ColumnReinforcement) else None
+
+
+def _is_circular(model, frame: str) -> bool:
+    return getattr(model.frame_sections.get(model.frames[frame].section), "shape", "") == "Circular"
+
+
+def pick_columns(model, frames: Sequence[str]) -> Tuple[List[str], List[str], List[str]]:
+    """(the whole stack bottom up, the columns picked in it - one after the other -, the frames
+    left out) for the selected ``frames`` - ValueError saying why not."""
+    cols = [f for f in frames if f in model.frames and model.frames[f].type == "Column"]
+    other = [f for f in cols if not is_concrete_frame(model, f)]
+    cols = [f for f in cols if f not in other]
+    if not cols:
+        raise ValueError("No concrete column is selected: select a column (or columns one above the other), then "
+                         "Add/Edit Column Rebar")
+    stacks = column_stacks(model, cols)
+    mine = [g for g in stacks if set(g) & set(cols)]
+    if len(mine) > 1:
+        firsts = sorted(g[0] for g in mine)
+        raise ValueError(f"The columns selected are in {len(mine)} column stacks (at {', '.join(firsts[:6])}): select "
+                         f"columns one above the other in one stack")
+    if not mine:
+        return list(cols[:1]), list(cols[:1]), other + cols[1:]
+    stack = mine[0]
+    idx = sorted(stack.index(c) for c in cols if c in stack)
+    gap = [i for i in range(idx[0], idx[-1] + 1) if i not in idx]
+    if gap:
+        raise ValueError(f"The columns selected are not one above the other: {stack[gap[0]]} between them is not "
+                         f"selected - select it too, or the columns on one side only")
+    return stack, [stack[i] for i in idx], other + [c for c in cols if c not in stack]
+
+
+def clear_height(model, frame: str) -> float:
+    """A column's clear height (model units): its length less the depth of the deepest beam at
+    its top joint."""
+    fr = model.frames[frame]
+    a, b = model.points[fr.point_i], model.points[fr.point_j]
+    top = fr.point_j if b.z >= a.z else fr.point_i
+    length = abs(b.z - a.z) or ((b.x - a.x) ** 2 + (b.y - a.y) ** 2 + (b.z - a.z) ** 2) ** 0.5
+    depth = 0.0
+    for f in model.frames.values():
+        if f.type == "Beam" and top in (f.point_i, f.point_j):
+            s = model.frame_sections.get(f.section)
+            depth = max(depth, (s.t3 or 0.0) if s is not None else 0.0)
+    return max(0.0, length - depth)
+
+
+def end_length_lo(model, frame: str) -> float:
+    """lo of ACI 318-19 18.7.5.1 (model units): the larger of the column's section depth (its
+    larger side, a circle's diameter), 1/6 of its clear height and 450 mm."""
+    L = model.units.factor("length")
+    s = model.frame_sections.get(model.frames[frame].section)
+    side = max((s.t3 or 0.0), (s.t2 or 0.0)) if s is not None else 0.0
+    return max(side, clear_height(model, frame) / 6.0, LO_MIN / L)
+
+
+# ---------------------------------------------------------------------------- the checks
+def column_problems(model) -> List[tuple]:
+    """The problems of the columns' own bars: (severity, code, message, [frames])."""
+    out = []
+    for n, f in model.frames.items():
+        r = own_bars(f)
+        if r is None:
+            continue
+        if f.type != "Column":
+            out.append(("warning", "REBAR_NOT_COLUMN", f"{f.type} {n} carries column bars: only columns take them "
+                                                      "(Remove Rebar from Selection)", [n]))
+            continue
+        if not is_concrete_frame(model, n):
+            out.append(("warning", "REBAR_SET_NOT_CONCRETE", f"Column {n} carries bars but its section {f.section} is "
+                                                            "not concrete", [n]))
+            continue
+        lack = missing_data("Column", r, model.materials)
+        if lack:
+            out.append(("warning", "REBAR_SET_INCOMPLETE", f"Column {n}: no {', '.join(lack)}", [n]))
+        for sz in sorted({r.bar_size, r.tie_size} - {""}):
+            if sz not in model.rebar_sizes:
+                out.append(("warning", "REBAR_MARK_SIZE", f"Column {n}: bar size {sz} is not defined (Define > "
+                                                          "Reinforcing Bar Sizes)", [n]))
+        for p in fit_problems(model, r, [f.section]):
+            out.append(("warning", "REBAR_BARS_DONT_FIT", f"Column {n}: the bars do not fit - {p}", [n]))
+    return out
+
+
+def column_tag_conflicts(model) -> List[Tuple[str, List[str]]]:
+    """Tags given to columns whose details (section or bars) differ: [(tag, [columns])]."""
+    by: Dict[str, dict] = {}
+    for n, f in model.frames.items():
+        r = own_bars(f)
+        if r is None or f.type != "Column" or not r.label:
+            continue
+        by.setdefault(r.label, {}).setdefault((f.section, _signature(r, _is_circular(model, n))), []).append(n)
+    return [(t, [c for cs in d.values() for c in cs]) for t, d in sorted(by.items()) if len(d) > 1]
+
+
+def _signature(r: ColumnReinforcement, circular: bool) -> tuple:
+    bars = (r.bars_total,) if circular else (r.bars_2, r.bars_3)
+    return (r.long_material, r.tie_material, round(r.cover, 9), round(r.aggregate, 9), r.bar_size) + bars + \
+        (r.tie_size, r.tie_legs_2, r.tie_legs_3, round(r.tie_spacing, 9), round(r.tie_spacing_end, 9),
+         round(r.end_length, 9) if r.tie_spacing_end else 0.0)
+
+
+# ------------------------------------------------------------------------- copying the bars
+def copy_to_columns(model, source: str, targets: Sequence[str]) -> dict:
+    """The bars of column ``source`` given to each of ``targets`` of the same section size;
+    {"done": [columns], "skipped": [(column, why)]}."""
+    from .beam_rebar import same_size
+    r = own_bars(model.frames[source])
+    out = {"done": [], "skipped": []}
+    if r is None:
+        return out
+    sec = model.frames[source].section
+    for t in targets:
+        if t == source or t not in model.frames:
+            continue
+        f = model.frames[t]
+        if f.type != "Column":
+            continue
+        if not same_size(model, sec, f.section):
+            out["skipped"].append((t, f"another size ({f.section}; the bars are of {sec})"))
+            continue
+        rr = copy.deepcopy(r)
+        rr.label, rr.tag_locked = "", False
+        f.rebar = rr
+        f.reinforcement = None
+        out["done"].append(t)
+    return out
+
+
+# ----------------------------------------------------------------------------- the tags
+def auto_tag_columns(model, prefix: str = "C", by_floor: bool = False, first_floor: int = 1,
+                     used: Optional[set] = None) -> int:
+    """The tags of the columns for the drawings: the columns with the same details - one section
+    size and the same bars and ties - share one; C1, C2 ... from the smallest section up (then the
+    least steel, then the place); ``by_floor``: a run per floor.  Locked tags are kept and given
+    to the columns with the same details.  The number of columns whose tag changed."""
+    import math
+    have = [n for n, f in model.frames.items() if f.type == "Column" and own_bars(f) is not None]
+    if not have:
+        return 0
+    stories = sorted(model.stories.values(), key=lambda st: st.elevation)
+    floor_of = {st.name: first_floor + i for i, st in enumerate(stories)}
+    sizes = model.rebar_sizes
+    info = []
+    for n in have:
+        f = model.frames[n]
+        r = own_bars(f)
+        sec = model.frame_sections.get(f.section)
+        circ = getattr(sec, "shape", "") == "Circular"
+        dims = (getattr(sec, "shape", ""), round(getattr(sec, "t3", 0) or 0, 9), round(getattr(sec, "t2", 0) or 0, 9))
+        area = (math.pi * (sec.t3 or 0) ** 2 / 4 if circ else (sec.t2 or 0) * (sec.t3 or 0)) if sec is not None else 0.0
+        nb = r.bars_total if circ else r.bar_count()
+        steel = nb * (sizes[r.bar_size].area if r.bar_size in sizes else 0.0)
+        p = model.points.get(f.point_i)
+        place = (round(p.z, 6), round(p.y, 6), round(p.x, 6)) if p is not None else (0, 0, 0)
+        floor = floor_of.get(f.story) if by_floor else None
+        info.append((n, r, dims, area, steel, place, floor, _signature(r, circ)))
+    info.sort(key=lambda t: (t[6] or 0, t[3], t[2], t[4], t[5]))
+    groups: List[list] = []
+    for t in info:
+        for g in groups:
+            h = g[0]
+            if h[2] == t[2] and h[6] == t[6] and h[7] == t[7]:
+                g.append(t)
+                break
+        else:
+            groups.append([t])
+    used = set(used or ())
+    used |= {t[1].label for t in info if t[1].tag_locked and t[1].label}
+    counters: Dict[str, int] = {}
+    changed = 0
+    for g in groups:
+        locked = [t[1].label for t in g if t[1].tag_locked and t[1].label]
+        if locked:
+            tag = locked[0]
+        else:
+            head = f"{g[0][6]}{prefix}" if g[0][6] is not None else prefix
+            i = counters.get(head, 1)
+            while f"{head}{i}" in used:
+                i += 1
+            tag = f"{head}{i}"
+            counters[head] = i + 1
+            used.add(tag)
+        for _n, r, *_rest in g:
+            if not r.tag_locked and r.label != tag:
+                r.label = tag
+                changed += 1
+    return changed
+
+
+# ---------------------------------------------------------- the columns' bars in a table
+def column_rows(model) -> List[dict]:
+    """A row for each column with bars, by place (story from the bottom, then y, x)."""
+    L = model.units.factor("length")
+    have = [n for n, f in model.frames.items() if f.type == "Column" and own_bars(f) is not None]
+
+    def place(n):
+        p = model.points.get(model.frames[n].point_i)
+        return (p.z, p.y, p.x) if p is not None else (0, 0, 0)
+    rows = []
+    for n in sorted(have, key=place):
+        f = model.frames[n]
+        r = own_bars(f)
+        circ = _is_circular(model, n)
+        nb = r.bars_total if circ else r.bar_count()
+        mm = L * 1000.0
+        lay = (f"{nb} around" if circ else f"{nb} = {r.bars_2} on each local-2 face x {r.bars_3} on each local-3 face")
+        legs = "" if circ else f" {r.tie_legs_2}x{r.tie_legs_3} legs (local 2 x 3)"
+        bars = (f"{nb}-{r.bar_size} ({lay}); ties {r.tie_size}{legs} @{r.tie_spacing * mm:.0f}" +
+                (f", ends @{r.tie_spacing_end * mm:.0f} over {r.end_length * mm:.0f}" if r.tie_spacing_end else "") +
+                f"; cover {r.cover * mm:.0f}; {r.long_material or '-'} / {r.tie_material or '-'} [mm]")
+        rows.append({"kind": "Column", "column": n, "frames": [n], "tag": r.label, "locked": bool(r.locked),
+                     "story": str(f.story or ""), "sections": f.section, "bars": bars,
+                     "lap": lengths_text(set_lengths(model, "Column", r, [f.section]), 1000.0, "mm", "Column")})
+    return rows
+
+
+# ---------------------------------------------------- the column rebar sets of earlier versions
+def convert_column_sets(model) -> dict:
+    """Column rebar sets (before 2026-12-09) become each column's own bars - the set's bars,
+    ties, materials, cover, status and tag; no bar is changed.  The columns then carry no set and
+    the column sets are removed.  {"columns": number, "sets": [names]}."""
+    table = model.design.column_reinforcement
+    out = {"columns": 0, "sets": sorted(table)}
+    for n, f in model.frames.items():
+        if f.type != "Column" or not f.reinforcement:
+            continue
+        sr = table.get(f.reinforcement)
+        if sr is not None:
+            r = ColumnRebar(**{k: copy.deepcopy(getattr(sr, k)) for k in sr.__dataclass_fields__
+                               if k not in ("name", "auto_name", "notes")})
+            f.rebar = r
+            out["columns"] += 1
+        f.reinforcement = None
+    table.clear()
+    return out

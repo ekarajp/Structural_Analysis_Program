@@ -691,161 +691,100 @@ def _window(request, m):
     return w
 
 
-def test_add_rebar_works_as_assign_beams_by_span_columns_by_set(app, request):
+def test_add_rebar_works_as_assign_beams_by_span_columns_each(app, request):
     """(2026-12-09) Design > Concrete Frame Design: Add/Edit Beam Rebar opens the bars of the
-    selected beams' spans (a property of the beams - no rebar set); Add/Edit Column Rebar - the
-    columns selected first, or picked after (Enter / right-click) - a column rebar set.  (On
-    purpose: the beam part was a beam rebar set until 2026-12-09.)"""
+    selected beams' spans, Add/Edit Column Rebar those of the selected columns (one above the
+    other) - a property of the members, no rebar sets; the members selected first, or picked
+    after (Enter / right-click).  (On purpose: beams and columns had rebar sets until
+    2026-12-09.)"""
     from structstudio.app import menus
     from structstudio.app import beam_rebar_dialog as brd
-    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    from structstudio.app import column_rebar_dialog as crd
+    m = _stack_model(2)
     w = _window(request, m)
     labels = [e[0] for e in menus._concrete_frame_design() if isinstance(e, tuple)]
-    assert labels[2:10] == ["Add/Edit Beam Rebar...", "Copy Beam Rebar to Other Beams...", "Add/Edit Column Rebar...",
-                            "Remove Rebar from Selection", "Manage Column Rebar Sets...", "Rebar Table...",
+    assert labels[2:10] == ["Add/Edit Beam Rebar...", "Add/Edit Column Rebar...", "Copy Beam Rebar to Other Beams...",
+                            "Copy Column Rebar to Other Columns...", "Remove Rebar from Selection", "Rebar Table...",
                             "Show Rebar in Windows", "More Rebar Commands"]
     seen = []
-    orig = brd.BeamRebarDialog.exec
+    ob, oc = brd.BeamRebarDialog.exec, crd.ColumnRebarDialog.exec
     brd.BeamRebarDialog.exec = lambda self: (seen.append([sp.frames for sp in self.spans]), self.accept(), 1)[2]
+    crd.ColumnRebarDialog.exec = lambda self: (seen.append(list(self.columns)), self.accept(), 1)[2]
     try:
         w.state.set_selection(["B0"])
         w.add_beam_rebar()
         assert seen[-1] == [["B0"]] and w.doc.model.frames["B0"].rebar is not None
-        assert w.doc.model.frames["B0"].reinforcement is None and not w.doc.model.design.beam_reinforcement
-        # nothing selected: it waits, the beams picked, Enter
+        assert not w.doc.model.design.beam_reinforcement
         w.state.set_selection([])
-        w.add_beam_rebar()
+        w.add_column_rebar()
         assert w._pending_assign is not None
-        w.state.set_selection(["B0", "B6"])
+        w.state.set_selection(["U0", "C0"])
         w.run_pending_assign()
-        assert seen[-1] == [["B0"], ["B6"]] and w.doc.model.frames["B6"].rebar is not None
+        assert seen[-1] == ["C0", "U0"]
+        fr = w.doc.model.frames
+        assert fr["C0"].rebar is not None and fr["U0"].rebar is not None and fr["C0"].reinforcement is None
+        assert not w.doc.model.design.column_reinforcement
     finally:
-        brd.BeamRebarDialog.exec = orig
-    opened = []
-    w.column_reinforcement_schedule = lambda select=None: opened.append(("Column", select))
-    w.state.set_selection([])
-    w.add_column_rebar()
-    assert w._pending_assign is not None
-    w.state.set_selection(["C0", "C6"])
-    w.run_pending_assign()
-    c = w.doc.model.frames["C0"].reinforcement
-    # (two columns side by side are two places: a set each - the first opens)
-    assert c and w.doc.model.frames["C6"].reinforcement not in (None, c) and opened[-1] == ("Column", c)
+        brd.BeamRebarDialog.exec, crd.ColumnRebarDialog.exec = ob, oc
 
 
-def test_add_edit_column_rebar_asks_for_part_of_a_set_and_remove_takes_the_rebar_off(app, request):
-    """(2026-12-09) Add/Edit Column Rebar on part of a set asks: the set as a whole, or a set of
-    their own (from its bars); Remove Rebar from Selection - the members to be designed, a set
-    left with no member gone; a beam's own bars come off its whole span.  (On purpose: on
-    columns - beams have no rebar sets since 2026-12-09.)"""
-    from structstudio.model.beam_rebar import SpanRebar, spans_of, write_span
+def test_column_rebar_window_one_stack_copy_and_remove(app, request):
+    """(2026-12-09) Add/Edit Column Rebar: columns one above the other in one stack (else told
+    why); a column without bars starts from the one below; lo of ACI 318-19 18.7.5.1 for the
+    closer ties; Copy Column Rebar to columns of the same size only; Remove takes them off; the
+    column rebar sets of earlier versions become each column's bars.  (On purpose: replaces the
+    column rebar set flows.)"""
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.model.column_rebar import (ColumnRebar, column_problems, column_rows, convert_column_sets,
+                                                 end_length_lo, own_bars, auto_tag_columns)
     m = _stack_model(3)
     w = _window(request, m)
-    opened, asked = [], []
-    w.column_reinforcement_schedule = lambda select=None: opened.append(select)
-    w.state.set_selection(["C0", "U0", "V0"])
-    w.add_column_rebar()
-    s1 = opened[-1]
-    assert all(w.doc.model.frames[n].reinforcement == s1 for n in ("C0", "U0", "V0"))
-    w._rebar_choice = lambda kind, targets, have: (asked.append(have), ("edit", have[0]))[1]
-    w.state.set_selection(["U0"])
-    w.add_column_rebar()
-    assert asked[-1] == [s1] and opened[-1] == s1 and w.doc.model.frames["U0"].reinforcement == s1
-    tc = w.doc.model.design.column_reinforcement
-    tc[s1].bar_size = "DB16"
-    w._rebar_choice = lambda kind, targets, have: ("new", have[0])
-    w.state.set_selection(["U0"])
-    w.add_column_rebar()
-    s2 = w.doc.model.frames["U0"].reinforcement
-    assert s2 != s1 and opened[-1] == s2 and tc[s2].bar_size == "DB16"
-    w._rebar_choice = lambda kind, targets, have: None
-    n = len(opened)
-    w.state.set_selection(["C0", "U0"])
-    w.add_column_rebar()
-    assert len(opened) == n
-    # Remove: U0 to be designed, its set (no member left) gone; nothing selected - it waits
-    w.state.set_selection(["U0"])
-    w.remove_rebar()
-    assert w.doc.model.frames["U0"].reinforcement is None and s2 not in tc
-    # a beam's own bars: off its whole span
-    sp = spans_of(w.doc.model, ["B0"])[0][0]
-    write_span(w.doc.model, sp, SpanRebar("SD40", "SR24", 0.03, zones={"mid": _zone()}))
-    w.state.set_selection([])
-    w.remove_rebar()
-    assert w._pending_assign is not None
-    w.state.set_selection(["B0", "C0"])
+    doc = w.doc
+    with pytest.raises(ValueError, match="not one above the other"):
+        ColumnRebarDialog(doc, ["C0", "V0"])
+    with pytest.raises(ValueError, match="2 column stacks"):
+        ColumnRebarDialog(doc, ["C0", "C6"])
+    with pytest.raises(ValueError, match="No concrete column"):
+        ColumnRebarDialog(doc, ["B0"])
+    d = ColumnRebarDialog(doc, ["C0"])
+    t = d.tab_of["C0"]
+    t.bar_size.set_size("DB16")
+    t.bars_2.setValue(4)
+    t.closer.setChecked(True)
+    t._lo()
+    assert t.end_length.model_value() == pytest.approx(end_length_lo(doc.model, "C0")) == pytest.approx(0.45)
+    d.accept()
+    c0 = own_bars(doc.model.frames["C0"])
+    assert c0.bar_size == "DB16" and c0.bars_2 == 4 and c0.tie_spacing_end > 0
+    d = ColumnRebarDialog(doc, ["U0"])  # (starts from the column below)
+    assert d.tab_of["U0"].bar_size.size() == "DB16" and d.tab_of["U0"].bars_2.value() == 4
+    d.reject()
+    # copy: the same size only
+    doc.model.frames["C6"].section = "C40"
+    doc.model.frames["U6"].section = "G40x80"
+    w.state.set_selection(["C0"])
+    w.copy_column_rebar()
+    w.state.set_selection(["C6", "U6"])
     w.run_pending_assign()
-    assert w.doc.model.frames["B0"].rebar is None and w.doc.model.frames["C0"].reinforcement is None
-    w.doc.undo()
-    assert w.doc.model.frames["C0"].reinforcement is not None
-
-
-def test_add_edit_column_rebar_on_several_sets_asks_which_set_and_which_bars(app, request):
-    """(2026-12-09) Add/Edit Column Rebar on columns of several sets (or some with none):
-    RebarChoiceDialog - every set listed with how many of its members are selected; edit the one
-    chosen as a whole, or a set of their own from the bars of the set chosen (or the usual
-    starting bars).  (On purpose: on columns - beams have no rebar sets since 2026-12-09.)"""
-    from structstudio.app.reinforcement_dialogs import RebarChoiceDialog, sets_in_selection
-    m = _stack_model(3)
-    w = _window(request, m)
-    opened = []
-    w.column_reinforcement_schedule = lambda select=None: opened.append(select)
-    w.state.set_selection(["C0", "U0", "V0"])
-    w.add_column_rebar()
-    s1 = opened[-1]
-    w._rebar_choice = lambda kind, targets, have: ("new", have[0])
-    w.state.set_selection(["V0"])
-    w.add_column_rebar()
-    s2 = w.doc.model.frames["V0"].reinforcement
-    assert s2 != s1
-    tc = w.doc.model.design.column_reinforcement
-    tc[s2].bar_size = "DB16"
-    fr = w.doc.model.frames
-    rows, without = sets_in_selection(w.doc.model, ["U0", "V0"], "Column")
-    assert rows == [(s1, 1, 2), (s2, 1, 1)] and without == 0
-    dlg = RebarChoiceDialog(w.doc.model, "Column", ["U0", "V0"], w)
-    assert dlg.sets.count() == 2 and dlg.source.count() == 3
-    assert dlg.choice() == ("new", s1)  # (a set of their own the first guess; ties: the first set)
-    dlg.source.setCurrentIndex(1)
-    assert dlg.choice() == ("new", s2)
-    dlg.source.setCurrentIndex(2)
-    assert dlg.choice() == ("new", None)
-    dlg.edit.setChecked(True)
-    assert not dlg.source.isEnabled() and dlg.sets.isEnabled()
-    dlg.sets.setCurrentRow(1)
-    assert dlg.choice() == ("edit", s2)
-    dlg.deleteLater()
-    real = type(w)._rebar_choice
-    picked = {}
-
-    def fake_exec(self):
-        self.source.setCurrentIndex(1)  # (from the bars of s2)
-        picked["rows"] = self.rows
-        return QtWidgets.QDialog.Accepted
-    orig = RebarChoiceDialog.exec
-    RebarChoiceDialog.exec = fake_exec
-    try:
-        w._rebar_choice = lambda kind, targets, have: real(w, kind, targets, have)
-        w.state.set_selection(["U0", "V0"])
-        w.add_column_rebar()
-    finally:
-        RebarChoiceDialog.exec = orig
-    s3 = fr["U0"].reinforcement
-    assert [r[0] for r in picked["rows"]] == [s1, s2]
-    assert s3 not in (s1, s2) and fr["V0"].reinforcement == s3 and fr["C0"].reinforcement == s1
-    assert tc[s3].bar_size == "DB16" and opened[-1] == s3 and s2 not in tc
-    w.state.set_selection(["V0"])
+    assert own_bars(doc.model.frames["C6"]).bar_size == "DB16" and own_bars(doc.model.frames["U6"]) is None
+    assert [r["column"] for r in column_rows(doc.model)] == ["C0", "C6"]
+    assert auto_tag_columns(doc.model) == 2 and own_bars(doc.model.frames["C0"]).label == "C1" == \
+        own_bars(doc.model.frames["C6"]).label
+    assert not column_problems(doc.model)
+    own_bars(doc.model.frames["C6"]).bars_2 = 12
+    assert "REBAR_BARS_DONT_FIT" in {c for _s, c, _m, _f in column_problems(doc.model)}
+    w.state.set_selection(["C6"])
     w.remove_rebar()
-    asked = []
-    RebarChoiceDialog.exec = lambda self: (asked.append(self.rows), self.edit.setChecked(True),
-                                           QtWidgets.QDialog.Accepted)[2]
-    try:
-        w._rebar_choice = lambda kind, targets, have: real(w, kind, targets, have)
-        w.state.set_selection(["U0", "V0"])
-        w.add_column_rebar()
-    finally:
-        RebarChoiceDialog.exec = orig
-    assert asked and asked[-1] == [(s3, 1, 1)] and opened[-1] == s3 and fr["V0"].reinforcement is None
+    assert doc.model.frames["C6"].rebar is None
+    # the sets of earlier versions
+    m2 = _stack_model(2)
+    m2.design.column_reinforcement["CS1"] = ColumnReinforcement("CS1", "SD40", "SR24", 0.04, "DB20", 3, 3, 8, "RB9",
+                                                                2, 2, 0.15, label="C9", locked=False)
+    m2.frames["C0"].reinforcement = m2.frames["U0"].reinforcement = "CS1"
+    res = convert_column_sets(m2)
+    assert res["columns"] == 2 and not m2.design.column_reinforcement
+    r = own_bars(m2.frames["U0"])
+    assert isinstance(r, ColumnRebar) and r.bar_size == "DB20" and r.label == "C9" and not r.locked
 
 
 def test_rebar_set_labels_say_na_for_concrete_members_without_a_set():

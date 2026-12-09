@@ -443,7 +443,7 @@ def span_problems(model, lines=None) -> List[tuple]:
     beam that is not concrete."""
     from .beam_lines import beam_lines
     from .reinforcement import is_concrete_frame
-    have = [n for n, f in model.frames.items() if getattr(f, "rebar", None) is not None]
+    have = [n for n, f in model.frames.items() if isinstance(getattr(f, "rebar", None), SpanRebar)]
     if not have:
         return []
     out = []

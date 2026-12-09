@@ -51,17 +51,16 @@ def _frame_design(prefix: str, lateral: bool = False, auto_null: bool = True, ch
 
 
 def _concrete_frame_design():
-    """Concrete Frame Design: a beam's bars are a property of the beam, span by span (Add/Edit
-    Beam Rebar, Copy Beam Rebar); a column's bars are a rebar set (the bars of a run of columns
-    in a stack).  A beam with bars or a column with a locked set is checked with them, the others
-    are designed."""
+    """Concrete Frame Design: the bars are a property of each beam (span by span) and each column
+    (Add/Edit ... Rebar, Copy ... Rebar); a member with bars is checked with them (once the
+    concrete frame design is there), the others are designed."""
     items = _frame_design("design.concrete", auto_null=False)
     # (the everyday commands first - they work as Assign: pick, Enter; the rest in a sub-menu)
     return items[:2] + ["-", ("Add/Edit Beam Rebar...", "design.concrete.add_beam"),
-                        ("Copy Beam Rebar to Other Beams...", "design.concrete.copy_beam"),
                         ("Add/Edit Column Rebar...", "design.concrete.add_column"),
+                        ("Copy Beam Rebar to Other Beams...", "design.concrete.copy_beam"),
+                        ("Copy Column Rebar to Other Columns...", "design.concrete.copy_column"),
                         ("Remove Rebar from Selection", "design.concrete.remove_rebar"),
-                        ("Manage Column Rebar Sets...", "design.concrete.column_schedule"),
                         ("Rebar Table...", "design.concrete.sets_table"),
                         ("Show Rebar in Windows", "design.concrete.sets_show"),
                         ("More Rebar Commands", [
@@ -70,8 +69,6 @@ def _concrete_frame_design():
                             ("Unlock Rebar of Selection", "design.concrete.sets_unlock_sel"),
                             ("Lock All Rebar", "design.concrete.tags_lock"),
                             ("Unlock All Rebar", "design.concrete.tags_unlock"), "-",
-                            ("Assign Column Rebar Set...", "design.concrete.assign_column"),
-                            ("Renumber Column Rebar Sets", "design.concrete.sets_renumber"),
                             ("Show Beam Lines and Supports", "design.concrete.beam_lines")]), "-"] + items[2:]
 
 
