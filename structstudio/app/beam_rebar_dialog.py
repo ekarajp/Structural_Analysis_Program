@@ -177,7 +177,8 @@ class _SpanTab(QtWidgets.QWidget):
         m, k, u = dialog.model, dialog.k, dialog.ulen
         self._loading = True
         lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(4)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel("Section"))
         self.section = QtWidgets.QComboBox()
@@ -200,13 +201,21 @@ class _SpanTab(QtWidgets.QWidget):
         self.tag_lock.setChecked(bool(r.tag_locked))
         self.tag.textEdited.connect(lambda t: self.tag_lock.setChecked(bool(t)))
         row.addWidget(self.tag_lock)
+        row.addSpacing(18)
+        # (the ends from the model: short here, their reasons in the tooltip)
+        self.ends = QtWidgets.QLabel("")
+        row.addWidget(self.ends)
         row.addStretch(1)
         lay.addLayout(row)
-        self.ends = QtWidgets.QLabel("")
-        self.ends.setWordWrap(True)
-        self.ends.setToolTip("From the model (supports, releases, restraints)")
-        lay.addWidget(self.ends)
-        grid = QtWidgets.QGridLayout()
+        # (the lengths: one line folded, the rules when opened - most spans keep the typical ones)
+        self.lengths_btn = QtWidgets.QToolButton()
+        self.lengths_btn.setCheckable(True)
+        self.lengths_btn.setAutoRaise(True)
+        self.lengths_btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        self.lengths_btn.setArrowType(QtCore.Qt.RightArrow)
+        self.lengths_box = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(self.lengths_box)
+        grid.setContentsMargins(16, 0, 0, 0)
         self.reach_start = _rule_box(REACH_RULES, r.start_reach)
         self.reach_start_len = LengthBox(m, k, u, 0.10, 20.0, 0.05)
         self.reach_start_len.set_model_value(r.start_reach_len or 1.5 / m.units.factor("length"))
@@ -232,8 +241,14 @@ class _SpanTab(QtWidgets.QWidget):
             box.setToolTip("From support centre (stirrups: from face)")
             cb.currentIndexChanged.connect(self._rules)
             box.valueChanged.connect(dialog.schedule_redraw)
+            box.valueChanged.connect(lambda *_a: self._summary())
         grid.setColumnStretch(6, 1)
-        lay.addLayout(grid)
+        if rows:
+            lay.addWidget(self.lengths_btn)
+            lay.addWidget(self.lengths_box)
+        self.lengths_btn.toggled.connect(self._fold)
+        self._fold(dialog._lengths_open)
+        self.lengths_btn.setChecked(dialog._lengths_open)
         host = QtWidgets.QWidget()
         col = QtWidgets.QVBoxLayout(host)
         col.setContentsMargins(0, 0, 0, 0)
@@ -244,9 +259,11 @@ class _SpanTab(QtWidgets.QWidget):
             pos = "cant_supp" if span.kind == "cantilever" else {"start": "end", "mid": "mid", "end": "interior"}[zk]
             title = f"Section {numbers.get(zk, 0)} · " + (CANTILEVER_TITLE if span.kind == "cantilever"
                                                             else ZONE_TITLES[zk])
-            pn = PositionPanel(pos, dialog, title=title, key=zk)
-            pn.setStyleSheet(f"QGroupBox::title {{ color: {zone_color(span, zk)}; font-weight: bold; }}")
-            pn.setMinimumWidth(290)
+            pn = PositionPanel(pos, dialog, title=title, key=zk, compact=True)
+            pn.setTitle("")  # (the title on the Master line: a line less)
+            pn.title_label = QtWidgets.QLabel(title)
+            pn.title_label.setStyleSheet(f"color: {zone_color(span, zk)}; font-weight: bold;")
+            pn.setMinimumWidth(380)
             pn.copy_from.setVisible(False)
             pn.top_stack.lock_corner_count()
             pn.bottom_stack.lock_corner_count()
@@ -254,6 +271,8 @@ class _SpanTab(QtWidgets.QWidget):
                          dialog._sp_default)
             pn.changed.connect(lambda zk=zk: dialog._panel_changed(self, zk))
             link = QtWidgets.QHBoxLayout()
+            link.addWidget(pn.title_label)
+            link.addSpacing(8)
             pn.master_box = QtWidgets.QCheckBox("Master")
             pn.master_box.setToolTip("Other sections can be the same as this one")
             pn.same_box = QtWidgets.QComboBox()
@@ -287,10 +306,29 @@ class _SpanTab(QtWidgets.QWidget):
         self._rules()
         self._loading = False
 
+    def _fold(self, open_: bool):
+        self.lengths_box.setVisible(bool(open_))
+        self.lengths_btn.setArrowType(QtCore.Qt.DownArrow if open_ else QtCore.Qt.RightArrow)
+        self.dialog._lengths_open = bool(open_)
+        self._summary()
+
+    def _summary(self):
+        """The folded line: each rule as chosen (a length of one's own: its value)."""
+        def txt(cb, box):
+            if cb.currentData() == "custom":
+                return box.text().strip()
+            return cb.currentText().split(" (")[0]
+        parts = [txt(self.reach_start, self.reach_start_len), txt(self.reach_end, self.reach_end_len)]
+        top = parts[0] if parts[0] == parts[1] else f"{parts[0]} / {parts[1]}"
+        self.lengths_btn.setText(f"Lengths: top {top} · bottom cut {txt(self.bottom_cut, self.bottom_cut_len)}"
+                                 f" · stirrups {txt(self.stirrup_zone, self.stirrup_len)}")
+
     def _rules(self, *_):
         for cb, box in ((self.reach_start, self.reach_start_len), (self.reach_end, self.reach_end_len),
                         (self.bottom_cut, self.bottom_cut_len), (self.stirrup_zone, self.stirrup_len)):
             box.setVisible(cb.currentData() == "custom")
+        if hasattr(self, "lengths_btn"):
+            self._summary()
         if not getattr(self, "_loading", True):
             self.dialog.schedule_redraw()
 
@@ -383,7 +421,14 @@ class BeamRebarDialog(QtWidgets.QDialog):
                 self.numbers[(sp.key(), zk)] = n
         first = self.work[self.spans[0].key()]
         self.setWindowTitle("Beam Rebar")
+        # (2026-12-09: the window kept small - room for the design to come; what the user set
+        # here - the elevation's height, the lengths open - kept in the program settings)
+        store = getattr(parent, "settings_store", None)
+        self._store = store() if callable(store) else None
+        self._lengths_open = self._setting("lengths_open", False, bool)
         lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(4)
         ln = self.line
         head = QtWidgets.QLabel(f"Beam line {ln.frames[0]}{' ... ' + ln.frames[-1] if len(ln.frames) > 1 else ''}"
                                 f"{' (' + str(ln.story) + ')' if ln.story else ''}: "
@@ -393,7 +438,12 @@ class BeamRebarDialog(QtWidgets.QDialog):
         f.setPointSizeF(f.pointSizeF() + 1)
         head.setFont(f)
         head.setWordWrap(True)
-        lay.addWidget(head)
+        head_row = QtWidgets.QHBoxLayout()
+        head_row.addWidget(head, 1)
+        self.fit_line = QtWidgets.QCheckBox("Fit width")
+        self.fit_line.setToolTip("The elevation fitted to the window's width")
+        head_row.addWidget(self.fit_line)
+        lay.addLayout(head_row)
         if self.left_out:
             note = QtWidgets.QLabel(f"Skipped (not in a concrete span): {', '.join(self.left_out[:8])}")
             note.setWordWrap(True)
@@ -437,12 +487,6 @@ class BeamRebarDialog(QtWidgets.QDialog):
         grid.addWidget(self.unlock)
         grid.addStretch(1)
         lay.addLayout(grid)
-        fit_row = QtWidgets.QHBoxLayout()
-        fit_row.addWidget(QtWidgets.QLabel("Elevation (to scale) - click a span to edit it"))
-        fit_row.addStretch(1)
-        self.fit_line = QtWidgets.QCheckBox("Fit width")
-        fit_row.addWidget(self.fit_line)
-        lay.addLayout(fit_row)
         self.split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         top_w = QtWidgets.QWidget()
         top_l = QtWidgets.QVBoxLayout(top_w)
@@ -452,7 +496,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
         top_l.addWidget(self.overview)
         self.elev = SpanElevationView()
         self.elev_scroll = ElevationScroll(self.elev)
-        self.elev_scroll.setMinimumHeight(240)
+        self.elev_scroll.setMinimumHeight(200)
+        self.elev.setToolTip("To scale - click a span to edit it")
         top_l.addWidget(self.elev_scroll, 1)
         self.split.addWidget(top_w)
         self.tabs = QtWidgets.QTabWidget()
@@ -474,12 +519,14 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.notes.setStyleSheet("color: #b9770e")
         lay.addWidget(self.notes)
         foot = QtWidgets.QLabel(f"{NO_CHECK[0].upper()}{NO_CHECK[1:]}.")
-        foot.setWordWrap(True)
-        lay.addWidget(foot)
+        foot.setEnabled(False)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        bottom = QtWidgets.QHBoxLayout()  # (the note beside the buttons: one line)
+        bottom.addWidget(foot, 1)
+        bottom.addWidget(bb)
+        lay.addLayout(bottom)
         for w in (self.cover, self.aggregate):
             w.valueChanged.connect(self.schedule_redraw)
         self.cover_own.toggled.connect(self._cover_own_toggled)
@@ -490,11 +537,12 @@ class BeamRebarDialog(QtWidgets.QDialog):
         bar.rangeChanged.connect(lambda *_: self._window_moved())
         self.overview.moved.connect(self._go_to)
         self.elev.picked.connect(self._picked_at)
+        self.elev.resized.connect(lambda: QtCore.QTimer.singleShot(0, self._window_moved))
         self.tabs.currentChanged.connect(self._tab_changed)
         self._first = self._common()
         self._loading = False
         self._tab_changed(0)
-        _fit_to_screen(self, 1360, 960)
+        _fit_to_screen(self, 1340, 760)
         QtCore.QTimer.singleShot(0, self._first_sizes)
         self.redraw()
 
@@ -780,11 +828,36 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.elev_scroll.update_width()
         QtCore.QTimer.singleShot(0, self._window_moved)  # (once the view has its new width)
 
+    def _setting(self, key: str, default, kind=float):
+        if self._store is None:
+            return default
+        v = self._store.value(f"beam_rebar/{key}", None)
+        if v is None:
+            return default
+        try:
+            return (str(v).lower() in ("1", "true")) if kind is bool else kind(v)
+        except (TypeError, ValueError):
+            return default
+
+    def _keep_settings(self):
+        if self._store is None:
+            return
+        sizes = self.split.sizes()
+        if sum(sizes) > 0:
+            self._store.setValue("beam_rebar/elevation_share", sizes[0] / sum(sizes))
+        self._store.setValue("beam_rebar/lengths_open", bool(self._lengths_open))
+
+    def done(self, r):
+        self._keep_settings()
+        super().done(r)
+
     def _first_sizes(self):
+        """The elevation about 40 % of the height (or as the user left it), at least 200 px."""
         total = sum(self.split.sizes())
         if total > 0:
-            top = min(400, max(260, total - 340))
-            self.split.setSizes([top, total - top])
+            share = min(0.75, max(0.2, self._setting("elevation_share", 0.45)))
+            top = max(240, int(total * share))
+            self.split.setSizes([top, max(1, total - top)])
 
     def _window_moved(self, *_):
         bar = self.elev_scroll.horizontalScrollBar()
@@ -862,7 +935,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
             r = values[sp.key()]
             ends = self.ends[sp.key()]
             g = sp.segment
-            t.ends.setText("Ends: " + " · ".join(
+            t.ends.setText("Ends: " + " · ".join(KIND_TITLES[e["kind"]] for e in ends))
+            t.ends.setToolTip("From the model:\n" + "\n".join(
                 f"{'start' if i == 0 else 'end'} {KIND_TITLES[e['kind']]} ({e['why']})" for i, e in enumerate(ends)))
             secs = sorted({self._section_of(f) for f in sp.frames}, key=_natural)
             shp = self._shape(secs[0]) if secs else None

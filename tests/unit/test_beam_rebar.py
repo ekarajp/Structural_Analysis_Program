@@ -132,7 +132,9 @@ def test_the_window_shares_the_bars_over_a_support_and_carries_them_on(app):
     t = d.tab_of[d.spans[0].key()]
     assert t.panels["end"].top_stack.value()[0].total() == 3  # (new: from the span beyond, over the support)
     d.redraw()
-    assert "start moment (built into column C0)" in t.ends.text() and not hasattr(t, "kind_boxes")
+    # (2026-12-09, on purpose: the ends short on the line, their reasons in the tooltip)
+    assert t.ends.text() == "Ends: moment · moment" and "start moment (built into column C0)" in t.ends.toolTip()
+    assert not hasattr(t, "kind_boxes")
     t.panels["end"].top_stack.set_value([BarLayer.of((2, "DB16"), (2, "DB20"))], "DB16")
     t.panels["end"].changed.emit()
     d.redraw()
@@ -419,7 +421,7 @@ def test_the_elevation_shows_the_structure_as_it_is(app):
     d.show()
     for _ in range(4):
         app.processEvents()
-    x0, k = d.elev.x_map
+    x0, k = d.elev.current_map()  # (the scale at the view's present size, not the last paint's)
     assert (18.0 - 6.0) * k <= d.elev_scroll.viewport().width() - 8 and not d.overview.isVisible()
     bar = d.elev_scroll.horizontalScrollBar()
     assert bar.value() <= x0 + 6.0 * k and x0 + 18.0 * k <= bar.value() + d.elev_scroll.viewport().width()

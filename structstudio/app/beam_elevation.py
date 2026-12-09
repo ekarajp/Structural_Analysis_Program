@@ -253,8 +253,10 @@ class SpanElevationView(QtWidgets.QWidget):
 
     picked = QtCore.Signal(float)  # (a click: the station under it)
 
-    ROWS_TOP = 92  # px over the beam's column stubs: grid bubbles, the top bars' chain, the cuts, labels
-    ROWS_BOTTOM = 130  # px under them: bottom bars, stirrups, the chains, the legend
+    resized = QtCore.Signal()  # (its size changed: the view's place to check)
+
+    ROWS_TOP = 84  # px over the beam's column stubs: grid bubbles, the top bars' chain, the cuts, labels
+    ROWS_BOTTOM = 96  # px under them: bottom bars, stirrups, the chains (kept tight: a small window)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -276,7 +278,7 @@ class SpanElevationView(QtWidgets.QWidget):
         tm = d.get("to_m", 1.0)
         Lm = max((hi - lo) * tm, 1e-6)
         hmax = max([dd for *_x, dd in d.get("depths", [])] or [0.5])
-        stub = max(0.5, 0.8 * hmax)
+        stub = max(0.4, 0.6 * hmax)
         avail_h = height - self.ROWS_TOP - self.ROWS_BOTTOM - 8
         s_h = max(avail_h / (hmax + 2 * stub), 5.0)
         s_w = (width - 60) / Lm
@@ -300,6 +302,10 @@ class SpanElevationView(QtWidgets.QWidget):
         Lm, _h, _s, s_w, s_h = self._metrics(self.width(), self.height())
         s = min(s_w, s_h)
         return 30 + (self.width() - 60 - Lm * s) / 2 - lo * tm * s, tm * s
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.resized.emit()
 
     def mousePressEvent(self, ev):
         x0, k = self.x_map
@@ -509,7 +515,7 @@ class SpanElevationView(QtWidgets.QWidget):
                 p.setPen(dim)
                 p.drawText(rc, QtCore.Qt.AlignCenter, fm.elidedText(t, QtCore.Qt.ElideRight, int(bw - 4)))
         # the dimension chains
-        rows = {"top": y_mark - 18, "spans": y_bot_lab + 50, "bottom": y_bot_lab + 74, "stirrups": y_bot_lab + 98}
+        rows = {"top": y_mark - 16, "spans": y_bot_lab + 46, "bottom": y_bot_lab + 66, "stirrups": y_bot_lab + 86}
         for ch in d["chains"]:
             y = rows[ch["where"]]
             col = QtGui.QColor(ch["color"]) if ch["color"] else dim
@@ -526,7 +532,7 @@ class SpanElevationView(QtWidgets.QWidget):
                     p.drawText(QtCore.QRectF(X(a), y - 16, w, 14), QtCore.Qt.AlignCenter, t)
         p.setPen(dim)
         legend = f"[{self.ul}]"
-        p.drawText(QtCore.QRectF(6, self.height() - 16, self.width() - 12, 14), QtCore.Qt.AlignLeft, legend)
+        p.drawText(QtCore.QRectF(6, 2, 60, 14), QtCore.Qt.AlignLeft, legend)  # (the unit, top left)
 
 
 class ElevationScroll(QtWidgets.QScrollArea):

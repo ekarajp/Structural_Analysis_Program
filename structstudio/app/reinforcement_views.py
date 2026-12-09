@@ -216,8 +216,7 @@ class BeamSectionView(_View):
                        QtCore.Qt.TextWordWrap, self.problem)
         else:
             p.drawText(QtCore.QRectF(r.left(), Y(h) + 18, r.width(), 16), QtCore.Qt.AlignCenter,
-                       f"[{self.unit}]  cover {_fmt(self.cover * self.k)}  \u00b7  "
-                       f"stirrups {getattr(self, 'legs', 2)} legs")
+                       f"[{self.unit}] cover {_fmt(self.cover * self.k)} \u00b7 {getattr(self, 'legs', 2)} legs")
 
 
 class ColumnSectionView(_View):

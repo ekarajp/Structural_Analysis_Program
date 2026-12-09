@@ -1113,7 +1113,8 @@ class PositionPanel(QtWidgets.QGroupBox):
 
     changed = QtCore.Signal()
 
-    def __init__(self, position: str, dialog, parent=None, title: str = None, key: str = None):
+    def __init__(self, position: str, dialog, parent=None, title: str = None, key: str = None,
+                 compact: bool = False):
         super().__init__(parent)
         self.position = position
         self.key = key or position
@@ -1123,34 +1124,62 @@ class PositionPanel(QtWidgets.QGroupBox):
         self.setStyleSheet(f"QGroupBox::title {{ color: {col}; font-weight: bold; }}")
         lay = QtWidgets.QVBoxLayout(self)
         self.view = BeamSectionView()
-        self.view.setFixedHeight(210)  # (the same size in every column: the sections compare at one scale)
-        lay.addWidget(self.view)
         self.top_stack = LayerStack(m, k, u, "top")
         self.bottom_stack = LayerStack(m, k, u, "bottom")
-        lay.addWidget(self.top_stack)
-        lay.addWidget(self.bottom_stack)
+        if compact:  # (2026-12-09: the drawing beside the bars - a card about half as tall)
+            lay.setContentsMargins(6, 4, 6, 4)
+            lay.setSpacing(4)
+            self.view.setMinimumSize(120, 120)
+            self.view.setFixedSize(160, 170)
+            body = QtWidgets.QHBoxLayout()
+            body.addWidget(self.view, 0, QtCore.Qt.AlignTop)
+            side = QtWidgets.QVBoxLayout()
+            side.setSpacing(2)
+            side.addWidget(self.top_stack)
+            side.addWidget(self.bottom_stack)
+            body.addLayout(side, 1)
+            lay.addLayout(body)
+            form = side
+        else:
+            self.view.setFixedHeight(210)  # (the same size in every column: the sections compare at one scale)
+            lay.addWidget(self.view)
+            lay.addWidget(self.top_stack)
+            lay.addWidget(self.bottom_stack)
         # (the 1st and 2nd rows by their old names)
         self.top, self.top2 = self.top_stack.rows[0], self.top_stack.rows[1]
         self.bottom, self.bottom2 = self.bottom_stack.rows[0], self.bottom_stack.rows[1]
-        form = QtWidgets.QFormLayout()
-        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         self.stirrup = SizeBox(m, k, u)
         self.legs = QtWidgets.QSpinBox()
         self.legs.setRange(2, 8)
         self.legs.setSuffix(" legs")
         self.spacing = LengthBox(m, k, u, 0.05, 0.40, 0.025)
-        form.addRow("Stirrups", self.stirrup)
-        sp = QtWidgets.QHBoxLayout()
-        sp.addWidget(self.legs)
-        sp.addWidget(QtWidgets.QLabel("@"))
-        sp.addWidget(self.spacing, 1)
-        form.addRow("", sp)
-        lay.addLayout(form)
+        if compact:  # (one row: size, legs @ spacing)
+            sp = QtWidgets.QHBoxLayout()
+            sp.addWidget(QtWidgets.QLabel("Stirrups"))
+            sp.addWidget(self.stirrup, 2)
+            sp.addWidget(self.legs, 1)
+            sp.addWidget(QtWidgets.QLabel("@"))
+            sp.addWidget(self.spacing, 1)
+            form.addLayout(sp)
+            form.addStretch(1)
+        else:
+            form = QtWidgets.QFormLayout()
+            form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+            form.addRow("Stirrups", self.stirrup)
+            sp = QtWidgets.QHBoxLayout()
+            sp.addWidget(self.legs)
+            sp.addWidget(QtWidgets.QLabel("@"))
+            sp.addWidget(self.spacing, 1)
+            form.addRow("", sp)
+            lay.addLayout(form)
         # copy every value of another section of the schedule
         self.copy_from = QtWidgets.QComboBox()
         self.copy_from.setToolTip("Copy bars from another section")
         lay.addWidget(self.copy_from)
-        lay.addStretch(1)
+        if compact:
+            self.copy_from.setVisible(False)
+        else:
+            lay.addStretch(1)
         for w in (self.top_stack, self.bottom_stack):
             w.changed.connect(self.changed.emit)
         self.stirrup.currentIndexChanged.connect(lambda *_: self.changed.emit())
