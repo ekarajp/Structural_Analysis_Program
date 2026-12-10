@@ -15,13 +15,13 @@ from typing import Dict, List
 from PySide6 import QtCore, QtWidgets
 
 from ..display_units import DisplayUnits
-from ..model.column_rebar import ColumnRebar, end_length_lo, offset_notes, own_bars, pick_columns
+from ..model.column_rebar import ColumnRebar, end_length_lo, offset_notes, own_bars, pick_columns, whole_stack
 from ..model.rebar_defaults import default_cover
 from .checks_panel import INFO, WARNING, ChecksPanel, item as check_item
 from ..model.seismic import column_end_ties, column_seismic_problems, seismic_on
 from ..model.reinforcement import fit_problems, lengths_text, set_lengths
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
-                                    default_set, rebar_materials)
+                                    default_set, rebar_materials, watch_edits)
 from .reinforcement_views import STACK_COLORS, ColumnSectionView, ColumnStackView, StackOverview
 
 
@@ -222,7 +222,13 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.doc, self.model = doc, doc.model
         m = self.model
-        self.stack, self.columns, self.left_out = pick_columns(m, list(frames))
+        # (2026-12-11) the whole column, base to top, however many of its storeys were selected -
+        # the window opens at those selected; a storey without bars gets them only when edited
+        self.stack, picked, self.left_out = pick_columns(m, list(frames), gaps_ok=True)
+        self.picked = list(picked)
+        self.columns = whole_stack(m, self.stack, picked)
+        self.edited: set = set()
+        self.had = {n for n in self.columns if own_bars(m.frames[n]) is not None}
         self.du = DisplayUnits.of(m)
         self.k = self.du.factor("section_dim")
         self.ulen = self.du.label("section_dim")
@@ -238,7 +244,10 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 r = _as_own(below) if below is not None else default_column(m)
                 r.label, r.tag_locked = "", False
             self.start[n] = _as_own(r)
-        first = self.start[self.columns[0]]
+        lead = next((n for n in self.picked if n in self.had),
+                    next((n for n in self.columns if n in self.had), self.picked[0]))
+        self._lead = lead
+        first = self.start[lead]  # (what the storeys share: from one selected, with bars)
         self.setWindowTitle("Column Rebar")
         lay = QtWidgets.QVBoxLayout(self)
         # (2026-12-11: named by storey - the frames' names, V0 / C12 ..., read like tags)
@@ -339,6 +348,11 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         vb.valueChanged.connect(self._window_moved)
         vb.rangeChanged.connect(lambda *_: self._window_moved())
         self.overview.moved.connect(self._go_to)
+        # (2026-12-11) the view kept on the storey selected while the window settles - till moved
+        self._focus_pending = True
+        vb.actionTriggered.connect(self._focus_done)
+        self.overview.moved.connect(self._focus_done)
+        vb.rangeChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self._settle))
         body.addWidget(sbox, 2)
         self.tabs = QtWidgets.QTabWidget()
         self.tab_of: Dict[str, _ColumnTab] = {}
@@ -347,6 +361,12 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             self.tab_of[n] = t
             i = self.tabs.addTab(t, self.title(n))
             self.tabs.setTabToolTip(i, f"Frame {n}")
+
+            def edit(n=n):
+                if not self._loading and n not in self.edited:
+                    self.edited.add(n)
+                    self.redraw()  # (its bars drawn now: the change was drawn before this)
+            watch_edits(t, edit, skip=(t.section, t.new_section_btn))
         body.addWidget(self.tabs, 5)
         # (2026-12-09) the checks: what is wrong, where, and the clause - one line folded
         store = getattr(parent, "settings_store", None)
@@ -390,7 +410,10 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         self.cover_own.toggled.connect(self._cover_own_toggled)
         self.cover_own.toggled.connect(self.redraw)
         self._first = self._common()
+        self.tabs.setCurrentWidget(self.tab_of[self.picked[0]])  # (the storey selected - the lowest)
         self._loading = False
+        # (the storeys only shown, as they are: written on OK only if changed here)
+        self._as_was = {n: self.column_value(n) for n in self.columns if n in self.had and n not in self.picked}
         _fit_to_screen(self, 1300, 760)
         self.redraw()
 
@@ -423,6 +446,10 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         tag = next((r.label for r in rs if r.label), "")
         return tag, bool(tag) and any(r.tag_locked and r.label == tag for r in rs)
 
+    def gets_bars(self, n: str) -> bool:
+        """A storey shown is given its bars on OK: selected, with bars, or edited here."""
+        return n in self.picked or n in self.had or n in self.edited
+
     def stack_tag(self):
         """(tag, locked) given to every storey of the stack."""
         t = self.tag.text().strip()
@@ -439,6 +466,13 @@ class ColumnRebarDialog(QtWidgets.QDialog):
     def showEvent(self, ev):
         super().showEvent(ev)
         QtCore.QTimer.singleShot(0, self._show_current)  # (a tall stack: the storey open in view)
+
+    def _focus_done(self, *_):
+        self._focus_pending = False
+
+    def _settle(self):
+        if self._focus_pending:
+            self._show_current()
 
     def _show_current(self):
         t = self.tabs.currentWidget()
@@ -478,7 +512,9 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         for key, v in cur.items():
             if key in ("long_material", "tie_material") and not has_mats:
                 continue
-            if v != first[key] or len(self.columns) == 1:
+            # (changed above: given to the storeys selected and those edited - 2026-12-11, the
+            # rest of the column is shown, not changed; one storey shown: its own)
+            if (v != first[key] and (n in self.picked or n in self.edited)) or (len(self.picked) == 1 and n == self.picked[0]):
                 setattr(r, key, v)
         if not r.cover_own:  # (the project's cover)
             r.cover = self._project_cover
@@ -528,7 +564,8 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         if i == 0:
             return
         below = self.stack[i - 1]
-        r = self.column_value(below) if below in self.tab_of else own_bars(self.model.frames[below])
+        r = self.column_value(below) if below in self.tab_of and self.gets_bars(below) else \
+            own_bars(self.model.frames[below])
         if r is None:
             QtWidgets.QMessageBox.information(self, self.windowTitle(), f"{below} below has no bars")
             return
@@ -556,7 +593,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             sec = m.frame_sections.get(secname)
             circ = sec is not None and sec.shape == "Circular"
             width = ((sec.t3 if circ else (sec.t2 or sec.t3)) * L) if sec is not None and sec.t3 else 0.4
-            mine = n in self.tab_of
+            mine = n in self.tab_of and self.gets_bars(n)  # (a storey shown without bars: N.A)
             r = self.column_value(n) if mine else own_bars(fr)
             bars = ties = ""
             db = sp = se = le = le_top = td = 0.0
@@ -581,6 +618,9 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                          "end_len": le, "end_len_top": le_top, "tie_d": td})
         cur_tab = self.tabs.currentWidget()
         cur = self.stack.index(cur_tab.frame) if cur_tab is not None else -1
+        for n, t in self.tab_of.items():  # (a storey shown without bars: told on its tab)
+            i = self.tabs.indexOf(t)
+            self.tabs.setTabText(i, self.title(n) + ("" if self.gets_bars(n) else " · no bars"))
         self.stack_view.set_data(data, cur, self.du.label(None, "length"), self.du.factor(None, "length") / L)
         for n, t in self.tab_of.items():
             r = self.column_value(n)
@@ -638,7 +678,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         m = self.model
         out = []
         for n in reversed(self.columns):  # (the top storey first, as the tabs read)
-            if n not in self.tab_of:
+            if n not in self.tab_of or not self.gets_bars(n):
                 continue
             r = self.column_value(n)
             where = self.title(n)
@@ -648,8 +688,8 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 out.append(check_item(where, p, n))
             i = self.stack.index(n)
             if i > 0:  # (the bars of the column below: they lap with these at the floor)
-                below = self.column_value(self.stack[i - 1]) if self.stack[i - 1] in self.tab_of else \
-                    own_bars(m.frames[self.stack[i - 1]])
+                b_ = self.stack[i - 1]
+                below = self.column_value(b_) if b_ in self.tab_of and self.gets_bars(b_) else own_bars(m.frames[b_])
                 if below is not None and below.bar_size != r.bar_size:
                     out.append(check_item(where, f"lap of two sizes at the floor ({below.bar_size} below, "
                                                  f"{r.bar_size} here): ACI 318-19 25.5.1.4", n, INFO))
@@ -666,7 +706,9 @@ class ColumnRebarDialog(QtWidgets.QDialog):
 
     # ------------------------------------------------------------------- OK
     def accept(self):
-        values = {n: self.column_value(n) for n in self.columns}
+        values = {n: self.column_value(n) for n in self.columns if self.gets_bars(n)}
+        values = {n: v for n, v in values.items()  # (a storey only shown, unchanged: left as it is)
+                  if n in self.picked or n in self.edited or self._as_was.get(n) != v}
         sections = dict(self.section_changes)
         tag, locked = self.stack_tag()
         others = [n for n in self.stack if n not in values]

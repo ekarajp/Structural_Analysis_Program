@@ -744,8 +744,10 @@ def test_column_rebar_window_one_stack_copy_and_remove(app, request):
     m = _stack_model(3)
     w = _window(request, m)
     doc = w.doc
-    with pytest.raises(ValueError, match="not one above the other"):
-        ColumnRebarDialog(doc, ["C0", "V0"])
+    # (2026-12-11, on purpose: the whole column is shown - storeys with one between them are fine)
+    dg = ColumnRebarDialog(doc, ["C0", "V0"])
+    assert dg.columns == ["C0", "U0", "V0"] and dg.picked == ["C0", "V0"] and not dg.gets_bars("U0")
+    dg.reject()
     with pytest.raises(ValueError, match="2 column stacks"):
         ColumnRebarDialog(doc, ["C0", "C6"])
     with pytest.raises(ValueError, match="No concrete column"):

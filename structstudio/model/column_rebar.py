@@ -47,9 +47,9 @@ def _is_circular(model, frame: str) -> bool:
     return getattr(model.frame_sections.get(model.frames[frame].section), "shape", "") == "Circular"
 
 
-def pick_columns(model, frames: Sequence[str]) -> Tuple[List[str], List[str], List[str]]:
-    """(the whole stack bottom up, the columns picked in it - one after the other -, the frames
-    left out) for the selected ``frames`` - ValueError saying why not."""
+def pick_columns(model, frames: Sequence[str], gaps_ok: bool = False) -> Tuple[List[str], List[str], List[str]]:
+    """(the whole stack bottom up, the columns picked in it - one after the other (``gaps_ok``:
+    or not) -, the frames left out) for the selected ``frames`` - ValueError saying why not."""
     cols = [f for f in frames if f in model.frames and model.frames[f].type == "Column"]
     other = [f for f in cols if not is_concrete_frame(model, f)]
     cols = [f for f in cols if f not in other]
@@ -67,10 +67,24 @@ def pick_columns(model, frames: Sequence[str]) -> Tuple[List[str], List[str], Li
     stack = mine[0]
     idx = sorted(stack.index(c) for c in cols if c in stack)
     gap = [i for i in range(idx[0], idx[-1] + 1) if i not in idx]
-    if gap:
+    if gap and not gaps_ok:
         raise ValueError(f"The columns selected are not one above the other: {stack[gap[0]]} between them is not "
                          f"selected - select it too, or the columns on one side only")
     return stack, [stack[i] for i in idx], other + [c for c in cols if c not in stack]
+
+
+def whole_stack(model, stack: Sequence[str], picked: Sequence[str]) -> List[str]:
+    """(2026-12-11) The concrete columns of ``stack`` (bottom up) on either side of ``picked``:
+    all of the column, as far as it is concrete."""
+    idx = sorted(stack.index(c) for c in picked if c in stack)
+    if not idx:
+        return list(picked)
+    lo, hi = idx[0], idx[-1]
+    while lo > 0 and is_concrete_frame(model, stack[lo - 1]):
+        lo -= 1
+    while hi < len(stack) - 1 and is_concrete_frame(model, stack[hi + 1]):
+        hi += 1
+    return [c for i, c in enumerate(stack[lo:hi + 1], lo) if i in idx or is_concrete_frame(model, c)]
 
 
 def clear_height(model, frame: str) -> float:

@@ -128,8 +128,10 @@ def test_the_window_shares_the_bars_over_a_support_and_carries_them_on(app):
     s6 = _span(m, "B6")
     write_span(m, s6, _bars(top_start=(3, "DB16")))
     d = BeamRebarDialog(doc, ["B0"])
-    assert [sp.frames for sp in d.spans] == [["B0"]] and d.tabs.count() == 1
-    t = d.tab_of[d.spans[0].key()]
+    # (2026-12-11, on purpose: the whole beam line shown, the window at the span selected)
+    assert [sp.frames for sp in d.spans] == [["B0"], ["B6"], ["B12"]] and d.tabs.count() == 3
+    assert d.picked == [d.spans[0].key()] and d.tabs.currentIndex() == 0
+    t = d.tab_of[d.picked[0]]
     assert t.panels["end"].top_stack.value()[0].total() == 3  # (new: from the span beyond, over the support)
     d.redraw()
     # (2026-12-09, on purpose: the ends short on the line, their reasons in the tooltip)
@@ -138,17 +140,19 @@ def test_the_window_shares_the_bars_over_a_support_and_carries_them_on(app):
     t.panels["end"].top_stack.set_value([BarLayer.of((2, "DB16"), (2, "DB20"))], "DB16")
     t.panels["end"].changed.emit()
     d.redraw()
-    # (2026-12-09, on purpose: the window's Checks panel holds the notes)
-    assert any(x.startswith("B6: support top bars also given on OK (now 3-DB16)") for x in d.checks.texts())
+    # (2026-12-11, on purpose: B6 is shown now - it follows in the window, not on OK as a span beyond)
+    assert d.work[s6.key()].zones["start"].top.text() == "2-DB16 + 2-DB20"
+    assert not d.gets_bars(d.spans[2].key())  # (B12: shown, no bars, not edited)
     d.accept()
     assert read_span(doc.model, _span(doc.model, "B0")).zones["end"].top.text() == "2-DB16 + 2-DB20"
     assert read_span(doc.model, s6).zones["start"].top.text() == "2-DB16 + 2-DB20"  # (carried on)
+    assert read_span(doc.model, _span(doc.model, "B12")) is None  # (given no bars)
     assert not [p for p in span_problems(doc.model) if p[1] == "REBAR_SUPPORT_MISMATCH"]
     doc.undo()
     assert read_span(doc.model, s6).zones["start"].top.text() == "3-DB16"
     # two spans shown: the support between them one set of bars - the second tab not opened yet
     d = BeamRebarDialog(doc, ["B0", "B6"])
-    k0, k6 = (sp.key() for sp in d.spans)
+    k0, k6 = d.picked
     assert k6 not in d.tab_of  # (made when first opened)
     t0 = d.tab_of[k0]
     t0.panels["end"].top_stack.set_value([BarLayer.of((2, "DB16"), (1, "DB20"))], "DB16")
@@ -375,21 +379,22 @@ def test_the_elevation_shows_the_structure_as_it_is(app):
     d = BeamRebarDialog(doc, ["B6", "B12", "B15"])
     dd = d.elev.d
     lo, hi = dd["range"]
-    assert lo == pytest.approx(3.5) and hi == pytest.approx(19.35)  # (2.5 m of the span beyond, 45 % of the cantilever)
+    # (2026-12-11, on purpose: the whole line - B0 shown too, without bars)
+    assert lo == pytest.approx(0.0) and hi == pytest.approx(21.0)
     sups = {round(s_["st"], 6): s_ for s_ in dd["supports"]}
     assert sups[6.0]["below"] and sups[6.0]["above"] and sups[12.0]["below"] and not sups[12.0]["above"]
     assert [round(p_["st"], 6) for p_ in dd["planted"]] == [15.0]
-    assert [n for _st, n in dd["grids"]] == ["B", "C", "D"]
-    assert [s_["current"] for s_ in dd["spans"] if s_["mine"]] == [True, False]
-    assert sorted(c["num"] for c in dd["cuts"]) == [1, 2, 3, 4, 5, 6]
+    assert [n for _st, n in dd["grids"]] == ["A", "B", "C", "D"]
+    assert [s_["current"] for s_ in dd["spans"] if s_["mine"]] == [False, True, False, False]
+    assert sorted(c["num"] for c in dd["cuts"]) == [4, 5, 6, 7, 8, 9]  # (numbered along the line)
     # the bars: the corner bars through each span, the midspan's bottom bars between their cut-offs
     mid_bottom = [b_ for b_ in dd["bars"] if b_["mine"] and not b_["top"] and b_["zone"] == "mid"]
     assert any(abs(b_["a"] - 6.75) < 1e-6 and abs(b_["b"] - 11.25) < 1e-6 for b_ in mid_bottom)  # (L/8 cut-off)
-    d.tabs.setCurrentIndex(1)
+    d.tabs.setCurrentIndex(2)
     d.redraw()
-    assert [s_["current"] for s_ in d.elev.d["spans"] if s_["mine"]] == [False, True]
+    assert [s_["current"] for s_ in d.elev.d["spans"] if s_["mine"]] == [False, False, True, False]
     d._picked_at(7.0)
-    assert d.tabs.currentIndex() == 0
+    assert d.tabs.currentIndex() == 1
     # the end of the line: hooked into the column's far face, less the cover
     d2 = BeamRebarDialog(doc, ["B0"])
     tops = [b_ for b_ in d2.elev.d["bars"] if b_["mine"] and b_["top"] and not b_["inset"]]
@@ -417,13 +422,15 @@ def test_the_elevation_shows_the_structure_as_it_is(app):
     d3.reject()
     # (2026-12-09) the overview has the grid lines; the spans picked all in view: no overview
     d = BeamRebarDialog(doc, ["B6", "B12", "B15"])
-    assert [n for _st, n in d.overview.grids] == ["B", "C", "D"]
+    assert [n for _st, n in d.overview.grids] == ["A", "B", "C", "D"]
     d.resize(1400, 1000)
     d.show()
     for _ in range(4):
         app.processEvents()
     x0, k = d.elev.current_map()  # (the scale at the view's present size, not the last paint's)
-    assert (18.0 - 6.0) * k <= d.elev_scroll.viewport().width() - 8 and not d.overview.isVisible()
+    # (2026-12-11, on purpose: the whole line is longer than the view - the overview shows; the
+    # spans selected in view)
+    assert (18.0 - 6.0) * k <= d.elev_scroll.viewport().width() - 8 and d.overview.isVisible()
     bar = d.elev_scroll.horizontalScrollBar()
     assert bar.value() <= x0 + 6.0 * k and x0 + 18.0 * k <= bar.value() + d.elev_scroll.viewport().width()
     d.reject()
@@ -577,15 +584,16 @@ def test_master_sections_and_sections_the_same_as_one(app):
     assert sorted(r0.masters) == ["end", "mid"] and set(r12.same_as) == {"mid", "start"}
     # the span with the master alone: the one not shown follows on OK
     d = BeamRebarDialog(doc, ["B0"])
-    t0 = d.tab_of[d.spans[0].key()]
+    t0 = d.tab_of[d.picked[0]]
     t0.panels["mid"].bottom_stack.set_value([BarLayer.of((3, "DB20"))], "DB16")
     t0.panels["mid"].changed.emit()
     d.accept()
     assert read_span(doc.model, _span(doc.model, "B12")).zones["mid"].bottom.text() == "3-DB20"
-    # shown alone: the link to the master not shown, the bars not edited here
+    # B12 selected: (2026-12-11, on purpose) the whole line shown - its master too, by its number;
+    # the bars not edited here
     d = BeamRebarDialog(doc, ["B12"])
-    t12 = d.tab_of[d.spans[0].key()]
-    assert t12.panels["mid"].same_box.currentText() == "Same as Span B0 mid"
+    t12 = d.tab_of[d.picked[0]]
+    assert t12.panels["mid"].same_box.currentText() == "Same as 2"
     assert not t12.panels["mid"].bottom_stack.isEnabled()
     d.reject()
     # the other side of a support changed: no longer the same as the master (told)
@@ -634,7 +642,7 @@ def test_inner_stirrup_legs_hang_on_middle_bars_top_and_bottom(app):
     write_span(m, _span(m, "B0"), r)
     assert any(p[1] == "REBAR_STIRRUP_LEGS" for p in span_problems(m))
     d = BeamRebarDialog(Document(m), ["B0"])
-    t = d.tab_of[d.spans[0].key()]
+    t = d.tab_of[d.picked[0]]
     pn = t.panels["mid"]
     d.redraw()
     assert "3 legs need 1 middle bar" in pn.view.problem
@@ -752,7 +760,7 @@ def test_seismic_detailing_switch(app):
     # the window: a new span's support stirrups at the limit (rounded down to 25 mm)
     doc = Document(m)
     d = BeamRebarDialog(doc, ["B6"])
-    t = d.tab_of[d.spans[0].key()]
+    t = d.tab_of[d.picked[0]]
     assert t.panels["start"].spacing.model_value() == pytest.approx(0.075)  # (96 mm -> 75)
     assert "Seismic: at most 96 mm" in t.panels["start"].spacing.toolTip()
     d.reject()
@@ -767,7 +775,7 @@ def test_seismic_detailing_switch(app):
     assert not [p_ for p_ in span_problems(doc.model) + column_problems(doc.model)
                 if p_[1] == "REBAR_SEISMIC_SPACING"]
     d = BeamRebarDialog(doc, ["B6"])
-    t = d.tab_of[d.spans[0].key()]
+    t = d.tab_of[d.picked[0]]
     assert "stirrups" not in t.lengths_btn.text()
     d.reject()
 
@@ -945,3 +953,56 @@ def test_column_window_one_tag_storey_names_and_overview(app):
             r.label, r.tag_locked = "", False
     auto_tag_columns(doc.model)
     assert len({own_bars(doc.model.frames[n]).label for n in ("C0", "U0", "V0")}) == 1
+
+
+def test_the_windows_show_the_whole_line_and_column_at_the_members_selected(app):
+    """(2026-12-11) However many spans (storeys) are selected, the beam window shows the whole
+    beam line and the column window the whole column, opened at those selected (the elevation
+    scrolled to them).  A span / storey shown without bars gets them only when edited there (its
+    tab says "no bars"); what is changed above goes to those selected and edited only."""
+    from structstudio.app.document import Document
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.model.column_rebar import own_bars
+    from test_rebar_qa import _stack_model
+    m = _model(xs=(0, 6, 12, 18, 24, 30), cols=(0, 6, 12, 18, 24, 30))
+    write_span(m, _span(m, "B0"), _bars())
+    doc = Document(m)
+    d = BeamRebarDialog(doc, ["B18"])
+    assert len(d.spans) == 5 and d.picked == [_span(m, "B18").key()] and d.tabs.currentIndex() == 3
+    assert d.tabs.tabText(1).endswith("no bars") and not d.tabs.tabText(3).endswith("no bars")
+    assert not d.tabs.tabText(0).endswith("no bars")  # (B0: its bars)
+    d.resize(900, 700)
+    d.show()
+    for _ in range(4):
+        app.processEvents()
+    x0, k = d.elev.current_map()
+    bar = d.elev_scroll.horizontalScrollBar()
+    assert bar.maximum() > 0 and bar.value() <= x0 + 18.0 * k and x0 + 24.0 * k <= bar.value() + \
+        d.elev_scroll.viewport().width()
+    # a span edited here gets its bars; one only shown does not; the cover changed: B18 and B6
+    d.tabs.setCurrentIndex(1)
+    t6 = d.tab_of[_span(m, "B6").key()]
+    t6.panels["mid"].bottom_stack.set_value([BarLayer.of((3, "DB20"))], "DB16")
+    t6.panels["mid"].changed.emit()
+    assert _span(m, "B6").key() in d.edited
+    d.cover_own.setChecked(True)
+    d.cover.set_model_value(0.045)
+    d.accept()
+    rd = {f: read_span(doc.model, _span(doc.model, f)) for f in ("B0", "B6", "B12", "B18", "B24")}
+    assert rd["B12"] is None and rd["B24"] is None
+    assert rd["B6"].zones["mid"].bottom.text() == "3-DB20" and rd["B6"].cover == pytest.approx(0.045)
+    assert rd["B18"].cover == pytest.approx(0.045) and rd["B0"].cover != pytest.approx(0.045)
+    # the column: all of it, at the storey selected; a storey only shown keeps no bars
+    m2 = _stack_model(4)
+    doc2 = Document(m2)
+    c = ColumnRebarDialog(doc2, ["U0"])
+    assert c.columns == ["C0", "U0", "V0", "W0"] and c.tabs.currentWidget() is c.tab_of["U0"]
+    assert [c.tabs.tabText(i) for i in range(4)] == ["S4 · no bars", "S3 · no bars", "S2", "S1 · no bars"]
+    assert [s_["mine"] for s_ in c.stack_view.storeys] == [False, True, False, False]
+    c.tab_of["W0"].bars_2.setValue(4)  # (edited: given bars)
+    assert c.gets_bars("W0") and c.tabs.tabText(0) == "S4"
+    c.accept()
+    fr = doc2.model.frames
+    assert own_bars(fr["U0"]) is not None and own_bars(fr["W0"]).bars_2 == 4
+    assert own_bars(fr["C0"]) is None and own_bars(fr["V0"]) is None

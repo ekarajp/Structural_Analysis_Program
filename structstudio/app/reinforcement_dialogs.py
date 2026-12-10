@@ -404,6 +404,28 @@ class _MarkList(QtWidgets.QWidget):
         lay.addLayout(row)
 
 
+def watch_edits(widget: QtWidgets.QWidget, on_edit, skip=()):
+    """(2026-12-11) ``on_edit()`` at a change in any field inside ``widget`` (but ``skip``): how a
+    window tells the members the user edited from those only shown (the caller ignores the
+    changes it makes itself)."""
+    skip = set(skip)
+    for w in widget.findChildren(QtWidgets.QWidget):
+        if w in skip or any(w.isAncestorOf(x) or x.isAncestorOf(w) for x in skip):
+            continue
+        if isinstance(w, (QtWidgets.QSpinBox, QtWidgets.QDoubleSpinBox)):
+            w.valueChanged.connect(lambda *_: on_edit())
+        elif isinstance(w, QtWidgets.QComboBox):
+            w.currentIndexChanged.connect(lambda *_: on_edit())
+        elif isinstance(w, QtWidgets.QLineEdit) and not isinstance(w.parent(), (QtWidgets.QAbstractSpinBox,
+                                                                                 QtWidgets.QComboBox)):
+            w.textEdited.connect(lambda *_: on_edit())
+        elif isinstance(w, QtWidgets.QAbstractButton):
+            if w.isCheckable():
+                w.toggled.connect(lambda *_: on_edit())
+            else:
+                w.clicked.connect(lambda *_: on_edit())
+
+
 def _fit_to_screen(dialog, w: int, h: int):
     """Size a window ``w`` x ``h``, or what the screen has room for."""
     scr = dialog.screen() or QtWidgets.QApplication.primaryScreen()

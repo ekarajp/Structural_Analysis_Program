@@ -1,8 +1,8 @@
 """Design > Concrete Frame Design > Add/Edit Beam Rebar (2026-12-09): the bars of the selected
 beams, as a property of the beams - span by span along one beam line.
 
-One beam selected: its span (a span drawn in pieces: all of them selected, else told).  Several:
-the spans they are in - along one beam line, one after the other.  Each span has a tab with
+The whole beam line is shown (2026-12-11), opened at the spans of the beams selected (a span
+drawn in pieces: all of them selected, else told; one beam line).  Each span has a tab with
 its section, tag, what its two ends are (from the model - its supports, end releases and
 restraints: changed there, not here), how far its top bars reach from each support, where its
 extra bottom bars stop, how far its closer stirrups go, and a card for each section (numbered
@@ -31,7 +31,7 @@ from ..model.seismic import beam_zone_limits, frame_kind, round_down, seismic_on
 from ..model.reinforcement import BeamZone, leg_bars, apply_corners, is_concrete_frame, lengths_text, max_layers, set_lengths
 from .beam_elevation import ElevationScroll, SpanElevationView, build_drawing, zone_color
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, PositionPanel, _concrete_sections, _first, _fit_to_screen,
-                                    _natural, default_set, rebar_materials, support_geometry)
+                                    _natural, default_set, rebar_materials, support_geometry, watch_edits)
 
 
 def default_span(model) -> SpanRebar:
@@ -43,10 +43,10 @@ def default_span(model) -> SpanRebar:
                      zones={k: copy.deepcopy(z) for k in SPAN_ZONES}, locked=bool(d.long_material))
 
 
-def pick_spans(model, frames: List[str]):
+def pick_spans(model, frames: List[str], gaps_ok: bool = False):
     """(spans, frames left out) for the selected ``frames``: the concrete beams' spans along one
-    beam line, one after the other, each span whole (a span drawn in pieces: all of them) -
-    ValueError saying why not."""
+    beam line, one after the other (``gaps_ok``: or not), each span whole (a span drawn in
+    pieces: all of them) - ValueError saying why not."""
     beams = [f for f in frames if f in model.frames and model.frames[f].type == "Beam"]
     other = [f for f in beams if not is_concrete_frame(model, f)]
     beams = [f for f in beams if f not in other]
@@ -68,10 +68,28 @@ def pick_spans(model, frames: List[str]):
                              f"({', '.join(sp.frames)}): select {', '.join(missing)} too")
     idx = sorted(s.index for s in spans)
     gap = [i for i in range(idx[0], idx[-1] + 1) if i not in idx]
-    if gap:
+    if gap and not gaps_ok:
         miss = Span(spans[0].line, gap[0])
         raise ValueError(f"Selected spans are not one after the other: select {span_title(model, miss)} too")
     return spans, lost + other
+
+
+def whole_line(model, picked: List[Span]) -> List[Span]:
+    """(2026-12-11) The spans of the beam line ``picked`` is on - all of it, as far as its spans
+    are concrete beams on either side of those picked."""
+    line = picked[0].line
+
+    def concrete(i):
+        fs = line.segment_frames(i)
+        return bool(fs) and all(f in model.frames and model.frames[f].type == "Beam" and is_concrete_frame(model, f)
+                                for f in fs)
+    lo, hi = min(sp.index for sp in picked), max(sp.index for sp in picked)
+    while lo > 0 and concrete(lo - 1):
+        lo -= 1
+    while hi < len(line.segments) - 1 and concrete(hi + 1):
+        hi += 1
+    return [Span(line, i) for i in range(lo, hi + 1)
+            if i in {sp.index for sp in picked} or concrete(i)]
 
 
 class LineOverview(QtWidgets.QWidget):
@@ -360,8 +378,13 @@ class BeamRebarDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.doc, self.model = doc, doc.model
         m = self.model
-        self.spans, self.left_out = pick_spans(m, list(frames))
+        # (2026-12-11) the whole beam line, however many of its spans were selected - the
+        # window opens at those selected; a span shown without bars gets them only when edited
+        picked, self.left_out = pick_spans(m, list(frames), gaps_ok=True)
+        self.picked = [sp.key() for sp in picked]
+        self.spans = whole_line(m, picked)
         self.line = self.spans[0].line
+        self.edited: set = set()
         self.du = DisplayUnits.of(m)
         self.k = self.du.factor("section_dim")
         self.ulen = self.du.label("section_dim")
@@ -384,6 +407,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
             r.start_kind = r.end_kind = ""  # (the ends: from the model only)
             apply_corners(r)
             self.work[sp.key()] = r
+        self.had = {sp.key() for sp in self.spans if sp.key() not in fresh}  # (spans with bars)
         self.ends = {sp.key(): end_info(m, sp) for sp in self.spans}
         # master sections and the sections the same as one (by the master's name: zone_ref)
         self._span_of = {sp.key(): sp for sp in self.spans}
@@ -435,7 +459,10 @@ class BeamRebarDialog(QtWidgets.QDialog):
             for zk in zone_keys(sp):
                 n += 1
                 self.numbers[(sp.key(), zk)] = n
-        first = self.work[self.spans[0].key()]
+        lead = next((k for k in self.picked if k in self.had),
+                    next((sp.key() for sp in self.spans if sp.key() in self.had), self.picked[0]))
+        self._lead = lead
+        first = self.work[lead]  # (what the spans share: from a span selected, with bars)
         self.setWindowTitle("Beam Rebar")
         # (2026-12-09: the window kept small - room for the design to come; what the user set
         # here - the elevation's height, the lengths open - kept in the program settings)
@@ -530,6 +557,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
             self._holders[sp.key()] = holder
             secs = sorted({m.frames[f_].section for f_ in sp.frames}, key=_natural)
             self.tabs.addTab(holder, f"{span_title(m, sp)} ({', '.join(secs)})")
+        self._tab_titles = [self.tabs.tabText(i) for i in range(self.tabs.count())]
         self.split.addWidget(self.tabs)
         # (2026-12-09) the checks: what is wrong, where, and the clause - one line folded
         self.checks = ChecksPanel(open_=self._setting("checks_open", False, bool))
@@ -562,13 +590,27 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.overview.moved.connect(self._go_to)
         self.elev.picked.connect(self._picked_at)
         self.elev.resized.connect(lambda: QtCore.QTimer.singleShot(0, self._window_moved))
+        # (2026-12-11) the view kept on the spans selected while the window settles - till the
+        # user moves it
+        self._focus_pending = True
+        bar.actionTriggered.connect(self._focus_done)
+        self.overview.moved.connect(self._focus_done)
+        self.elev.resized.connect(lambda: QtCore.QTimer.singleShot(0, self._focus_picked))
         self.tabs.currentChanged.connect(self._tab_changed)
         self._first = self._common()
         self._loading = False
-        self._tab_changed(0)
+        # (the spans only shown, as they are: written on OK only if changed here - over a support)
+        self._as_was = {sp.key(): self.span_value(sp) for sp in self.spans
+                        if sp.key() in self.had and sp.key() not in self.picked}
+        i0 = next(i for i, sp in enumerate(self.spans) if sp.key() == self.picked[0])
+        self.tabs.blockSignals(True)
+        self.tabs.setCurrentIndex(i0)
+        self.tabs.blockSignals(False)
+        self._tab_changed(i0)
         _fit_to_screen(self, 1340, 760)
         QtCore.QTimer.singleShot(0, self._first_sizes)
         self.redraw()
+        QtCore.QTimer.singleShot(0, self._focus_picked)
 
     # ------------------------------------------------------------------- tabs
     def _tab(self, sp: Span) -> _SpanTab:
@@ -581,13 +623,51 @@ class BeamRebarDialog(QtWidgets.QDialog):
             self._holders[sp.key()].layout().addWidget(t)
             self._fill_section(t)
             self._refresh_links([t])
+            key = sp.key()
+
+            def edit():
+                if not (self._loading or self._syncing or getattr(t, "_loading", False)):
+                    self.edited.add(key)
+            watch_edits(t, edit, skip=(t.section, t.new_section_btn))
         return t
+
+    def gets_bars(self, key) -> bool:
+        """A span shown is given its bars on OK: selected, with bars, or edited here."""
+        return key in self.picked or key in self.had or key in self.edited
+
+    def _focus_done(self, *_):
+        self._focus_pending = False
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        QtCore.QTimer.singleShot(0, self._focus_picked)
+
+    def _focus_picked(self):
+        """The elevation scrolled to the spans selected (while the window settles)."""
+        if not self._focus_pending:
+            return
+        sel = [sp for sp in self.spans if sp.key() in self.picked]
+        if sel:
+            self._go_to((sel[0].segment.start + sel[-1].segment.end) / 2 - self.spans[0].segment.start)
 
     def _tab_changed(self, i: int):
         if 0 <= i < len(self.spans):
             self._tab(self.spans[i])
         if not self._loading:
             self.schedule_redraw()
+            if 0 <= i < len(self.spans):
+                QtCore.QTimer.singleShot(0, lambda sp=self.spans[i]: self._into_view(sp))
+
+    def _into_view(self, sp: Span):
+        """(2026-12-11) The span opened brought into the elevation's view, if it is out of it."""
+        bar = self.elev_scroll.horizontalScrollBar()
+        x0, k = self.elev.current_map()
+        if bar.maximum() <= 0 or k <= 0:
+            return
+        xa, xb = x0 + sp.segment.start * k, x0 + sp.segment.end * k
+        vw = self.elev_scroll.viewport().width()
+        if xb < bar.value() + 20 or xa > bar.value() + vw - 20:
+            bar.setValue(int((xa + xb) / 2 - vw / 2))
 
     def current_span(self) -> Optional[Span]:
         i = self.tabs.currentIndex()
@@ -623,7 +703,10 @@ class BeamRebarDialog(QtWidgets.QDialog):
         for key, v in cur.items():
             if key in ("long_material", "tie_material") and not has_mats:
                 continue
-            if v != first[key] or len(self.spans) == 1:
+            # (changed above: given to the spans selected and those edited - 2026-12-11, the rest
+            # of the line is shown, not changed; one span selected, the window's: its own)
+            given = sp.key() in self.picked or sp.key() in self.edited
+            if (v != first[key] and given) or (len(self.picked) == 1 and sp.key() == self.picked[0]):
                 setattr(r, key, v)
         if not r.cover_own:  # (the project's cover)
             r.cover = self._project_cover
@@ -775,10 +858,12 @@ class BeamRebarDialog(QtWidgets.QDialog):
         take moment at the two ends of the spans shown, where they differ."""
         out = []
         for sp in (self.spans[0], self.spans[-1]):
-            r = values[sp.key()]
+            r = values.get(sp.key())
+            if r is None:
+                continue
             for side, e in enumerate(self.ends[sp.key()]):
                 nxt = e["next"]
-                if e["kind"] != MOMENT or nxt is None or nxt.key() in values:
+                if e["kind"] != MOMENT or nxt is None or nxt.key() in self._span_of:
                     continue
                 o = read_span(self.model, nxt)
                 src = r.zones.get(facing_zone(sp, side))
@@ -919,6 +1004,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
         by_title = {ZONE_TITLES[k].lower(): k for k in ZONE_TITLES}
         out = []
         for sp in self.spans:
+            if not self.gets_bars(sp.key()):  # (shown without bars: nothing to check)
+                continue
             r = values[sp.key()]
             ends = self.ends[sp.key()]
             secs = sorted({self._section_of(f) for f in sp.frames}, key=_natural)
@@ -1006,7 +1093,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
         kl, ul = self.du.factor(None, "length"), self.du.label(None, "length")
         values = {sp.key(): self.span_value(sp) for sp in self.spans}
         cur = self.current_span()
-        d = build_drawing(m, self.line, self.spans, values, self._section_of, cur.key() if cur else None,
+        drawn = {k: (v if self.gets_bars(k) else None) for k, v in values.items()}  # (no bars: none drawn)
+        for i, sp in enumerate(self.spans):
+            self.tabs.setTabText(i, self._tab_titles[i] + ("" if drawn[sp.key()] is not None else " · no bars"))
+            self.tabs.setTabToolTip(i, "" if drawn[sp.key()] is not None else "No bars yet: a change here gives them")
+        d = build_drawing(m, self.line, self.spans, drawn, self._section_of, cur.key() if cur else None,
                           self.numbers, self.supports)
         self.elev.set_data(d, kl, ul)
         self.elev_scroll.update_width()
@@ -1091,9 +1182,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
 
     # ------------------------------------------------------------------- OK
     def accept(self):
-        values = {sp.key(): self.span_value(sp) for sp in self.spans}
+        values = {sp.key(): self.span_value(sp) for sp in self.spans if self.gets_bars(sp.key())}
+        values = {k: v for k, v in values.items()  # (a span only shown, unchanged: left as it is)
+                  if k in self.picked or k in self.edited or self._as_was.get(k) != v}
+        spans = [sp for sp in self.spans if sp.key() in values]
         sections = dict(self.section_changes)
-        spans = list(self.spans)
         beyond = self._beyond(values)
         line = self.line
         followed = []
