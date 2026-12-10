@@ -1,29 +1,36 @@
 """Define > Project Settings (2026-12-10): the project's global settings on one window -
 
 - Project: its information (Project Information... opens it);
+- Units: the project's default units, in detail as Options > Display Units (the units button
+  in the lower right switches back to them);
 - Standards: the codes the project is designed to (each says what in the program uses it);
 - Materials: the materials a new section / new bars start from;
 - Rebar: the covers members follow unless given their own, and the development / lap lengths
-  and hooks by ACI 318-19 for the default materials (read only - worked out, not typed);
+  and hooks for the default materials by the standard chosen (ACI 318-19 or 318-14) - a value
+  typed over is the bar size's own (by hand, for every member), a picture shows what each
+  value measures;
 - Seismic: closer stirrups / ties at member ends, and the frame.
 
 Design > Concrete Frame Design > View/Revise Preferences opens it on Rebar
 (``ConcretePrefsDialog``)."""
 from __future__ import annotations
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..display_units import DisplayUnits
-from ..model.project_settings import (CODES, DEFAULT_MATERIALS, ProjectSettings, default_material,
-                                      detailing_rows, materials_of, settings)
+from ..model.project_settings import (CODES, DEFAULT_MATERIALS, DETAIL_CODES, DETAIL_KEYS, LOCAL_LAW_NOTES,
+                                      LOCAL_LAWS, ProjectSettings, local_law_provisions,
+                                      default_material, detailing_code, detailing_rows, materials_of,
+                                      own_lengths, project_units, settings)
 from ..model.rebar_defaults import default_cover, follow_project_cover
 from ..model.seismic import FRAMES, frame_kind, seismic_on
 from .reinforcement_dialogs import LengthBox
 
-PAGES = ("Project", "Standards", "Materials", "Rebar", "Seismic")
-CODE_TITLES = {"concrete_code": "Concrete", "steel_code": "Steel", "seismic_code": "Seismic loads"}
-DETAIL_COLS = ("Bar", "db", "ld", "ld top", "Lap B", "Lap top", "ldh", "Hook bend", "90° ext",
-               "Tie bend", "135° ext")
+PAGES = ("Project", "Units", "Standards", "Materials", "Rebar", "Seismic")
+CODE_TITLES = {"concrete_code": "Concrete", "steel_code": "Steel", "cold_formed_code": "Cold-formed steel",
+               "wind_code": "Wind loads", "seismic_code": "Seismic loads"}
+DETAIL_COLS = ("Bar", "db") + tuple(t for _k, t in DETAIL_KEYS)
+OWN_COLOR = QtGui.QColor(0, 90, 200)
 
 
 def _grey(text: str) -> QtWidgets.QLabel:
@@ -34,9 +41,11 @@ def _grey(text: str) -> QtWidgets.QLabel:
 
 
 class ProjectSettingsDialog(QtWidgets.QDialog):
-    def __init__(self, doc, parent=None, page: str = "Project"):
+    def __init__(self, doc, parent=None, page: str = "Project", apply_units=None, define_materials=None):
         super().__init__(parent)
         self.doc, m = doc, doc.model
+        # (switching the model's units: the main window's, which also logs; else the document's)
+        self._apply_units = apply_units or (lambda u, d: doc.change_units(u, d))
         self.setWindowTitle("Project Settings")
         du = DisplayUnits.of(m)
         k, u = du.factor("section_dim"), du.label("section_dim")
@@ -68,6 +77,28 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         self._show_info()
         self.stack.addWidget(w)
 
+        # -- Units (the project's default)
+        from .units_ui import UnitsEditor
+        w = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(w)
+        pu = project_units(m)
+        self._units_set = pu is not None
+        u0, d0 = pu if pu else (m.units, dict(m.display_units or {}))
+        self.units = UnitsEditor(u0, d0, w, original=m.units)
+        v.addWidget(self.units, 1)
+        row = QtWidgets.QHBoxLayout()
+        self.units_now = QtWidgets.QCheckBox("Switch the model to these now")
+        self.units_now.setChecked(True)
+        use = QtWidgets.QPushButton("Use current")
+        use.setAutoDefault(False)
+        use.clicked.connect(lambda: self.units.set_units(m.units, dict(m.display_units or {})))
+        row.addWidget(self.units_now)
+        row.addStretch(1)
+        row.addWidget(use)
+        v.addLayout(row)
+        v.addWidget(_grey("The units button (lower right) switches back to these."))
+        self.stack.addWidget(w)
+
         # -- Standards
         w = QtWidgets.QWidget()
         f = QtWidgets.QFormLayout(w)
@@ -82,11 +113,50 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             self.codes[key] = cb
             f.addRow(CODE_TITLES[key], cb)
             f.addRow("", _grey(used[0].upper() + used[1:]))
+        law = QtWidgets.QGroupBox("Local regulations (optional)")
+        lv = QtWidgets.QVBoxLayout(law)
+        row = QtWidgets.QHBoxLayout()
+        self.local_laws = [dict(d, provisions=[list(r) for r in d.get("provisions", [])])
+                           for d in (getattr(s, "local_laws", None) or [])]
+        row.addWidget(QtWidgets.QLabel("Also meet (tick any):"))
+        row.addStretch(1)
+        self.law_add, self.law_edit, self.law_remove = (QtWidgets.QPushButton(t) for t in ("Add...", "Edit...", "Remove"))
+        for b in (self.law_add, self.law_edit, self.law_remove):
+            b.setAutoDefault(False)
+            row.addWidget(b)
+        self.law_add.clicked.connect(lambda: self._edit_law(None))
+        self.law_edit.clicked.connect(lambda: self._edit_law(self._law_name()))
+        self.law_remove.clicked.connect(self._remove_law)
+        lv.addLayout(row)
+        laws = QtWidgets.QHBoxLayout()
+        self.law_list = QtWidgets.QListWidget()
+        self.law_list.setFixedWidth(170)
+        laws.addWidget(self.law_list)
+        self.law_table = QtWidgets.QTableWidget(0, 3)
+        self.law_table.setHorizontalHeaderLabels(["Clause", "Sets", "Used"])
+        self.law_table.verticalHeader().setVisible(False)
+        self.law_table.verticalHeader().setDefaultSectionSize(self.fontMetrics().height() + 6)
+        self.law_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.law_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.law_table.horizontalHeader().setStretchLastSection(True)
+        self.law_table.setFixedHeight(self.law_table.horizontalHeader().sizeHint().height()
+                                      + 5 * (self.fontMetrics().height() + 6) + 4)
+        laws.addWidget(self.law_table, 1)
+        lv.addLayout(laws)
+        self.law_note = _grey("")
+        lv.addWidget(self.law_note)
+        self._fill_laws(list(getattr(s, "also_meet", None) or []))
+        self.law_list.currentRowChanged.connect(lambda *_a: self._show_law())
+        f.addRow(law)
         self.stack.addWidget(w)
 
-        # -- Materials
+        # -- Materials (the form, and beside it the way to Define > Material Properties)
         w = QtWidgets.QWidget()
-        f = QtWidgets.QFormLayout(w)
+        mh = QtWidgets.QHBoxLayout(w)
+        f = QtWidgets.QFormLayout()
+        mh.addLayout(f, 1)
+        side = QtWidgets.QVBoxLayout()
+        mh.addLayout(side)
         self.materials = {}
         for key, (title, _types) in DEFAULT_MATERIALS.items():
             cb = QtWidgets.QComboBox()
@@ -98,6 +168,13 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             self.materials[key] = cb
             f.addRow(title, cb)
         f.addRow(_grey("New sections and bars start from these."))
+        self.define_mats = QtWidgets.QPushButton("Define Materials...")
+        self.define_mats.setAutoDefault(False)
+        self.define_mats.setEnabled(define_materials is not None)
+        self.define_mats.clicked.connect(self._define_materials)
+        self._define_cb = define_materials
+        side.addWidget(self.define_mats)
+        side.addStretch(1)
         self.stack.addWidget(w)
 
         # -- Rebar
@@ -118,21 +195,50 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         v.addWidget(box)
         box = QtWidgets.QGroupBox("Development, laps, hooks")
         bv = QtWidgets.QVBoxLayout(box)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(QtWidgets.QLabel("By"))
+        self.detail_code = QtWidgets.QComboBox()
+        self.detail_code.addItems(list(DETAIL_CODES))
+        self.detail_code.setCurrentText(detailing_code(m))
+        top.addWidget(self.detail_code)
         self.detail_basis = _grey("")
-        bv.addWidget(self.detail_basis)
+        top.addWidget(self.detail_basis, 1)
+        self.reset_own = QtWidgets.QPushButton("Reset to code")
+        self.reset_own.setAutoDefault(False)
+        self.reset_own.setToolTip("Clear the values typed by hand")
+        self.reset_own.clicked.connect(self._reset_own)
+        top.addWidget(self.reset_own)
+        self.show_pic = QtWidgets.QCheckBox("Picture")
+        self.show_pic.setChecked(True)
+        top.addWidget(self.show_pic)
+        bv.addLayout(top)
+        mid = QtWidgets.QHBoxLayout()
         self.detail = QtWidgets.QTableWidget(0, len(DETAIL_COLS))
         self.detail.setHorizontalHeaderLabels(list(DETAIL_COLS))
-        self.detail.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.detail.verticalHeader().setVisible(False)
         self.detail.verticalHeader().setDefaultSectionSize(self.fontMetrics().height() + 6)
         self.detail.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-        bv.addWidget(self.detail, 1)
-        bv.addWidget(_grey("ACI 318-19: ld 25.4.2.3 · ldh 25.4.3.1 (ψr 1.6, ψo 1.25) · lap class B 25.5.2 · "
-                           "hooks Tables 25.3.1, 25.3.2.  Each member uses its own concrete, bars and cover."))
+        self.detail.setEditTriggers(QtWidgets.QAbstractItemView.DoubleClicked |
+                                    QtWidgets.QAbstractItemView.EditKeyPressed |
+                                    QtWidgets.QAbstractItemView.AnyKeyPressed)
+        mid.addWidget(self.detail, 1)
+        from .detail_pictures import DetailPicture
+        self.picture = DetailPicture()
+        self.picture.setFixedWidth(250)
+        mid.addWidget(self.picture)
+        self.show_pic.toggled.connect(self.picture.setVisible)
+        bv.addLayout(mid, 1)
+        self.detail_note = _grey("")
+        bv.addWidget(self.detail_note)
         v.addWidget(box, 1)
         self.stack.addWidget(w)
+        self.own = {k: dict(vv) for k, vv in own_lengths(m).items()}
+        self._rows = []
+        self.detail_code.currentTextChanged.connect(self._fill_detail)
         for key in ("concrete_frame", "rebar"):
             self.materials[key].currentTextChanged.connect(self._fill_detail)
+        self.detail.itemChanged.connect(self._typed)
+        self.detail.currentCellChanged.connect(lambda r, c, *_a: self._picture(r, c))
         self._fill_detail()
 
         # -- Seismic
@@ -159,11 +265,89 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        self.resize(760, 470)
+        self.resize(1000, 560)
 
     # ------------------------------------------------------------------ pages
     def open_page(self, page: str):
         self.pages.setCurrentRow(PAGES.index(page) if page in PAGES else 0)
+
+    # ------------------------------------------------------------------ local regulations
+    def _law_name(self) -> str:
+        """The regulation picked in the list (its provisions shown), "" none."""
+        it = self.law_list.currentItem()
+        return it.text() if it is not None else ""
+
+    def also_meet(self) -> list:
+        return [self.law_list.item(i).text() for i in range(self.law_list.count())
+                if self.law_list.item(i).checkState() == QtCore.Qt.Checked]
+
+    def _fill_laws(self, ticked: list, current: str = ""):
+        names = list(LOCAL_LAWS) + [d["name"] for d in self.local_laws if d["name"] not in LOCAL_LAWS]
+        self.law_list.blockSignals(True)
+        self.law_list.clear()
+        for n in names:
+            it = QtWidgets.QListWidgetItem(n)
+            it.setFlags(it.flags() | QtCore.Qt.ItemIsUserCheckable)
+            it.setCheckState(QtCore.Qt.Checked if n in ticked else QtCore.Qt.Unchecked)
+            self.law_list.addItem(it)
+        pick = current if current in names else next((n for n in ticked if n in names), names[0] if names else "")
+        if pick:
+            self.law_list.setCurrentRow(names.index(pick))
+        self.law_list.blockSignals(False)
+        self._show_law()
+
+    def _show_law(self):
+        name = self._law_name()
+        rows = local_law_provisions(self.doc.model, name, self.local_laws) if name else []
+        self.law_table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for j, text in enumerate(r):
+                self.law_table.setItem(i, j, QtWidgets.QTableWidgetItem(str(text)))
+        own = bool(name) and name not in LOCAL_LAWS
+        self.law_edit.setEnabled(own)
+        self.law_remove.setEnabled(own)
+        if own:
+            self.law_note.setText("Your own: kept for the record - the program reads no values from it yet.")
+        else:
+            self.law_note.setText(f"Ticked: the strictest governs; where all are silent, the standard.  None of "
+                                  f"these sets a value the program uses yet.  {LOCAL_LAW_NOTES.get(name, '')}")
+
+    def _edit_law(self, name):
+        d = next((x for x in self.local_laws if x["name"] == name), None) if name else None
+        taken = set(LOCAL_LAWS) | {x["name"] for x in self.local_laws if x is not d}
+        dlg = LocalLawDialog(d, taken, self)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return
+        new = dlg.result_law()
+        ticked = self.also_meet()
+        if d is None:
+            self.local_laws.append(new)
+            ticked.append(new["name"])  # (a new one: taken)
+        else:
+            self.local_laws[self.local_laws.index(d)] = new
+            ticked = [new["name"] if n == d["name"] else n for n in ticked]
+        self._fill_laws(ticked, new["name"])
+
+    def _remove_law(self):
+        name = self._law_name()
+        self.local_laws = [x for x in self.local_laws if x["name"] != name]
+        self._fill_laws([n for n in self.also_meet() if n != name])
+
+    def _define_materials(self):
+        """Define > Material Properties from here; then the lists show the materials as they are now."""
+        keep = {key: cb.currentText() for key, cb in self.materials.items()}
+        self._define_cb()
+        m = self.doc.model
+        for key, cb in self.materials.items():
+            names = materials_of(m, key)
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItems(names)
+            cb.setEnabled(bool(names))
+            if names:
+                cb.setCurrentText(keep[key] if keep[key] in names else default_material(m, key))
+            cb.blockSignals(False)
+        self._fill_detail()
 
     def _show_info(self):
         info = self.doc.model.info
@@ -186,30 +370,94 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         m = self.doc.model
         conc = self.materials["concrete_frame"].currentText() or None
         bar = self.materials["rebar"].currentText() or None
-        rows = detailing_rows(m, conc, bar)
+        code = self.detail_code.currentText()
+        self._rows = rows = detailing_rows(m, conc, bar, code, self.own)
         k = self._show
         dec = 0 if k >= 1000 else 1 if k >= 100 else 3
+        self._fmt = lambda x: f"{x * k:.{dec}f}" if x and x > 0 else "-"
         if rows and rows[0]["fc"] > 0 and rows[0]["fy"] > 0:
             self.detail_basis.setText(f"{conc} (f'c {rows[0]['fc']:.0f} MPa) · {bar} (fy {rows[0]['fy']:.0f} MPa) · "
-                                      f"lengths in {self._unit}")
+                                      f"{self._unit}")
         else:
-            self.detail_basis.setText("f'c or fy not given - lengths not worked out")
+            self.detail_basis.setText("f'c or fy not given")
+        clause = ("ld 25.4.2.2 · ldh 25.4.3.1 (factors 1.0)" if code == "ACI 318-14"
+                  else "ld 25.4.2.3 · ldh 25.4.3.1 (ψr 1.6, ψo 1.25)")
+        self.detail_note.setText(f"{code}: {clause} · lap B 25.5.2 · hooks Tables 25.3.1, 25.3.2.  "
+                                 "Blue: typed by hand, used for every member (double-click to type; "
+                                 "empty = the code's).")
+        self.detail.blockSignals(True)
         self.detail.setRowCount(len(rows))
         for i, r in enumerate(rows):
-            vals = (r["db"], r["ld"], r["ld_top"], r["lap"], r["lap_top"], r["ldh"], r["hook"]["bend"],
-                    r["hook"]["ext90"], r["tie"]["bend"], r["tie"]["ext135"])
-            cells = [r["size"]] + [f"{x * k:.{dec}f}" if x > 0 else "-" for x in vals]
-            for j, text in enumerate(cells):
+            for j, text in enumerate([r["size"], self._fmt(r["db"])] + [self._fmt(r[key]) for key, _t in DETAIL_KEYS]):
                 it = QtWidgets.QTableWidgetItem(text)
-                if j:
+                if j < 2:
+                    it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+                else:
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                    key = DETAIL_KEYS[j - 2][0]
+                    if key in r["own"]:
+                        it.setForeground(OWN_COLOR)
+                        f = it.font()
+                        f.setBold(True)
+                        it.setFont(f)
+                        it.setToolTip(f"By hand · {code}: {self._fmt(r['code'][key])}")
+                    else:
+                        it.setToolTip(code)
                 self.detail.setItem(i, j, it)
+        self.detail.blockSignals(False)
+        self.reset_own.setEnabled(bool(self.own))
+        self._picture(max(0, self.detail.currentRow()), max(2, self.detail.currentColumn()))
+
+    def _picture(self, row: int, col: int):
+        if not self._rows or row < 0 or row >= len(self._rows):
+            return
+        r = self._rows[row]
+        key = DETAIL_KEYS[max(0, col - 2)][0] if col >= 2 else "ld"
+        self.picture.show_value(key, r["size"], {kk: self._fmt(r[kk]) for kk, _t in DETAIL_KEYS})
+
+    def _typed(self, item: QtWidgets.QTableWidgetItem):
+        """A value typed over the code's: the bar size's own (m); empty, "-" or 0: the code's."""
+        row, col = item.row(), item.column()
+        if col < 2 or row >= len(self._rows):
+            return
+        size, key = self._rows[row]["size"], DETAIL_KEYS[col - 2][0]
+        text = item.text().strip().replace(",", ".")
+        try:
+            v = float(text) / self._show if text not in ("", "-") else 0.0
+        except ValueError:
+            v = None
+        if v is not None and v < 0:
+            v = None
+        if v is None:  # (not a length: back as it was)
+            QtCore.QTimer.singleShot(0, self._fill_detail)
+            return
+        mine = self.own.setdefault(size, {})
+        if v > 0 and abs(v - self._rows[row]["code"][key]) > 1e-9:
+            mine[key] = v
+        else:
+            mine.pop(key, None)
+        if not mine:
+            self.own.pop(size, None)
+        QtCore.QTimer.singleShot(0, lambda: (self._fill_detail(), self.detail.setCurrentCell(row, col)))
+
+    def _reset_own(self):
+        self.own = {}
+        self._fill_detail()
 
     # ------------------------------------------------------------------ keep
     def _settings(self) -> ProjectSettings:
+        m = self.doc.model
         out = ProjectSettings(**{key: cb.currentText() for key, cb in self.codes.items()})
         for key, cb in self.materials.items():
             setattr(out, key, cb.currentText() if cb.isEnabled() else "")
+        out.also_meet = self.also_meet()
+        out.local_laws = [dict(d, provisions=[list(r) for r in d["provisions"]]) for d in self.local_laws]
+        out.detailing_code = self.detail_code.currentText()
+        out.detailing_own = {k: dict(v) for k, v in self.own.items() if v}
+        u, d = self.units.units(), self.units.display()
+        # (no default yet and the units left as the model's: still none - nothing chosen)
+        if self._units_set or u != m.units or d != dict(m.display_units or {}):
+            out.units, out.display_units = u.text, d
         return out
 
     def accept(self):
@@ -219,10 +467,21 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
                   (("Beam", self.beam), ("Column", self.column), ("Slab", self.slab))}
         on, frame = self.seismic.isChecked(), self.frame.currentData()
         same_cover = all(abs(v - default_cover(m, kind)) < 1e-12 for kind, v in covers.items())
+        bad = self.units.problem()
+        if bad:
+            self.open_page("Units")
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), bad)
+            return
         old = settings(m)
         same_set = all(getattr(new, key) == getattr(old, key) for key in CODES) and \
-            all(getattr(new, key) == default_material(m, key) for key in DEFAULT_MATERIALS)
-        if same_cover and same_set and on == seismic_on(m) and frame == frame_kind(m):
+            all(getattr(new, key) == default_material(m, key) for key in DEFAULT_MATERIALS) and \
+            new.detailing_code == detailing_code(m) and new.detailing_own == own_lengths(m) and \
+            new.units == old.units and new.display_units == dict(old.display_units or {}) and \
+            new.also_meet == list(getattr(old, "also_meet", None) or []) and \
+            new.local_laws == list(getattr(old, "local_laws", None) or [])
+        u, d = self.units.units(), self.units.display()
+        switch = self.units_now.isChecked() and (u != m.units or d != dict(m.display_units or {}))
+        if same_cover and same_set and on == seismic_on(m) and frame == frame_kind(m) and not switch:
             super().accept()
             return
         changed = []
@@ -241,4 +500,62 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             return
         if changed:
             self.doc.note(f"Rebar cover: {len(changed)} members updated", "info")
+        if switch:  # (a step of its own: every value converted, results kept)
+            try:
+                self._apply_units(u, d)
+            except Exception as exc:
+                QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
+        super().accept()
+
+
+class LocalLawDialog(QtWidgets.QDialog):
+    """A regulation of the user's own: its name and its provisions (clause, what it sets, note)."""
+
+    def __init__(self, law=None, taken=(), parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Local Regulation")
+        self.taken = set(taken)
+        lay = QtWidgets.QVBoxLayout(self)
+        form = QtWidgets.QFormLayout()
+        self.name = QtWidgets.QLineEdit((law or {}).get("name", ""))
+        form.addRow("Name", self.name)
+        lay.addLayout(form)
+        rows = (law or {}).get("provisions", []) or [["", "", ""]]
+        self.table = QtWidgets.QTableWidget(len(rows), 3)
+        self.table.setHorizontalHeaderLabels(["Clause", "Sets", "Note"])
+        self.table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        for i, r in enumerate(rows):
+            for j, text in enumerate((list(r) + ["", "", ""])[:3]):
+                self.table.setItem(i, j, QtWidgets.QTableWidgetItem(str(text)))
+        lay.addWidget(self.table, 1)
+        btns = QtWidgets.QHBoxLayout()
+        add, delete = QtWidgets.QPushButton("Add Row"), QtWidgets.QPushButton("Delete Row")
+        for b in (add, delete):
+            b.setAutoDefault(False)
+            btns.addWidget(b)
+        btns.addStretch(1)
+        add.clicked.connect(lambda: self.table.insertRow(self.table.rowCount()))
+        delete.clicked.connect(lambda: self.table.removeRow(max(0, self.table.currentRow()))
+                               if self.table.rowCount() else None)
+        lay.addLayout(btns)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.resize(620, 360)
+
+    def result_law(self) -> dict:
+        rows = []
+        for i in range(self.table.rowCount()):
+            r = [(self.table.item(i, j).text().strip() if self.table.item(i, j) else "") for j in range(3)]
+            if any(r):
+                rows.append(r)
+        return {"name": self.name.text().strip(), "provisions": rows}
+
+    def accept(self):
+        name = self.name.text().strip()
+        if not name or name in self.taken:
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(),
+                                          "Give it a name not used yet." if name else "Give it a name.")
+            return
         super().accept()

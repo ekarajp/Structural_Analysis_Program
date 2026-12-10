@@ -893,7 +893,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         from .units_ui import UnitsButton
         self.units_button = UnitsButton(lambda: self.doc.model.units, self.change_units, self.options_units, self,
                                         get_display=lambda: self.doc.model.display_units,
-                                        set_display=self.set_display_units)
+                                        set_display=self.set_display_units,
+                                        get_project=self.project_units,
+                                        save_project=self.save_project_units)
         self.statusBar().addPermanentWidget(self.units_button)
 
     def _fill_palette(self):

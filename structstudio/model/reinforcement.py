@@ -1244,7 +1244,7 @@ LAP_MAX_DB = 0.0362  # m: tension lap splices are not permitted for bars larger 
 
 
 def development(db: float, fy: float, fc: float, top: bool = False, cover_clear: float = None,
-                spacing_clear: float = None, lam: float = 1.0) -> dict:
+                spacing_clear: float = None, lam: float = 1.0, code: str = "ACI 318-19") -> dict:
     """The development length of a straight bar in tension, ACI 318-19 25.4.2 (SI; ``db``,
     covers and gaps in m, ``fy`` / ``fc`` in MPa), uncoated bars (psi_e = 1), normal-weight
     concrete (lambda 1), psi_t 1.3 for top bars, psi_g by the grade, sqrt(f'c) <= 8.3 MPa
@@ -1259,14 +1259,19 @@ def development(db: float, fy: float, fc: float, top: bool = False, cover_clear:
     {"ld": the length (>= 300 mm, 25.4.2.1(b)), "ld_calc": before the 300 mm, "method":
     "25.4.2.3" | "25.4.2.4", "notes": [..], "lap": class B tension lap = max(1.3 ld_calc,
     300 mm) (25.5.2.1) or None where not permitted, "lap_note": why}; all 0 when fy or f'c is
-    not known."""
+    not known.
+
+    ``code`` "ACI 318-14" (Define > Project Settings, 2026-12-10): the same expressions without
+    psi_g (added in 318-19) - simplified 25.4.2.2, general 25.4.2.3."""
     import math
     out = {"ld": 0.0, "ld_calc": 0.0, "method": "", "notes": [], "lap": None, "lap_note": ""}
     if not (db > 0 and fy > 0 and fc > 0) or not all(math.isfinite(v) for v in (db, fy, fc)):
         out["notes"].append("fy of the bars' material or f'c of the concrete is not given")
         return out
     psi_t = 1.3 if top else 1.0
-    psi_g = 1.0 if fy <= 420 + 1e-9 else 1.15 if fy <= 550 + 1e-9 else 1.3
+    old = code == "ACI 318-14"
+    simple, general = ("25.4.2.2", "25.4.2.3") if old else ("25.4.2.3", "25.4.2.4")
+    psi_g = 1.0 if old or fy <= 420 + 1e-9 else 1.15 if fy <= 550 + 1e-9 else 1.3
     sq = min(math.sqrt(fc), 8.3)
     small = db <= 0.0195  # (No. 19 / #6 and smaller)
     known = cover_clear is not None and spacing_clear is not None
@@ -1275,18 +1280,18 @@ def development(db: float, fy: float, fc: float, top: bool = False, cover_clear:
         ratio = min(max(cb, 1e-6) / db, 2.5)
         psi_s = 0.8 if small else 1.0
         ld = fy / (1.1 * lam * sq) * (psi_t * 1.0 * psi_s * psi_g / ratio) * db
-        out["method"] = "25.4.2.4"
+        out["method"] = general
         why = []
         if cover_clear < db - 1e-9:
             why.append(f"clear cover {cover_clear * 1000:.0f} mm < db {db * 1000:.0f} mm")
         if spacing_clear < db - 1e-9:
             why.append(f"clear gap {spacing_clear * 1000:.0f} mm < db {db * 1000:.0f} mm")
-        out["notes"].append(", ".join(why) + f": 25.4.2.4 (Ktr = 0, cb = {cb * 1000:.0f} mm)")
+        out["notes"].append(", ".join(why) + f": {general} (Ktr = 0, cb = {cb * 1000:.0f} mm)")
     else:
         ld = fy * psi_t * psi_g / ((2.1 if small else 1.7) * lam * sq) * db
-        out["method"] = "25.4.2.3"
+        out["method"] = simple
         if not known:  # (the bars' cover and gaps not known here: the simplified rule taken)
-            out["notes"].append("25.4.2.3 (cover, gap >= db assumed)")
+            out["notes"].append(f"{simple} (cover, gap >= db assumed)")
     out["ld_calc"] = ld
     out["ld"] = max(ld, 0.300)
     if db > LAP_MAX_DB:
@@ -1356,7 +1361,11 @@ def set_lengths(model, kind: str, r, sections: Sequence[str] = ()) -> List[dict]
     """The development and lap lengths of a set's longitudinal bars in each concrete of its
     members: [{"size", "section", "fc" MPa, "fy" MPa, "bottom": development(...), "top":
     development(... top bars)}] - one row per bar size and section (a set over concretes of
-    several strengths: a row for each); fy of the longitudinal bars' material."""
+    several strengths: a row for each); fy of the longitudinal bars' material; by the project's
+    standard and with the lengths given by hand in Define > Project Settings > Rebar (each bar
+    size's, whatever the concrete: method "by hand")."""
+    from .project_settings import apply_own_lengths, detailing_code
+    code = detailing_code(model)
     L = model.units.factor("length")
     sizes = model.rebar_sizes
     mat = model.materials.get(r.long_material)
@@ -1372,9 +1381,10 @@ def set_lengths(model, kind: str, r, sections: Sequence[str] = ()) -> List[dict]
             cm = model.materials.get(fs.material) if fs is not None else None
             fc = _mpa(model, cm.fc) if cm is not None else 0.0
             cover, gap = _clear_geometry(model, kind, r, sec, size)
-            rows.append({"size": size, "section": sec or "", "fc": fc, "fy": fy,
-                         "bottom": development(db, fy, fc, False, cover, gap),
-                         "top": development(db, fy, fc, kind != "Column", cover, gap)})
+            row = {"size": size, "section": sec or "", "fc": fc, "fy": fy,
+                   "bottom": development(db, fy, fc, False, cover, gap, code=code),
+                   "top": development(db, fy, fc, kind != "Column", cover, gap, code=code)}
+            rows.append(apply_own_lengths(model, row))
     return rows
 
 
@@ -1511,6 +1521,10 @@ def rename_rebar_size(design, old: str, new: str, frames=None) -> int:
         walk(list(table.values()))
     if frames is not None:
         walk([f.rebar for f in frames.values() if getattr(f, "rebar", None) is not None])
+    own = getattr(getattr(design, "project", None), "detailing_own", None)
+    if own and old in own and new not in own:  # (the lengths given by hand go with the size)
+        own[new] = own.pop(old)
+        n += 1
     return n
 
 

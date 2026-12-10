@@ -392,9 +392,34 @@ class MenuCommandsMixin:
         ColumnScheduleDialog(self.doc, self, select).exec()
 
     def project_settings(self):
-        """Define > Project Settings: standards, default materials, rebar detailing, seismic."""
+        """Define > Project Settings: units, standards, default materials, rebar detailing, seismic."""
         from .project_settings_dialog import ProjectSettingsDialog
-        ProjectSettingsDialog(self.doc, self).exec()
+        from . import dialogs
+        ProjectSettingsDialog(self.doc, self, apply_units=self.change_units,
+                              define_materials=lambda: self._define("materials", "Materials",
+                                                                   dialogs.material_factory)).exec()
+        btn = getattr(self, "units_button", None)
+        if btn is not None:
+            btn.refresh()
+
+    def project_units(self):
+        """The project's default units (UnitSystem, display units) - None when not set."""
+        from ..model.project_settings import project_units
+        return project_units(self.doc.model)
+
+    def save_project_units(self):
+        """Units button > Make These the Project Default: the units now (and the display units)."""
+        m = self.doc.model
+        u, d = m.units, dict(m.display_units or {})
+
+        def change(model):
+            model.design.project.units, model.design.project.display_units = u.text, d
+        try:
+            self.doc.edit_design(change, "design")
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(self, "Units", str(exc))
+            return
+        self.statusBar().showMessage(f"Project default units: {u.text}", 6000)
 
     def concrete_frame_prefs(self):
         """Design > Concrete Frame Design > View/Revise Preferences: Project Settings on Rebar."""

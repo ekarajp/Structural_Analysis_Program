@@ -226,11 +226,14 @@ def steel_material(units):
                     notes="Structural steel SS400 (TIS 1227 / JIS G3101)")
 
 
-def material_for(model, kind: str) -> str:
+def material_for(model, kind: str, shape: str = "") -> str:
     """The material a new frame section starts from: the project's default (Define > Project
-    Settings), else the first of the kind."""
+    Settings - a cold-formed shape its cold-formed steel, if the project has one), else the
+    first of the kind."""
     from ..model.project_settings import default_material
-    own = default_material(model, "steel" if kind == "Steel" else "concrete_frame")
+    from ..model.section_shapes import COLD
+    own = default_material(model, "cold_formed") if kind == "Steel" and shape in COLD else ""
+    own = own or default_material(model, "steel" if kind == "Steel" else "concrete_frame")
     if own:
         return own
     mats = list(model.materials.values())
@@ -1723,7 +1726,7 @@ class FrameSectionsDialog(QtWidgets.QDialog):
             st = steel_material(m.units)  # the first steel section: a steel to go with it (undoable)
             self.doc.edit(lambda mm: mm.materials.__setitem__(st.name, st))
             m = self.model
-        mat = material_for(m, kind)
+        mat = material_for(m, kind, key)
         if key == DESIGNER:
             return FrameSection(name=unique_name("SD1", list(m.frame_sections)), material=mat, shape=DESIGNER)
         if key == GENERAL:
