@@ -61,16 +61,14 @@ def _concrete_frame_design():
                         ("Copy Beam Rebar to Other Beams...", "design.concrete.copy_beam"),
                         ("Copy Column Rebar to Other Columns...", "design.concrete.copy_column"),
                         ("Remove Rebar from Selection", "design.concrete.remove_rebar"),
-                        ("Rebar Table...", "design.concrete.sets_table"),
-                        ("Show Rebar in Windows", "design.concrete.sets_show"),
+                        ("Show Rebar Labels", "design.concrete.sets_show"),
                         ("Show Rebar in 3D...", "design.concrete.rebar_3d"),
                         ("More Rebar Commands", [
                             ("Auto Tag Beams and Columns...", "design.concrete.auto_tag"), "-",
                             ("Lock Rebar of Selection", "design.concrete.sets_lock_sel"),
                             ("Unlock Rebar of Selection", "design.concrete.sets_unlock_sel"),
                             ("Lock All Rebar", "design.concrete.tags_lock"),
-                            ("Unlock All Rebar", "design.concrete.tags_unlock"), "-",
-                            ("Show Beam Lines and Supports", "design.concrete.beam_lines")]), "-"] + items[2:]
+                            ("Unlock All Rebar", "design.concrete.tags_unlock")]), "-"] + items[2:]
 
 
 OBJECT_TYPES = ("Joints", "Columns", "Beams", "Braces", "Floors", "Walls", "Openings", "Null Lines", "Supports")

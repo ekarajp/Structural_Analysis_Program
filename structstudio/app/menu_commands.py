@@ -890,11 +890,13 @@ class MenuCommandsMixin:
         RebarSetsTableDialog(self).exec()
 
     def toggle_rebar_set_labels(self):
-        """Design > Concrete Frame Design > Show Rebar Sets in Windows: the set (tag) of each
-        concrete beam / column written on it in every window, locked / unlocked in two colours."""
+        """Design > Concrete Frame Design > Show Rebar Labels (also View > Set Display Options >
+        Labels: Rebar labels): the rebar (tag) of each concrete beam / column written on it in
+        every window, locked / unlocked in two colours.  (2026-12-10: Rebar Table and Show Beam
+        Lines and Supports taken off the menu - their commands kept.)"""
         on = not any(v.display_options.rebar_sets for v in self.views.viewports)
         self.views.set_option_all("rebar_sets", on)
-        self.state.status.emit("Rebar shown: blue locked, orange [u] unlocked" if on else "Rebar hidden")
+        self.state.status.emit("Rebar labels on: blue locked, orange [u] unlocked" if on else "Rebar labels off")
 
     # --------------------------------------------------------------- File
     def close_model(self):

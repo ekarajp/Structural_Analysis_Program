@@ -108,20 +108,39 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.ren.SetBackground(0.97, 0.97, 0.96)
         self.ren.SetUseDepthPeeling(1)  # (see-through concrete drawn right over the bars)
         self.ren.SetMaximumNumberOfPeels(8)
+        self.ren.SetNearClippingPlaneTolerance(0.0005)  # (close up to a bar without it cut away)
         rw = self.vtk.GetRenderWindow()
         rw.SetAlphaBitPlanes(1)
         rw.SetMultiSamples(0)
         rw.AddRenderer(self.ren)
         self.iren = rw.GetInteractor()
-        self.iren.SetInteractorStyle(vtk.vtkInteractorStyleTrackballCamera())
+        # navigated as the model's 3-D windows are (navigation.py): right drag turns, middle drag
+        # pans (Shift: turns), the wheel zooms at the pointer, a double click on the wheel fits;
+        # the arrows turn (Ctrl: pan), + / - zoom, Home the 3-D view, F3 full view, Shift+F2 /
+        # Shift+F3 zoom a step, Ctrl+Shift+F1 / F2 / F3 plan, elevation, 3-D; a left drag turns
+        # too, a left click names a bar
+        self.style = vtk.vtkInteractorStyleTrackballCamera()
+        self.iren.SetInteractorStyle(self.style)
+        self._nav = None
+        self._nav_last = self._press = None
+        for ev, fn in (("LeftButtonPressEvent", lambda o, e: self._down("left")),
+                       ("LeftButtonReleaseEvent", lambda o, e: self._up("left")),
+                       ("RightButtonPressEvent", lambda o, e: self._down("right")),
+                       ("RightButtonReleaseEvent", lambda o, e: self._up("right")),
+                       ("MiddleButtonPressEvent", lambda o, e: self._down("middle")),
+                       ("MiddleButtonReleaseEvent", lambda o, e: self._up("middle")),
+                       ("MouseMoveEvent", lambda o, e: self._move()),
+                       ("MouseWheelForwardEvent", lambda o, e: self._wheel(+1)),
+                       ("MouseWheelBackwardEvent", lambda o, e: self._wheel(-1)),
+                       ("CharEvent", lambda o, e: None), ("KeyPressEvent", lambda o, e: None)):
+            self.style.AddObserver(ev, fn)
+        self.iren.AddObserver("KeyPressEvent", lambda o, e: self._key(), 1.0)
         self._build()
         self.opacity.valueChanged.connect(self._style)
         for cb in (self.show_long, self.show_tie, self.show_beams, self.show_cols):
             cb.toggled.connect(self._rebuild)
         self.show_areas.toggled.connect(self._style)
-        self._press = None
-        self.iren.AddObserver("LeftButtonPressEvent", self._on_press, 1.0)
-        self.iren.AddObserver("LeftButtonReleaseEvent", self._on_release, 1.0)
+
         self.resize(1000, 680)
         self.set_view("3D")
 
@@ -188,19 +207,89 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self._style()
         n_long = len([p for p in b.long if self._in(p, frames)])
         n_tie = len([p for p in b.tie if self._in(p, frames)])
-        self.info.setText(f"{len(frames)} members with bars · {n_long} bars · {n_tie} stirrups / ties - drag to "
-                          f"turn, wheel to zoom, Shift+drag to pan, click a bar to name it" if frames else
+        self.info.setText(f"{len(frames)} members with bars · {n_long} bars · {n_tie} stirrups / ties - right drag "
+                          f"to turn, middle drag to pan, wheel to zoom, click a bar to name it" if frames else
                           "No members with bars: give them bars in Add/Edit Beam / Column Rebar.")
 
     # ------------------------------------------------------------------ naming a bar
-    def _on_press(self, obj, _ev):
-        self._press = obj.GetEventPosition()
-
-    def _on_release(self, obj, _ev):
-        pos = obj.GetEventPosition()
-        if self._press is None or abs(pos[0] - self._press[0]) + abs(pos[1] - self._press[1]) > 3:
+    # ------------------------------------------------------------------ navigation
+    def _down(self, button: str):
+        x, y = self.iren.GetEventPosition()
+        if button == "middle" and self.iren.GetRepeatCount() > 0:  # (double click on the wheel)
+            self.set_view("Fit")
             return
-        self.pick_at(*pos)
+        self._press = (x, y)
+        self._nav = "pan" if button == "middle" and not self.iren.GetShiftKey() else "orbit"
+        self._nav_last = (x, y)
+        self._moved = False
+
+    def _move(self):
+        if self._nav is None:
+            return
+        from . import navigation
+        x, y = self.iren.GetEventPosition()
+        lx, ly = self._nav_last
+        if abs(x - self._press[0]) + abs(y - self._press[1]) > 3:
+            self._moved = True
+        if self._nav == "orbit":
+            navigation.orbit(self.ren, (x - lx) * navigation.ROTATE_DEG_PER_PIXEL,
+                             -(y - ly) * navigation.ROTATE_DEG_PER_PIXEL)
+        else:
+            navigation.pan(self.ren, lx, ly, x, y)
+        self._nav_last = (x, y)
+        self._render()
+
+    def _up(self, button: str):
+        moved = getattr(self, "_moved", False)
+        self._nav = None
+        if button == "left" and not moved and self._press is not None:
+            self.pick_at(*self._press)
+        self._press = None
+
+    def _wheel(self, direction: int):
+        from . import navigation
+        x, y = self.iren.GetEventPosition()
+        self.zoom_at(x, y, navigation.WHEEL_FACTOR if direction > 0 else 1.0 / navigation.WHEEL_FACTOR)
+
+    def zoom_at(self, x: float, y: float, factor: float):
+        """Zoom keeping the point under (x, y) still - as close as wanted (the near plane follows)."""
+        from . import navigation
+        navigation.zoom_at(self.ren, x, y, factor)
+        self.ren.ResetCameraClippingRange()
+        self._render()
+
+    def _key(self):
+        from . import navigation
+        key = self.iren.GetKeySym() or ""
+        ctrl, shift = self.iren.GetControlKey(), self.iren.GetShiftKey()
+        self.key(key, ctrl=bool(ctrl), shift=bool(shift))
+
+    def key(self, key: str, ctrl: bool = False, shift: bool = False) -> bool:
+        """The model windows' keys (False: not one)."""
+        from . import navigation
+        sz = self.vtk.GetRenderWindow().GetSize()
+        cx, cy = sz[0] / 2, sz[1] / 2
+        arrows = {"Left": (-1, 0), "Right": (1, 0), "Up": (0, 1), "Down": (0, -1)}
+        if key in arrows:
+            dx, dy = arrows[key]
+            if ctrl:
+                navigation.pan(self.ren, cx, cy, cx - 0.1 * dx * sz[0], cy - 0.1 * dy * sz[1])
+            else:
+                navigation.orbit(self.ren, 15 * dx, 10 * dy)
+            self._render()
+        elif key in ("F1", "F2", "F3") and ctrl and shift:
+            self.set_view({"F1": "Plan", "F2": "X", "F3": "3D"}[key])
+        elif key in ("plus", "equal", "KP_Add") or (key == "F2" and shift):
+            self.zoom_at(cx, cy, navigation.WHEEL_FACTOR)
+        elif key in ("minus", "KP_Subtract") or (key == "F3" and shift):
+            self.zoom_at(cx, cy, 1.0 / navigation.WHEEL_FACTOR)
+        elif key == "F3":
+            self.set_view("Fit")
+        elif key == "Home":
+            self.set_view("3D")
+        else:
+            return False
+        return True
 
     def pick_at(self, x: int, y: int) -> str:
         """The bar under the pointer, named in the line below the picture ("" none)."""
@@ -251,13 +340,15 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self._render()
 
     def set_view(self, name: str):
-        cam = self.ren.GetActiveCamera()
-        if name != "Fit":
-            pos = {"3D": (1, -1.4, 0.9), "Plan": (0, 0, 1), "X": (0, -1, 0), "Y": (1, 0, 0)}[name]
-            cam.SetFocalPoint(0, 0, 0)
-            cam.SetPosition(*pos)
-            cam.SetViewUp(*((0, 1, 0) if name == "Plan" else (0, 0, 1)))
-        self.ren.ResetCamera()
+        """The model windows' views: 3D (perspective, from -X -Y above), Plan, X / Y elevations
+        (parallel), Fit (all in view, the direction kept)."""
+        from .scene import set_view
+        if name == "Fit":
+            self.ren.ResetCamera()
+            self.ren.GetActiveCamera().Zoom(1.15)
+        else:
+            set_view(self.ren, {"3D": "3d", "Plan": "plan", "X": "xz", "Y": "yz"}[name])
+        self.ren.ResetCameraClippingRange()
         self._render()
 
     def _render(self):

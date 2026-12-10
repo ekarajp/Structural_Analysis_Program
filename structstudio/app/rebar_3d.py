@@ -119,36 +119,48 @@ def fillet(pts: Sequence[np.ndarray], radius, arc_points: int = 5) -> np.ndarray
     return np.array(out)
 
 
-def hoop(corners: Sequence[np.ndarray], centre: np.ndarray, R: float, ext: float, axis: np.ndarray,
-         offset: float) -> np.ndarray:
-    """A closed stirrup / tie: round ``corners`` (in order, the first the hooked corner), its two
-    135-degree hooks at the first corner, each ``ext`` straight past its bend into the core; the
-    second end beside the first (``offset`` along the member ``axis``)."""
-    c0 = np.asarray(corners[0], float)
-    # (the hooks point into the core along the corner's bisector: 135 degrees to each leg)
-    into = _unit(_unit(np.asarray(corners[1], float) - c0) + _unit(np.asarray(corners[-1], float) - c0))
-    if not np.any(into):
-        into = _unit(np.asarray(centre, float) - c0)
-    tail = ext + R * math.tan(math.radians(135) / 2)
-    ring = [c0 + into * tail] + [np.asarray(c, float) for c in corners] + [c0, c0 + into * tail]
-    P = fillet(ring, R)
-    # (the closing end overlaps the start: set beside it, as the hooks are)
-    P[-7:] += np.asarray(axis, float) * offset  # (the last bend's arc of 6 points and the tail)
-    return P
+def _arc(c, R: float, a0: float, a1: float, step_deg: float = 15.0) -> List[np.ndarray]:
+    """Points of a circle about ``c`` (2-D) from angle a0 to a1 (degrees)."""
+    n = max(2, int(math.ceil(abs(a1 - a0) / step_deg)) + 1)
+    return [np.array([c[0] + R * math.cos(math.radians(a)), c[1] + R * math.sin(math.radians(a))])
+            for a in np.linspace(a0, a1, n)]
 
 
-def cross_tie(a: np.ndarray, b: np.ndarray, side: np.ndarray, R: float, hk: Dict[str, float], db: float,
-              L: float) -> np.ndarray:
-    """A cross tie (an inner leg) from ``a`` to ``b``: a 135-degree hook at ``a`` and a
-    90-degree hook at ``b`` (ACI 318-19 25.7.2.3), both turned to ``side`` around the bars they
-    hold."""
-    u = _unit(np.asarray(b, float) - np.asarray(a, float))
-    w = _unit(np.asarray(side, float) - np.dot(side, u) * u)
-    t135 = hk["ext135"] / L + R * math.tan(math.radians(135) / 2)
-    t90 = hk["tie_ext90"] / L + R
-    start = a + t135 * _unit(u * math.cos(math.radians(45)) + w * math.sin(math.radians(45)))
-    end = b + t90 * w
-    return fillet([start, a, b, end], R)
+_D = math.sqrt(0.5)
+
+
+def hoop_2d(a: float, b: float, R: float, ext: float):
+    """A closed stirrup / tie in its plane (2-D: u across, v up): its centre line a rectangle of
+    half sizes a, b bent round each corner bar at centre-line radius R, closed at the corner
+    (-a, b) by two 135-degree hooks that wrap that corner's bar and run ``ext`` straight past
+    the bend into the core.  Returns (points, n_close): the last n_close points are the
+    closing end (set beside the start along the member)."""
+    tl, tr = (-a + R, b - R), (a - R, b - R)
+    br, bl = (a - R, -b + R), (-a + R, -b + R)
+    into = np.array([_D, -_D])
+    first = _arc(tl, R, 225, 90)
+    pts = [first[0] + into * ext] + first + _arc(tr, R, 90, 0) + _arc(br, R, 0, -90) + _arc(bl, R, -90, -180)
+    close = _arc(tl, R, 180, 45)
+    close.append(close[-1] + into * ext)
+    return pts + close, len(close)
+
+
+def cross_tie_2d(top, bottom, R: float, ext135: float, ext90: float, rest: float = 0.0):
+    """A cross tie (an inner leg, ACI 318-19 25.7.2.3) in its plane (2-D): its leg beside the
+    bars it holds at ``top`` and ``bottom`` (their centres), wrapped round the top bar by a
+    135-degree hook into the core and round the bottom bar by a 90-degree hook along the face;
+    each bar resting against the outer side of its bend (``rest``: the bend's centre-line radius
+    less the tie's and the bar's radii - how far each bend's centre sits in from the bar's)."""
+    rest = max(0.0, rest)
+    head = _arc((top[0], top[1] - rest), R, 135, 0)
+    tail = _arc((bottom[0], bottom[1] + rest), R, 0, -90)
+    return [head[0] - np.array([_D, _D]) * ext135] + head + tail + [tail[-1] + np.array([-1.0, 0.0]) * ext90]
+
+
+def hug(R: float, td: float, db: float) -> float:
+    """How far a corner bar sits in from where it would touch both straight legs, resting in
+    the bend (centre-line radius R) of a tie of diameter td: (R - td/2 - db/2)(1 - 1/sqrt 2)."""
+    return max(0.0, R - td / 2 - db / 2) * (1 - _D)
 
 
 # ------------------------------------------------------------------------------- beams
@@ -236,13 +248,19 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
                 if z is None:
                     continue
                 dt = diam.get(z.stirrup_size, 0.009)
-                for layer, off, _dmax in _layers_offsets(layers_of(z), diam, cover, dt):
+                Rt = zone_tie_R(m, z, diam)  # (the stirrup's corner bends: the corner bars rest in them)
+                for li, (layer, off, _dmax) in enumerate(_layers_offsets(layers_of(z), diam, cover, dt)):
                     dias = layer.diameters(lambda s: diam.get(s, 0.016))
                     a_, hook_a = end_of(a, -1, top_side)
                     b_, hook_b = end_of(b, 1, top_side)
-                    y2 = (lambda pl, o=off: pl.hi[0] - o / L) if top_side else (lambda pl, o=off: pl.lo[0] + o / L)
                     names = layer.diameters(lambda sz: sz)
-                    for x, db, size in zip(layer_xs(width, cover, dt, dias), dias, names):
+                    xs = layer_xs(width, cover, dt, dias)
+                    for j, (x, db, size) in enumerate(zip(xs, dias, names)):
+                        k = hug(Rt, dt, db) if (li == 0 and z.stirrup_size and j in (0, len(xs) - 1)
+                                                and len(xs) > 1) else 0.0
+                        x = x - math.copysign(k, x)
+                        o = off + k
+                        y2 = (lambda pl, o=o: pl.hi[0] - o / L) if top_side else (lambda pl, o=o: pl.lo[0] + o / L)
                         pts = run(a_, b_, y2, x / L)
                         if len(pts) < 2:
                             continue
@@ -289,13 +307,15 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
                 continue
             dt = diam.get(z.stirrup_size, 0.009)
             hk = hooks_of(m, z.stirrup_size, dt)
-            R = (hk["tie_bend"] + dt) / 2 / L
+            R = zone_tie_R(m, z, diam) / L
             c = (cover + dt / 2) / L
             y_t, y_b = pl.hi[0] - c, pl.lo[0] + c
+            vmid, hb = (y_t + y_b) / 2, (y_t - y_b) / 2
             h3 = width / 2 / L - c
-            corners = [pl.at(t, y_t, -h3), pl.at(t, y_t, h3), pl.at(t, y_b, h3), pl.at(t, y_b, -h3)]
-            mid = pl.at(t, (y_t + y_b) / 2, 0.0)
-            out.tie.append((hoop(corners, mid, R, hk["ext135"] / L, pl.ax[0], dt / L), dt, owner, z.stirrup_size))
+            pts2, n_close = hoop_2d(h3, hb, R, hk["ext135"] / L)
+            ring = np.array([pl.at(t, vmid + v, u) for u, v in pts2])
+            ring[-n_close:] += pl.ax[0] * (dt / L)  # (the closing hook beside the first)
+            out.tie.append((ring, dt, owner, z.stirrup_size))
             inner = max(0, (z.stirrup_legs or 2) - 2)
             if inner:
                 top1 = z.top_layers()[0].diameters(lambda s: diam.get(s, 0.016)) if z.top_layers() else []
@@ -304,9 +324,28 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
                 xs = [(c_[0] + c_[1]) / 2 for c_ in cands]
                 idx, _sym = spread_legs(xs, -width / 2 + cover, width / 2 - cover, inner)
                 for i in idx:
-                    a_, b_ = pl.at(t, y_t, xs[i] / L), pl.at(t, y_b, xs[i] / L)
-                    out.tie.append((cross_tie(a_, b_, pl.at(t, y_t, 0.0) - pl.at(t, y_t, 1.0), R, hk, dt, L),
-                                    dt, owner, z.stirrup_size))
+                    xt, xb, dbt, dbb = cands[i]
+                    Rc = max(R, (max(dbt, dbb) + dt) / 2 / L)
+                    top_c = (xt / L, pl.hi[0] - (cover + dt + dbt / 2) / L - vmid)
+                    bot_c = (xb / L, pl.lo[0] + (cover + dt + dbb / 2) / L - vmid)
+                    p2 = cross_tie_2d(top_c, bot_c, Rc, hk["ext135"] / L, hk["tie_ext90"] / L,
+                                      Rc - (dt + max(dbt, dbb)) / 2 / L)
+                    leg = np.array([pl.at(t, vmid + v, u) for u, v in p2]) + pl.ax[0] * (2 * dt / L)
+                    out.tie.append((leg, dt, owner, z.stirrup_size))
+
+
+def zone_tie_R(model, z, diam) -> float:
+    """A zone's stirrup bend (centre-line radius, m): its least (ACI 318-19 Table 25.3.2, or by
+    hand), and round its corner bars at least."""
+    dt = diam.get(z.stirrup_size, 0.009)
+    hk = hooks_of(model, z.stirrup_size, dt)
+    corner = 0.0
+    for layers in (z.top_layers(), z.bottom_layers()):
+        if layers:
+            ds = layers[0].diameters(lambda s: diam.get(s, 0.016))
+            if ds:
+                corner = max(corner, ds[0], ds[-1])
+    return max((hk["tie_bend"] + dt) / 2, (corner + dt) / 2)
 
 
 # ------------------------------------------------------------------------------- columns
@@ -350,9 +389,14 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str]):
         e2, e3 = d2 / 2 - cover - td - db / 2, d3 / 2 - cover - td - db / 2
         xy = []
         n2, n3 = max(r.bars_2, 2), max(r.bars_3, 2)
+        k = hug(_col_tie_R(m, r, td, db), td, db) if td > 0 else 0.0  # (corner bars rest in the ties' bends)
         for i in range(n2):  # (the faces parallel to local 2, corners included)
             y = -e2 + 2 * e2 * i / (n2 - 1)
-            xy += [(y, -e3), (y, e3)]
+            if i in (0, n2 - 1):
+                y_c = y - math.copysign(k, y)
+                xy += [(y_c, -e3 + k), (y_c, e3 - k)]
+            else:
+                xy += [(y, -e3), (y, e3)]
         for j in range(1, n3 - 1):  # (the faces parallel to local 3, between the corners)
             x = -e3 + 2 * e3 * j / (n3 - 1)
             xy += [(-e2, x), (e2, x)]
@@ -389,11 +433,10 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str]):
     if sts and last - sts[-1] > 1e-6:
         sts.append(last)
     hk = hooks_of(m, r.tie_size, td)
-    R = (hk["tie_bend"] + td) / 2 / L
+    R = _col_tie_R(m, r, td, db) / L
     c = (cover + td / 2)
     for st in sts:
         t = st / length if up > 0 else 1.0 - st / length
-        centre = pl.at(t, 0.0, 0.0)
         if circular:  # (a hoop: round, its ends lapped past each other and hooked in)
             rr = (d2 / 2 - c) / L
             ring = [pl.at(t, rr * math.cos(a), rr * math.sin(a)) for a in np.linspace(0, 2.2 * math.pi, 28)]
@@ -401,23 +444,36 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str]):
             out.tie.append((np.array(ring), td, name, r.tie_size))
             continue
         h2, h3 = (d2 / 2 - c) / L, (d3 / 2 - c) / L
-        corners = [pl.at(t, h2, -h3), pl.at(t, h2, h3), pl.at(t, -h2, h3), pl.at(t, -h2, -h3)]
-        out.tie.append((hoop(corners, centre, R, hk["ext135"] / L, axis, td / L), td, name, r.tie_size))
-        # cross ties: legs beyond 2 in each direction, on the bars between the corners
+        pts2, n_close = hoop_2d(h3, h2, R, hk["ext135"] / L)  # (u along local 3, v along local 2)
+        ring = np.array([pl.at(t, v, u) for u, v in pts2])
+        ring[-n_close:] += axis * (td / L)
+        out.tie.append((ring, td, name, r.tie_size))
+        # cross ties: legs beyond 2 in each direction, wrapped round the bars between the corners
+        e2b, e3b = (d2 / 2 - cover - td - db / 2) / L, (d3 / 2 - cover - td - db / 2) / L
+        Rc = max(R, (db + td) / 2 / L)
+        rest = Rc - (db + td) / 2 / L
         for legs, n, across in ((r.tie_legs_2, max(r.bars_3, 2), True), (r.tie_legs_3, max(r.bars_2, 2), False)):
             inner = max(0, (legs or 2) - 2)
             if inner <= 0 or n < 3:
                 continue
-            e = (d3 / 2 - cover - td - db / 2) if across else (d2 / 2 - cover - td - db / 2)
+            e = e3b if across else e2b
             spots = [-e + 2 * e * j / (n - 1) for j in range(1, n - 1)]
             for j in range(1, inner + 1):
                 want = -e + 2 * e * j / (inner + 1)
-                x = min(spots, key=lambda s_: abs(s_ - want)) / L
-                if across:  # (a leg along local 2, at y3 = x)
-                    a_, b_, side = pl.at(t, -h2, x), pl.at(t, h2, x), pl.ax[2]
-                else:
-                    a_, b_, side = pl.at(t, x, -h3), pl.at(t, x, h3), pl.ax[1]
-                out.tie.append((cross_tie(a_, b_, side, R, hk, td, L) + axis * (td / L), td, name, r.tie_size))
+                x = min(spots, key=lambda s_: abs(s_ - want))
+                if across:  # (a leg along local 2 at y3 = x, holding the bars at y2 = +-e2)
+                    p2 = cross_tie_2d((x, e2b), (x, -e2b), Rc, hk["ext135"] / L, hk["tie_ext90"] / L, rest)
+                    leg = np.array([pl.at(t, v, u) for u, v in p2])
+                else:  # (a leg along local 3 at y2 = x, holding the bars at y3 = +-e3)
+                    p2 = cross_tie_2d((x, e3b), (x, -e3b), Rc, hk["ext135"] / L, hk["tie_ext90"] / L, rest)
+                    leg = np.array([pl.at(t, u, v) for u, v in p2])
+                out.tie.append((leg + axis * (2 * td / L), td, name, r.tie_size))
+
+
+def _col_tie_R(model, r, td: float, db: float) -> float:
+    """A column's tie bend (centre-line radius, m): its least, and round the corner bars."""
+    hk = hooks_of(model, r.tie_size, td)
+    return max((hk["tie_bend"] + td) / 2, (db + td) / 2)
 
 
 # ------------------------------------------------------------------------------- all

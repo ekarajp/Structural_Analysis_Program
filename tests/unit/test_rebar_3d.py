@@ -40,12 +40,14 @@ def test_beam_bars_where_the_windows_draw_them():
     assert b.frames == ["B0"] and all(x[2] == "B0" for x in b.long + b.tie)
     assert {x[3] for x in b.long} == {"DB16"} and {x[3] for x in b.tie} == {"RB9"}
     top = [p for p, db, _o, _s in b.long if p[-1][2] > 2.9 or p[0][2] > 2.9]
-    # the beam's top 3.0 (top-centre insertion): cover 30 + stirrup 9 + half a DB16 = 47 mm down
+    # the beam's top 3.0 (top-centre insertion): cover 30 + stirrup 9 + half a DB16 = 47 mm down,
+    # and the corner bars resting in the stirrup's bend (centre-line radius 22.5 mm, 4 db inside):
+    # (22.5 - 4.5 - 8)(1 - 1/sqrt 2) = 2.93 mm further in each way (on purpose, 2026-12-10)
+    k = (0.0225 - 0.0045 - 0.008) * (1 - 0.5 ** 0.5)
     z = max(pt[2] for p in top for pt in p)
-    assert z == pytest.approx(3.0 - 0.030 - 0.009 - 0.008)
-    # across the 300 mm width: the two corner bars 103 mm off the centre line
-    ys = sorted({round(float(pt[1]), 4) for p, _db, _o, _s in b.long for pt in p})
-    assert ys == [-0.103, 0.103]
+    assert z == pytest.approx(3.0 - 0.030 - 0.009 - 0.008 - k)
+    ys = sorted({round(float(pt[1]), 5) for p, _db, _o, _s in b.long for pt in p})
+    assert ys == [round(-0.103 + k, 5), round(0.103 - k, 5)]
     # the end at the line's end: into the column (400 mm) less the cover, a standard 90-degree
     # hook down - bent at 6 db inside (centre line radius 3.5 db), 12 db straight past the bend
     first = min((p for p, _db, _o, _s in b.long), key=lambda p: p[:, 0].min())
@@ -72,8 +74,10 @@ def test_column_bars_and_ties():
     m = _frame()
     b = model_bars(m, ["C0"])
     assert len(b.long) == 8  # (3 x 3 around)
-    xy = sorted((round(float(p[0][0]), 3), round(float(p[0][1]), 3)) for p, _db, _o, _s in b.long)
-    assert (-0.141, -0.141) in xy and (0.0, 0.141) in xy  # (cover 40 + tie 9 + half a DB20)
+    xy = sorted((round(float(p[0][0]), 4), round(float(p[0][1]), 4)) for p, _db, _o, _s in b.long)
+    # cover 40 + tie 9 + half a DB20 = 141 mm off the centre; the corners resting in the tie's bend
+    k = (0.0225 - 0.0045 - 0.010) * (1 - 0.5 ** 0.5)
+    assert (round(-0.141 + k, 4), round(-0.141 + k, 4)) in xy and (0.0, 0.141) in xy
     # the top of the stack: up to 40 + 2 x 20 mm under the floor's top, turned inwards by a
     # standard hook (centre line radius 3.5 db, 12 db past the bend)
     for p, _db, _o, _s in b.long:
@@ -86,8 +90,10 @@ def test_column_bars_and_ties():
     assert any(abs(b_ - a_ - 0.15) < 1e-9 for a_, b_ in zip(zs, zs[1:]))  # (its own spacing between)
     cross = [p for p, _db, _o, _s in b.tie if len(p) <= 20]
     assert len(cross) == len(rings)  # (3 legs one way: one cross tie per set)
-    for p in cross:  # (along local 2 at y3 = 0, a 135 and a 90-degree hook)
-        assert abs(p[len(p) // 2][1]) < 1e-9
+    for p in cross:  # (along local 2 beside the bars at y3 = 0, a 135 and a 90-degree hook)
+        mid = p[np.abs(p[:, 0]) < 0.05]  # (the straight leg: at the bend's radius off the bars' row)
+        assert len(mid) == 0 or np.allclose(np.abs(mid[:, 1]), 0.0225)
+        assert np.ptp(p[:, 0]) > 0.25
 
 
 def test_column_bars_lapped_into_the_column_above():
@@ -150,3 +156,57 @@ def test_menu_entry():
     for _t, items in ETABS_MENUS:
         walk(items)
     assert ("Show Rebar in 3D...", "design.concrete.rebar_3d") in flat
+
+
+def test_hooks_wrap_the_bars_they_hold():
+    """(2026-12-10) The ties' bends lie round their corner bars (each corner bar touching its
+    bend, none cut by it), their 135-degree hooks round the hooked corner's bar, and the cross
+    ties' hooks round the bars they hold."""
+    m = _frame()
+    b = model_bars(m, ["C0"])
+    bars = [p for p, _db, _o, _s in b.long]
+    rb, rt = 0.010, 0.0045
+    ring = next(p for p, _db, _o, _s in b.tie if len(p) > 20)
+    z = ring[1][2]
+    for p in bars:  # (no bar inside the tie's steel; the corner bars touching it)
+        c = p[0][:2]
+        d = np.min(np.hypot(ring[:, 0] - c[0], ring[:, 1] - c[1]))
+        assert d >= rb + rt - 2e-3
+        if abs(abs(c[0]) - abs(c[1])) < 1e-9:  # (a corner)
+            assert d == pytest.approx(rb + rt, abs=2e-3)
+    cross = next(p for p, _db, _o, _s in b.tie if len(p) <= 20)
+    held = [p[0][:2] for p in bars if abs(p[0][1]) < 1e-9]  # (the two bars at y = 0)
+    for c in held:  # (each wrapped, resting against its bend: touching it, not cut by it)
+        d = np.hypot(cross[:, 0] - c[0], cross[:, 1] - c[1])
+        assert d.min() == pytest.approx(rb + rt, abs=1e-6)
+        near = d < 0.04  # (the bend round it: at least 90 degrees of arc within reach)
+        assert near.sum() >= 4
+    assert abs(ring[0][2] - z) < 0.01 and abs(cross[0][2] - z) < 0.03
+
+
+def test_window_navigates_as_the_model_windows(app):
+    """(2026-12-10) The model windows' mouse and keys: the arrows turn (Ctrl: pan), + / -
+    zoom at the centre and keep zooming in as close as wanted, Ctrl+Shift+F1 / F2 / F3 the plan,
+    elevation and 3-D views, F3 the full view, Home the 3-D view."""
+    from structstudio.app.document import Document
+    from structstudio.app.rebar_3d_view import Rebar3DWindow
+    w = Rebar3DWindow(Document(_frame()), None)
+    w.vtk.GetRenderWindow().SetSize(800, 600)
+    cam = w.ren.GetActiveCamera()
+    w.set_view("3D")
+    assert not cam.GetParallelProjection()
+    p0 = np.array(cam.GetPosition())
+    assert w.key("Left")
+    assert not np.allclose(cam.GetPosition(), p0)
+    assert cam.GetViewUp()[2] > 0.5  # (turntable: +Z kept up)
+    d0 = cam.GetDistance()
+    for _ in range(40):  # (close in on a bar: the distance keeps shrinking)
+        w.key("plus")
+    assert cam.GetDistance() < d0 * 0.01
+    near, _far = cam.GetClippingRange()
+    assert near < cam.GetDistance()
+    assert w.key("F1", ctrl=True, shift=True) and cam.GetParallelProjection()
+    assert w.key("F3", ctrl=True, shift=True) and not cam.GetParallelProjection()
+    assert w.key("F3") and w.key("Home") and w.key("Right", ctrl=True)
+    assert not w.key("q")  # (the picture's own keys swallowed: q does not close it)
+    w.close()
