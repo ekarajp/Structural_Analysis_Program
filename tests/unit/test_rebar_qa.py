@@ -884,3 +884,26 @@ def test_rebar_set_windows_show_and_change_the_members_section_and_make_a_new_on
     assert c.section_changes == {"C0": "C50"} and "changed here from C40" in c.storey_label.text()
     c.accept()
     assert doc.model.frames["C0"].section == "C50" and doc.model.frames["C6"].section == "C40"
+
+
+def test_rebar_labels_off_takes_the_na_labels_away_too(app, request):
+    """(2026-12-11) Show Rebar Labels turned off: every rebar label goes - the "N.A" of the
+    concrete members without bars too (they stayed: their actor was not in the labels layer)."""
+    from structstudio.app import scene
+    m = _stack_model(2)
+    w = _window(request, m)
+    for k in ("rebar_locked", "rebar_unlocked", "rebar_none"):
+        assert scene.model_layer_of(k) == "labels"
+    rebar_keys = {"rebar_locked", "rebar_unlocked", "rebar_none"}
+
+    vp = next(v for v in w.views.viewports if v.config.kind == "3d")
+    vp._build_scene()  # (the 3-D window's model drawn, as on screen)
+
+    def shown():
+        return set(vp._scene_keys) & rebar_keys
+    w.toggle_rebar_set_labels()  # (on: through the same path as the menu - the labels layer again)
+    vp._build_layer("labels")
+    assert "rebar_none" in shown()
+    w.toggle_rebar_set_labels()  # (off)
+    vp._build_layer("labels")
+    assert shown() == set()

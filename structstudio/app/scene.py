@@ -467,7 +467,8 @@ def model_layer_of(key: str) -> str:
     """The layer an actor key of :func:`build_model_actors` belongs to."""
     if key.endswith(SELECTION_KEYS_END) or key in ("joints", "areas_sel", "points_sel"):
         return "selection"
-    if key in ("labels", "joint_labels", "area_labels", "rebar_locked", "rebar_unlocked"):
+    # (2026-12-11: "rebar_none" too - the N.A labels stayed when Show Rebar Labels was turned off)
+    if key in ("labels", "joint_labels", "area_labels", "rebar_locked", "rebar_unlocked", "rebar_none"):
         return "labels"
     return "base"
 
