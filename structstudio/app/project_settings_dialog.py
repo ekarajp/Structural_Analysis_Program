@@ -19,7 +19,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..display_units import DisplayUnits
 from ..model.project_settings import (CODES, DEFAULT_MATERIALS, DETAIL_CODES, DETAIL_KEYS, LOCAL_LAW_NOTES,
-                                      LOCAL_LAWS, ProjectSettings, local_law_provisions,
+                                      LOCAL_LAWS, ProjectSettings, law_details, local_law_provisions,
                                       default_material, detailing_code, detailing_rows, materials_of,
                                       own_lengths, project_units, settings)
 from ..model.rebar_defaults import default_cover, follow_project_cover
@@ -120,8 +120,11 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
                            for d in (getattr(s, "local_laws", None) or [])]
         row.addWidget(QtWidgets.QLabel("Also meet (tick any):"))
         row.addStretch(1)
+        self.law_view = QtWidgets.QPushButton("Values...")
+        self.law_view.setToolTip("What each provision sets (double-click a row)")
+        self.law_view.clicked.connect(lambda: self._view_law(self.law_table.currentRow()))
         self.law_add, self.law_edit, self.law_remove = (QtWidgets.QPushButton(t) for t in ("Add...", "Edit...", "Remove"))
-        for b in (self.law_add, self.law_edit, self.law_remove):
+        for b in (self.law_view, self.law_add, self.law_edit, self.law_remove):
             b.setAutoDefault(False)
             row.addWidget(b)
         self.law_add.clicked.connect(lambda: self._edit_law(None))
@@ -147,6 +150,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         lv.addWidget(self.law_note)
         self._fill_laws(list(getattr(s, "also_meet", None) or []))
         self.law_list.currentRowChanged.connect(lambda *_a: self._show_law())
+        self.law_list.itemDoubleClicked.connect(lambda *_a: self._view_law(0))
+        self.law_table.cellDoubleClicked.connect(lambda r, _c: self._view_law(r))
         f.addRow(law)
         self.stack.addWidget(w)
 
@@ -304,6 +309,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             for j, text in enumerate(r):
                 self.law_table.setItem(i, j, QtWidgets.QTableWidgetItem(str(text)))
         own = bool(name) and name not in LOCAL_LAWS
+        self.law_view.setEnabled(bool(rows))
         self.law_edit.setEnabled(own)
         self.law_remove.setEnabled(own)
         if own:
@@ -311,6 +317,13 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         else:
             self.law_note.setText(f"Ticked: the strictest governs; where all are silent, the standard.  None of "
                                   f"these sets a value the program uses yet.  {LOCAL_LAW_NOTES.get(name, '')}")
+
+    def _view_law(self, row: int = 0):
+        """The values the regulation picked sets, provision by provision (``row`` shown first)."""
+        name = self._law_name()
+        details = law_details(self.doc.model, name, self.local_laws) if name else []
+        if details:
+            LawValuesDialog(name, details, max(0, row), LOCAL_LAW_NOTES.get(name, ""), self).exec()
 
     def _edit_law(self, name):
         d = next((x for x in self.local_laws if x["name"] == name), None) if name else None
@@ -520,13 +533,16 @@ class LocalLawDialog(QtWidgets.QDialog):
         self.name = QtWidgets.QLineEdit((law or {}).get("name", ""))
         form.addRow("Name", self.name)
         lay.addLayout(form)
-        rows = (law or {}).get("provisions", []) or [["", "", ""]]
-        self.table = QtWidgets.QTableWidget(len(rows), 3)
-        self.table.setHorizontalHeaderLabels(["Clause", "Sets", "Note"])
+        rows = (law or {}).get("provisions", []) or [["", "", "", ""]]
+        self.table = QtWidgets.QTableWidget(len(rows), 4)
+        self.table.setHorizontalHeaderLabels(["Clause", "Sets", "Note", "Values"])
         self.table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.Stretch)
         for i, r in enumerate(rows):
-            for j, text in enumerate((list(r) + ["", "", ""])[:3]):
-                self.table.setItem(i, j, QtWidgets.QTableWidgetItem(str(text)))
+            for j, text in enumerate((list(r) + ["", "", "", ""])[:4]):
+                it = QtWidgets.QTableWidgetItem(str(text).replace("\n", "; "))
+                self.table.setItem(i, j, it)
+        self.table.horizontalHeaderItem(3).setToolTip("item = value; item = value ...")
         lay.addWidget(self.table, 1)
         btns = QtWidgets.QHBoxLayout()
         add, delete = QtWidgets.QPushButton("Add Row"), QtWidgets.QPushButton("Delete Row")
@@ -542,12 +558,13 @@ class LocalLawDialog(QtWidgets.QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-        self.resize(620, 360)
+        self.resize(760, 380)
 
     def result_law(self) -> dict:
         rows = []
         for i in range(self.table.rowCount()):
-            r = [(self.table.item(i, j).text().strip() if self.table.item(i, j) else "") for j in range(3)]
+            r = [(self.table.item(i, j).text().strip() if self.table.item(i, j) else "") for j in range(4)]
+            r[3] = "\n".join(x.strip() for x in r[3].split(";") if x.strip())  # (one value per line)
             if any(r):
                 rows.append(r)
         return {"name": self.name.text().strip(), "provisions": rows}
@@ -559,3 +576,42 @@ class LocalLawDialog(QtWidgets.QDialog):
                                           "Give it a name not used yet." if name else "Give it a name.")
             return
         super().accept()
+
+
+class LawValuesDialog(QtWidgets.QDialog):
+    """The values a regulation sets: each provision with its items, values and notes, as the
+    regulation writes them (read only)."""
+
+    def __init__(self, name: str, details: list, row: int = 0, note: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"{name} - Values")
+        lay = QtWidgets.QVBoxLayout(self)
+        self.tree = QtWidgets.QTreeWidget()
+        self.tree.setHeaderLabels(["Provision / item", "Value", "Note"])
+        self.tree.setAlternatingRowColors(True)
+        pick = None
+        for i, (clause, what, used, values) in enumerate(details):
+            top = QtWidgets.QTreeWidgetItem([f"{clause} - {what}", "", used])
+            f = top.font(0)
+            f.setBold(True)
+            top.setFont(0, f)
+            for item, value, n in values:
+                top.addChild(QtWidgets.QTreeWidgetItem([item, value, n]))
+            if not values:
+                top.addChild(QtWidgets.QTreeWidgetItem(["(no values here)", "", ""]))
+            self.tree.addTopLevelItem(top)
+            if i == row:
+                pick = top
+        self.tree.expandAll()
+        for c in range(3):
+            self.tree.resizeColumnToContents(c)
+        if pick is not None:
+            self.tree.setCurrentItem(pick)
+            self.tree.scrollToItem(pick, QtWidgets.QAbstractItemView.PositionAtTop)
+        lay.addWidget(self.tree, 1)
+        if note:
+            lay.addWidget(_grey(note))
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.resize(820, 560)

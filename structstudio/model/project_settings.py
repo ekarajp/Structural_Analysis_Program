@@ -23,21 +23,101 @@ CODES = {
 # Local regulations used together with the standards chosen (optional, 2026-12-10): a country's
 # building law - where it is stricter it governs, where it says nothing the standard does
 # (``stricter``); any number of them may be taken together.  Built in: their provisions as the program knows them - (clause, what it sets,
-# what in the program uses it now) - only provisions read from the regulations themselves; none
-# sets a rebar detailing value (cover in mm, ld, laps, hooks), so none changes a value yet.  The
+# what in the program uses it now, [(item, value, note)]) - only provisions and values read from
+# the regulations themselves; none sets a rebar detailing value (cover in mm, ld, laps, hooks) and
+# no program value takes one yet, so none changes a value yet.  The
 # user may add others (``ProjectSettings.local_laws``: {"name", "provisions": [[clause, what,
-# note]]}) - kept with the project, listed for the record.
+# note, values]]}) - kept with the project, listed for the record.  Each provision's values can be
+# looked at (``law_details``).
+# Thailand: Ministerial Regulation on structural design and the materials of building structures,
+# B.E. 2566 (Royal Gazette vol. 140, part 54 Kor, 6 September 2566) - the values as written there,
+# in its units; clauses that leave the values to announcements say so.
+_TH_COMBOS_ASD = [("Dead + live", "D + L", ""), ("Wind", "D + 0.75 (L + W)", ""), ("Wind", "0.6 D + W", ""),
+                  ("Earthquake", "D + 0.7 E", ""), ("Earthquake", "D + 0.525 E + 0.75 L", ""),
+                  ("Earthquake", "0.6 D + 0.7 E", ""),
+                  ("Earth / fluid pressure, temperature", "D + L + H + F + T", "")]
+_TH_COMBOS_LRFD = [("Dead + live", "1.4 D + 1.7 L", ""), ("Wind", "0.75 (1.4 D + 1.7 L) + 1.6 W", ""),
+                   ("Wind", "0.9 D + 1.6 W", ""), ("Earthquake", "0.75 (1.4 D + 1.7 L) + 1.0 E", ""),
+                   ("Earthquake", "0.9 D + 1.0 E", ""), ("Earth / water pressure", "1.4 D + 1.7 L + 1.7 H", ""),
+                   ("Earth / water pressure", "0.9 D + 1.7 H", ""), ("Fluid pressure", "1.4 D + 1.7 L + 1.4 F", ""),
+                   ("Fluid pressure", "0.9 D + 1.4 F", ""),
+                   ("Temperature, shrinkage, creep, settlement", "0.75 (1.4 D + 1.4 T + 1.7 L)", ""),
+                   ("Temperature, shrinkage, creep, settlement", "1.4 D + 1.4 T", "")]
+_TH_PHI = [("RC flexure, no axial force", "0.90 / 0.75", "with / without specified construction QC"),
+           ("RC axial tension", "0.90 / 0.75", "with / without QC"),
+           ("RC axial compression, spiral column", "0.75 / 0.625", "with / without QC"),
+           ("RC axial compression, tied column", "0.70 / 0.60", "with / without QC"),
+           ("RC shear and torsion", "0.85 / 0.70", "with / without QC"),
+           ("RC bearing on concrete", "0.70 / 0.60", "with / without QC"),
+           ("Steel tension, yielding", "0.90", ""), ("Steel tension, fracture", "0.75", ""),
+           ("Steel compression", "0.90", ""), ("Steel flexure", "0.90", ""), ("Steel shear", "0.90", ""),
+           ("Steel connections / bolts, tension", "0.75", ""), ("Steel connections / bolts, shear", "0.75", "")]
+_TH_LIVE = [("Assembly: fixed seats", "300", "kg/m²"), ("Assembly: seats not fixed", "400", "kg/m²"),
+            ("Assembly: halls, stairs, corridors", "500", "kg/m²"), ("Assembly: stages", "500", "kg/m²"),
+            ("Library: reading rooms", "300", "kg/m²"), ("Library: reading with shelves", "400", "kg/m²"),
+            ("Library: stacks", "600", "kg/m²"),
+            ("Sports, museums: fixed seats", "300", "kg/m²"), ("Sports: stands", "500", "kg/m²"),
+            ("Sports halls, museums", "500", "kg/m²"), ("Sports, museums: stages, halls, stairs", "500", "kg/m²"),
+            ("Office areas", "250", "kg/m²"), ("Office: halls, stairs, corridors", "300", "kg/m²"),
+            ("Office: mainframe rooms, archives", "500", "kg/m²"),
+            ("Retail", "400", "kg/m²"), ("Wholesale", "500", "kg/m²"), ("Shopping: halls", "500", "kg/m²"),
+            ("Shopping: stairs, corridors", "400", "kg/m²"), ("Shopping: storage", "500", "kg/m²"),
+            ("Shophouse: commercial part, stairs", "300", "kg/m²"), ("Shophouse: dwelling part", "200", "kg/m²"),
+            ("School: classrooms, staff rooms, computer rooms", "250", "kg/m²"),
+            ("School: lecture rooms, labs, kitchens", "300", "kg/m²"), ("School: halls, stairs", "400", "kg/m²"),
+            ("School: mainframe rooms, archives", "500", "kg/m²"),
+            ("Hospital: private rooms", "200", "kg/m²"), ("Hospital: staff rooms", "250", "kg/m²"),
+            ("Hospital: wards, X-ray, operating, labs, kitchens", "300", "kg/m²"),
+            ("Hospital: halls, stairs", "400", "kg/m²"),
+            ("Industry: storage, warehouses, factory floors", "500", "kg/m²"),
+            ("House: rooms, balconies, stairs", "200", "kg/m²"),
+            ("Hotel / condo: rooms", "200", "kg/m²"), ("Hotel / condo: offices", "250", "kg/m²"),
+            ("Hotel / condo: service areas, halls, stairs", "400", "kg/m²"), ("Hotel / condo: storage", "500", "kg/m²"),
+            ("Parking: cars up to 7 seats, motorcycles", "300", "kg/m²"),
+            ("Parking: buses, empty trucks", "800", "kg/m²"),
+            ("Fire stairs", "400", "kg/m², not less than the stairs of the building's group"),
+            ("Walkways between buildings, dance floors", "500", "kg/m²"),
+            ("Roofs", "50", "kg/m²"), ("Concrete canopies", "100", "kg/m²"), ("Roof decks", "200", "kg/m²")]
+_TH_REDUCE = [("Roof; 1st and 2nd floors below it", "0 %", "clause 13, on floor live loads"),
+              ("3rd floor below the roof", "10 %", ""), ("4th", "20 %", ""), ("5th", "30 %", ""),
+              ("6th", "40 %", ""), ("7th and below", "50 %", ""),
+              ("Not reduced", "-", "clause 14: assembly, libraries, museums, stands, warehouses, factories, "
+                                   "schools, hospitals, parking; live load over 500 kg/m²"),
+              ("Impact: lifts, hoists", "+100 %", "clause 16"), ("Impact: light machinery", "+20 %", ""),
+              ("Impact: reciprocating machines, generators", "+50 %", ""),
+              ("Impact: hung floors, balconies", "+33 %", "")]
+_TH_WIND = [("Urban / suburban: up to 10 m", "0.6 kN/m² (60 kgf/m²)", "rectangular, H <= 40 m and <= 3 x "
+                                                                       "least width"),
+            ("Urban / suburban: 10 - 20 m", "0.8 kN/m² (80 kgf/m²)", ""),
+            ("Urban / suburban: 20 - 40 m", "1.2 kN/m² (120 kgf/m²)", ""),
+            ("Open / coastal: up to 10 m", "1.0 kN/m² (100 kgf/m²)", ""),
+            ("Open / coastal: 10 - 20 m", "1.2 kN/m² (120 kgf/m²)", ""),
+            ("Open / coastal: 20 - 40 m", "1.6 kN/m² (160 kgf/m²)", ""),
+            ("Public buildings of 1,000 m² or more", "+15 %", "on the tables above"),
+            ("Other buildings", "-", "by the method announced (or the agencies' criteria)")]
+_TH_FIRE = [("Floors 1 - 4 from the top", "1 h", "2 h: fuel stores, high-rise, theatres, hospitals, "
+                                                  "public health, education"),
+            ("Floors 5 - 14 from the top", "2 h", "columns, walls, beams, joists, slabs"),
+            ("Floor 15 from the top and below, basements", "3 h / 2 h", "columns, walls, beams / joists, slabs"),
+            ("Roof structure", "1 h", "exceptions in clause 23 (4)"),
+            ("Concrete cover for it", "-", "clause 24: set by announcement, not in this regulation")]
 LOCAL_LAWS = {
     "Thailand": (
-        ("MR 2566 · 6-7", "Load combinations (allowable stress, strength)", "not used yet"),
-        ("MR 2566 · 8", "Strength reduction factors (concrete, steel)", "not used yet (strength design to come)"),
-        ("MR 2566 · 11-16", "Minimum live loads, reductions, impact", "not used yet"),
-        ("MR 2566 · 23-24", "Fire resistance; cover for it (values in separate announcements)", "not used yet"),
-        ("MR 2564", "Earthquake design (zones, standards)", "not entered yet"),
+        ("MR 2566 · 6", "Load combinations, allowable stress", "not used yet", _TH_COMBOS_ASD),
+        ("MR 2566 · 7", "Load combinations, strength", "not used yet", _TH_COMBOS_LRFD),
+        ("MR 2566 · 8", "Strength reduction factors (concrete, steel)", "not used yet (strength design to come)",
+         _TH_PHI),
+        ("MR 2566 · 11-12", "Minimum live loads", "not used yet", _TH_LIVE),
+        ("MR 2566 · 13-16", "Live load reductions, impact", "not used yet", _TH_REDUCE),
+        ("MR 2566 · 17", "Wind pressure (simple buildings)", "not used yet", _TH_WIND),
+        ("MR 2566 · 18", "Earthquake: by the earthquake regulation (MR 2564)", "-", []),
+        ("MR 2566 · 23-24", "Fire resistance; its cover by announcement", "not used yet", _TH_FIRE),
+        ("MR 2564", "Earthquake design (zones, standards)", "not entered yet", []),
     ),
 }
-LOCAL_LAW_NOTES = {"Thailand": "MR 2566: Ministerial Regulation on structural design and materials, B.E. 2566 · "
-                               "MR 2564: on earthquake resistance, B.E. 2564"}
+LOCAL_LAW_NOTES = {"Thailand": "MR 2566: Ministerial Regulation on structural design and materials, B.E. 2566 "
+                               "(Royal Gazette vol. 140, part 54 Kor, 6 Sep 2566) · MR 2564: on earthquake "
+                               "resistance, B.E. 2564"}
 
 
 def local_law_names(model) -> List[str]:
@@ -47,11 +127,29 @@ def local_law_names(model) -> List[str]:
 
 
 def local_law_provisions(model, name: str, own: Optional[list] = None) -> List[tuple]:
+    """(clause, what it sets, used / note) per provision of regulation ``name``."""
+    return [d[:3] for d in law_details(model, name, own)]
+
+
+def law_details(model, name: str, own: Optional[list] = None) -> List[tuple]:
+    """(clause, what it sets, used / note, [(item, value, note)]) per provision - the values
+    it sets, as the regulation writes them (the user's own: their Value text, one per line,
+    "item = value" or just a value)."""
     if name in LOCAL_LAWS:
-        return list(LOCAL_LAWS[name])
+        return [(c, w, u, list(v)) for c, w, u, v in LOCAL_LAWS[name]]
     for d in (own if own is not None else getattr(settings(model), "local_laws", None) or []):
         if d.get("name") == name:
-            return [tuple((list(r) + ["", "", ""])[:3]) for r in d.get("provisions", [])]
+            out = []
+            for r in d.get("provisions", []):
+                c, w, n, v = (list(r) + ["", "", "", ""])[:4]
+                vals = []
+                for line in str(v or "").splitlines():
+                    line = line.strip()
+                    if line:
+                        item, _eq, val = line.partition("=")
+                        vals.append((item.strip(), val.strip(), "") if _eq else ("", line, ""))
+                out.append((c, w, n, vals))
+            return out
     return []
 
 

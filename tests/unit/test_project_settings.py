@@ -292,7 +292,8 @@ def test_own_local_regulation_in_the_window(app, monkeypatch):
     d.name.setText("Country Y")
     d.table.item(0, 0).setText("1")
     d.accept()
-    assert d.result_law() == {"name": "Country Y", "provisions": [["1", "", ""]]}
+    d.table.item(0, 3).setText("cover = 40 mm; 50 mm")
+    assert d.result_law() == {"name": "Country Y", "provisions": [["1", "", "", "cover = 40 mm\n50 mm"]]}
 
 
 def test_define_materials_from_the_window(app):
@@ -311,3 +312,31 @@ def test_define_materials_from_the_window(app):
     cb = w.materials["concrete_frame"]
     assert [cb.itemText(i) for i in range(cb.count())] == ["C28", "C35", "C40"]
     assert cb.currentText() == "C35"  # (the choice kept)
+
+
+def test_regulation_values_can_be_looked_at(app, monkeypatch):
+    """(2026-12-10) Each regulation ticked: Values... (or a double-click) shows what each
+    provision sets - for Thailand as MR 2566 writes it; the user's own from its Values."""
+    from structstudio.app import project_settings_dialog as psd
+    from structstudio.app.document import Document
+    from structstudio.model.project_settings import law_details
+    m = _two_of_each()
+    th = {c: v for c, _w, _u, v in law_details(m, "Thailand")}
+    phi = dict((i, v) for i, v, _n in th["MR 2566 · 8"])
+    assert phi["RC axial compression, tied column"] == "0.70 / 0.60"
+    assert phi["RC axial compression, spiral column"] == "0.75 / 0.625"
+    assert ("Dead + live", "1.4 D + 1.7 L", "") in th["MR 2566 · 7"]
+    live = dict((i, v) for i, v, _n in th["MR 2566 · 11-12"])
+    assert live["Office areas"] == "250" and live["Parking: buses, empty trucks"] == "800"
+    assert any(v.startswith("1.6 kN") for _i, v, _n in th["MR 2566 · 17"])
+    assert th["MR 2564"] == []
+    m.design.project.local_laws = [{"name": "Country X", "provisions": [["5.1", "Cover", "", "beams = 40 mm\n45 mm"]]}]
+    assert law_details(m, "Country X")[0][3] == [("beams", "40 mm", ""), ("", "45 mm", "")]
+    shown = []
+    monkeypatch.setattr(psd.LawValuesDialog, "exec", lambda self: shown.append(self) or 0)
+    w = psd.ProjectSettingsDialog(Document(m))
+    assert w.law_list.currentItem().text() == "Thailand" and w.law_view.isEnabled()
+    w.law_table.cellDoubleClicked.emit(2, 0)
+    t = shown[-1].tree
+    assert t.topLevelItemCount() == len(th) and t.currentItem() is t.topLevelItem(2)
+    assert t.topLevelItem(2).childCount() == len(th["MR 2566 · 8"])
