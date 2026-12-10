@@ -2286,10 +2286,13 @@ NEW_SET = "(new rebar set)"
 
 def default_set(model, kind: str, name: str):
     """A rebar set with the bars a schedule starts from (the project's usual sizes)."""
+    from ..model.project_settings import default_material
     from ..model.rebar_defaults import default_cover
     mats = rebar_materials(model)
     L = model.units.factor("length")
-    tie_mat = next((m for m in mats if "SR" in m), mats[0] if mats else "")
+    long_mat = default_material(model, "rebar")  # (the project's: Define > Project Settings)
+    tie_mat = default_material(model, "tie")
+    mats = ([long_mat] + [m_ for m_ in mats if m_ != long_mat]) if long_mat else mats
     if kind == "Column":
         return ColumnReinforcement(name, long_material=mats[0] if mats else "", tie_material=tie_mat,
                                    cover=default_cover(model, "Column"), bar_size=_first(model, "DB20", "#6", "H20", "D19"),

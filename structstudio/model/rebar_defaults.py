@@ -8,14 +8,16 @@ from __future__ import annotations
 
 from typing import List
 
-# the covers used where the project gives none (m): beams to the stirrups, columns to the ties
-DEFAULT_COVER = {"Beam": 0.030, "Column": 0.040}
+# the covers used where the project gives none (m): beams to the stirrups, columns to the ties,
+# slabs to their bars' centre (2026-12-10, the slab checks' effective depth)
+DEFAULT_COVER = {"Beam": 0.030, "Column": 0.040, "Slab": 0.030}
+_FIELD = {"Beam": "beam_cover", "Column": "column_cover", "Slab": "slab_cover"}
 
 
 def default_cover(model, kind: str) -> float:
-    """The project's clear cover for ``kind`` ("Beam" | "Column"), in model length units."""
+    """The project's cover for ``kind`` ("Beam" | "Column" | "Slab"), in model length units."""
     p = getattr(model.design, "concrete_frame", None)
-    v = (p.beam_cover if kind == "Beam" else p.column_cover) if p is not None else None
+    v = getattr(p, _FIELD[kind], None) if p is not None else None
     return v if v else DEFAULT_COVER[kind] / model.units.factor("length")
 
 

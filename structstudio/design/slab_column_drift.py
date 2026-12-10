@@ -620,7 +620,11 @@ class _Checker:
             return c
         Sf = self.Sf
         c.fc = mat.fc * Sf / 1e6
-        cover = sec.rebar_cover * self.Lf if sec.rebar_cover is not None else DEFAULT_COVER
+        if sec.rebar_cover is not None:
+            cover = sec.rebar_cover * self.Lf
+        else:  # (the project's slab cover: Define > Project Settings, else 30 mm)
+            pc = getattr(getattr(getattr(self.dm, "design", None), "concrete_frame", None), "slab_cover", None)
+            cover = pc * self.Lf if pc else DEFAULT_COVER
         d = h - cover
         fpc1 = None if sec.fpc1 is None else sec.fpc1 * Sf / 1e6
         fpc2 = None if sec.fpc2 is None else sec.fpc2 * Sf / 1e6

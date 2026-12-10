@@ -47,15 +47,25 @@ class ConcreteFramePrefs:
 
     beam_cover: Optional[float] = q("length", None)
     column_cover: Optional[float] = q("length", None)
+    # (2026-12-10) a slab's cover to its bars' centre where the slab section gives none (None:
+    # 30 mm) - the slab checks' effective depth
+    slab_cover: Optional[float] = q("length", None)
     # (2026-12-09) seismic detailing: closer stirrups / ties at the members' ends at the spacing
     # ACI 318-19 allows for the frame (special | intermediate) - model/seismic.py
     seismic: bool = True
     seismic_frame: str = "special"
 
 
+def _project_settings():
+    from .project_settings import ProjectSettings
+    return ProjectSettings()
+
+
 @dataclass
 class DesignPreferences:
     concrete_frame: ConcreteFramePrefs = field(default_factory=ConcreteFramePrefs)
+    # (2026-12-10) Define > Project Settings: the standards and the default materials
+    project: "ProjectSettings" = field(default_factory=_project_settings)
     slab_column_drift: SlabColumnDriftPrefs = field(default_factory=SlabColumnDriftPrefs)
     slab_model: SlabDesignModelPrefs = field(default_factory=SlabDesignModelPrefs)
     # reinforcement marks of the beam / column schedules (model.reinforcement); assigned to

@@ -192,6 +192,7 @@ class MenuCommandsMixin:
             "design.concrete.column_schedule": self.column_reinforcement_schedule,
             "design.concrete.assign_beam": lambda: self.assign_reinforcement("Beam"),
             "design.concrete.prefs": self.concrete_frame_prefs,
+            "define.project_settings": self.project_settings,
             "design.concrete.add_beam": self.add_beam_rebar,
             "design.concrete.copy_beam": self.copy_beam_rebar,
             "design.concrete.copy_column": self.copy_column_rebar,
@@ -390,8 +391,13 @@ class MenuCommandsMixin:
         from .reinforcement_dialogs import ColumnScheduleDialog
         ColumnScheduleDialog(self.doc, self, select).exec()
 
+    def project_settings(self):
+        """Define > Project Settings: standards, default materials, rebar detailing, seismic."""
+        from .project_settings_dialog import ProjectSettingsDialog
+        ProjectSettingsDialog(self.doc, self).exec()
+
     def concrete_frame_prefs(self):
-        """Design > Concrete Frame Design > View/Revise Preferences: the project's rebar cover."""
+        """Design > Concrete Frame Design > View/Revise Preferences: Project Settings on Rebar."""
         from .concrete_prefs_dialog import ConcretePrefsDialog
         ConcretePrefsDialog(self.doc, self).exec()
 

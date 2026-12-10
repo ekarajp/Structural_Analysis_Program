@@ -227,6 +227,12 @@ def steel_material(units):
 
 
 def material_for(model, kind: str) -> str:
+    """The material a new frame section starts from: the project's default (Define > Project
+    Settings), else the first of the kind."""
+    from ..model.project_settings import default_material
+    own = default_material(model, "steel" if kind == "Steel" else "concrete_frame")
+    if own:
+        return own
     mats = list(model.materials.values())
     for m in mats:
         if (kind == "Steel" and m.type in STEEL_TYPES) or (kind != "Steel" and m.type == kind):

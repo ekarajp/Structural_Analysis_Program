@@ -222,6 +222,8 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Refresh All Windows", "view.refresh_view", "Ctrl+Shift+V"),
     ]),
     ("&Define", [
+        ("Project Settings...", "define.project_settings"),
+        "-",
         ("Material Properties...", "define.materials"),
         ("Reinforcing Bar Sizes...", "define.rebar"),
         ("Section Properties", [("Frame Sections...", "define.frame_sections"),

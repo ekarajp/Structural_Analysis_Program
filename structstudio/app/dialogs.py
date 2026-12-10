@@ -568,7 +568,8 @@ def material_factory(name: str, model: Model, mtype: str = "Concrete"):
 
 
 def shell_section_factory(name: str, model: Model):
-    mat = next(iter(model.materials), None)
+    from ..model.project_settings import default_material
+    mat = default_material(model, "concrete_slab") or next(iter(model.materials), None)
     if mat is None:
         raise ModelError("NO_MATERIAL", "Define a material first")
     # a new floor section: a thin shell (it carries load by bending; Membrane for a floor whose

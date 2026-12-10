@@ -24,6 +24,7 @@ from .objects import (Area, AreaLoad, DesignStrip, LabelRules, Diaphragm, Frame,
                       TendonPoint, Tower, FREE)
 from .properties import FrameModifiers, FrameSection, Material, RebarSize, ShellModifiers, ShellSection
 from .design import ConcreteFramePrefs, DesignPreferences, SlabColumnDriftPrefs, SlabDesignModelPrefs
+from .project_settings import ProjectSettings
 from .beam_rebar import REBAR_SPAN_TYPES
 from .column_rebar import COLUMN_REBAR_TYPES
 from .reinforcement import REINFORCEMENT_TYPES
@@ -32,7 +33,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.12"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.13"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -54,6 +55,8 @@ SCHEMA_VERSION = "2.12"  # 2.1: area loads are load panels made from the areas (
 # 2.11: seismic detailing switch and frame (ConcreteFramePrefs.seismic / seismic_frame)
 # 2.12: a column's closer ties at the top end apart (ColumnRebar.end_length_top; end_length the
 #      bottom's) - files before: the one length at both ends
+# 2.13: Define > Project Settings (DesignPreferences.project: the standards, the default
+#      materials) and the project's slab cover (ConcreteFramePrefs.slab_cover)
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
     """Write ``text`` to ``path`` so that a failure part way (disk full, the drive
@@ -122,7 +125,7 @@ _TYPE_REGISTRY = {
         FrameLoad, AreaLoad, Story, Tower, GridLine, GridSystem, Diaphragm, Group, LineSpring, LoadPattern, MassSource,
         ResponseSpectrumFunction, TimeHistoryFunction, LinearStaticCase, ModalCase, ResponseSpectrumCase,
         PDeltaCase, LinearBucklingCase, ComboItem, LoadCombination, SpectrumLoad,
-        DesignPreferences, ConcreteFramePrefs, SlabColumnDriftPrefs, SlabDesignModelPrefs, CadReference,
+        DesignPreferences, ConcreteFramePrefs, ProjectSettings, SlabColumnDriftPrefs, SlabDesignModelPrefs, CadReference,
     ) + NONLINEAR_TYPES + REINFORCEMENT_TYPES + REBAR_SPAN_TYPES + COLUMN_REBAR_TYPES
 }
 
