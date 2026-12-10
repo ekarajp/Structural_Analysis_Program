@@ -1,5 +1,6 @@
 """(2026-12-10) Show Rebar in 3D: where the bars of the beams' spans and of the columns lie in
-model coordinates, and the window that draws them inside see-through concrete."""
+model coordinates - with their bends, hooks and laps (ACI 318-19 Tables 25.3.1 / 25.3.2, class B
+laps) - and the window that draws them, each its own diameter, inside the faint building."""
 import os
 import sys
 
@@ -36,40 +37,74 @@ def _frame():
 def test_beam_bars_where_the_windows_draw_them():
     m = _frame()
     b = model_bars(m, ["B0"])
-    assert b.frames == ["B0"] and all(o == "B0" for *_x, o in b.long + b.tie)
-    top = [p for p, db, _o in b.long if p[-1][2] > 2.9 or p[0][2] > 2.9]
+    assert b.frames == ["B0"] and all(x[2] == "B0" for x in b.long + b.tie)
+    assert {x[3] for x in b.long} == {"DB16"} and {x[3] for x in b.tie} == {"RB9"}
+    top = [p for p, db, _o, _s in b.long if p[-1][2] > 2.9 or p[0][2] > 2.9]
     # the beam's top 3.0 (top-centre insertion): cover 30 + stirrup 9 + half a DB16 = 47 mm down
     z = max(pt[2] for p in top for pt in p)
     assert z == pytest.approx(3.0 - 0.030 - 0.009 - 0.008)
     # across the 300 mm width: the two corner bars 103 mm off the centre line
-    ys = sorted({round(float(pt[1]), 4) for p, _db, _o in b.long for pt in p})
+    ys = sorted({round(float(pt[1]), 4) for p, _db, _o, _s in b.long for pt in p})
     assert ys == [-0.103, 0.103]
-    # the end at the line's end: into the column (400 mm) less the cover, hooked 12 db down
-    first = min((p for p, _db, _o in b.long), key=lambda p: p[:, 0].min())
+    # the end at the line's end: into the column (400 mm) less the cover, a standard 90-degree
+    # hook down - bent at 6 db inside (centre line radius 3.5 db), 12 db straight past the bend
+    first = min((p for p, _db, _o, _s in b.long), key=lambda p: p[:, 0].min())
     assert first[:, 0].min() == pytest.approx(-0.2 + 0.03)
-    assert np.ptp(first[:, 2]) == pytest.approx(12 * 0.016)
-    # the stirrups: closed rings inside the cover, from 50 mm off the support's face
-    rings = [p for p, _db, _o in b.tie if len(p) == 5]
-    assert rings and all(np.allclose(r[0], r[-1]) for r in rings)
-    xs = sorted(r[0][0] for r in rings)
-    assert xs[0] == pytest.approx(0.2 + 0.05)
+    R = 3.5 * 0.016
+    assert np.ptp(first[:, 2]) == pytest.approx(12 * 0.016 + R)
+    tail = first[0], first[1]
+    assert tail[0][0] == pytest.approx(tail[1][0]) and tail[1][2] - tail[0][2] == pytest.approx(12 * 0.016)
+    arc = first[1:7]  # (the bend: every point R off its centre)
+    centre = np.array([first[1][0] + R, 0, first[1][2]])
+    assert np.allclose(np.hypot(arc[:, 0] - centre[0], arc[:, 2] - centre[2]), R, atol=1e-9)
+    # the stirrups: closed with two 135-degree hooks at a top corner, 6 db (75 mm least) past the
+    # bend into the core; from 50 mm off the support's face
+    rings = [p for p, _db, _o, _s in b.tie if len(p) > 20]
+    first_ring = min(rings, key=lambda r: r[:, 0].min())
+    assert first_ring[:, 0].min() == pytest.approx(0.2 + 0.05)
     assert max(abs(r[:, 1]).max() for r in rings) == pytest.approx(0.15 - 0.03 - 0.0045)
+    h = first_ring[:2]  # (the first hook's straight end: down and in at 45 degrees, 75 mm long)
+    d = h[1] - h[0]
+    assert np.linalg.norm(d) == pytest.approx(0.075) and abs(d[1]) == pytest.approx(abs(d[2]))
 
 
 def test_column_bars_and_ties():
     m = _frame()
     b = model_bars(m, ["C0"])
     assert len(b.long) == 8  # (3 x 3 around)
-    xy = sorted((round(float(p[0][0]), 3), round(float(p[0][1]), 3)) for p, _db, _o in b.long)
+    xy = sorted((round(float(p[0][0]), 3), round(float(p[0][1]), 3)) for p, _db, _o, _s in b.long)
     assert (-0.141, -0.141) in xy and (0.0, 0.141) in xy  # (cover 40 + tie 9 + half a DB20)
-    assert all(p[0][2] == pytest.approx(0.0) and p[1][2] == pytest.approx(3.0) for p, _db, _o in b.long)
-    rings = [p for p, _db, _o in b.tie if len(p) == 5]
-    zs = sorted(r[0][2] for r in rings)
+    # the top of the stack: up to 40 + 2 x 20 mm under the floor's top, turned inwards by a
+    # standard hook (centre line radius 3.5 db, 12 db past the bend)
+    for p, _db, _o, _s in b.long:
+        assert p[0][2] == pytest.approx(0.0) and p[:, 2].max() == pytest.approx(3.0 - 0.08)
+        assert p[-1][2] == pytest.approx(3.0 - 0.08)
+        assert np.hypot(*(p[-1][:2] - p[0][:2])) == pytest.approx(12 * 0.020 + 3.5 * 0.020)
+    rings = [p for p, _db, _o, _s in b.tie if len(p) > 20]
+    zs = sorted(r[1][2] for r in rings)
     assert zs[0] == pytest.approx(0.05) and zs[1] - zs[0] == pytest.approx(0.10)  # (closer at the ends)
     assert any(abs(b_ - a_ - 0.15) < 1e-9 for a_, b_ in zip(zs, zs[1:]))  # (its own spacing between)
-    cross = [p for p, _db, _o in b.tie if len(p) == 2]
+    cross = [p for p, _db, _o, _s in b.tie if len(p) <= 20]
     assert len(cross) == len(rings)  # (3 legs one way: one cross tie per set)
-    assert all(np.allclose(p[:, 1], 0.0) for p in cross)
+    for p in cross:  # (along local 2 at y3 = 0, a 135 and a 90-degree hook)
+        assert abs(p[len(p) // 2][1]) < 1e-9
+
+
+def test_column_bars_lapped_into_the_column_above():
+    from test_rebar_qa import _stack_model
+    from structstudio.model.reinforcement import set_lengths
+    m = _stack_model(2)
+    for c in ("C0", "U0"):
+        m.frames[c].rebar = ColumnRebar(long_material="SD40", tie_material="SR24", cover=0.04, bar_size="DB20",
+                                        tie_size="RB9", bars_2=2, bars_3=2, tie_spacing=0.15)
+    lap = next(r for r in set_lengths(m, "Column", m.frames["C0"].rebar, [m.frames["C0"].section])
+               if r["size"] == "DB20")["bottom"]["lap"]
+    assert lap > 0.3
+    b = model_bars(m, ["C0", "U0"])
+    low = [p for p, _db, o, _s in b.long if o == "C0"]
+    high = [p for p, _db, o, _s in b.long if o == "U0"]
+    assert all(len(p) == 2 and p[-1][2] == pytest.approx(3.0 + lap) for p in low)  # (straight, lapped)
+    assert all(p[:, 2].max() == pytest.approx(6.0 - 0.08) for p in high)  # (the top: hooked)
 
 
 def test_all_members_with_bars_by_default():
@@ -85,6 +120,8 @@ def test_window(app):
     from structstudio.app.rebar_3d_view import Rebar3DWindow
     w = Rebar3DWindow(Document(_frame()), None)
     assert "5 members" in w.info.text()
+    assert w.concrete is not None  # (the whole building, faint)
+    assert w.bar_text("long", 0).startswith("DB16 (16 mm) bar of B0")
     assert set(w.bar_actors) == {"long", "tie"}
     w.show_tie.setChecked(False)
     assert not w.bar_actors["tie"].GetVisibility()
