@@ -745,6 +745,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         # not used often enough for the toolbar)
         self._sync_fine_mesh()
         ana.addAction(self.act_lock)
+        self._build_rebar_toolbar(bar)
         find = bar("Find", "find")
         from .find_ui import FindBox
         self.find_box = FindBox(lambda: self.doc.model, self.go_to_find_hit,
@@ -1925,6 +1926,48 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self.views.set_option_all("grid_dimensions", True)
         self._sync_display_actions()
 
+    def _build_rebar_toolbar(self, bar):
+        """(2026-12-11) The rebar of concrete beams and columns on the top toolbar: a button for
+        each - a click opens Add/Edit ... Rebar, its arrow the rest (copy, remove, lock, unlock) -
+        Rebar Labels on / off and Show Rebar in 3D."""
+        tb = self.rebar_toolbar = bar("Rebar", "rebar")
+        self.rebar_buttons = {}
+        for key, main, tip, more in (
+                ("beam", "design.concrete.add_beam", "Beam Rebar: Add / Edit (arrow: more)",
+                 (("design.concrete.copy_beam", "copy"), ("design.concrete.remove_rebar", "delete"),
+                  ("design.concrete.sets_lock_sel", "lock"), ("design.concrete.sets_unlock_sel", "unlock"))),
+                ("column", "design.concrete.add_column", "Column Rebar: Add / Edit (arrow: more)",
+                 (("design.concrete.copy_column", "copy"), ("design.concrete.remove_rebar", "delete"),
+                  ("design.concrete.sets_lock_sel", "lock"), ("design.concrete.sets_unlock_sel", "unlock")))):
+            a = self._menu_tool(main, f"rebar_{key}", tip)
+            if a is None:
+                continue
+            btn = QtWidgets.QToolButton(tb)
+            btn.setDefaultAction(a)
+            btn.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+            btn.setIconSize(tb.iconSize())
+            menu = QtWidgets.QMenu(btn)
+            for cid, ic in more:
+                m_a = self.menu_actions.get(cid)
+                if m_a is None or m_a.property("planned"):
+                    continue
+                act = menu.addAction(icon(ic), m_a.text().replace("&", ""))
+                act.triggered.connect(m_a.trigger)
+            btn.setMenu(menu)
+            btn.setObjectName(f"rebar_{key}")
+            tb.addWidget(btn)
+            self.rebar_buttons[key] = btn
+        self.act_rebar_labels = QtGui.QAction(icon("rebar_labels"), "Rebar Labels", self)
+        self.act_rebar_labels.setCheckable(True)
+        self.act_rebar_labels.setToolTip("Rebar Labels on / off")
+        self.act_rebar_labels.toggled.connect(  # (as Design > ... > Show Rebar Labels: one path)
+            lambda on: self.toggle_rebar_set_labels()
+            if bool(on) != any(v.display_options.rebar_sets for v in self.views.viewports) else None)
+        tb.addAction(self.act_rebar_labels)
+        a = self._menu_tool("design.concrete.rebar_3d", "rebar_3d", "Show Rebar in 3D")
+        if a is not None:
+            tb.addAction(a)
+
     def _sync_display_actions(self):
         """View-menu check marks follow the display options of the active window."""
         if not hasattr(self, "act_grid"):
@@ -1941,6 +1984,10 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             a.blockSignals(True)
             a.setChecked(bool(v))
             a.blockSignals(False)
+        if hasattr(self, "act_rebar_labels"):  # (on in any window: shown pressed)
+            self.act_rebar_labels.blockSignals(True)
+            self.act_rebar_labels.setChecked(any(v.display_options.rebar_sets for v in self.views.viewports))
+            self.act_rebar_labels.blockSignals(False)
 
     # ------------------------------------------------------- grid system
     # ------------------------------------------------------------ theme

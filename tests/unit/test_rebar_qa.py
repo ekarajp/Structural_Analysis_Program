@@ -907,3 +907,34 @@ def test_rebar_labels_off_takes_the_na_labels_away_too(app, request):
     w.toggle_rebar_set_labels()  # (off)
     vp._build_layer("labels")
     assert shown() == set()
+
+
+def test_rebar_toolbar_on_top(app, request):
+    """(2026-12-11) The top toolbar's Rebar group: a button for beams and one for columns - a
+    click opens Add/Edit ... Rebar, the arrow the rest (copy, remove, lock, unlock) - Rebar
+    Labels on / off (pressed while shown, as the menu) and Show Rebar in 3D."""
+    from PySide6 import QtCore
+    m = _stack_model(2)
+    w = _window(request, m)
+    tb = w.rebar_toolbar
+    assert w.toolBarArea(tb) == QtCore.Qt.TopToolBarArea
+    beam, col = w.rebar_buttons["beam"], w.rebar_buttons["column"]
+    assert beam.defaultAction() is w.menu_actions["design.concrete.add_beam"]
+    assert col.defaultAction() is w.menu_actions["design.concrete.add_column"]
+    names = [a.text() for a in beam.menu().actions()]
+    assert names == ["Copy Beam Rebar to Other Beams...", "Remove Rebar from Selection", "Lock Rebar of Selection",
+                     "Unlock Rebar of Selection"]
+    assert [a.text() for a in col.menu().actions()][0] == "Copy Column Rebar to Other Columns..."
+    called = []
+    w.menu_actions["design.concrete.copy_beam"].triggered.disconnect()
+    w.menu_actions["design.concrete.copy_beam"].triggered.connect(lambda: called.append("copy"))
+    beam.menu().actions()[0].trigger()
+    assert called == ["copy"]
+    # Rebar Labels: pressed with the option, both ways
+    assert not w.act_rebar_labels.isChecked()
+    w.act_rebar_labels.trigger()
+    assert all(v.display_options.rebar_sets for v in w.views.viewports)
+    w.toggle_rebar_set_labels()  # (the menu: the button follows)
+    assert not w.act_rebar_labels.isChecked()
+    acts = [a for a in tb.actions()]
+    assert w.menu_actions["design.concrete.rebar_3d"] in acts and w.act_rebar_labels in acts

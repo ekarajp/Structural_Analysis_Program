@@ -763,6 +763,56 @@ def _draw(name: str, p: QtGui.QPainter):
         p.drawLine(q(16, 30), q(16, 20))
         p.setBrush(RED)
         p.drawPolygon(QtGui.QPolygonF([q(12, 22), q(20, 22), q(16, 16.5)]))
+    elif name == "rebar_beam":  # a concrete beam (elevation): bars top and bottom, stirrups (2026-12-11)
+        p.setPen(_pen(GRID.darker(120), 1.1))
+        p.setBrush(QtGui.QColor(214, 214, 210))
+        p.drawRect(QtCore.QRectF(2.5, 9, 27, 14))
+        p.setPen(_pen(BEAM.darker(115), 1.3))
+        for x in (6, 10, 14, 18, 22, 26):
+            p.drawLine(q(x, 11), q(x, 21))
+        p.setPen(_pen(RED, 2.2))
+        p.drawLine(q(4, 11.5), q(28, 11.5))
+        p.drawLine(q(4, 20.5), q(28, 20.5))
+    elif name == "rebar_column":  # a concrete column: bars up its faces, ties across
+        p.setPen(_pen(GRID.darker(120), 1.1))
+        p.setBrush(QtGui.QColor(214, 214, 210))
+        p.drawRect(QtCore.QRectF(9, 2.5, 14, 27))
+        p.setPen(_pen(BEAM.darker(115), 1.3))
+        for y in (5, 8, 11, 16, 21, 24, 27):  # (closer at the ends)
+            p.drawLine(q(11, y), q(21, y))
+        p.setPen(_pen(RED, 2.2))
+        p.drawLine(q(11.5, 4), q(11.5, 28))
+        p.drawLine(q(20.5, 4), q(20.5, 28))
+    elif name == "rebar_labels":  # a member with its rebar tag
+        p.setPen(_pen(BEAM, 2.6))
+        p.drawLine(q(3, 25), q(29, 25))
+        p.setPen(_pen(INK, 1.2))
+        p.setBrush(QtGui.QColor(255, 255, 255))
+        p.drawRoundedRect(QtCore.QRectF(4, 5, 24, 13), 2.5, 2.5)
+        f = p.font()
+        f.setPixelSize(9)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(_pen(QtGui.QColor(40, 90, 200), 1))
+        p.drawText(QtCore.QRectF(4, 5, 24, 13), QtCore.Qt.AlignCenter, "DB")
+        p.setPen(_pen(INK, 1.1))
+        p.drawLine(q(16, 18), q(16, 24))
+    elif name == "rebar_3d":  # a see-through beam in 3-D with its bars and a stirrup inside
+        def ob(x, y, z):  # (oblique: x right, y back up-right, z up)
+            return q(2.5 + 20 * x + 8 * y, 27 - 13 * z - 7 * y)
+        p.setPen(_pen(GRID.darker(110), 1.0))
+        p.setBrush(QtGui.QColor(200, 205, 212, 120))
+        for face in (((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)), ((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)),
+                     ((1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1))):
+            p.drawPolygon(QtGui.QPolygonF([ob(*v) for v in face]))
+        p.setPen(_pen(RED, 1.9))
+        for yy, zz in ((0.25, 0.8), (0.75, 0.8), (0.25, 0.2), (0.75, 0.2)):
+            p.drawLine(ob(0.04, yy, zz), ob(0.96, yy, zz))
+        p.setPen(_pen(BEAM.darker(110), 1.2))
+        p.setBrush(QtCore.Qt.NoBrush)
+        for xx in (0.3, 0.65):
+            p.drawPolygon(QtGui.QPolygonF([ob(xx, 0.15, 0.9), ob(xx, 0.85, 0.9), ob(xx, 0.85, 0.1),
+                                           ob(xx, 0.15, 0.1)]))
     elif name == "frame_forces":  # a moment diagram on a beam
         p.setPen(_pen(BEAM, 2.6))
         p.drawLine(q(3, 12), q(29, 12))
@@ -810,4 +860,5 @@ ICON_NAMES = ("joint_load", "frame_load", "area_load", "select", "select_window"
               "tables", "properties_panel", "copy", "reshape", "rotate", "mirror", "offset", "trim", "extend",
               "file_new", "file_open", "file_save", "materials", "frame_sections", "slab_sections", "wall_sections",
               "load_patterns", "load_cases", "combos", "undeformed", "deformed", "reactions", "frame_forces",
-              "lock", "unlock", "check_mesh", "check_model", "view_limits")
+              "lock", "unlock", "check_mesh", "check_model", "view_limits", "rebar_beam", "rebar_column",
+              "rebar_labels", "rebar_3d")
