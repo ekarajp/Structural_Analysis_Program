@@ -3,8 +3,9 @@ columns, as a property of each column - one above the other in one column stack.
 
 The whole stack is drawn beside, base to top (the columns shown strong, the others faded with
 their tag or N.A); a tab for each column shown holds its section (changeable, New Section...),
-bars, ties (closer at the ends over a length - lo of ACI 318-19 18.7.5.1 at a click), tag and
-section drawing.  What the columns shown share (materials, cover, aggregate, status) is above.
+bars, ties (closer at the ends over a length - lo of ACI 318-19 18.7.5.1 at a click) and
+section drawing.  What the columns shown share (materials, cover, aggregate, status, and one tag
+for the column base to top) is above; the storeys are named by storey (2026-12-11).
 A column without bars starts from the bars of the column below it."""
 from __future__ import annotations
 
@@ -16,12 +17,12 @@ from PySide6 import QtCore, QtWidgets
 from ..display_units import DisplayUnits
 from ..model.column_rebar import ColumnRebar, end_length_lo, offset_notes, own_bars, pick_columns
 from ..model.rebar_defaults import default_cover
-from .checks_panel import INFO, ChecksPanel, item as check_item
+from .checks_panel import INFO, WARNING, ChecksPanel, item as check_item
 from ..model.seismic import column_end_ties, column_seismic_problems, seismic_on
 from ..model.reinforcement import fit_problems, lengths_text, set_lengths
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
                                     default_set, rebar_materials)
-from .reinforcement_views import STACK_COLORS, ColumnSectionView, ColumnStackView
+from .reinforcement_views import STACK_COLORS, ColumnSectionView, ColumnStackView, StackOverview
 
 
 def default_column(model) -> ColumnRebar:
@@ -36,7 +37,7 @@ def _as_own(r) -> ColumnRebar:
 
 
 class _ColumnTab(QtWidgets.QWidget):
-    """One column: its section, bars, ties, tag and drawing."""
+    """One column (a storey of the stack): its section, bars, ties and drawing."""
 
     def __init__(self, dialog, frame: str, r: ColumnRebar):
         super().__init__()
@@ -125,19 +126,7 @@ class _ColumnTab(QtWidgets.QWidget):
         self.end_length_top.setToolTip("Closer ties from the top")
         tl.addRow("Over", lr)
         left.addWidget(tb)
-        trow = QtWidgets.QHBoxLayout()
-        self.tag = QtWidgets.QLineEdit(r.label or "")
-        self.tag.setMaxLength(20)
-        self.tag.setPlaceholderText("Auto Tag")
-        self.tag_lock = QtWidgets.QCheckBox("Lock tag")
-        self.tag_lock.setChecked(bool(r.tag_locked))
-        self.tag.textEdited.connect(lambda t: self.tag_lock.setChecked(bool(t)))
-        trow.addWidget(QtWidgets.QLabel("Tag"))
-        self.tag.setMaximumWidth(120)
-        trow.addWidget(self.tag)
-        trow.addWidget(self.tag_lock)
-        trow.addStretch(1)
-        left.addLayout(trow)
+        # (the tag: one for the whole stack - above, 2026-12-11)
         self.same_below = QtWidgets.QPushButton("Same as below")
         self.same_below.setToolTip("Copy bars and ties from the column below")
         left.addWidget(self.same_below)
@@ -223,8 +212,7 @@ class _ColumnTab(QtWidgets.QWidget):
                 r.end_length, r.end_length_top = self.end_length.model_value(), self.end_length_top.model_value()
         else:
             r.tie_spacing_end, r.end_length, r.end_length_top = 0.0, 0.0, 0.0
-        r.label = self.tag.text().strip()
-        r.tag_locked = bool(r.label) and self.tag_lock.isChecked()
+        r.label, r.tag_locked = self.dialog.stack_tag()
 
 
 class ColumnRebarDialog(QtWidgets.QDialog):
@@ -253,8 +241,11 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         first = self.start[self.columns[0]]
         self.setWindowTitle("Column Rebar")
         lay = QtWidgets.QVBoxLayout(self)
-        head = QtWidgets.QLabel(f"Column stack {self.stack[0]}{' ... ' + self.stack[-1] if len(self.stack) > 1 else ''}"
-                                f": " + ", ".join(f"{n} ({m.frames[n].story or '-'})" for n in self.columns))
+        # (2026-12-11: named by storey - the frames' names, V0 / C12 ..., read like tags)
+        self._titles = self._storey_titles()
+        span = self.title(self.stack[0]) + (f" - {self.title(self.stack[-1])}" if len(self.stack) > 1 else "")
+        head = QtWidgets.QLabel(f"Column stack {span}")
+        head.setToolTip("Frames: " + ", ".join(f"{self.title(n)} = {n}" for n in self.stack))
         f = head.font()
         f.setBold(True)
         f.setPointSizeF(f.pointSizeF() + 1)
@@ -308,6 +299,23 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         st.addStretch(1)
         grid.addWidget(QtWidgets.QLabel("Status"), 0, 4)
         grid.addLayout(st, 0, 5)
+        # (2026-12-11) the tag: one column base to top - one name for all its storeys
+        tag0, lock0 = self._first_tag()
+        self.tag = QtWidgets.QLineEdit(tag0)
+        self.tag.setMaxLength(20)
+        self.tag.setPlaceholderText("Auto Tag")
+        self.tag.setMaximumWidth(120)
+        self.tag.setToolTip("One tag for the whole column, base to top")
+        self.tag_lock = QtWidgets.QCheckBox("Lock tag")
+        self.tag_lock.setChecked(lock0)
+        self.tag.textEdited.connect(lambda t: self.tag_lock.setChecked(bool(t)))
+        self.tag.textChanged.connect(self.redraw)
+        tr = QtWidgets.QHBoxLayout()
+        tr.addWidget(self.tag)
+        tr.addWidget(self.tag_lock)
+        tr.addStretch(1)
+        grid.addWidget(QtWidgets.QLabel("Tag"), 1, 4)
+        grid.addLayout(tr, 1, 5)
         grid.setColumnStretch(5, 1)
         lay.addLayout(grid)
         body = QtWidgets.QHBoxLayout()
@@ -318,14 +326,27 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         sc.setWidgetResizable(True)
         sc.setFrameShape(QtWidgets.QFrame.NoFrame)
         sc.setWidget(self.stack_view)
-        sl.addWidget(sc)
+        self.stack_scroll = sc
+        # (2026-12-11) a tall stack: the whole of it small beside, a box where the view is
+        self.overview = StackOverview()
+        self.overview.setVisible(False)
+        srow = QtWidgets.QHBoxLayout()
+        srow.setContentsMargins(0, 0, 0, 0)
+        srow.addWidget(self.overview)
+        srow.addWidget(sc, 1)
+        sl.addLayout(srow)
+        vb = sc.verticalScrollBar()
+        vb.valueChanged.connect(self._window_moved)
+        vb.rangeChanged.connect(lambda *_: self._window_moved())
+        self.overview.moved.connect(self._go_to)
         body.addWidget(sbox, 2)
         self.tabs = QtWidgets.QTabWidget()
         self.tab_of: Dict[str, _ColumnTab] = {}
         for n in reversed(self.columns):  # (the top storey first, as the stack reads)
             t = _ColumnTab(self, n, self.start[n])
             self.tab_of[n] = t
-            self.tabs.addTab(t, f"{n} ({m.frames[n].story or '-'})")
+            i = self.tabs.addTab(t, self.title(n))
+            self.tabs.setTabToolTip(i, f"Frame {n}")
         body.addWidget(self.tabs, 5)
         # (2026-12-09) the checks: what is wrong, where, and the clause - one line folded
         store = getattr(parent, "settings_store", None)
@@ -363,6 +384,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             self._fill_section(t)
         self.stack_view.picked.connect(self._picked)
         self.tabs.currentChanged.connect(lambda *_: self.redraw())
+        self.tabs.currentChanged.connect(lambda *_: QtCore.QTimer.singleShot(0, self._show_current))
         for w in (self.cover, self.aggregate):
             w.valueChanged.connect(self.redraw)
         self.cover_own.toggled.connect(self._cover_own_toggled)
@@ -382,6 +404,67 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         return {"long_material": self.long_mat.currentText(), "tie_material": self.tie_mat.currentText(),
                 "cover": self.cover.model_value(), "aggregate": self.aggregate.model_value(),
                 "cover_own": self.cover_own.isChecked(), "locked": self.lock.isChecked()}
+
+    def _storey_titles(self) -> Dict[str, str]:
+        """The storeys' names for the stack (the frame's name where a storey is not known or
+        holds two of its columns)."""
+        m = self.model
+        stories = [m.frames[n].story or "" for n in self.stack]
+        return {n: (st if st and stories.count(st) == 1 else (f"{st} ({n})" if st else n))
+                for n, st in zip(self.stack, stories)}
+
+    def title(self, n: str) -> str:
+        return self._titles.get(n, n)
+
+    def _first_tag(self):
+        """(tag, locked) of the stack as it is: the first tag from its base up (locked if a
+        storey holds it locked)."""
+        rs = [r for r in (self.start.get(n) or own_bars(self.model.frames[n]) for n in self.stack) if r is not None]
+        tag = next((r.label for r in rs if r.label), "")
+        return tag, bool(tag) and any(r.tag_locked and r.label == tag for r in rs)
+
+    def stack_tag(self):
+        """(tag, locked) given to every storey of the stack."""
+        t = self.tag.text().strip()
+        return t, bool(t) and self.tag_lock.isChecked()
+
+    def _window_moved(self, *_):
+        vb = self.stack_scroll.verticalScrollBar()
+        H = max(1, self.stack_view.height())
+        tall = vb.maximum() > 0
+        self.overview.setVisible(tall)
+        if tall:
+            self.overview.set_window(vb.value() / H, (vb.value() + self.stack_scroll.viewport().height()) / H)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        QtCore.QTimer.singleShot(0, self._show_current)  # (a tall stack: the storey open in view)
+
+    def _show_current(self):
+        t = self.tabs.currentWidget()
+        if t is None or t.frame not in self.stack:
+            return
+        ys, _sx, _x = self.stack_view._layout()
+        i = self.stack.index(t.frame)
+        if len(ys) > i + 1:
+            y0, y1 = ys[i + 1], ys[i]
+            self.stack_scroll.ensureVisible(0, int((y0 + y1) / 2), 0, int((y1 - y0) / 2) + 8)
+        self._window_moved()
+
+    def _go_to(self, f: float):
+        vb = self.stack_scroll.verticalScrollBar()
+        vb.setValue(int(f * self.stack_view.height() - self.stack_scroll.viewport().height() / 2))
+
+    def _feed_overview(self, cur: int, problems):
+        ys, sx, _x = self.stack_view._layout()
+        if not ys:
+            return
+        H = max(1, self.stack_view.height())
+        wmax = max((s["width"] for s in self.stack_view.storeys), default=1.0) or 1.0
+        self.overview.set_data([y / H for y in ys], [s["width"] / wmax for s in self.stack_view.storeys],
+                               [self.title(n) for n in self.stack], cur,
+                               [self.stack.index(n) for n in problems if n in self.stack])
+        self._window_moved()
 
     def _section_of(self, frame: str) -> str:
         return self.section_changes.get(frame, self.model.frames[frame].section)
@@ -449,10 +532,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         if r is None:
             QtWidgets.QMessageBox.information(self, self.windowTitle(), f"{below} below has no bars")
             return
-        label, locked = t.tag.text(), t.tag_lock.isChecked()
         t.set_value(r)
-        t.tag.setText(label)
-        t.tag_lock.setChecked(locked)
         self.redraw()
 
     def _picked(self, i: int):
@@ -494,7 +574,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             key = (name, bars)
             if r is not None and key not in colors:
                 colors[key] = STACK_COLORS[len(colors) % len(STACK_COLORS)]
-            data.append({"frame": n, "story": fr.story, "z0": z0, "z1": z1, "width": width, "section": secname,
+            data.append({"frame": n, "story": fr.story, "title": self.title(n), "z0": z0, "z1": z1, "width": width, "section": secname,
                          "set": name, "label": "", "bars": bars, "ties": ties, "mine": mine,
                          "color": colors.get(key, "#7f8c8d"), "db": db,
                          "cover": (r.cover if r is not None else 0.04 / L) * L, "tie_sp": sp, "tie_sp_end": se,
@@ -523,7 +603,35 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             t.laps.setText("ld / lap class B (ACI 318-19 25.4, 25.5): " +
                            lengths_text(set_lengths(m, "Column", r, [secname]), kk, self.ulen, "Column"))
 
-        self.checks.set_items(self._check_items())
+        self._show_problems(self._check_items())
+
+    @staticmethod
+    def problem_spots(text: str) -> list:
+        """Where in its storey a problem is: "bottom" | "top" | "mid" | "all" (the whole column)."""
+        t = text.lower()
+        if "at the ends" in t:
+            return ["bottom", "top"]
+        if "at the bottom" in t:
+            return ["bottom"]
+        if "at the top" in t:
+            return ["top"]
+        if "beyond lo" in t:
+            return ["mid"]
+        return ["all"]
+
+    def _show_problems(self, items):
+        """The checks listed, and (2026-12-11) a red ring where each problem is: at the storey's
+        end / middle / over it in the stack (only there - not on the section)."""
+        self.checks.set_items(items)
+        spots = {}
+        for it in items:
+            n = it.get("target")
+            if it.get("severity") != WARNING or n not in self.tab_of:
+                continue
+            spots.setdefault(n, []).extend(self.problem_spots(it["text"]))
+        self.stack_view.set_problems(spots)
+        cur_tab = self.tabs.currentWidget()
+        self._feed_overview(self.stack.index(cur_tab.frame) if cur_tab is not None else -1, spots)
 
     def _check_items(self) -> list:
         """The columns' problems (warnings) and the detailing notes at their floors (notes)."""
@@ -533,7 +641,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             if n not in self.tab_of:
                 continue
             r = self.column_value(n)
-            where = f"{n} ({m.frames[n].story or '-'})"
+            where = self.title(n)
             for p in fit_problems(m, r, [self._section_of(n)]):
                 out.append(check_item(where, f"do not fit - {p}", n))
             for p in column_seismic_problems(m, n, r):  # (seismic detailing: the spacing, lo)
@@ -560,11 +668,18 @@ class ColumnRebarDialog(QtWidgets.QDialog):
     def accept(self):
         values = {n: self.column_value(n) for n in self.columns}
         sections = dict(self.section_changes)
+        tag, locked = self.stack_tag()
+        others = [n for n in self.stack if n not in values]
 
         def change(model):
             for n, r in values.items():
                 model.frames[n].rebar = r
                 model.frames[n].reinforcement = None  # (a column's own bars: no rebar set)
+            if tag:  # (one tag for the column: its other storeys with bars too)
+                for n in others:
+                    r = own_bars(model.frames[n])
+                    if r is not None and model.frames[n].rebar is r:
+                        r.label, r.tag_locked = tag, locked
             for n, sec in sections.items():
                 if n in model.frames and sec in model.frame_sections:
                     model.frames[n].section = sec

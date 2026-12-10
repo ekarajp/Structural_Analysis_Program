@@ -220,19 +220,26 @@ def copy_to_columns(model, source: str, targets: Sequence[str]) -> dict:
 # ----------------------------------------------------------------------------- the tags
 def auto_tag_columns(model, prefix: str = "C", by_floor: bool = False, first_floor: int = 1,
                      used: Optional[set] = None) -> int:
-    """The tags of the columns for the drawings: the columns with the same details - one section
-    size and the same bars and ties - share one; C1, C2 ... from the smallest section up (then the
-    least steel, then the place); ``by_floor``: a run per floor.  Locked tags are kept and given
-    to the columns with the same details.  The number of columns whose tag changed."""
+    """The tags of the columns for the drawings (2026-12-11): one tag for a column stack, base to
+    top - the stacks with the same details storey by storey (section size, bars and ties) share
+    one; C1, C2 ... from the smallest section up (then the least steel, then the place).  A
+    locked tag in a stack is kept and given to the rest of it (and to the stacks with the same
+    details).  ``by_floor`` is for the beams: a column's tag runs over its floors.  The number of
+    columns whose tag changed."""
     import math
-    have = [n for n, f in model.frames.items() if f.type == "Column" and own_bars(f) is not None]
+    have = {n for n, f in model.frames.items() if f.type == "Column" and own_bars(f) is not None}
     if not have:
         return 0
-    stories = sorted(model.stories.values(), key=lambda st: st.elevation)
-    floor_of = {st.name: first_floor + i for i, st in enumerate(stories)}
     sizes = model.rebar_sizes
-    info = []
-    for n in have:
+    seen, stacks = set(), []
+    for g in column_stacks(model):
+        run = [n for n in g if n in have]
+        if run:
+            stacks.append(run)
+            seen.update(run)
+    stacks += [[n] for n in sorted(have - seen)]  # (a column off the stacks: alone)
+
+    def one(n):
         f = model.frames[n]
         r = own_bars(f)
         sec = model.frame_sections.get(f.section)
@@ -241,40 +248,42 @@ def auto_tag_columns(model, prefix: str = "C", by_floor: bool = False, first_flo
         area = (math.pi * (sec.t3 or 0) ** 2 / 4 if circ else (sec.t2 or 0) * (sec.t3 or 0)) if sec is not None else 0.0
         nb = r.bars_total if circ else r.bar_count()
         steel = nb * (sizes[r.bar_size].area if r.bar_size in sizes else 0.0)
-        p = model.points.get(f.point_i)
+        return r, dims, area, steel, _signature(r, circ)
+    info = []
+    for run in stacks:
+        parts = [one(n) for n in run]
+        p = model.points.get(model.frames[run[0]].point_i)
         place = (round(p.z, 6), round(p.y, 6), round(p.x, 6)) if p is not None else (0, 0, 0)
-        floor = floor_of.get(f.story) if by_floor else None
-        info.append((n, r, dims, area, steel, place, floor, _signature(r, circ)))
-    info.sort(key=lambda t: (t[6] or 0, t[3], t[2], t[4], t[5]))
+        key = tuple((d, sg) for _r, d, _a, _s, sg in parts)
+        info.append(([r for r, *_x in parts], key, parts[0][2], sum(x[3] for x in parts), place))
+    info.sort(key=lambda t: (t[2], t[1], t[3], t[4]))
     groups: List[list] = []
     for t in info:
         for g in groups:
-            h = g[0]
-            if h[2] == t[2] and h[6] == t[6] and h[7] == t[7]:
+            if g[0][1] == t[1]:
                 g.append(t)
                 break
         else:
             groups.append([t])
     used = set(used or ())
-    used |= {t[1].label for t in info if t[1].tag_locked and t[1].label}
-    counters: Dict[str, int] = {}
+    used |= {r.label for t in info for r in t[0] if r.tag_locked and r.label}
+    i = 1
     changed = 0
     for g in groups:
-        locked = [t[1].label for t in g if t[1].tag_locked and t[1].label]
+        locked = [r.label for t in g for r in t[0] if r.tag_locked and r.label]
         if locked:
             tag = locked[0]
         else:
-            head = f"{g[0][6]}{prefix}" if g[0][6] is not None else prefix
-            i = counters.get(head, 1)
-            while f"{head}{i}" in used:
+            while f"{prefix}{i}" in used:
                 i += 1
-            tag = f"{head}{i}"
-            counters[head] = i + 1
+            tag = f"{prefix}{i}"
             used.add(tag)
-        for _n, r, *_rest in g:
-            if not r.tag_locked and r.label != tag:
-                r.label = tag
-                changed += 1
+        for rs, *_rest in g:
+            own = next((r.label for r in rs if r.tag_locked and r.label), None)  # (a stack's own lock)
+            for r in rs:
+                if not r.tag_locked and r.label != (own or tag):
+                    r.label = own or tag
+                    changed += 1
     return changed
 
 

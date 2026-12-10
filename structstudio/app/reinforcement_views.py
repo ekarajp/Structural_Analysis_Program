@@ -5,7 +5,7 @@ reach).  Lengths are drawn from model values; labels use the display units."""
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -37,6 +37,23 @@ def _pen(color, w=1.0, style=QtCore.Qt.SolidLine):
     p.setWidthF(w)
     p.setStyle(style)
     return p
+
+
+PROBLEM_RED = QtGui.QColor(225, 40, 40)
+
+
+def problem_ring(p: QtGui.QPainter, rect: QtCore.QRectF):
+    """(2026-12-11) A red ring round a spot a check found wrong - drawn over the drawing."""
+    p.save()
+    halo = QtGui.QColor(PROBLEM_RED)
+    halo.setAlpha(45)
+    p.setPen(QtCore.Qt.NoPen)
+    p.setBrush(halo)
+    p.drawEllipse(rect)
+    p.setBrush(QtCore.Qt.NoBrush)
+    p.setPen(_pen(PROBLEM_RED, 2.2))
+    p.drawEllipse(rect)
+    p.restore()
 
 
 class _View(QtWidgets.QWidget):
@@ -924,7 +941,13 @@ class ColumnStackView(_View):
         self.current = -1
         self.unit = "m"
         self.k = 1.0  # m -> shown levels
+        self.problems: Dict[str, List[str]] = {}  # frame -> spots ("bottom" | "top" | "mid" | "all")
         self.setMouseTracking(False)
+
+    def set_problems(self, problems: Dict[str, List[str]]):
+        """(2026-12-11) The storeys a check found wrong: a red ring at each spot."""
+        self.problems = {k: list(v) for k, v in problems.items() if v}
+        self.update()
 
     def set_data(self, storeys: List[dict], current: int = -1, unit: str = "m", k: float = 1.0):
         self.storeys, self.current, self.unit, self.k = storeys, current, unit, k
@@ -960,6 +983,17 @@ class ColumnStackView(_View):
         if i >= 0:
             self.picked.emit(i)
         super().mousePressEvent(ev)
+
+    def event(self, ev):
+        if ev.type() == QtCore.QEvent.ToolTip:
+            i = self.storey_at(ev.pos().y())
+            if 0 <= i < len(self.storeys):
+                s = self.storeys[i]
+                QtWidgets.QToolTip.showText(ev.globalPos(), f"{s['story'] or '-'}: frame {s['frame']}", self)
+            else:
+                QtWidgets.QToolTip.hideText()
+            return True
+        return super().event(ev)
 
     def paintEvent(self, _):
         p = QtGui.QPainter(self)
@@ -1072,7 +1106,8 @@ class ColumnStackView(_View):
                 p.drawLine(QtCore.QPointF(xc, ya), QtCore.QPointF(xc, yb_))
             # the labels beside the storey
             x0 = xc + wmax_px / 2 + 14
-            lines = [(f"{s['story'] or ''}  {s['frame']}   {s['section']}", True),
+            # (2026-12-11: by storey - the frame's name only in the tooltip, it read as a tag)
+            lines = [(f"{s.get('title') or s['story'] or s['frame']}  ·  {s['section']}", True),
                      ((f"{s['set']}" + (f"  ·  {s['label']}" if s["label"] else "")) if s["set"]
                       else "N.A (to be designed)", False),
                      (s["bars"], False), (s["ties"], False)]
@@ -1113,4 +1148,101 @@ class ColumnStackView(_View):
         p.setPen(dim)
         p.drawText(QtCore.QRectF(r.left() + 4, r.bottom() - 16, r.width() - 8, 14), QtCore.Qt.AlignLeft,
                    f"[{self.unit}]")
+        # the spots a check found wrong: a red ring at the storey's end / middle / over it
+        for i, s in enumerate(self.storeys):
+            spots = self.problems.get(s["frame"])
+            if not spots:
+                continue
+            ya, yb_ = ys[i], ys[i + 1]
+            w = s["width"] * sx
+            rx = w / 2 + 8
+            hgt = ya - yb_
+            for spot in dict.fromkeys(spots):
+                if spot == "bottom":
+                    cy, ry = ya - min(16.0, hgt / 4), min(18.0, hgt / 3)
+                elif spot == "top":
+                    cy, ry = yb_ + min(16.0, hgt / 4), min(18.0, hgt / 3)
+                elif spot == "mid":
+                    cy, ry = (ya + yb_) / 2, hgt / 4
+                else:
+                    cy, ry = (ya + yb_) / 2, hgt / 2 + 6
+                problem_ring(p, QtCore.QRectF(xc - rx, cy - ry, 2 * rx, 2 * ry))
+        p.end()
+
+
+class StackOverview(QtWidgets.QWidget):
+    """(2026-12-11) The whole column stack, small, beside its drawing - with a box round the part
+    the drawing shows; there only when the stack is taller than its window.  A click or a drag
+    moves the drawing there (as the beams' overview does along a line)."""
+
+    moved = QtCore.Signal(float)  # (the fraction of the stack's height, from the top, to centre on)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedWidth(58)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setToolTip("Click or drag to move the view")
+        self.levels: List[float] = []  # (the floor levels as fractions of the drawing's height, base first)
+        self.widths: List[float] = []  # (each storey's width, 0..1)
+        self.names: List[str] = []
+        self.current = -1
+        self.problems: set = set()  # (the storeys with a problem: their index)
+        self.window = (0.0, 1.0)  # (the part shown: fractions of the drawing's height)
+
+    def set_data(self, levels, widths, names, current=-1, problems=()):
+        self.levels, self.widths, self.names = list(levels), list(widths), list(names)
+        self.current, self.problems = current, set(problems)
+        self.update()
+
+    def set_window(self, a, b):
+        self.window = (a, b)
+        self.update()
+
+    def _y(self, f):
+        return 6 + (self.height() - 12) * f
+
+    def _f(self, y):
+        return (y - 6) / max(1.0, self.height() - 12)
+
+    def mousePressEvent(self, ev):
+        self.moved.emit(self._f(ev.position().y()))
+
+    def mouseMoveEvent(self, ev):
+        if ev.buttons() & QtCore.Qt.LeftButton:
+            self.moved.emit(self._f(ev.position().y()))
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        pal = self.palette()
+        fg = pal.color(QtGui.QPalette.WindowText)
+        p.fillRect(self.rect(), pal.color(QtGui.QPalette.Base))
+        if len(self.levels) < 2:
+            return
+        f = p.font()
+        f.setPointSizeF(max(6.5, f.pointSizeF() - 2))
+        p.setFont(f)
+        fm = p.fontMetrics()
+        xc = self.width() - 18
+        for i in range(len(self.levels) - 1):
+            ya, yb = self._y(self.levels[i]), self._y(self.levels[i + 1])
+            w = max(4.0, 14 * (self.widths[i] if i < len(self.widths) else 1.0))
+            rc = QtCore.QRectF(xc - w / 2, yb, w, ya - yb)
+            p.fillRect(rc, pal.color(QtGui.QPalette.Highlight) if i == self.current else QtGui.QColor(200, 200, 200))
+            p.setPen(_pen(fg, 0.6))
+            p.drawRect(rc)
+            if i in self.problems:  # (a check found it wrong: a red dot beside it)
+                p.setPen(QtCore.Qt.NoPen)
+                p.setBrush(PROBLEM_RED)
+                p.drawEllipse(QtCore.QPointF(xc + w / 2 + 5, (ya + yb) / 2), 3.2, 3.2)
+                p.setBrush(QtCore.Qt.NoBrush)
+            if ya - yb >= fm.height() and i < len(self.names):
+                p.setPen(fg)
+                p.drawText(QtCore.QRectF(1, yb, xc - w / 2 - 3, ya - yb), QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter,
+                           fm.elidedText(self.names[i], QtCore.Qt.ElideRight, int(xc - w / 2 - 4)))
+        a, b = self.window
+        box = QtCore.QRectF(1, self._y(max(0.0, a)), self.width() - 2, self._y(min(1.0, b)) - self._y(max(0.0, a)))
+        p.setPen(_pen("#c0392b", 2.0))
+        p.setBrush(QtGui.QColor(192, 57, 43, 30))
+        p.drawRect(box)
         p.end()

@@ -51,6 +51,7 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
     the spans shown, by span key (the others' from the model); ``section_of``: a frame's
     section as edited; ``numbers``: (span key, zone) -> section number; ``supports``: the
     support geometry {station: (kind, width m, girder depth m)}."""
+    from .rebar_3d import hooks_of  # (the hooks' bends and extensions: the code's or by hand)
     m = model
     L = m.units.factor("length")
     diam = {n: rs.diameter * L for n, rs in m.rebar_sizes.items()}
@@ -164,18 +165,25 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
                     gs = layer.groups()
                     a_, hook_a = end_of(a, -1, top_side)
                     b_, hook_b = end_of(b, 1, top_side)
+                    def hook_of(size):  # (a standard 90-degree hook: its bend's centre-line radius, extension)
+                        dbs = diam.get(size, 0.016)
+                        hk = hooks_of(m, size, dbs)
+                        return {"R": (hk["bend"] + dbs) / 2, "ext": hk["ext90"]}
                     if li == 0:
                         out["bars"].append({"a": a_, "b": b_, "top": top_side, "off": off,
                                             "db": diam.get(gs[0][1], 0.016), "inset": False, "mine": mine,
-                                            "hook_a": hook_a, "hook_b": hook_b, "zone": zk})
+                                            "hook_a": hook_a, "hook_b": hook_b, "zone": zk, **hook_of(gs[0][1])})
                         if len(gs) > 1:
+                            big = max((sz for _n, sz in gs[1:]), key=lambda sz: diam.get(sz, 0.016))
                             out["bars"].append({"a": a_, "b": b_, "top": top_side, "off": off,
-                                                "db": max(diam.get(sz, 0.016) for _n, sz in gs[1:]), "inset": True,
-                                                "mine": mine, "hook_a": hook_a, "hook_b": hook_b, "zone": zk})
+                                                "db": diam.get(big, 0.016), "inset": True,
+                                                "mine": mine, "hook_a": hook_a, "hook_b": hook_b, "zone": zk,
+                                                **hook_of(big)})
                     else:
+                        big = max((sz for _n, sz in gs), key=lambda sz: diam.get(sz, 0.016))
                         out["bars"].append({"a": a_, "b": b_, "top": top_side, "off": off, "db": dmax,
                                             "inset": False, "mine": mine, "hook_a": hook_a, "hook_b": hook_b,
-                                            "zone": zk})
+                                            "zone": zk, **hook_of(big)})
                 if mine:
                     text = (z.top_text() if top_side else z.bottom_text()) or "-"
                     out["labels"].append({"a": a, "b": b, "row": "top" if top_side else "bottom", "text": text,
@@ -230,7 +238,8 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
                     face = faces.get(round(g.start if zk == "start" else g.end, 9), 0.0)
                     d_ = face + max(min(tp, bp) - face, 0.0) / 2
                     st_c = g.start + d_ if zk == "start" else g.end - d_
-                out["cuts"].append({"st": st_c, "num": numbers.get((sp.key(), zk), 0), "color": zone_color(sp, zk)})
+                out["cuts"].append({"st": st_c, "num": numbers.get((sp.key(), zk), 0), "color": zone_color(sp, zk),
+                                    "key": (sp.key(), zk)})
     # the dimension chains: the top bars' reaches, the spans, the bottom bars, the stirrups
     def chain(bounds, where, color):
         b = sorted(bounds)
@@ -245,6 +254,25 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
     chain(bot_bounds, "bottom", None)
     chain(sti_bounds, "stirrups", "#7f8790")
     return out
+
+
+def _hook(p: QtGui.QPainter, x: float, y: float, R: float, ext: float, side: int, down: bool):
+    """A bar's 90-degree hook drawn at its end ``x`` (the bend's outside line there): the arc of
+    centre-line radius R from the bar at height y, turned down (or up), then the extension."""
+    path = QtGui.QPainterPath()
+    v = 1.0 if down else -1.0  # (screen y grows downwards)
+    cx, cy = x - side * R, y + v * R
+    rect = QtCore.QRectF(cx - R, cy - R, 2 * R, 2 * R)
+    # (Qt angles: 0 at 3 o'clock, counter-clockwise; the bar meets the circle at 12 or 6 o'clock)
+    start = 90.0 if down else 270.0
+    sweep = (-90.0 if side > 0 else 90.0) * (1.0 if down else -1.0)
+    path.arcMoveTo(rect, start)
+    path.arcTo(rect, start, sweep)
+    path.lineTo(x, y + v * (R + ext))
+    p.save()
+    p.setBrush(QtCore.Qt.NoBrush)
+    p.drawPath(path)
+    p.restore()
 
 
 class SpanElevationView(QtWidgets.QWidget):
@@ -266,17 +294,48 @@ class SpanElevationView(QtWidgets.QWidget):
         self.kl, self.ul = 1.0, "m"
         self.fit = False
         self.x_map = (0.0, 1.0)
+        self.problems: dict = {}  # (span key, zone) -> problem texts
+
+    def set_problems(self, problems: dict):
+        """(2026-12-11) The sections a check found wrong: a red ring round each in the drawing,
+        its problems as the tooltip there."""
+        self.problems = {k: list(v) for k, v in problems.items() if v}
+        self._rings = []
+        self.update()
+
+    def event(self, ev):
+        if ev.type() == QtCore.QEvent.ToolTip:
+            pos = ev.position() if hasattr(ev, "position") else QtCore.QPointF(ev.pos())
+            for rect, texts in getattr(self, "_rings", []):
+                if rect.contains(pos):
+                    QtWidgets.QToolTip.showText(ev.globalPos(), "\n".join(texts), self)
+                    return True
+            QtWidgets.QToolTip.hideText()
+            ev.ignore()
+            return True
+        return super().event(ev)
 
     def set_data(self, d: dict, kl: float, ul: str):
         self.d, self.kl, self.ul = d, kl, ul
         self.update()
 
     # --- scale
+    def _ends(self):
+        """(m) the room past the range's ends: half the support there - the bars run into it
+        and are hooked in it (2026-12-11: a wide column's far half was off the view)."""
+        d = self.d
+        lo, hi = d.get("range", (0.0, 1.0))
+        sus = d.get("supports", [])
+        pl = max([su["w"] / 2 for su in sus if abs(su["st"] - lo) < 1e-9] or [0.0])
+        ph = max([su["w"] / 2 for su in sus if abs(su["st"] - hi) < 1e-9] or [0.0])
+        return pl, ph
+
     def _metrics(self, width, height):
         d = self.d
         lo, hi = d.get("range", (0.0, 1.0))
         tm = d.get("to_m", 1.0)
-        Lm = max((hi - lo) * tm, 1e-6)
+        pl, ph = self._ends()
+        Lm = max((hi - lo) * tm + pl + ph, 1e-6)
         hmax = max([dd for *_x, dd in d.get("depths", [])] or [0.5])
         stub = max(0.4, 0.6 * hmax)
         avail_h = height - self.ROWS_TOP - self.ROWS_BOTTOM - 8
@@ -301,7 +360,7 @@ class SpanElevationView(QtWidgets.QWidget):
         tm = self.d["to_m"]
         Lm, _h, _s, s_w, s_h = self._metrics(self.width(), self.height())
         s = min(s_w, s_h)
-        return 30 + (self.width() - 60 - Lm * s) / 2 - lo * tm * s, tm * s
+        return 30 + (self.width() - 60 - Lm * s) / 2 + self._ends()[0] * s - lo * tm * s, tm * s
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -338,7 +397,7 @@ class SpanElevationView(QtWidgets.QWidget):
         tm = d["to_m"]
         Lm, hmax, stub, s_w, s_h = self._metrics(self.width(), self.height())
         s = min(s_w, s_h)
-        x0 = 30 + (self.width() - 60 - Lm * s) / 2 - lo * tm * s
+        x0 = 30 + (self.width() - 60 - Lm * s) / 2 + self._ends()[0] * s - lo * tm * s
 
         def X(st):
             return x0 + st * tm * s
@@ -450,32 +509,46 @@ class SpanElevationView(QtWidgets.QWidget):
         bar_other = QtGui.QColor(bar_col)
         bar_other.setAlpha(80)
         p.save()
-        p.setClipRect(QtCore.QRectF(X(lo) - 2, 0, X(hi) - X(lo) + 4, self.height()))
+        # (clipped to the range shown - and, at the line's ends, the support there: the bars run
+        # into its far face and are hooked in it - 2026-12-11, the hooks were cut off)
+        pad_lo = max([su["w"] / 2 for su in d["supports"] if abs(su["st"] - lo) < 1e-9] or [0.0]) * s
+        pad_hi = max([su["w"] / 2 for su in d["supports"] if abs(su["st"] - hi) < 1e-9] or [0.0]) * s
+        p.setClipRect(QtCore.QRectF(X(lo) - pad_lo - 2, 0, X(hi) - X(lo) + pad_lo + pad_hi + 4, self.height()))
         for bar in d["bars"]:
             col = bar_col if bar["mine"] else bar_other
             inset = max(3.0, 0.5 * bar["db"] * s + 2) if bar["inset"] else 0.0
             p.setPen(_pen(col, max(1.4, bar["db"] * s)))
             a, b = bar["a"], bar["b"]
+            # a standard 90-degree hook at a hooked end: bent at its least inside diameter (centre
+            # line radius R), then its extension past the bend - top bars turned down, bottom up
+            R = bar.get("R", 3.5 * bar["db"]) * s
+            ext = bar.get("ext", 12 * bar["db"]) * s
+            cut_a, cut_b = (R if bar["hook_a"] else 0.0), (R if bar["hook_b"] else 0.0)
             if bar["top"]:
                 y = yb0 + bar["off"] * s + inset
-                p.drawLine(QtCore.QPointF(X(a), y), QtCore.QPointF(X(b), y))
-                hook = 12 * bar["db"] * s
-                for st, h in ((a, bar["hook_a"]), (b, bar["hook_b"])):
+                p.drawLine(QtCore.QPointF(X(a) + cut_a, y), QtCore.QPointF(X(b) - cut_b, y))
+                for st, h, side in ((a, bar["hook_a"], -1), (b, bar["hook_b"], 1)):
                     if h:
-                        p.drawLine(QtCore.QPointF(X(st), y), QtCore.QPointF(X(st), y + hook))
+                        _hook(p, X(st), y, R, ext, side, down=True)
             else:
-                # (along the soffit: each depth piece)
-                for pa, pb, dd in depths:
+                # (along the soffit: each depth piece - the end ones on into the supports there;
+                # a hooked bottom bar bent inside the top bar's hook: two bars in)
+                ia = 2 * bar["db"] * s if bar["hook_a"] else 0.0
+                ib = 2 * bar["db"] * s if bar["hook_b"] else 0.0
+                for i, (pa, pb, dd) in enumerate(depths):
+                    pa = a if i == 0 and a < pa else pa
+                    pb = b if i == len(depths) - 1 and b > pb else pb
                     qa, qb = max(a, pa), min(b, pb)
                     if qb <= qa + 1e-12:
                         continue
                     y = yb0 + dd * s - bar["off"] * s - inset
-                    p.drawLine(QtCore.QPointF(X(qa), y), QtCore.QPointF(X(qb), y))
-                hook = 12 * bar["db"] * s
-                for st, h in ((a, bar["hook_a"]), (b, bar["hook_b"])):
+                    xa = X(qa) + (cut_a + ia if abs(qa - a) < 1e-12 else 0.0)
+                    xb = X(qb) - (cut_b + ib if abs(qb - b) < 1e-12 else 0.0)
+                    p.drawLine(QtCore.QPointF(xa, y), QtCore.QPointF(xb, y))
+                for st, h, side, i_ in ((a, bar["hook_a"], -1, ia), (b, bar["hook_b"], 1, ib)):
                     if h:
-                        y = Y1(st) - bar["off"] * s - inset
-                        p.drawLine(QtCore.QPointF(X(st), y), QtCore.QPointF(X(st), y - hook))
+                        y = Y1(min(max(st, lo), hi)) - bar["off"] * s - inset
+                        _hook(p, X(st) - side * i_, y, R, ext, side, down=False)
             # (a straight bar that stops in the span: its line simply ends - no tick or stroke)
         p.restore()
         # the labels: top bars over the beam, bottom bars and stirrups under it
@@ -542,6 +615,20 @@ class SpanElevationView(QtWidgets.QWidget):
         p.setPen(dim)
         legend = f"[{self.ul}]"
         p.drawText(QtCore.QRectF(6, 2, 60, 14), QtCore.Qt.AlignLeft, legend)  # (the unit, top left)
+        # the sections a check found wrong: a red ring round the cut, over the beam's depth
+        from .reinforcement_views import problem_ring
+        self._rings = []
+        for c in d["cuts"]:
+            texts = self.problems.get(c.get("key"))
+            if not texts or not (lo - 1e-9 <= c["st"] <= hi + 1e-9):
+                continue
+            xm = X(c["st"])
+            yt, yb_ = yb0, Y1(c["st"])
+            ry = (yb_ - yt) / 2 + 14
+            rx = max(22.0, ry * 0.8)
+            ring = QtCore.QRectF(xm - rx, (yt + yb_) / 2 - ry, 2 * rx, 2 * ry)
+            problem_ring(p, ring)
+            self._rings.append((ring, texts))
 
 
 class ElevationScroll(QtWidgets.QScrollArea):

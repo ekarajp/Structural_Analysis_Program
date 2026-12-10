@@ -522,11 +522,13 @@ def test_the_column_window_shows_the_stack_and_takes_the_column_below(app):
     d.tab_of["C0"].bars_2.setValue(5)
     d._same_below(d.tab_of["U0"])
     assert d.tab_of["U0"].bars_2.value() == 5
-    d.tab_of["U0"].tag.setText("C7")
+    # (2026-12-11, on purpose: one tag for the column base to top - in the window, not a storey's tab)
+    d.tag.setText("C7")
     d._give_section(d.tab_of["U0"], "G40x80")
     d.accept()
     fr = doc.model.frames
-    assert fr["U0"].section == "G40x80" and fr["U0"].rebar.bars_2 == 5 and fr["U0"].rebar.label == "C7"
+    assert fr["U0"].section == "G40x80" and fr["U0"].rebar.bars_2 == 5 and fr["U0"].rebar.label == "C7" == \
+        fr["C0"].rebar.label
     acts = build_rebar_set_labels(doc.model)
     arr = acts["rebar_locked"].GetMapper().GetInputAlgorithm().GetInputDataObject(0, 0).GetPointData() \
         .GetAbstractArray("labels")
@@ -841,10 +843,105 @@ def test_checks_panel_of_the_rebar_windows(app):
     t.bar_size.set_size("DB16")
     c.redraw()
     rows = c.checks.items
-    assert any(x["where"].startswith("U0") and x["clause"] == "ACI 318-19 18.7.5.5" and x["severity"] == WARNING
+    # (2026-12-11, on purpose: the checks name the storey - S2 - not the frame U0)
+    assert any(x["where"] == "S2" and x["target"] == "U0" and x["clause"] == "ACI 318-19 18.7.5.5" and x["severity"] == WARNING
                for x in rows)
     lap = next(x for x in rows if "lap of two sizes" in x["text"])
     assert lap["severity"] == INFO and lap["clause"] == "ACI 318-19 25.5.1.4"
     c.checks._clicked(c.checks.table.topLevelItem(rows.index(lap)), 0)
     assert c.tabs.currentWidget() is c.tab_of[lap["target"]]
     c.reject()
+
+
+def test_problems_ringed_in_red_in_the_drawings(app):
+    """(2026-12-11) A problem in the Checks: a red ring where it is in the side drawing - in the
+    beam window round its section's cut in the elevation, in the column window at the storey's
+    end / middle (or over it) in the stack; the problems as the tooltip on the ring; not on the
+    section drawings; gone once put right."""
+    from structstudio.app.document import Document
+    from structstudio.app.beam_rebar_dialog import BeamRebarDialog
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from test_rebar_qa import _stack_model
+    m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
+    write_span(m, _span(m, "B0"), _bars())
+    write_span(m, _span(m, "B6"), _bars())
+    d = BeamRebarDialog(Document(m), ["B0", "B6"])
+    d.redraw()
+    hit = next(x for x in d.checks.items if x["where"] == "B6 · 4")
+    key = hit["target"]
+    assert key in d.elev.problems and any("stirrups @150 > 96" in t for t in d.elev.problems[key])
+    d.elev.resize(900, 320)
+    d.elev.grab()  # (painted: the ring placed round the cut)
+    assert any(texts == d.elev.problems[key] for _r, texts in d.elev._rings)
+    for t in d.tab_of.values():  # (no ring on the section cards)
+        assert all(not hasattr(pn.view, "_problem_overlay") for pn in t.panels.values())
+    d.elev.set_problems({})
+    assert not d.elev.problems
+    d.reject()
+    m2 = _stack_model(3)
+    c = ColumnRebarDialog(Document(m2), ["C0", "U0", "V0"])
+    c.redraw()
+    assert ColumnRebarDialog.problem_spots("ties at the ends @150 > 100 mm") == ["bottom", "top"]
+    assert ColumnRebarDialog.problem_spots("closer ties at the top over 300 < lo 450 mm") == ["top"]
+    assert ColumnRebarDialog.problem_spots("do not fit - 8-DB32") == ["all"]
+    warned = {x["target"] for x in c.checks.items if x["severity"] == "warning"}
+    assert warned and set(c.stack_view.problems) == warned
+    n = sorted(warned)[0]
+    t = c.tab_of[n]
+    t.bars_2.setValue(12)  # (12 DB20 on a 400 mm face: they do not fit - the storey ringed over it)
+    c.redraw()
+    assert "all" in c.stack_view.problems[n] and not hasattr(t.view, "_problem_overlay")
+    c.stack_view.resize(400, 600)
+    c.stack_view.grab()
+    c.reject()
+
+
+def test_column_window_one_tag_storey_names_and_overview(app):
+    """(2026-12-11) The column window: one tag for the column base to top (the window's, given to
+    every storey with bars on OK); the storeys named by storey (the frames' names in the tooltips);
+    a tall stack - its whole small beside, a box where the view is, a click moves the view; Auto
+    Tag gives one tag to a stack and the same to stacks alike.  The beam's end bars hooked."""
+    from structstudio.app.document import Document
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.model.column_rebar import auto_tag_columns, own_bars
+    from test_rebar_qa import _stack_model
+    m = _stack_model(3)
+    doc = Document(m)
+    d = ColumnRebarDialog(doc, ["C0", "U0", "V0"])
+    assert [d.tabs.tabText(i) for i in range(d.tabs.count())] == ["S3", "S2", "S1"]
+    assert d.tabs.tabToolTip(0) == "Frame V0"
+    assert all(not hasattr(t, "tag") for t in d.tab_of.values())
+    assert [s_["title"] for s_ in d.stack_view.storeys] == ["S1", "S2", "S3"]
+    d.tag.setText("K1")
+    d.tag_lock.setChecked(True)
+    assert all(d.column_value(n).label == "K1" and d.column_value(n).tag_locked for n in ("C0", "U0", "V0"))
+    d.accept()
+    assert {own_bars(doc.model.frames[n]).label for n in ("C0", "U0", "V0")} == {"K1"}
+    # a part of the stack: the others with bars take the tag too
+    d2 = ColumnRebarDialog(doc, ["U0"])
+    assert d2.tag.text() == "K1" and d2.tag_lock.isChecked()
+    d2.tag.setText("K2")
+    d2.accept()
+    assert {own_bars(doc.model.frames[n]).label for n in ("C0", "U0", "V0")} == {"K2"}
+    # the overview: only for a tall stack
+    m5 = _stack_model(4)
+    d5 = ColumnRebarDialog(Document(m5), ["C0"])
+    d5.resize(1300, 300)
+    d5.show()
+    app.processEvents()
+    vb = d5.stack_scroll.verticalScrollBar()
+    assert vb.maximum() > 0 and d5.overview.isVisible()
+    a, b = d5.overview.window
+    assert 0.0 <= a < b < 1.0
+    d5.overview.moved.emit(1.0)  # (the base: the view at the bottom)
+    app.processEvents()
+    assert vb.value() == vb.maximum()
+    d5.overview.grab()
+    d5.reject()
+    # Auto Tag: one tag a stack, base to top
+    for f in doc.model.frames.values():
+        r = own_bars(f)
+        if r is not None:
+            r.label, r.tag_locked = "", False
+    auto_tag_columns(doc.model)
+    assert len({own_bars(doc.model.frames[n]).label for n in ("C0", "U0", "V0")}) == 1

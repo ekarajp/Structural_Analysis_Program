@@ -26,7 +26,7 @@ from ..model.beam_rebar import (BOTTOM_CUT_RULES, CANTILEVER_TITLE, KIND_TITLES,
                                 span_fit_problems, span_leg_problems, span_title, spans_of, stirrup_layout, write_span, zone_keys,
                                 zone_layout, zone_ref)
 from ..model.rebar_defaults import default_cover
-from .checks_panel import INFO, ChecksPanel, item as check_item
+from .checks_panel import INFO, WARNING, ChecksPanel, item as check_item
 from ..model.seismic import beam_zone_limits, frame_kind, round_down, seismic_on, span_seismic_problems
 from ..model.reinforcement import BeamZone, leg_bars, apply_corners, is_concrete_frame, lengths_text, max_layers, set_lengths
 from .beam_elevation import ElevationScroll, SpanElevationView, build_drawing, zone_color
@@ -1075,7 +1075,19 @@ class BeamRebarDialog(QtWidgets.QDialog):
             t.lengths_btn.setToolTip(t.stirrup_info.text())
             t.laps.setText(("ld / lap class B (ACI 318-19 25.4, 25.5): " +
                             lengths_text(set_lengths(m, "Beam", r, secs), km, self.ulen, "Beam")) if r.zones else "")
-        self.checks.set_items(self._check_items(values))
+        self._show_problems(self._check_items(values))
+
+    def _show_problems(self, items):
+        """The checks listed, and (2026-12-11) a red ring where each problem is: round its
+        section's cut in the elevation (only there - not on the section cards)."""
+        self.checks.set_items(items)
+        where = {}
+        for it in items:
+            tg = it.get("target")
+            if it.get("severity") != WARNING or not (isinstance(tg, tuple) and len(tg) == 2):
+                continue
+            where.setdefault(tg, []).append(it["text"] + (f" ({it['clause']})" if it.get("clause") else ""))
+        self.elev.set_problems(where)
 
     # ------------------------------------------------------------------- OK
     def accept(self):
