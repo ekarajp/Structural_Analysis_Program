@@ -705,9 +705,10 @@ def test_add_rebar_works_as_assign_beams_by_span_columns_each(app, request):
     m = _stack_model(2)
     w = _window(request, m)
     labels = [e[0] for e in menus._concrete_frame_design() if isinstance(e, tuple)]
-    assert labels[2:10] == ["Add/Edit Beam Rebar...", "Add/Edit Column Rebar...", "Copy Beam Rebar to Other Beams...",
+    # (2026-12-10, on purpose: Show Rebar in 3D added after Show Rebar in Windows)
+    assert labels[2:11] == ["Add/Edit Beam Rebar...", "Add/Edit Column Rebar...", "Copy Beam Rebar to Other Beams...",
                             "Copy Column Rebar to Other Columns...", "Remove Rebar from Selection", "Rebar Table...",
-                            "Show Rebar in Windows", "More Rebar Commands"]
+                            "Show Rebar in Windows", "Show Rebar in 3D...", "More Rebar Commands"]
     seen = []
     ob, oc = brd.BeamRebarDialog.exec, crd.ColumnRebarDialog.exec
     brd.BeamRebarDialog.exec = lambda self: (seen.append([sp.frames for sp in self.spans]), self.accept(), 1)[2]

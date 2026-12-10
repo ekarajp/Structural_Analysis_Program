@@ -63,6 +63,7 @@ def _concrete_frame_design():
                         ("Remove Rebar from Selection", "design.concrete.remove_rebar"),
                         ("Rebar Table...", "design.concrete.sets_table"),
                         ("Show Rebar in Windows", "design.concrete.sets_show"),
+                        ("Show Rebar in 3D...", "design.concrete.rebar_3d"),
                         ("More Rebar Commands", [
                             ("Auto Tag Beams and Columns...", "design.concrete.auto_tag"), "-",
                             ("Lock Rebar of Selection", "design.concrete.sets_lock_sel"),

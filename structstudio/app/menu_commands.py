@@ -194,6 +194,7 @@ class MenuCommandsMixin:
             "design.concrete.prefs": self.concrete_frame_prefs,
             "define.project_settings": self.project_settings,
             "design.concrete.add_beam": self.add_beam_rebar,
+            "design.concrete.rebar_3d": self.rebar_3d,
             "design.concrete.copy_beam": self.copy_beam_rebar,
             "design.concrete.copy_column": self.copy_column_rebar,
             "design.concrete.add_column": self.add_column_rebar,
@@ -401,6 +402,15 @@ class MenuCommandsMixin:
         btn = getattr(self, "units_button", None)
         if btn is not None:
             btn.refresh()
+
+    def rebar_3d(self):
+        """Design > Concrete Frame Design > Show Rebar in 3D: the selected members (none: every
+        member with bars) with see-through concrete and their bars, in a window of its own."""
+        from .rebar_3d_view import Rebar3DWindow
+        sel = [n for n in self.state.frames if n in self.doc.model.frames]
+        w = Rebar3DWindow(self.doc, sel or None, self)
+        self._rebar_3d = w  # (kept while open)
+        w.show()
 
     def project_units(self):
         """The project's default units (UnitSystem, display units) - None when not set."""
@@ -676,6 +686,8 @@ class MenuCommandsMixin:
         if any(m.frames[n].reinforcement or getattr(m.frames[n], "rebar", None) is not None
                for names in groups.values() for n in names):
             sub.addSeparator()
+            out[sub.addAction("Show in 3D...")] = \
+                lambda names=groups["Beam"] + groups["Column"]: (self.state.set_selection(names), self.rebar_3d())
 
             def lock(on, names=groups["Beam"] + groups["Column"]):
                 self.state.set_selection(names)
