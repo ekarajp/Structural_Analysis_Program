@@ -15,11 +15,12 @@ from typing import Dict, List
 from PySide6 import QtCore, QtWidgets
 
 from ..display_units import DisplayUnits
-from ..model.column_rebar import ColumnRebar, end_length_lo, offset_notes, own_bars, pick_columns, whole_stack
+from ..model.column_rebar import (ColumnRebar, column_splice, end_length_lo, offset_notes, own_bars, pick_columns,
+                                   splice_text, whole_stack)
 from ..model.rebar_defaults import default_cover
 from .checks_panel import INFO, WARNING, ChecksPanel, item as check_item
-from ..model.seismic import column_end_ties, column_seismic_problems, seismic_on
-from ..model.reinforcement import fit_problems, lengths_text, set_lengths
+from ..model.seismic import column_end_ties, column_limits, column_seismic_problems, round_down, seismic_on
+from ..model.reinforcement import fit_problems, is_concrete_frame, lengths_text, set_lengths
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
                                     default_set, rebar_materials, watch_edits)
 from .reinforcement_views import STACK_COLORS, ColumnSectionView, ColumnStackView, StackOverview
@@ -243,6 +244,13 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 below = below or (own_bars(m.frames[self.stack[i - 1]]) if i > 0 else None)
                 r = _as_own(below) if below is not None else default_column(m)
                 r.label, r.tag_locked = "", False
+                if below is None:
+                    # (the bars offered first do not start with a warning: ties no farther apart
+                    # than seismic detailing allows this column beyond lo)
+                    lim = column_limits(m, n, r) if seismic_on(m) else None
+                    L_ = m.units.factor("length")
+                    if lim and lim[1] and r.tie_spacing * L_ > lim[1][0] + 1e-6:
+                        r.tie_spacing = round_down(lim[1][0]) / L_
             self.start[n] = _as_own(r)
         lead = next((n for n in self.picked if n in self.had),
                     next((n for n in self.columns if n in self.had), self.picked[0]))
@@ -677,6 +685,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
     def _check_items(self) -> list:
         """The columns' problems (warnings) and the detailing notes at their floors (notes)."""
         m = self.model
+        kk = self.k / m.units.factor("length")  # (m -> the unit shown)
         out = []
         for n in reversed(self.columns):  # (the top storey first, as the tabs read)
             if n not in self.tab_of or not self.gets_bars(n):
@@ -688,12 +697,22 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             for p in column_seismic_problems(m, n, r):  # (seismic detailing: the spacing, lo)
                 out.append(check_item(where, p, n))
             i = self.stack.index(n)
-            if i > 0:  # (the bars of the column below: they lap with these at the floor)
+            if i > 0:  # (the bars of the column below: how they go on into these)
                 b_ = self.stack[i - 1]
                 below = self.column_value(b_) if b_ in self.tab_of and self.gets_bars(b_) else own_bars(m.frames[b_])
-                if below is not None and below.bar_size != r.bar_size:
-                    out.append(check_item(where, f"lap of two sizes at the floor ({below.bar_size} below, "
-                                                 f"{r.bar_size} here): ACI 318-19 25.5.1.4", n, INFO))
+                if below is not None:
+                    sp = column_splice(m, b_, n, r_lower=below, r_upper=r)
+                    for p in sp["problems"]:
+                        out.append(check_item(where, f"splice with {b_} below: {p}", n))
+                    if sp["kind"] == "mechanical" or (sp["kind"] == "lap" and below.bar_size != r.bar_size):
+                        out.append(check_item(where, f"{below.bar_size} below, {r.bar_size} here: "
+                                                     f"{splice_text(sp, kk, self.ulen)}", n, INFO))
+            if i + 1 < len(self.stack) and not (self.stack[i + 1] in self.tab_of and self.gets_bars(self.stack[i + 1])):
+                # (nothing above to go on with - a steel column, one without bars: said)
+                up_ = self.stack[i + 1]
+                if own_bars(m.frames[up_]) is None or not is_concrete_frame(m, up_):
+                    for line in column_splice(m, n, up_, r_lower=r)["notes"]:
+                        out.append(check_item(where, line, n, INFO))
             if i + 1 < len(self.stack):  # (the column above smaller: ACI 318-19 10.7.4)
                 for line in offset_notes(m, n, self.stack[i + 1], self._section_of(n),
                                          self._section_of(self.stack[i + 1]), self.k, self.ulen):

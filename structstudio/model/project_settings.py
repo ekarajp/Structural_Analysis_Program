@@ -253,11 +253,12 @@ def standard_hook(db: float) -> Dict[str, float]:
 
 
 def tie_hook(db: float) -> Dict[str, float]:
-    """Table 25.3.2 - a stirrup's / tie's hook (m): the bend's least inside diameter, the
-    extension of a 90-degree and of a 135-degree hook (the 135-degree also a seismic hook,
-    25.3.4)."""
+    """ACI 318M-19 Table 25.3.2 - a stirrup's / tie's hook (m): the bend's least inside
+    diameter (4 db to No. 16, 6 db No. 19 to No. 25), the straight extension of a 90-degree hook
+    (the greater of 6 db and 75 mm to No. 16, 12 db above) and of a 135-degree hook (the greater
+    of 6 db and 75 mm; also a seismic hook, 25.3.4)."""
     small = db <= 0.0165  # (No. 16 and smaller)
-    return {"bend": (4 if small else 6) * db, "ext90": (6 if small else 12) * db,
+    return {"bend": (4 if small else 6) * db, "ext90": max(6 * db, 0.075) if small else 12 * db,
             "ext135": max(6 * db, 0.075)}
 
 
@@ -297,8 +298,13 @@ def apply_own_lengths(model, row: dict, own: Optional[Dict[str, Dict[str, float]
             d["ld"] = mine[ld_key]
             given.append("ld")
         if mine.get(lap_key):
+            if d.get("lap") is None and d.get("lap_note"):
+                # (a lap the code does not permit - a bar above No. 36: the length given is
+                # used, and what the code says of it is still said)
+                d["lap_not_permitted"] = True
+            else:
+                d["lap_note"] = ""
             d["lap"] = mine[lap_key]
-            d["lap_note"] = ""
             given.append("lap")
         if given:
             d["method"] = "by hand"

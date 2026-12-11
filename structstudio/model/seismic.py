@@ -6,8 +6,8 @@ zone, the columns' ties at one spacing).
 
 Special moment frames: beams 18.6.4.1 (2h), 18.6.4.4 (s <= d/4, 6 db (5 db for fy above 420 MPa)
 of the smallest longitudinal bar, 150 mm), 18.6.4.6 (d/2 elsewhere); columns 18.7.5.1 (lo),
-18.7.5.3 (s <= b/4, 6 db (5 db), so = 100 + (350 - hx)/3 between 100 and 150 mm), 18.7.5.5 (6 db,
-150 mm beyond lo).  Intermediate: beams 18.4.2.4 (s <= d/4, 8 db (6 db), 24 dtie, 300 mm over 2h),
+18.7.5.3 (s <= b/4, 6 db (5 db), so = 100 + (350 - hx)/3 between 100 and 150 mm), 18.7.5.5 (6 db
+(5 db), 150 mm beyond lo).  Intermediate: beams 18.4.2.4 (s <= d/4, 8 db (6 db), 24 dtie, 300 mm over 2h),
 18.4.2.5 (d/2); columns 18.4.3.3 (so <= 8 db (6 db), 24 dtie, b/2, 300 mm over lo).  A guide to the
 detailing, not a strength check."""
 from __future__ import annotations
@@ -63,11 +63,13 @@ def column_end_limit(model, b_min: float, db: float, tie_d: float, hx: float, fy
     return min(b_min / 4, (5 if hi else 6) * db, so), "ACI 318-19 18.7.5.3"
 
 
-def column_mid_limit(model, db: float) -> Optional[Tuple[float, str]]:
-    """Beyond lo (special frames only): min(6 db, 150 mm), 18.7.5.5."""
+def column_mid_limit(model, db: float, fy_mpa: float = 0.0) -> Optional[Tuple[float, str]]:
+    """Beyond lo (special frames only), 18.7.5.5: the least of 150 mm, 6 db of the smallest
+    Grade 420 longitudinal bar and 5 db of the smallest Grade 550 one."""
     if frame_kind(model) == "intermediate":
         return None
-    return min(6 * db, 0.150), "ACI 318-19 18.7.5.5"
+    hi = fy_mpa > 420.0 + 1e-6
+    return min((5 if hi else 6) * db, 0.150), "ACI 318-19 18.7.5.5"
 
 
 def _mm(v: float) -> str:
@@ -140,7 +142,7 @@ def column_limits(model, frame: str, r):
         hx = max((h3 - 2 * c - 2 * td - db) / max(r.tie_legs_2 - 1, 1),
                  (h2 - 2 * c - 2 * td - db) / max(r.tie_legs_3 - 1, 1))
     fy = _fy_mpa(model, r.long_material)
-    return column_end_limit(model, b_min, db, td, hx, fy), column_mid_limit(model, db), end_length_lo(model, frame)
+    return column_end_limit(model, b_min, db, td, hx, fy), column_mid_limit(model, db, fy), end_length_lo(model, frame)
 
 
 def column_end_ties(model, frame: str, r) -> Tuple[float, float, float]:

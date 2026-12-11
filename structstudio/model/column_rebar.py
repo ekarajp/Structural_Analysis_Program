@@ -154,6 +154,93 @@ def offset_notes(model, below: str, above: str, below_sec: str, above_sec: str, 
     return out
 
 
+# ------------------------------------------------------------------- the splice at a floor
+def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper=None) -> dict:
+    """How the bars of column ``lower`` go on into the column ``upper`` on it (ACI 318-19):
+
+    {"kind": "lap" - a tension lap splice of ``length`` (m) starting ``start`` (m) above the
+             floor; "mechanical" - no lap is permitted (a bar above No. 36, 25.5.1.1): the bars
+             meet at the floor in mechanical or welded splices; "hook" - no bars to go on with
+             (no column above, one that is not concrete, one without bars): the bars are
+             turned into the floor; "none" - the lengths are not known (no f'c, fy or size),
+     "length", "start", "sizes": (below, above), "rule": what gave the length,
+     "notes": [..], "problems": [..]}.
+
+    Bars of two sizes: the greater of ld of the larger bar and the lap of the smaller
+    (25.5.2.2).  Special moment frames (seismic detailing on): the lap lies in the centre half
+    of the clear height of the column above, about its middle (18.7.4.4) - a lap longer than
+    that half is a problem.  The lengths are the project's (set_lengths: the standard, or by
+    hand in Project Settings); a lap given by hand for a bar that may not be lapped is used and
+    said.  ``r_lower`` / ``r_upper``: bars other than the columns' own (a window, before OK)."""
+    from .seismic import frame_kind, seismic_on
+    L = model.units.factor("length")
+    out = {"kind": "hook", "length": 0.0, "start": 0.0, "sizes": ("", ""), "rule": "", "notes": [], "problems": []}
+    lo = r_lower if r_lower is not None else own_bars(model.frames[lower])
+    if lo is None:
+        out["kind"] = "none"
+        return out
+    out["sizes"] = (lo.bar_size, "")
+    if upper is None or upper not in model.frames:
+        return out
+    up = r_upper if r_upper is not None else own_bars(model.frames[upper])
+    if not is_concrete_frame(model, upper):
+        out["notes"].append(f"{upper} above is not concrete: bars end in the floor")
+        return out
+    if up is None:
+        out["notes"].append(f"{upper} above has no bars: bars end in the floor")
+        return out
+    out["sizes"] = (lo.bar_size, up.bar_size)
+
+    def row(r, frame):
+        rows = [x for x in set_lengths(model, "Column", r, [model.frames[frame].section]) if x["size"] == r.bar_size]
+        return rows[0]["bottom"] if rows else None
+    a, b = row(lo, lower), row(up, upper)
+    sizes = model.rebar_sizes
+    if a is None or b is None or not a["ld"] or not b["ld"]:
+        out["kind"] = "none"
+        return out
+    da = sizes[lo.bar_size].diameter * L
+    db = sizes[up.bar_size].diameter * L
+    for size, d in dict(((lo.bar_size, a), (up.bar_size, b))).items():
+        if d.get("lap_not_permitted") and d.get("lap_note"):
+            out["problems"].append(f"{size}: lap by hand - {d['lap_note']}")
+    barred = [(size, d) for size, d in ((lo.bar_size, a), (up.bar_size, b)) if not d["lap"]]
+    if barred:
+        size, d = barred[0]
+        out["kind"] = "mechanical"
+        out["rule"] = (f"mechanical or welded splice, no lap above No. 36 ({size}: ACI 318-19 25.5.1.1)"
+                       if "25.5.1.1" in (d["lap_note"] or "") else f"{size}: {d['lap_note'] or 'no lap'}")
+        out["notes"].append(out["rule"])
+        return out
+    out["kind"] = "lap"
+    if abs(da - db) < 1e-9:
+        out["length"] = max(a["lap"], b["lap"])
+    else:
+        (s_small, small), (s_large, large) = ((lo.bar_size, a), (up.bar_size, b)) if da < db else \
+            ((up.bar_size, b), (lo.bar_size, a))
+        out["length"] = max(large["ld"], small["lap"])
+        ctl = f"ld of {s_large}" if large["ld"] >= small["lap"] else f"lap of {s_small}"
+        out["rule"] = f"{ctl} governs (ACI 318-19 25.5.2.2)"
+    if seismic_on(model) and frame_kind(model) == "special":
+        half = clear_height(model, upper) * L / 2.0
+        out["start"] = max(0.0, half - out["length"] / 2.0)
+        out["notes"].append("lap about the middle of the storey above (ACI 318-19 18.7.4.4)")
+        if out["length"] > half + 1e-6:
+            out["problems"].append(f"lap {out['length'] * 1000:.0f} > half the clear height {half * 1000:.0f} mm "
+                                   "(ACI 318-19 18.7.4.4)")
+    return out
+
+
+def splice_text(sp: dict, k: float = 1000.0, unit: str = "mm") -> str:
+    """A splice of :func:`column_splice` in a line ("" where there is nothing to say)."""
+    if sp["kind"] == "lap":
+        f = (f"{sp['length'] * k:.0f}" if k >= 100 else f"{sp['length'] * k:.3g}")
+        return f"lap {f} {unit}" + (f", {sp['rule']}" if sp["rule"] else "")
+    if sp["kind"] == "mechanical":
+        return sp["rule"]
+    return "; ".join(sp["notes"])
+
+
 # ---------------------------------------------------------------------------- the checks
 def column_problems(model) -> List[tuple]:
     """The problems of the columns' own bars: (severity, code, message, [frames])."""
@@ -182,17 +269,42 @@ def column_problems(model) -> List[tuple]:
         from .seismic import column_seismic_problems
         for p in column_seismic_problems(model, n, r):
             out.append(("warning", "REBAR_SEISMIC_SPACING", f"Column {n}: {p}", [n]))
+    above = {}
+    for g in column_stacks(model):
+        above.update(zip(g, g[1:]))
+    for n, f in model.frames.items():
+        if own_bars(f) is None or f.type != "Column" or n not in above or not is_concrete_frame(model, n):
+            continue
+        sp = column_splice(model, n, above[n])
+        for p in sp["problems"]:
+            out.append(("warning", "REBAR_COLUMN_SPLICE", f"Column {n} to {above[n]}: {p}", [n, above[n]]))
     return out
 
 
+def _section_dims(model, frame: str) -> tuple:
+    sec = model.frame_sections.get(model.frames[frame].section)
+    return (getattr(sec, "shape", ""), round(getattr(sec, "t3", 0) or 0, 9), round(getattr(sec, "t2", 0) or 0, 9))
+
+
 def column_tag_conflicts(model) -> List[Tuple[str, List[str]]]:
-    """Tags given to columns whose details (section or bars) differ: [(tag, [columns])]."""
+    """Tags given to column stacks whose details differ: [(tag, [columns])].  A tag names a
+    column stack, base to top (as Auto Tag gives it): the storeys of one stack may differ, two
+    stacks share a tag only with the same details storey by storey (section size, bars, ties)."""
+    have = {n for n, f in model.frames.items() if f.type == "Column" and own_bars(f) is not None and own_bars(f).label}
+    if not have:
+        return []
+    runs, seen = [], set()
+    for g in column_stacks(model):
+        for tag in dict.fromkeys(own_bars(model.frames[n]).label for n in g if n in have):
+            run = [n for n in g if n in have and own_bars(model.frames[n]).label == tag]
+            runs.append((tag, run))
+            seen.update(run)
+    runs += [(own_bars(model.frames[n]).label, [n]) for n in sorted(have - seen)]  # (off the stacks: alone)
     by: Dict[str, dict] = {}
-    for n, f in model.frames.items():
-        r = own_bars(f)
-        if r is None or f.type != "Column" or not r.label:
-            continue
-        by.setdefault(r.label, {}).setdefault((f.section, _signature(r, _is_circular(model, n))), []).append(n)
+    for tag, run in runs:
+        key = tuple((_section_dims(model, n), _signature(own_bars(model.frames[n]), _is_circular(model, n)))
+                    for n in run)
+        by.setdefault(tag, {}).setdefault(key, []).extend(run)
     return [(t, [c for cs in d.values() for c in cs]) for t, d in sorted(by.items()) if len(d) > 1]
 
 
@@ -224,7 +336,16 @@ def copy_to_columns(model, source: str, targets: Sequence[str]) -> dict:
             out["skipped"].append((t, f"another size ({f.section}; the bars are of {sec})"))
             continue
         rr = copy.deepcopy(r)
-        rr.label, rr.tag_locked = "", False
+        # the tag is the stack's name, not the bars': the column keeps its own (or takes the
+        # one of its stack), so a stack is never left with two tags
+        old = own_bars(f)
+        if old is not None and old.label:
+            rr.label, rr.tag_locked = old.label, old.tag_locked
+        else:
+            mates = [own_bars(model.frames[c]) for g in column_stacks(model, [t]) for c in g if c != t]
+            mates = [x for x in mates if x is not None and x.label]
+            mate = next((x for x in mates if x.tag_locked), mates[0] if mates else None)
+            rr.label, rr.tag_locked = (mate.label, mate.tag_locked) if mate is not None else ("", False)
         f.rebar = rr
         f.reinforcement = None
         out["done"].append(t)
@@ -311,6 +432,9 @@ def column_rows(model) -> List[dict]:
         p = model.points.get(model.frames[n].point_i)
         return (p.z, p.y, p.x) if p is not None else (0, 0, 0)
     rows = []
+    above = {}
+    for g in column_stacks(model, have):
+        above.update(zip(g, g[1:]))
     for n in sorted(have, key=place):
         f = model.frames[n]
         r = own_bars(f)
@@ -325,9 +449,15 @@ def column_rows(model) -> List[dict]:
         bars = (f"{nb}-{r.bar_size} ({lay}); ties {r.tie_size}{legs} @{r.tie_spacing * mm:.0f}" +
                 (f", ends @{se * mm:.0f} over {over}" if se else "") +
                 f"; cover {r.cover * mm:.0f}; {r.long_material or '-'} / {r.tie_material or '-'} [mm]")
+        lap = lengths_text(set_lengths(model, "Column", r, [f.section]), 1000.0, "mm", "Column")
+        if n in above:  # (how the bars go on into the column above, where that is not their own lap)
+            sp = column_splice(model, n, above[n])
+            if sp["kind"] != "lap" or sp["sizes"][0] != sp["sizes"][1] or sp["problems"]:
+                said = "; ".join(x for x in [splice_text(sp)] + sp["problems"] if x)
+                if said:
+                    lap += f" | to {above[n]} above: {said}"
         rows.append({"kind": "Column", "column": n, "frames": [n], "tag": r.label, "locked": bool(r.locked),
-                     "story": str(f.story or ""), "sections": f.section, "bars": bars,
-                     "lap": lengths_text(set_lengths(model, "Column", r, [f.section]), 1000.0, "mm", "Column")})
+                     "story": str(f.story or ""), "sections": f.section, "bars": bars, "lap": lap})
     return rows
 
 

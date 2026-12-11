@@ -18,6 +18,8 @@ from .rebar_3d import Bars, model_bars
 
 LONG_COLOR = (0.70, 0.12, 0.10)
 TIE_COLOR = (0.10, 0.35, 0.75)
+SPLICE_COLOR = (0.95, 0.60, 0.05)  # (the sleeves of mechanical splices)
+AUTO_REFRESH_FRAMES = 150  # (more members than this: the picture waits for Refresh after a change)
 CONCRETE_COLOR = (0.72, 0.72, 0.70)
 
 
@@ -69,6 +71,10 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.setWindowFlag(QtCore.Qt.WindowMaximizeButtonHint, True)
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose, True)
         m = doc.model
+        self._frames = list(frames) if frames else None  # (None: every member with bars)
+        self._serial = getattr(doc, "project_serial", 0)
+        self._L = m.units.factor("length")  # (of the units the bars' points are in)
+        self._stale = False
         self.bars: Bars = model_bars(m, frames)
         lay = QtWidgets.QVBoxLayout(self)
         bar = QtWidgets.QHBoxLayout()
@@ -88,6 +94,12 @@ class Rebar3DWindow(QtWidgets.QDialog):
             cb.setChecked(True)
             bar.addWidget(cb)
         bar.addStretch(1)
+        self.refresh_btn = QtWidgets.QToolButton()
+        self.refresh_btn.setText("Refresh")
+        self.refresh_btn.setToolTip("The model changed: draw its bars as they are now")
+        self.refresh_btn.clicked.connect(self.refresh)
+        self.refresh_btn.hide()
+        bar.addWidget(self.refresh_btn)
         self.view_btns = {}
         for name in ("3D", "Plan", "X", "Y", "Fit"):
             b = QtWidgets.QToolButton()
@@ -136,6 +148,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
             self.style.AddObserver(ev, fn)
         self.iren.AddObserver("KeyPressEvent", lambda o, e: self._key(), 1.0)
         self._build()
+        doc.on_change(self._doc_changed)
         self.opacity.valueChanged.connect(self._style)
         for cb in (self.show_long, self.show_tie, self.show_beams, self.show_cols):
             cb.toggled.connect(self._rebuild)
@@ -144,12 +157,54 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.resize(1000, 680)
         self.set_view("3D")
 
+    # ------------------------------------------------------------------ the model changes
+    def _doc_changed(self, what: str):
+        """The window shows the model as it is: another project opened - closed; the model,
+        its bars or its units changed - drawn again (a large picture: on Refresh)."""
+        try:
+            if getattr(self.doc, "project_serial", 0) != self._serial:
+                self._serial = getattr(self.doc, "project_serial", 0)
+                self._stale = False
+                self.close()
+                return
+            if what in ("lock", "results", "references", "file"):
+                return
+            if self._stale:
+                return
+            self._stale = True
+            if len(self.bars.frames) > AUTO_REFRESH_FRAMES:
+                self.refresh_btn.show()
+                self.info.setText("The model changed - Refresh draws its bars as they are now.")
+            else:
+                QtCore.QTimer.singleShot(0, self, self._refresh_if_stale)
+        except RuntimeError:  # (the window is gone)
+            pass
+
+    def _refresh_if_stale(self):
+        if self._stale:
+            self.refresh()
+
+    def refresh(self):
+        """The bars of the model as it is now (the members asked for that are still there)."""
+        m = self.doc.model
+        self._stale = False
+        self.refresh_btn.hide()
+        frames = None if self._frames is None else [n for n in self._frames if n in m.frames]
+        self._L = m.units.factor("length")
+        self.bars = model_bars(m, frames) if frames is None or frames else Bars()
+        if hasattr(self, "_solids"):
+            del self._solids
+        self._rebuild()
+
     # ------------------------------------------------------------------ picture
     def _shown_frames(self):
         m = self.doc.model
         keep = []
         for n in self.bars.frames:
-            col = m.frames[n].type == "Column"
+            f = m.frames.get(n)
+            if f is None:  # (deleted since the picture was drawn: gone at the next refresh)
+                continue
+            col = f.type == "Column"
             if (col and self.show_cols.isChecked()) or (not col and self.show_beams.isChecked()):
                 keep.append(n)
         return keep
@@ -169,7 +224,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
     def _build(self):
         from .extrude import area_solids, frame_solids
         m = self.doc.model
-        L = m.units.factor("length")
+        L = self._L
         self.ren.RemoveAllViewProps()
         frames = set(self._shown_frames())
         b = self.bars
@@ -187,12 +242,13 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.area_actor = self._concrete_actor(asolid, 0.6) if asolid is not None else None
         self.bar_actors = {}
         self._shown = {}
-        for kind, polys, color in (("long", b.long, LONG_COLOR), ("tie", b.tie, TIE_COLOR)):
+        for kind, polys, color in (("long", b.long, LONG_COLOR), ("tie", b.tie, TIE_COLOR),
+                                   ("splice", b.splice, SPLICE_COLOR)):
             ids = [i for i, p in enumerate(polys) if self._in(p, frames)]
             if not ids:
                 continue
             self._shown[kind] = polys
-            pd = _tubes([polys[i] for i in ids], ids, L, 8 if kind == "long" else 6)
+            pd = _tubes([polys[i] for i in ids], ids, L, 6 if kind == "tie" else 8)
             if pd is None:
                 continue
             mp = vtk.vtkPolyDataMapper()
@@ -207,7 +263,9 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self._style()
         n_long = len([p for p in b.long if self._in(p, frames)])
         n_tie = len([p for p in b.tie if self._in(p, frames)])
-        self.info.setText(f"{len(frames)} members with bars · {n_long} bars · {n_tie} stirrups / ties - right drag "
+        n_sp = len([p for p in b.splice if self._in(p, frames)])
+        self.info.setText(f"{len(frames)} members with bars · {n_long} bars · {n_tie} stirrups / ties"
+                          + (f" · {n_sp} mechanical splices" if n_sp else "") + " - right drag "
                           f"to turn, middle drag to pan, wheel to zoom, click a bar to name it" if frames else
                           "No members with bars: give them bars in Add/Edit Beam / Column Rebar.")
 
@@ -313,9 +371,11 @@ class Rebar3DWindow(QtWidgets.QDialog):
         return text
 
     def bar_text(self, kind: str, i: int) -> str:
-        pts, db, owner, size = self._shown.get(kind, self.bars.long if kind == "long" else self.bars.tie)[i]
-        L = self.doc.model.units.factor("length")
-        run = float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1))) * L
+        pts, db, owner, size = self._shown.get(kind, getattr(self.bars, kind, self.bars.long))[i]
+        if kind == "splice":
+            return f"{size} mechanical or welded splice of {owner} (no lap above No. 36)"
+        # (the points are in the units the picture was drawn in - not the model's of now)
+        run = float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1))) * self._L
         what = "bar" if kind == "long" else "stirrup / tie"
         return f"{size} ({db * 1000:.0f} mm) {what} of {owner} · length {run:.2f} m along its centre line"
 
@@ -333,7 +393,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
             if a is not None:
                 a.SetVisibility(v > 0 and on)
                 a.GetProperty().SetOpacity(max(v * a._scale, 0.01))
-        for kind, cb in (("long", self.show_long), ("tie", self.show_tie)):
+        for kind, cb in (("long", self.show_long), ("tie", self.show_tie), ("splice", self.show_long)):
             a = self.bar_actors.get(kind)
             if a is not None:
                 a.SetVisibility(cb.isChecked())

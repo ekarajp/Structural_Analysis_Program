@@ -39,7 +39,10 @@ def test_hooks_and_hooked_development():
     assert standard_hook(0.040)["bend"] == pytest.approx(10 * 0.040)
     assert standard_hook(0.012)["ext180"] == pytest.approx(0.065)  # (65 mm least)
     t = tie_hook(0.009)
-    assert t["bend"] == pytest.approx(0.036) and t["ext90"] == pytest.approx(0.054)
+    # (2026-12-11, on purpose - QA P02: Table 25.3.2 of ACI 318M-19, a 90-degree hook to No. 16
+    # runs the greater of 6 db and 75 mm, not 6 db)
+    assert t["bend"] == pytest.approx(0.036) and t["ext90"] == pytest.approx(0.075)
+    assert tie_hook(0.016)["ext90"] == pytest.approx(0.096) and tie_hook(0.020)["ext90"] == pytest.approx(0.240)
     assert t["ext135"] == pytest.approx(0.075)  # (75 mm least)
     assert tie_hook(0.020)["bend"] == pytest.approx(0.120) and tie_hook(0.020)["ext135"] == pytest.approx(0.120)
     # 390 MPa, 24 MPa, DB20: 390*1.6*1.25*(24/105+0.6) / (23 sqrt 24) * 20^1.5 = 513 mm

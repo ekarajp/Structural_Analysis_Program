@@ -827,8 +827,8 @@ def test_checks_panel_of_the_rebar_windows(app):
     from test_rebar_qa import _stack_model
     assert split_clause("ties @150 > 120 mm beyond lo (ACI 318-19 18.7.5.5)") == \
         ("ties @150 > 120 mm beyond lo", "ACI 318-19 18.7.5.5")
-    assert split_clause("lap of two sizes (DB16 below, DB20 here): ACI 318-19 25.5.1.4") == \
-        ("lap of two sizes (DB16 below, DB20 here)", "ACI 318-19 25.5.1.4")
+    assert split_clause("DB16 below, DB20 here: lap 889 mm, ld of DB20 governs (ACI 318-19 25.5.2.2)") == \
+        ("DB16 below, DB20 here: lap 889 mm, ld of DB20 governs", "ACI 318-19 25.5.2.2")
     # beam: a support's stirrups wider than seismic detailing allows
     m = _model(xs=(0, 6, 12), cols=(0, 6, 12))
     write_span(m, _span(m, "B0"), _bars())
@@ -854,8 +854,11 @@ def test_checks_panel_of_the_rebar_windows(app):
     # (2026-12-11, on purpose: the checks name the storey - S2 - not the frame U0)
     assert any(x["where"] == "S2" and x["target"] == "U0" and x["clause"] == "ACI 318-19 18.7.5.5" and x["severity"] == WARNING
                for x in rows)
-    lap = next(x for x in rows if "lap of two sizes" in x["text"])
-    assert lap["severity"] == INFO and lap["clause"] == "ACI 318-19 25.5.1.4"
+    # (2026-12-11, on purpose - QA D02: the lap of two sizes is the greater of ld of the larger
+    # bar and the lap of the smaller, 25.5.2.2; the note says the length and what governs)
+    lap = next(x for x in rows if "DB20 below, DB16 here" in x["text"])
+    assert lap["severity"] == INFO and lap["clause"] == "ACI 318-19 25.5.2.2"
+    assert "lap 0.889 m, ld of DB20 governs" in lap["text"]  # (ld DB20 889 mm > lap DB16 749 mm)
     c.checks._clicked(c.checks.table.topLevelItem(rows.index(lap)), 0)
     assert c.tabs.currentWidget() is c.tab_of[lap["target"]]
     c.reject()

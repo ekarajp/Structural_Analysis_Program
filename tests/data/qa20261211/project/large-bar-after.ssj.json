@@ -1,0 +1,640 @@
+{
+ "schema_version": "2.14",
+ "units": {
+  "force": "kN",
+  "length": "m",
+  "temperature": "C"
+ },
+ "display_units": {
+  "section_dim": "mm"
+ },
+ "info": {
+  "_type": "ProjectInfo",
+  "name": "qa",
+  "engineer": "",
+  "company": "",
+  "notes": "",
+  "number": "",
+  "location": "",
+  "owner": "",
+  "license_no": "",
+  "checker": "",
+  "logo": "",
+  "revision": "",
+  "date": "",
+  "design_codes": ""
+ },
+ "options": {
+  "_type": "AnalysisOptions",
+  "active_dofs": [
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "floor_mesh_max_size": null,
+  "wall_mesh_max_size": null,
+  "merge_tolerance": 0.001,
+  "auto_line_constraints": true,
+  "default_stations": 3,
+  "gravity": null,
+  "auto_base_restraints": false,
+  "slab_column_rigid_zone": true,
+  "frame_auto_end_offsets": true,
+  "rigid_zone_factor_concrete": 0.5,
+  "rigid_zone_factor_steel": 0.0,
+  "rigid_zone_factor_other": 0.0,
+  "mesh_refine_check": false,
+  "mesh_refine_tolerance": 0.02,
+  "fine_mesh_factor": null,
+  "fine_mesh_report": "",
+  "fine_mesh_signature": "",
+  "fine_mesh_size_min": null,
+  "fine_mesh_size_max": null,
+  "use_fine_mesh": false,
+  "grid_mode": "story"
+ },
+ "materials": {
+  "C28": {
+   "_type": "Material",
+   "name": "C28",
+   "E": 25000000.0,
+   "fc": 28000.0
+  },
+  "SD40": {
+   "_type": "Material",
+   "name": "SD40",
+   "type": "Rebar",
+   "E": 200000000.0,
+   "fy": 400000.0,
+   "fu": 560000.0
+  },
+  "SR24": {
+   "_type": "Material",
+   "name": "SR24",
+   "type": "Rebar",
+   "E": 200000000.0,
+   "fy": 240000.0,
+   "fu": 385000.0
+  },
+  "S275": {
+   "_type": "Material",
+   "name": "S275",
+   "type": "Steel",
+   "E": 200000000.0,
+   "fy": 275000.0,
+   "fu": 430000.0
+  }
+ },
+ "rebar_sizes": {
+  "DB20": {
+   "_type": "RebarSize",
+   "name": "DB20",
+   "diameter": 0.02,
+   "area": 0.00031415926535897936
+  },
+  "DB16": {
+   "_type": "RebarSize",
+   "name": "DB16",
+   "diameter": 0.016,
+   "area": 0.00020106192982974677
+  },
+  "DB12": {
+   "_type": "RebarSize",
+   "name": "DB12",
+   "diameter": 0.012,
+   "area": 0.00011309733552923255
+  },
+  "RB9": {
+   "_type": "RebarSize",
+   "name": "RB9",
+   "diameter": 0.009,
+   "area": 6.36172512351933e-05
+  },
+  "RB10": {
+   "_type": "RebarSize",
+   "name": "RB10",
+   "diameter": 0.01,
+   "area": 7.853981633974484e-05
+  },
+  "No10": {
+   "_type": "RebarSize",
+   "name": "No10",
+   "diameter": 0.0095,
+   "area": 7.08821842466197e-05
+  },
+  "No43": {
+   "_type": "RebarSize",
+   "name": "No43",
+   "diameter": 0.043,
+   "area": 0.0014522012041218817
+  }
+ },
+ "frame_sections": {
+  "B30x60": {
+   "_type": "FrameSection",
+   "name": "B30x60",
+   "material": "C28",
+   "shape": "Rectangular",
+   "t3": 0.6,
+   "t2": 0.3,
+   "A": 0.18,
+   "J": 0.003707859374999999,
+   "I33": 0.005399999999999999,
+   "I22": 0.0013499999999999999,
+   "As2": 0.15,
+   "As3": 0.15
+  },
+  "G40x80": {
+   "_type": "FrameSection",
+   "name": "G40x80",
+   "material": "C28",
+   "shape": "Rectangular",
+   "t3": 0.8,
+   "t2": 0.4,
+   "A": 0.32000000000000006,
+   "J": 0.01171866666666667,
+   "I33": 0.017066666666666674,
+   "I22": 0.004266666666666669,
+   "As2": 0.2666666666666667,
+   "As3": 0.2666666666666667
+  },
+  "C40": {
+   "_type": "FrameSection",
+   "name": "C40",
+   "material": "C28",
+   "shape": "Rectangular",
+   "t3": 0.8,
+   "t2": 0.8,
+   "A": 0.6400000000000001,
+   "J": 0.05768533333333335,
+   "I33": 0.03413333333333335,
+   "I22": 0.03413333333333335,
+   "As2": 0.5333333333333334,
+   "As3": 0.5333333333333334
+  },
+  "STEEL": {
+   "_type": "FrameSection",
+   "name": "STEEL",
+   "material": "S275",
+   "shape": "Rectangular",
+   "t3": 0.4,
+   "t2": 0.2,
+   "A": 0.08000000000000002,
+   "J": 0.0007324166666666669,
+   "I33": 0.0010666666666666672,
+   "I22": 0.0002666666666666668,
+   "As2": 0.06666666666666668,
+   "As3": 0.06666666666666668
+  }
+ },
+ "shell_sections": {},
+ "stories": {},
+ "towers": {},
+ "grid_systems": {},
+ "grid_lines": [],
+ "diaphragms": {},
+ "points": {
+  "P0": {
+   "_type": "Point",
+   "name": "P0",
+   "x": 0,
+   "y": 0,
+   "z": 3
+  },
+  "P6": {
+   "_type": "Point",
+   "name": "P6",
+   "x": 6,
+   "y": 0,
+   "z": 3
+  },
+  "P12": {
+   "_type": "Point",
+   "name": "P12",
+   "x": 12,
+   "y": 0,
+   "z": 3
+  },
+  "Q0": {
+   "_type": "Point",
+   "name": "Q0",
+   "x": 0,
+   "y": 0,
+   "z": 0,
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "Q6": {
+   "_type": "Point",
+   "name": "Q6",
+   "x": 6,
+   "y": 0,
+   "z": 0,
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "Q12": {
+   "_type": "Point",
+   "name": "Q12",
+   "x": 12,
+   "y": 0,
+   "z": 0,
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  }
+ },
+ "frames": {
+  "C0": {
+   "_type": "Frame",
+   "name": "C0",
+   "point_i": "Q0",
+   "point_j": "P0",
+   "section": "C40",
+   "type": "Column",
+   "story": "S1",
+   "rebar": {
+    "_type": "ColumnRebar",
+    "long_material": "SD40",
+    "tie_material": "SR24",
+    "cover": 0.04,
+    "bar_size": "No43",
+    "bars_2": 3,
+    "bars_3": 3,
+    "bars_total": 8,
+    "tie_size": "RB10",
+    "tie_legs_2": 3,
+    "tie_spacing": 0.1,
+    "tie_spacing_end": 0.075,
+    "end_length": 0.5,
+    "end_length_top": 0.5
+   }
+  },
+  "C6": {
+   "_type": "Frame",
+   "name": "C6",
+   "point_i": "Q6",
+   "point_j": "P6",
+   "section": "C40",
+   "type": "Column",
+   "story": "S1"
+  },
+  "C12": {
+   "_type": "Frame",
+   "name": "C12",
+   "point_i": "Q12",
+   "point_j": "P12",
+   "section": "C40",
+   "type": "Column",
+   "story": "S1"
+  },
+  "B0": {
+   "_type": "Frame",
+   "name": "B0",
+   "point_i": "P0",
+   "point_j": "P6",
+   "section": "B30x60",
+   "story": "S1"
+  },
+  "B6": {
+   "_type": "Frame",
+   "name": "B6",
+   "point_i": "P6",
+   "point_j": "P12",
+   "section": "B30x60",
+   "story": "S1"
+  }
+ },
+ "areas": {},
+ "groups": {},
+ "line_springs": {},
+ "tendons": {},
+ "panel_loads": {},
+ "design_strips": {},
+ "references": {},
+ "attachments": {},
+ "load_patterns": {},
+ "mass_sources": {
+  "MsSrc1": {
+   "_type": "MassSource"
+  }
+ },
+ "functions": {},
+ "load_cases": {},
+ "load_combinations": {},
+ "nonlinear_materials": {},
+ "fiber_sections": {},
+ "frame_nonlinear": {},
+ "hinge_properties": {},
+ "link_properties": {},
+ "links": {},
+ "design": {
+  "_type": "DesignPreferences",
+  "project": {
+   "_type": "ProjectSettings",
+   "concrete_frame": "C28",
+   "concrete_slab": "C28",
+   "concrete_wall": "C28",
+   "steel": "S275",
+   "rebar": "SD40",
+   "tie": "SR24",
+   "detailing_own": {
+    "No43": {
+     "lap": 0.6
+    }
+   }
+  }
+ },
+ "label_rules": {
+  "_type": "LabelRules"
+ },
+ "defaults": {
+  "Material": {
+   "type": "Concrete",
+   "nu": 0.2,
+   "G": null,
+   "weight_density": 0.0,
+   "mass_density": null,
+   "alpha": 0.0,
+   "fy": null,
+   "fu": null,
+   "damping": 0.0,
+   "color": null,
+   "notes": "",
+   "nonlinear": null,
+   "fc": null
+  },
+  "RebarSize": {
+   "standard": "",
+   "notes": ""
+  },
+  "FrameSection": {
+   "tf": null,
+   "tw": null,
+   "t2b": null,
+   "tfb": null,
+   "dis": null,
+   "lip": null,
+   "r": null,
+   "r2": null,
+   "modifiers": {
+    "_type": "FrameModifiers",
+    "A": 1.0,
+    "As2": 1.0,
+    "As3": 1.0,
+    "J": 1.0,
+    "I22": 1.0,
+    "I33": 1.0,
+    "mass": 1.0,
+    "weight": 1.0
+   },
+   "mass_per_length": 0.0,
+   "weight_per_length": 0.0,
+   "design_type": "",
+   "rebar": {},
+   "color": null,
+   "notes": "",
+   "nonprismatic": [],
+   "params": {},
+   "geometry": [],
+   "source": ""
+  },
+  "Point": {
+   "label": null,
+   "story": null,
+   "restraints": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "springs": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotational_springs": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "mass": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotational_mass": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "diaphragm": null,
+   "panel_zone": null,
+   "loads": [],
+   "is_auto": false,
+   "local_axes": null,
+   "ground_displacements": []
+  },
+  "Frame": {
+   "label": null,
+   "angle": 0.0,
+   "releases_i": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "releases_j": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "fixity_i_trans": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "fixity_i_rot": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "fixity_j_trans": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "fixity_j_rot": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "end_offset_i": 0.0,
+   "end_offset_j": 0.0,
+   "rigid_factor": null,
+   "auto_end_offsets": null,
+   "cardinal_point": 10,
+   "display_cardinal": null,
+   "joint_offset_i": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "joint_offset_j": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "joint_offset_local": false,
+   "offsets_in_analysis": true,
+   "real_axis": null,
+   "real_axis_offset_i": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "real_axis_offset_j": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "modifiers": null,
+   "mass_per_length": 0.0,
+   "tension_limit": null,
+   "compression_limit": null,
+   "auto_mesh": true,
+   "mesh_at_intersections": true,
+   "mesh_at_floor": true,
+   "max_station_spacing": null,
+   "min_stations": 3,
+   "pier": null,
+   "spandrel": null,
+   "loads": [],
+   "group": null,
+   "foundation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "nonlinear": null,
+   "hinges": [],
+   "reinforcement": null,
+   "rebar": null,
+   "type": "Beam"
+  },
+  "ColumnRebar": {
+   "name": "",
+   "tie_legs_3": 2,
+   "aggregate": 0.0,
+   "locked": true,
+   "notes": "",
+   "label": "",
+   "tag_locked": false,
+   "auto_name": true,
+   "cover_own": false
+  },
+  "MassSource": {
+   "name": "MsSrc1",
+   "include_element_mass": true,
+   "include_added_mass": true,
+   "include_lateral": true,
+   "include_vertical": false,
+   "lump_at_stories": true,
+   "load_patterns": {},
+   "is_default": true
+  },
+  "DesignPreferences": {
+   "concrete_frame": {
+    "_type": "ConcreteFramePrefs",
+    "beam_cover": null,
+    "column_cover": null,
+    "slab_cover": null,
+    "seismic": true,
+    "seismic_frame": "special"
+   },
+   "slab_column_drift": {
+    "_type": "SlabColumnDriftPrefs",
+    "code": "ACI 318-19",
+    "phi": 0.75,
+    "lam": 1.0,
+    "combos": [],
+    "seismic_cases": []
+   },
+   "slab_model": {
+    "_type": "SlabDesignModelPrefs",
+    "beams": "flexible",
+    "columns": "fixed",
+    "include_shell": true,
+    "stories": []
+   },
+   "beam_reinforcement": {},
+   "column_reinforcement": {}
+  },
+  "ProjectSettings": {
+   "concrete_code": "ACI 318-19",
+   "steel_code": "AISC 360-16",
+   "cold_formed_code": "AISI S100-16",
+   "wind_code": "ASCE 7-16",
+   "seismic_code": "ASCE 7-16",
+   "also_meet": [],
+   "local_laws": [],
+   "cold_formed": "",
+   "detailing_code": "ACI 318-19",
+   "units": "",
+   "display_units": {}
+  },
+  "LabelRules": {
+   "prefixes": {
+    "Beam": "B",
+    "Column": "C",
+    "Brace": "D",
+    "Null": "N",
+    "Rigid": "RL",
+    "Floor": "F",
+    "Wall": "W",
+    "Ramp": "R",
+    "Opening": "O",
+    "Joint": ""
+   },
+   "order": "YX",
+   "corner": "bottom-left",
+   "per_story": true,
+   "by_type": true,
+   "start": 1,
+   "step": 1,
+   "digits": 0,
+   "story_tag": "none",
+   "story_sep": "-",
+   "joints": true,
+   "frames": true,
+   "shells": true
+  }
+ }
+}

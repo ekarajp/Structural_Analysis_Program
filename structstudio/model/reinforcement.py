@@ -1384,8 +1384,25 @@ def set_lengths(model, kind: str, r, sections: Sequence[str] = ()) -> List[dict]
             row = {"size": size, "section": sec or "", "fc": fc, "fy": fy,
                    "bottom": development(db, fy, fc, False, cover, gap, code=code),
                    "top": development(db, fy, fc, kind != "Column", cover, gap, code=code)}
+            if is_plain_bar(sizes[size]):
+                # (25.4.2 is for deformed bars: a plain round bar's lengths are not worked out -
+                # said, never passed off as its own)
+                for side in ("bottom", "top"):
+                    if row[side]["ld"]:
+                        row[side]["notes"].append(PLAIN_NOTE)
             rows.append(apply_own_lengths(model, row))
     return rows
+
+
+PLAIN_NOTE = "plain bar: ld, lap are a deformed bar's - check"
+
+
+def is_plain_bar(size) -> bool:
+    """A plain round bar (the catalog's "round" bars, or one named as TIS 20 names them: RB9),
+    not a deformed one."""
+    import re
+    return "round" in (getattr(size, "standard", "") or "").lower() or \
+        bool(re.fullmatch(r"RB\d+(\.\d+)?", (getattr(size, "name", "") or "").strip(), re.I))
 
 
 def controlling_lengths(rows: List[dict]) -> Dict[str, dict]:

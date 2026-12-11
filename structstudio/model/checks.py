@@ -239,9 +239,9 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
         out.append(GeometryIssue(sev, code, msg, frames=frames))
     for tag, cols in column_tag_conflicts(model):
         out.append(GeometryIssue("warning", "REBAR_TAG_CONFLICT",
-                                 f"Column tag {tag} is on columns with different bars or sizes ({', '.join(cols[:8])}): "
-                                 f"one tag in the drawings would stand for two details - give one of them another tag "
-                                 f"(or Auto Tag)", frames=cols))
+                                 f"Column tag {tag} is on column stacks with different bars or sizes "
+                                 f"({', '.join(cols[:8])}): one tag in the drawings would stand for two details - give "
+                                 f"one of them another tag (or Auto Tag)", frames=cols))
     for tag, firsts in tag_conflicts(model):
         out.append(GeometryIssue("warning", "REBAR_TAG_CONFLICT",
                                  f"Beam tag {tag} is on spans with different bars or sizes ({', '.join(firsts[:8])}): "

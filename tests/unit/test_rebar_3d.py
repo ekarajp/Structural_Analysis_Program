@@ -106,11 +106,24 @@ def test_column_bars_lapped_into_the_column_above():
     lap = next(r for r in set_lengths(m, "Column", m.frames["C0"].rebar, [m.frames["C0"].section])
                if r["size"] == "DB20")["bottom"]["lap"]
     assert lap > 0.3
+    # (2026-12-11, on purpose - QA D04: in a special frame the lap lies about the middle of the
+    # storey above, 18.7.4.4; from the floor only with seismic detailing off / intermediate)
+    m.design.concrete_frame.seismic = False
     b = model_bars(m, ["C0", "U0"])
     low = [p for p, _db, o, _s in b.long if o == "C0"]
     high = [p for p, _db, o, _s in b.long if o == "U0"]
     assert all(len(p) == 2 and p[-1][2] == pytest.approx(3.0 + lap) for p in low)  # (straight, lapped)
+    assert all(p[:, 2].min() == pytest.approx(3.0) for p in high)
     assert all(p[:, 2].max() == pytest.approx(6.0 - 0.08) for p in high)  # (the top: hooked)
+    m.design.concrete_frame.seismic = True
+    assert m.design.concrete_frame.seismic_frame == "special"
+    b = model_bars(m, ["C0", "U0"])
+    low = [p for p, _db, o, _s in b.long if o == "C0"]
+    high = [p for p, _db, o, _s in b.long if o == "U0"]
+    start = 3.0 / 2 - lap / 2  # (the storey above: 3 m clear, no beam at its top)
+    assert all(len(p) == 2 and p[-1][2] == pytest.approx(3.0 + start + lap) for p in low)
+    assert all(p[:, 2].min() == pytest.approx(3.0 + start) for p in high)
+    assert 3.0 + 0.75 <= 3.0 + start and 3.0 + start + lap <= 3.0 + 2.25  # (within the centre half)
 
 
 def test_all_members_with_bars_by_default():

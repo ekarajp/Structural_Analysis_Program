@@ -218,3 +218,353 @@ def test_undo_of_a_rebar_edit_keeps_the_results_and_the_lock():
     doc.ask_unlock = lambda: asked.append(1) or True
     doc.edit(lambda mm: setattr(mm.frames["B0"], "angle", 10.0))
     assert asked and doc.results is None
+
+
+# ------------------------------------------------- column bars (D01 - D08, P01 - P03)
+def _col(size="DB20", **kw):
+    from structstudio.model.column_rebar import ColumnRebar
+    return ColumnRebar(**{**dict(long_material="SD40", tie_material="SR24", cover=0.04, bar_size=size, tie_size="RB9",
+                                 bars_2=3, bars_3=3, bars_total=8, tie_spacing=0.10, tie_spacing_end=0.075,
+                                 tie_legs_2=3, tie_legs_3=3), **kw})
+
+
+def _load(folder, name):
+    return Model.from_json(str(QA / folder / f"{name}.ssj.json"))
+
+
+def _z_ends(model, frames):
+    from structstudio.app.rebar_3d import model_bars
+    b = model_bars(model, frames)
+    return b, {n: [(float(p[:, 2].min()), float(p[:, 2].max())) for p, _d, o, _s in b.long if o == n] for n in frames}
+
+
+@pytest.mark.parametrize("fy, spacing, limit", [(420, 0.12, None), (420, 0.13, 120), (550, 0.10, None), (550, 0.11, 100),
+                                                (550, 0.13, 100)])
+def test_ties_beyond_lo_by_the_grade_of_the_bars(fy, spacing, limit):
+    """D01.  ACI 318M-19 18.7.5.5: beyond lo the ties are no farther apart than 150 mm,
+    6 db of the smallest Grade 420 longitudinal bar, 5 db of the smallest Grade 550 one -
+    DB20: 120 mm and 100 mm.  At the limit: no warning; above it: the limit said."""
+    from structstudio.model.properties import Material
+    from structstudio.model.seismic import column_limits, column_seismic_problems
+    m = _load("design", "seismic-grade550-ties-110")
+    assert m.design.concrete_frame.seismic and m.design.concrete_frame.seismic_frame == "special"
+    m.materials["Grade"] = Material("Grade", type="Rebar", E=200e6, fy=fy * 1000.0, fu=fy * 1200.0)
+    m.frames["C0"].rebar = _col(long_material="Grade", tie_spacing=spacing)
+    r = m.frames["C0"].rebar
+    assert column_limits(m, "C0", r)[1] == (pytest.approx((5 if fy > 420 else 6) * 0.020), "ACI 318-19 18.7.5.5")
+    said = [p for p in column_seismic_problems(m, "C0", r) if "beyond lo" in p]
+    if limit is None:
+        assert not said
+    else:
+        assert said == [f"ties @{spacing * 1000:.0f} > {limit} mm beyond lo (ACI 318-19 18.7.5.5)"]
+
+
+def test_the_fixture_of_grade_550_at_110_mm_warns_in_check_model_and_the_window(app):
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.app.document import Document
+    from structstudio.model.checks import geometry_issues
+    m = _load("design", "seismic-grade550-ties-110")
+    assert any(i.code == "REBAR_SEISMIC_SPACING" and "ties @110 > 100 mm beyond lo" in i.message for i in geometry_issues(m))
+    d = ColumnRebarDialog(Document(m), ["C0"])
+    d.redraw()
+    assert any("ties @110 > 100 mm beyond lo" in x["text"] for x in d.checks.items)
+    d.reject()
+
+
+@pytest.mark.parametrize("name, below, above, length, rule", [
+    ("lap-equal", "DB20", "DB20", 1.156127, ""),
+    ("lap-small-to-large", "DB16", "DB32", 1.422925, "ld of DB32 governs (ACI 318-19 25.5.2.2)"),
+    ("lap-large-to-small", "DB32", "DB16", 1.422925, "ld of DB32 governs (ACI 318-19 25.5.2.2)")])
+def test_lap_of_column_bars_of_two_sizes(name, below, above, length, rule):
+    """D02.  25.5.2.2: the greater of ld of the larger bar and the tension lap of the
+    smaller.  f'c 28, fy 400, 25.4.2.3: lap DB16 = 1.3 x 400 x 16 / (2.1 sqrt 28) = 748.730,
+    ld DB32 = 400 x 32 / (1.7 sqrt 28) = 1422.925, lap DB20 = 1.3 x 400 x 20 / (1.7 sqrt 28)
+    = 1156.127 mm - the same whichever size is below, in the table and in the 3-D bars."""
+    from structstudio.model.column_rebar import column_splice
+    hand = {"lap-equal": 1.3 * 400 * 0.020 / (1.7 * math.sqrt(28)),
+            "lap-small-to-large": max(400 * 0.032 / (1.7 * math.sqrt(28)), 1.3 * 400 * 0.016 / (2.1 * math.sqrt(28))),
+            "lap-large-to-small": max(400 * 0.032 / (1.7 * math.sqrt(28)), 1.3 * 400 * 0.016 / (2.1 * math.sqrt(28)))}[name]
+    assert hand == pytest.approx(length, abs=1e-6)
+    m = _load("design", name)
+    assert (m.frames["C0"].rebar.bar_size, m.frames["U0"].rebar.bar_size) == (below, above)
+    sp = column_splice(m, "C0", "U0")
+    assert sp["kind"] == "lap" and sp["length"] == pytest.approx(hand, abs=1e-9) and sp["rule"] == rule
+    for seismic in (False, True):  # (from the floor; in a special frame about the middle of the storey)
+        m.design.concrete_frame.seismic = seismic
+        sp = column_splice(m, "C0", "U0")
+        start = (3.0 / 2 - hand / 2) if seismic else 0.0
+        assert sp["start"] == pytest.approx(start, abs=1e-9)
+        _, z = _z_ends(m, ["C0", "U0"])
+        assert len(z["C0"]) == 8 and all(hi == pytest.approx(3.0 + start + hand, abs=1e-6) for _lo, hi in z["C0"])
+        assert all(lo == pytest.approx(3.0 + start, abs=1e-6) for lo, _hi in z["U0"])
+        # units: the same splice in N mm and kip ft
+    for units in ("N mm", "kip ft"):
+        mm = m.convert_units(units)
+        assert column_splice(mm, "C0", "U0")["length"] == pytest.approx(hand, abs=1e-9)
+
+
+def test_no_lap_is_drawn_where_none_is_permitted(app):
+    """D03.  43 mm bars (above No. 36, 25.5.1.1): the table says no lap, and the 3-D bars
+    stop at the floor with a splice sleeve on each - not a 1912 mm 'lap' (their ld)."""
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.app.document import Document
+    from structstudio.model.column_rebar import column_rows, column_splice
+    m = _load("design", "lap-large-prohibited")
+    sp = column_splice(m, "C0", "U0")
+    assert sp["kind"] == "mechanical" and sp["length"] == 0.0 and "25.5.1.1" in sp["rule"]
+    b, z = _z_ends(m, ["C0", "U0"])
+    assert all(hi == pytest.approx(3.0) for _lo, hi in z["C0"]) and all(lo == pytest.approx(3.0) for lo, _hi in z["U0"])
+    sleeves = [s for s in b.splice if s[2] == "C0"]
+    assert len(sleeves) == 8 and all(s[0][:, 2].mean() == pytest.approx(3.0) and s[3] == "No14" for s in sleeves)
+    row = next(r for r in column_rows(m) if r["column"] == "C0")
+    assert "lap: not permitted" in row["lap"] and "to U0 above: mechanical or welded splice" in row["lap"]
+    d = ColumnRebarDialog(Document(m), ["C0", "U0"])
+    d.redraw()
+    note = next(x for x in d.checks.items if "mechanical or welded splice" in x["text"])
+    assert note["clause"] == "ACI 318-19 25.5.1.1" and note["target"] == "U0"
+    d.reject()
+    # a size that may be lapped meeting one that may not: no lap either
+    m.frames["C0"].rebar = _col("DB20")
+    assert column_splice(m, "C0", "U0")["kind"] == "mechanical"
+
+
+def test_lap_of_a_special_frame_lies_in_the_centre_half_of_the_column():
+    """D04.  18.7.4.4: lap splices only within the centre half of the member length.  The
+    two-storey frame: floor at 3.0, beam 600 deep above - clear height 2.4, its centre half
+    3.6 to 4.8; DB20 lap 1156 about the middle: 3.622 to 4.778.  Ordinary: from the floor."""
+    from structstudio.model.checks import geometry_issues
+    from structstudio.model.column_rebar import clear_height, column_splice
+    m = _load("design", "two-storey-special-frame")
+    assert m.design.concrete_frame.seismic and m.design.concrete_frame.seismic_frame == "special"
+    assert clear_height(m, "U0") == pytest.approx(2.4)
+    lap = 1.3 * 400 * 0.020 / (1.7 * math.sqrt(28))
+    sp = column_splice(m, "C0", "U0")
+    assert sp["start"] == pytest.approx(1.2 - lap / 2) and not sp["problems"]
+    b, z = _z_ends(m, ["C0", "U0"])
+    lo, hi = z["U0"][0][0], z["C0"][0][1]  # (the lap: from where the upper bars start to where the lower end)
+    assert (lo, hi) == pytest.approx((3.0 + 1.2 - lap / 2, 3.0 + 1.2 + lap / 2), abs=1e-6)
+    assert 3.6 <= lo and hi <= 4.8
+    # the lap is enclosed in the closer ties of the ends (18.7.5.3 spacing)
+    zs = sorted({round(float(p[0][2]), 6) for p, _d, o, _s in b.tie if o == "U0" and len(p) > 20})
+    gaps = [(a, b_ - a) for a, b_ in zip(zs, zs[1:]) if lo <= a and b_ <= hi]
+    assert gaps and max(g for _a, g in gaps) <= 0.075 + 1e-6
+    # seismic detailing off, or an intermediate frame: the lap from the floor
+    for seismic, kind in ((False, "special"), (True, "intermediate")):
+        m.design.concrete_frame.seismic, m.design.concrete_frame.seismic_frame = seismic, kind
+        _, z = _z_ends(m, ["C0", "U0"])
+        assert z["U0"][0][0] == pytest.approx(3.0) and z["C0"][0][1] == pytest.approx(3.0 + lap, abs=1e-6)
+    # no room: a lap longer than half the clear height is a problem (Check Model says it)
+    m.design.concrete_frame.seismic, m.design.concrete_frame.seismic_frame = True, "special"
+    m.frames["C0"].rebar = _col("DB32")
+    m.frames["U0"].rebar = _col("DB32")
+    sp = column_splice(m, "C0", "U0")
+    assert sp["length"] > 1.2 and sp["start"] == pytest.approx(1.2 - sp["length"] / 2)  # (still about the middle)
+    assert sp["problems"] == [f"lap {sp['length'] * 1000:.0f} > half the clear height 1200 mm (ACI 318-19 18.7.4.4)"]
+    assert any(i.code == "REBAR_COLUMN_SPLICE" and "half the clear height" in i.message for i in geometry_issues(m))
+
+
+def test_bars_under_a_steel_column_end_in_the_floor(app):
+    """D06.  A concrete column under a steel one (no bars above to lap with): its bars are
+    turned into the floor, not run 1156 mm up into the steel column."""
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.app.document import Document
+    from structstudio.model.column_rebar import column_splice
+    m = _load("design", "steel-above")
+    assert m.materials[m.frame_sections[m.frames["U0"].section].material].type == "Steel"
+    sp = column_splice(m, "C0", "U0")
+    assert sp["kind"] == "hook" and sp["notes"] == ["U0 above is not concrete: bars end in the floor"]
+    b, z = _z_ends(m, ["C0"])
+    assert len(z["C0"]) == 8 and all(hi <= 3.0 for _lo, hi in z["C0"])
+    assert all(hi == pytest.approx(3.0 - 0.04 - 2 * 0.020) for _lo, hi in z["C0"])  # (under the floor's top bars)
+    assert all(len(p) > 2 for p, _d, o, _s in b.long if o == "C0")  # (hooked)
+    d = ColumnRebarDialog(Document(m), ["C0"])
+    d.redraw()
+    assert any("U0 above is not concrete" in x["text"] for x in d.checks.items)
+    d.reject()
+    # concrete on concrete with bars: lapped as before
+    m2 = _load("design", "lap-equal")
+    assert column_splice(m2, "C0", "U0")["kind"] == "lap"
+    # a concrete column above that has no bars yet: nothing to lap with either
+    m2.frames["U0"].rebar = None
+    assert column_splice(m2, "C0", "U0")["kind"] == "hook"
+
+
+@pytest.mark.parametrize("units", ["kN m", "kip in"])
+def test_circular_hoop_is_lapped_and_hooked(units):
+    """D07.  ACI 318M-19 25.7.2.4.1 / 25.3.4: a circular tie's ends lap at least 150 mm and
+    end in hooks of at least 90 degrees that engage a longitudinal bar, their extensions into
+    the core (RB9: the greater of 6 db and 75 mm, Table 25.3.2); the laps of adjacent hoops
+    staggered round the column."""
+    from structstudio.app.rebar_3d import model_bars
+    m = _load("design", "round-hoops")
+    if units != "kN m":
+        m = m.convert_units(units)
+    L = m.units.factor("length")
+    hoops = [p * L for p, _d, o, _s in model_bars(m, ["C0"]).tie if o == "C0"]
+    assert len(hoops) > 10
+    rr = 0.200 - 0.040 - 0.0045  # (the hoop's centre line)
+    R = 2.5 * 0.009  # (bend: 4 db inside diameter)
+    starts = []
+    for p in hoops[:6]:
+        xy = p[:, :2]
+        rad = np.linalg.norm(xy, axis=1)
+        on = rad > rr - 1e-6
+        assert rad.max() == pytest.approx(rr, abs=1e-6)
+        ang = np.unwrap(np.arctan2(xy[on, 1], xy[on, 0]))
+        sweep = abs(ang[-1] - ang[0])
+        assert (sweep - 2 * math.pi) * rr >= 0.150 - 1e-6  # (lapped 150 mm at least)
+        assert (sweep - 2 * math.pi) == pytest.approx(math.pi / 2, abs=1e-6)  # (8 bars: over two bar spacings)
+        for end, nxt in ((0, 1), (-1, -2)):  # (each end: straight into the core)
+            tail = xy[end] - xy[nxt]
+            assert np.linalg.norm(tail) == pytest.approx(0.075, abs=1e-6)
+            mid = (xy[end] + xy[nxt]) / 2
+            inward = -xy[nxt] / np.linalg.norm(xy[nxt])
+            # the tail runs parallel to the radius at the bar it wraps (a 90-degree bend)
+            a_end = ang[0] if end == 0 else ang[-1]
+            radial_in = -np.array([math.cos(a_end), math.sin(a_end)])
+            assert float(tail @ radial_in) / np.linalg.norm(tail) == pytest.approx(1.0, abs=1e-6)
+            assert np.linalg.norm(xy[end]) < np.linalg.norm(mid) < rr and float(tail @ inward) > 0
+        # the hook is at a longitudinal bar (the bars at 0, 45, 90 ... degrees)
+        assert (ang[0] / (math.pi / 4)) == pytest.approx(round(ang[0] / (math.pi / 4)), abs=1e-6)
+        starts.append(round(ang[0] % (2 * math.pi), 6))
+    assert len(set(starts[:4])) == 4  # (the laps go round the column from hoop to hoop)
+
+
+def test_one_tag_for_a_column_stack_is_not_a_conflict():
+    """D08.  A tag names a column stack: storeys with different bars under one tag are one
+    detail; two stacks under one tag must match storey by storey."""
+    from structstudio.model.checks import geometry_issues
+    from structstudio.model.column_rebar import auto_tag_columns, column_tag_conflicts
+    m = _load("design", "tag-stack")
+    assert {n: m.frames[n].rebar.label for n in ("C0", "U0")} == {"C0": "K1", "U0": "K1"}
+    assert m.frames["C0"].rebar.bar_size != m.frames["U0"].rebar.bar_size
+    assert column_tag_conflicts(m) == []
+    assert not [i for i in geometry_issues(m) if i.code == "REBAR_TAG_CONFLICT"]
+    for n in ("C0", "U0"):
+        m.frames[n].rebar.tag_locked = False
+    auto_tag_columns(m)
+    assert not [i for i in geometry_issues(m) if i.code == "REBAR_TAG_CONFLICT"]
+    # the other stack (C6, U6): the same tag with other details - still a conflict
+    tag = m.frames["C0"].rebar.label
+    m.frames["C6"].rebar = _col("DB20", label=tag, tag_locked=True)
+    m.frames["U6"].rebar = _col("DB20", label=tag, tag_locked=True)
+    assert column_tag_conflicts(m) == [(tag, ["C0", "U0", "C6", "U6"])]
+    assert [i.code for i in geometry_issues(m) if i.code == "REBAR_TAG_CONFLICT"] == ["REBAR_TAG_CONFLICT"]
+    # the same details storey by storey: one tag for both stacks
+    m.frames["C6"].rebar.bar_size = m.frames["C0"].rebar.bar_size
+    m.frames["U6"].rebar.bar_size = m.frames["U0"].rebar.bar_size
+    for a, b in (("C0", "C6"), ("U0", "U6")):
+        for f in ("tie_spacing", "tie_spacing_end", "end_length", "end_length_top", "bars_2", "bars_3", "tie_legs_2",
+                  "tie_legs_3", "cover", "long_material", "tie_material", "tie_size", "aggregate", "bars_total"):
+            setattr(m.frames[b].rebar, f, getattr(m.frames[a].rebar, f))
+    assert column_tag_conflicts(m) == []
+
+
+def test_copied_bars_leave_the_stack_one_tag():
+    """A3.  Copying a column's bars onto one storey of another stack: that storey keeps
+    its stack's tag."""
+    from structstudio.model.column_rebar import copy_to_columns
+    m = _load("design", "tag-stack")
+    m.frames["C6"].rebar = _col("DB20", label="K9", tag_locked=True)
+    m.frames["U6"].rebar = _col("DB20", label="K9", tag_locked=True)
+    assert copy_to_columns(m, "C0", ["U6"])["done"] == ["U6"]
+    assert m.frames["U6"].rebar.bar_size == m.frames["C0"].rebar.bar_size
+    assert (m.frames["U6"].rebar.label, m.frames["U6"].rebar.tag_locked) == ("K9", True)
+    m.frames["U6"].rebar = None  # (a storey without bars: its stack's tag)
+    copy_to_columns(m, "C0", ["U6"])
+    assert m.frames["U6"].rebar.label == "K9"
+
+
+def test_a_lap_by_hand_does_not_hide_that_laps_are_not_permitted(app, tmp_path):
+    """P01.  43 mm bars: 600 mm typed as their lap in Project Settings - the length is used
+    and what the code says (no lap above No. 36) stays, in the window, the table and XLSX."""
+    from openpyxl import load_workbook
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.app.document import Document
+    from structstudio.app.reinforcement_dialogs import export_rebar_table
+    from structstudio.model.column_rebar import column_rows
+    before = _load("project", "large-bar-before")
+    assert "lap: not permitted" in column_rows(before)[0]["lap"]
+    doc = Document(Model("x", "kN m"))
+    doc.open(str(QA / "project" / "large-bar-after.ssj.json"))
+    m = doc.model
+    assert m.design.project.detailing_own["No43"]["lap"] == pytest.approx(0.6)
+    said = column_rows(m)[0]["lap"]
+    for text in ("lap 600", "lap by hand (Project Settings)", "no lap above No. 36 (25.5.1.1)"):
+        assert text in said
+    w = ColumnRebarDialog(doc, ["C0"])
+    assert "lap 600" in w.tab_of["C0"].laps.text() and "no lap above No. 36 (25.5.1.1)" in w.tab_of["C0"].laps.text()
+    w.reject()
+    path = str(tmp_path / "bars.xlsx")
+    export_rebar_table(m, path)
+    cells = [str(v) for row in load_workbook(path, read_only=True).active.values for v in row if v]
+    assert any("lap 600" in c and "no lap above No. 36 (25.5.1.1)" in c for c in cells)
+    # a lap by hand where laps are permitted: nothing more to say
+    m.design.project.detailing_own = {"DB20": {"lap": 0.9}}
+    from structstudio.model.reinforcement import set_lengths
+    row = set_lengths(m, "Column", _col("DB20"), [m.frames["C0"].section])[0]["bottom"]
+    assert row["lap"] == pytest.approx(0.9) and row["lap_note"] == "" and not row.get("lap_not_permitted")
+
+
+def test_cross_ties_of_a_column_alternate_and_run_75_mm():
+    """P02, P03.  ACI 318M-19 Table 25.3.2: the 90-degree hook of a No. 10 tie runs the
+    greater of 6 db and 75 mm = 75 mm (not 57); 25.3.5(e): the 90-degree hooks of successive
+    cross ties on the same bars alternate end for end - every level, both directions."""
+    from structstudio.app.rebar_3d import hooks_of, model_bars
+    m = _load("project", "crossties")
+    r = m.frames["C0"].rebar
+    assert (r.tie_size, r.tie_legs_2, r.tie_legs_3) == ("No10", 3, 2)
+    assert hooks_of(m, "No10", 0.0095)["tie_ext90"] == pytest.approx(0.075)
+    assert hooks_of(m, "No10", 0.0095)["ext135"] == pytest.approx(0.075)
+    ties = [p for p, _d, o, _s in model_bars(m, ["C0"]).tie if o == "C0"]
+    legs = [p for p in ties if len(p) < 20]  # (the cross ties: one at each tie level)
+    rings = [p for p in ties if len(p) >= 20]
+    assert len(legs) == len(rings) == 33
+    sides = []
+    for p in legs:
+        tail = p[-1] - p[-2]  # (the 90-degree end: its straight extension)
+        assert np.linalg.norm(tail) == pytest.approx(0.075, abs=1e-6)
+        sides.append(round(float(p[-1][0]), 4) if abs(p[-1][0]) > abs(p[-1][1]) else round(float(p[-1][1]), 4))
+    assert len(set(sides)) == 2 and all(a == -b for a, b in zip(sides, sides[1:]))  # (alternated, level by level)
+    # both directions: legs the other way too
+    m.frames["C0"].rebar.tie_legs_3 = 3
+    ties = [p for p, _d, o, _s in model_bars(m, ["C0"]).tie if o == "C0"]
+    legs = [p for p in ties if len(p) < 20]
+    assert len(legs) == 66
+    for group in (legs[0::2], legs[1::2]):  # (the legs one way, then the other: level by level)
+        ends = [np.round(p[-1][:2], 4) for p in group]
+        assert all(np.allclose(a, c) for a, c in zip(ends, ends[2:]))  # (every second: the same end)
+        for a, b in zip(ends, ends[1:]):  # (the next: the far bar - mirrored along the leg)
+            same = np.isclose(a, b)
+            assert same.sum() == 1 and np.allclose(a[~same], -b[~same]) and abs(a[~same][0]) > 0.1
+    # the closed ties: their hooks go round the corners from one tie to the next
+    corners = [tuple(np.sign(np.round(p[0][:2], 6)).astype(int)) for p in rings[:4]]
+    assert len(set(corners)) == 4
+
+
+def test_plain_bars_are_said_not_to_have_their_own_lengths():
+    """B2.  25.4.2 is for deformed bars: a plain round bar's ld / lap are not passed off
+    as its own."""
+    from structstudio.model.properties import RebarSize
+    from structstudio.model.reinforcement import PLAIN_NOTE, is_plain_bar, lengths_text, set_lengths
+    m = _load("design", "lap-equal")
+    assert is_plain_bar(m.rebar_sizes["RB9"]) and not is_plain_bar(m.rebar_sizes["DB20"])
+    assert is_plain_bar(RebarSize("R12", 0.012, 1.13e-4, standard="TIS 20 (round, SR24)"))
+    sec = m.frames["C0"].section
+    assert PLAIN_NOTE in lengths_text(set_lengths(m, "Column", _col("RB9"), [sec]), 1000.0, "mm", "Column")
+    assert PLAIN_NOTE not in lengths_text(set_lengths(m, "Column", _col("DB20"), [sec]), 1000.0, "mm", "Column")
+
+
+def test_a_new_column_does_not_start_with_a_spacing_warning(app):
+    """B3.  The bars first offered for a column of a special frame: ties no farther apart
+    than 18.7.5.5 allows (DB20: 120 mm, rounded down to 100)."""
+    from structstudio.app.column_rebar_dialog import ColumnRebarDialog
+    from structstudio.app.document import Document
+    m = _load("design", "lap-equal")
+    for n in ("C0", "U0"):
+        m.frames[n].rebar = None
+    d = ColumnRebarDialog(Document(m), ["C0"])
+    d.redraw()
+    assert d.column_value("C0").tie_spacing == pytest.approx(0.100)
+    assert not [x for x in d.checks.items if x["severity"] == "warning"]
+    d.reject()

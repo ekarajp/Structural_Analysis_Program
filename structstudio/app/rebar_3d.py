@@ -7,11 +7,14 @@ support, the bottom bars between their cut-offs, the bars of a layer across the 
 same clear gaps (``layer_xs``), the layers at their least gaps, a standard 90-degree hook into
 the far face at the ends of a line; the stirrups from 50 mm off a support's face at each zone's
 spacing, closed with 135-degree hooks at a top corner, with their inner legs (cross ties) on the
-middle bars; the columns' bars around their faces over the storey, lapped into the column above
-by their class B lap (``set_lengths``: the project's standard and the lengths given by hand), or
-at the top of a stack turned into the floor with a standard hook; their ties at the closer
-spacing over each end (seismic detailing) and the column's own between, cross ties with a 135
-and a 90-degree hook.  Every bend at its least inside diameter and every hook with its
+middle bars; the columns' bars around their faces over the storey, spliced with the column above
+as ``column_splice`` says (a tension lap - of two sizes the greater of ld of the larger bar and
+the lap of the smaller, in a special frame about the middle of the storey above; sleeves of
+mechanical splices at the floor where no lap is permitted), or - nothing above to go on with -
+turned into the floor with a standard hook; their ties at the closer spacing over each end
+(seismic detailing; over a lap in a special frame's storey too) and the column's own between,
+their hooks staggered from tie to tie, cross ties with a 135 and a 90-degree hook alternated
+end for end, circular hoops lapped 150 mm with a 90-degree hook at each end.  Every bend at its least inside diameter and every hook with its
 extension by ACI 318-19 Tables 25.3.1 / 25.3.2 (or the values given by hand in Project
 Settings), each bar its own diameter.  Not drawn: the bars of a footing, cranks at laps."""
 from __future__ import annotations
@@ -26,12 +29,16 @@ from .extrude import cardinal_offset, frame_ends, section_profile
 
 class Bars:
     """Bar centre lines in model coordinates by kind: "long" (longitudinal bars), "tie"
-    (stirrups and ties) - each (points (n, 3), diameter m, the frame it belongs to: a span's
-    first frame, its bar size); and the frames drawn."""
+    (stirrups and ties), "splice" (the sleeves of mechanical splices) - each (points (n, 3),
+    diameter m, the frame it belongs to: a span's first frame, its bar size); and the frames
+    drawn."""
 
     def __init__(self):
         self.long: List[tuple] = []
         self.tie: List[tuple] = []
+        # mechanical / welded splices (where no lap is permitted): a short sleeve on each bar -
+        # (points (2, 3), the sleeve's diameter m, the frame, the bar size)
+        self.splice: List[tuple] = []
         self.frames: List[str] = []
 
     def count(self) -> int:
@@ -349,11 +356,13 @@ def zone_tie_R(model, z, diam) -> float:
 
 
 # ------------------------------------------------------------------------------- columns
-def _column_bars(model, name: str, out: Bars, above: Optional[str]):
-    """A column's bars and ties; ``above``: the column on it (its bars lapped into it), None
-    at the top of a stack (its bars hooked into the floor)."""
-    from ..model.column_rebar import own_bars
-    from ..model.reinforcement import set_lengths
+def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optional[str] = None, level: int = 0):
+    """A column's bars and ties; ``above`` / ``below``: the columns on it and under it in its
+    stack (:func:`structstudio.model.column_rebar.column_splice` says how the bars go on: a
+    lap, mechanical splices at the floor, or - nothing to go on with - a hook into the
+    floor); ``level``: the column's place in its stack (the hooks of its ties are staggered
+    on from the column below)."""
+    from ..model.column_rebar import column_splice, own_bars
     from ..model.seismic import column_end_ties
     m = model
     f = m.frames[name]
@@ -400,19 +409,27 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str]):
         for j in range(1, n3 - 1):  # (the faces parallel to local 3, between the corners)
             x = -e3 + 2 * e3 * j / (n3 - 1)
             xy += [(-e2, x), (e2, x)]
+    up_sp = column_splice(m, name, above)
+    dn_sp = column_splice(m, below, name) if below is not None else None
+    # a lap in the storey (special frames: about its middle): these bars start where it starts
+    lap_lo = dn_sp["start"] / L if dn_sp is not None and dn_sp["kind"] == "lap" else 0.0
+    lap_hi = lap_lo + (dn_sp["length"] / L if dn_sp is not None and dn_sp["kind"] == "lap" else 0.0)
     if db > 0:
-        lap = 0.0
-        if above is not None:
-            rows = [row for row in set_lengths(m, "Column", r, [f.section]) if row["size"] == r.bar_size]
-            lap = (rows[0]["bottom"].get("lap") or rows[0]["bottom"].get("ld") or 0.0) if rows else 0.0
         hk = hooks_of(m, r.bar_size, db)
         R = (hk["bend"] + db) / 2 / L
         for y2, y3 in xy:
-            p0 = pl.at(t_bot, y2 / L, y3 / L)
+            p0 = pl.at(t_bot, y2 / L, y3 / L) + axis * min(lap_lo, length)
             p1 = pl.at(t_top, y2 / L, y3 / L)
-            if above is not None:  # (lapped into the column above)
-                pts = np.array([p0, p1 + axis * (lap / L)])
-            else:  # (the top of the stack: up to under the floor's top bars, turned inwards)
+            if up_sp["kind"] == "lap":  # (lapped into the column above)
+                pts = np.array([p0, p1 + axis * ((up_sp["start"] + up_sp["length"]) / L)])
+            elif up_sp["kind"] in ("mechanical", "none"):
+                # (no lap permitted - a mechanical / welded splice at the floor, a sleeve on
+                # each bar; or lengths not known: the bars to the floor)
+                pts = np.array([p0, p1])
+                if up_sp["kind"] == "mechanical":
+                    half = axis * (2.5 * db / L)
+                    out.splice.append((np.array([p1 - half, p1 + half]), 1.6 * db, name, r.bar_size))
+            else:  # (nothing to go on with: up to under the floor's top bars, turned inwards)
                 top = p1 - axis * ((cover + 2 * db) / L)
                 inward = (-np.sign(y2) * pl.ax[1]) if abs(y2) >= abs(y3) else (-np.sign(y3) * pl.ax[2])
                 if not np.any(inward):
@@ -423,29 +440,33 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str]):
         return
     se, lb, lt = column_end_ties(m, name, r)
     s_mid = r.tie_spacing
+    # a lap in a special frame's storey is enclosed in the ties of the ends (18.7.4.4)
+    lapped = se > 0 and lap_lo > 1e-9 and lap_hi > lap_lo
     first, last = 0.05 / L, length - 0.05 / L
     sts, st, guard = [], first, 0
     while st <= last + 1e-9 and guard < 5000:
         guard += 1
         sts.append(st)
         in_end = se > 0 and (st < lb - 1e-9 or st > length - lt + 1e-9)
-        st += se if in_end else s_mid
+        in_lap = lapped and lap_lo - s_mid < st < lap_hi + 1e-9
+        st += se if (in_end or in_lap) else s_mid
     if sts and last - sts[-1] > 1e-6:
         sts.append(last)
     hk = hooks_of(m, r.tie_size, td)
     R = _col_tie_R(m, r, td, db) / L
     c = (cover + td / 2)
-    for st in sts:
+    for k_tie, st in enumerate(sts):
         t = st / length if up > 0 else 1.0 - st / length
-        if circular:  # (a hoop: round, its ends lapped past each other and hooked in)
-            rr = (d2 / 2 - c) / L
-            ring = [pl.at(t, rr * math.cos(a), rr * math.sin(a)) for a in np.linspace(0, 2.2 * math.pi, 28)]
-            ring = [p + axis * (td / L) * k / 27 for k, p in enumerate(ring)]
-            out.tie.append((np.array(ring), td, name, r.tie_size))
+        turn = k_tie + 2 * level  # (the hooks staggered from one tie to the next, 25.7.2.3.1 / 25.3.5)
+        if circular:
+            ring = circular_hoop(pl, t, (d2 / 2 - c) / L, R, hk["tie_ext90"] / L, max(r.bars_total, 0), turn,
+                                 axis * (td / L), L)
+            out.tie.append((ring, td, name, r.tie_size))
             continue
         h2, h3 = (d2 / 2 - c) / L, (d3 / 2 - c) / L
         pts2, n_close = hoop_2d(h3, h2, R, hk["ext135"] / L)  # (u along local 3, v along local 2)
-        ring = np.array([pl.at(t, v, u) for u, v in pts2])
+        su, sv = ((1, 1), (-1, 1), (-1, -1), (1, -1))[turn % 4]  # (the closing corner goes round)
+        ring = np.array([pl.at(t, sv * v, su * u) for u, v in pts2])
         ring[-n_close:] += axis * (td / L)
         out.tie.append((ring, td, name, r.tie_size))
         # cross ties: legs beyond 2 in each direction, wrapped round the bars between the corners
@@ -461,13 +482,49 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str]):
             for j in range(1, inner + 1):
                 want = -e + 2 * e * j / (inner + 1)
                 x = min(spots, key=lambda s_: abs(s_ - want))
+                # the 90-degree hooks of successive cross ties on the same bars: alternated end
+                # for end (25.3.5(e))
+                flip = -1.0 if turn % 2 else 1.0
                 if across:  # (a leg along local 2 at y3 = x, holding the bars at y2 = +-e2)
                     p2 = cross_tie_2d((x, e2b), (x, -e2b), Rc, hk["ext135"] / L, hk["tie_ext90"] / L, rest)
-                    leg = np.array([pl.at(t, v, u) for u, v in p2])
+                    leg = np.array([pl.at(t, flip * v, u) for u, v in p2])
                 else:  # (a leg along local 3 at y2 = x, holding the bars at y3 = +-e3)
                     p2 = cross_tie_2d((x, e3b), (x, -e3b), Rc, hk["ext135"] / L, hk["tie_ext90"] / L, rest)
-                    leg = np.array([pl.at(t, u, v) for u, v in p2])
+                    leg = np.array([pl.at(t, u, flip * v) for u, v in p2])
                 out.tie.append((leg + axis * (2 * td / L), td, name, r.tie_size))
+
+
+def circular_hoop(pl, t: float, rr: float, R: float, ext: float, n_bars: int, turn: int, rise, L: float) -> np.ndarray:
+    """A circular tie / hoop (ACI 318-19 25.7.2.4.1, 25.3.4) at fraction ``t`` of the column: a
+    full turn of centre-line radius ``rr``, its ends lapped past each other by at least 150 mm,
+    each end bent 90 degrees round a longitudinal bar (bend radius ``R``) with its extension
+    ``ext`` running into the core; the lap staggered round the column from one hoop to the
+    next (``turn``).  ``rise``: how far the hoop climbs over its length (one tie diameter, so
+    the lapped ends lie beside each other).  Lengths in model units (``L``: m per unit)."""
+    n = max(int(n_bars), 0)
+    step = 2 * math.pi / n if n else 0.0
+    lap = (0.150 / L) / max(rr, 1e-9)  # (the angle of 150 mm of lap)
+    if n:  # (both hooks at a bar: the lap runs over whole bar spacings)
+        lap = math.ceil(lap / step - 1e-9) * step
+        a0 = (turn * max(1, n // 4) % n) * step
+    else:
+        a0 = turn * math.pi / 2
+    a1 = a0 + 2 * math.pi + lap
+
+    def on(a):
+        return np.array([rr * math.cos(a), rr * math.sin(a)])
+
+    def hook(a, sense):
+        # from the point at angle a: on along the tangent, a 90-degree bend of radius R, then
+        # ``ext`` straight towards the centre (sense +1 the end of the hoop, -1 its start)
+        tang = sense * np.array([-math.sin(a), math.cos(a)])
+        inward = -np.array([math.cos(a), math.sin(a)])
+        corner = on(a) + tang * R
+        return fillet([on(a), corner, corner + inward * (R + ext)], R)[1:]
+    arc = [on(a) for a in np.linspace(a0, a1, max(24, int(36 * (a1 - a0) / (2 * math.pi))))]
+    pts2 = [q for q in hook(a0, -1.0)[::-1]] + arc + [q for q in hook(a1, 1.0)]
+    m_ = len(pts2) - 1
+    return np.array([pl.at(t, u, v) + rise * (k / m_) for k, (u, v) in enumerate(pts2)])
 
 
 def _col_tie_R(model, r, td: float, db: float) -> float:
@@ -496,10 +553,13 @@ def model_bars(model, frames: Optional[Sequence[str]] = None) -> Bars:
             _beam_line_bars(m, line, out, only)
     if cols:
         from ..model.reinforcement import column_stacks
-        above = {}
+        above, below, level = {}, {}, {}
         for stack in column_stacks(m, cols):
+            for i, n in enumerate(stack):
+                level[n] = i
             for lo, hi in zip(stack, stack[1:]):
                 above[lo] = hi
+                below[hi] = lo
         for n in cols:
-            _column_bars(m, n, out, above.get(n))
+            _column_bars(m, n, out, above.get(n), below.get(n), level.get(n, 0))
     return out
