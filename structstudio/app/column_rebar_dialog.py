@@ -621,7 +621,8 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         for n, t in self.tab_of.items():  # (a storey shown without bars: told on its tab)
             i = self.tabs.indexOf(t)
             self.tabs.setTabText(i, self.title(n) + ("" if self.gets_bars(n) else " · no bars"))
-        self.stack_view.set_data(data, cur, self.du.label(None, "length"), self.du.factor(None, "length") / L)
+        # (2026-12-11: the levels in the unit of the coordinates - they were in the model's)
+        self.stack_view.set_data(data, cur, self.du.label("coordinates"), self.du.factor("coordinates") / L)
         for n, t in self.tab_of.items():
             r = self.column_value(n)
             secname = self._section_of(n)

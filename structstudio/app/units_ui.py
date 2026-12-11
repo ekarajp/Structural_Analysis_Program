@@ -125,9 +125,15 @@ class UnitsEditor(QtWidgets.QWidget):
         # ---- tab 2: display units item by item
         t2 = QtWidgets.QWidget()
         l2 = QtWidgets.QVBoxLayout(t2)
-        grid = QtWidgets.QFormLayout()
+        grid = QtWidgets.QGridLayout()
+        for c, text in enumerate(("Item", "Unit", "Decimals")):
+            h = QtWidgets.QLabel(text)
+            h.setStyleSheet("color: gray")
+            grid.addWidget(h, 0, c)
         self.item_boxes = {}
-        for key, label, q in DITEMS:
+        self.decimal_boxes = {}  # (2026-12-11: the decimals of an item; -1 - the unit's default)
+        from ..display_units import DECIMALS_KEY, MAX_DECIMALS
+        for r, (key, label, q) in enumerate(DITEMS, 1):
             box = QtWidgets.QComboBox()
             box.addItem("")  # = the model unit
             box.addItems(CHOICES.get(q, []))
@@ -135,9 +141,20 @@ class UnitsEditor(QtWidgets.QWidget):
             box.setCurrentText(dict(display or {}).get(key, ""))
             box.currentTextChanged.connect(self._update)
             self.item_boxes[key] = box
-            grid.addRow(label, box)
+            dec = QtWidgets.QSpinBox()
+            dec.setRange(-1, MAX_DECIMALS)
+            dec.setSpecialValueText("Auto")
+            dec.setToolTip("Decimals shown.  Auto: the unit's default.")
+            dec.setMinimumWidth(self.fontMetrics().horizontalAdvance("Auto (0)") + 44)
+            dec.setValue(self._decimals_in(display, key))
+            dec.valueChanged.connect(self._update)
+            self.decimal_boxes[key] = dec
+            grid.addWidget(QtWidgets.QLabel(label), r, 0)
+            grid.addWidget(box, r, 1)
+            grid.addWidget(dec, r, 2)
+        grid.setColumnStretch(1, 1)
         l2.addLayout(grid)
-        n2 = QtWidgets.QLabel("Blank: the model units.  Display only.")
+        n2 = QtWidgets.QLabel("Blank: the model units.  Display only.  A value typed is never rounded.")
         n2.setStyleSheet("color: gray")
         l2.addWidget(n2)
         l2.addStretch(1)
@@ -149,6 +166,14 @@ class UnitsEditor(QtWidgets.QWidget):
         self.tabs = tabs
         self.set_units(units)
 
+    @staticmethod
+    def _decimals_in(display, key: str) -> int:
+        from ..display_units import DECIMALS_KEY, MAX_DECIMALS
+        try:
+            return max(-1, min(MAX_DECIMALS, int(float(dict(display or {}).get(key + DECIMALS_KEY, -1)))))
+        except (TypeError, ValueError):
+            return -1
+
     def _apply_preset(self, index: int):
         from ..display_units import PRESETS as DPRESETS
         if index <= 0:
@@ -158,6 +183,7 @@ class UnitsEditor(QtWidgets.QWidget):
             self.set_units(UnitSystem(*consistent))
         for key, box in self.item_boxes.items():
             box.setCurrentText(items.get(key, ""))
+            self.decimal_boxes[key].setValue(-1)  # (a set: its units' own decimals)
         self._update()
 
     def set_units(self, u: UnitSystem, display: Optional[dict] = None):
@@ -170,18 +196,25 @@ class UnitsEditor(QtWidgets.QWidget):
                 box.blockSignals(True)
                 box.setCurrentText(dict(display).get(key, ""))
                 box.blockSignals(False)
+                dec = self.decimal_boxes[key]
+                dec.blockSignals(True)
+                dec.setValue(self._decimals_in(display, key))
+                dec.blockSignals(False)
         self._update()
 
     def units(self) -> UnitSystem:
         return UnitSystem(self.force.currentText(), self.length.currentText(), self.temperature.currentText())
 
     def display(self) -> dict:
-        return {k: b.currentText().strip() for k, b in self.item_boxes.items() if b.currentText().strip()}
+        from ..display_units import DECIMALS_KEY
+        out = {k: b.currentText().strip() for k, b in self.item_boxes.items() if b.currentText().strip()}
+        out.update({k + DECIMALS_KEY: str(d.value()) for k, d in self.decimal_boxes.items() if d.value() >= 0})
+        return out
 
     def problem(self) -> str:
         """A display unit that cannot be read ("" none)."""
-        from ..display_units import unit_si
-        for unit in self.display().values():
+        from ..display_units import unit_si, units_only
+        for unit in units_only(self.display()).values():
             try:
                 unit_si(unit)
             except ValueError as exc:
@@ -196,9 +229,13 @@ class UnitsEditor(QtWidgets.QWidget):
             f = it.font()
             f.setBold(u.label(q) != self.original.label(q))
             it.setFont(f)
-        from ..display_units import ITEM_QUANTITY
+        from ..display_units import ITEM_QUANTITY, default_decimals
         for key, box in getattr(self, "item_boxes", {}).items():
             box.lineEdit().setPlaceholderText(f"model: {u.label(ITEM_QUANTITY[key])}")
+            dec = self.decimal_boxes.get(key)
+            if dec is not None:  # (what Auto gives with the unit chosen)
+                unit = box.currentText().strip() or u.label(ITEM_QUANTITY[key])
+                dec.setSpecialValueText(f"Auto ({default_decimals(key, unit)})")
         self.changed.emit()
 
 
@@ -262,8 +299,9 @@ class UnitsButton(QtWidgets.QToolButton):
 
     def project_text(self, units: UnitSystem, display: dict) -> str:
         from ..display_units import PRESETS as DPRESETS
-        name = next((n.split(" (")[0] for n, (_c, items) in DPRESETS.items() if items and items == display),
-                    "own display units" if display else "")
+        from ..display_units import units_only
+        name = next((n.split(" (")[0] for n, (_c, items) in DPRESETS.items()
+                     if items and items == units_only(display)), "own display units" if display else "")
         return units.text + (f" · {name}" if name else "")
 
     def _fill(self, menu: QtWidgets.QMenu):
@@ -314,8 +352,11 @@ class UnitsButton(QtWidgets.QToolButton):
         disp = self._get_display() if self._get_display else {}
         name = ""
         if disp:
-            from ..display_units import PRESETS as DPRESETS
-            name = next((n.split(" (")[0] for n, (_c, items) in DPRESETS.items() if items and items == disp),
-                        "custom display units")
+            from ..display_units import PRESETS as DPRESETS, units_only
+            only = units_only(disp)
+            name = next((n.split(" (")[0] for n, (_c, items) in DPRESETS.items() if items and items == only),
+                        "custom display units" if only else "")
+            if len(only) != len(disp):
+                name = (name + ", own decimals") if name else "own decimals"
         self.setText(u.text + (f"  ·  {name}" if name else ""))
         self.setToolTip(units_summary(u, disp))

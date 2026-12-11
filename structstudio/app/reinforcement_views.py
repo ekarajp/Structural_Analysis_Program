@@ -32,6 +32,23 @@ def _fmt(v: float) -> str:
     return f"{v:g}"
 
 
+def length_text(shown: float, unit: str, typed: bool = False) -> str:
+    """(2026-12-11) A length already in ``unit``, with the decimals of that unit (Options >
+    Display Units: m 2, cm 1, mm 0 unless given).  ``typed``: a size given - not rounded."""
+    from ..display_units import decimals_text, default_decimals, _plain
+    from .forms import display_units
+    du = display_units()
+    n = None
+    if du is not None:
+        for item in ("section_dim", "coordinates"):
+            if _plain(du.label(item)) == _plain(unit):
+                n = du.decimals(item)
+                break
+    if n is None:
+        n = default_decimals("length", _plain(unit))
+    return decimals_text(shown, n, typed)
+
+
 def _pen(color, w=1.0, style=QtCore.Qt.SolidLine):
     p = QtGui.QPen(QtGui.QColor(color))
     p.setWidthF(w)
@@ -221,11 +238,13 @@ class BeamSectionView(_View):
         p.setFont(f)
         p.setPen(fg)
         p.drawText(QtCore.QRectF(X(-W / 2), Y(h) + 2, W * s, 16), QtCore.Qt.AlignCenter,
-                   f"{_fmt(b * self.k)} {self.unit}" + (f" (flange {_fmt(bf * self.k)})" if tf and bf > b else ""))
+                   f"{length_text(b * self.k, self.unit, True)} {self.unit}"
+                   + (f" (flange {length_text(bf * self.k, self.unit, True)})" if tf and bf > b else ""))
         p.save()
         p.translate(X(-W / 2) - 6, Y(h / 2))
         p.rotate(-90)
-        p.drawText(QtCore.QRectF(-60, -14, 120, 14), QtCore.Qt.AlignCenter, f"{_fmt(h * self.k)}")
+        p.drawText(QtCore.QRectF(-60, -14, 120, 14), QtCore.Qt.AlignCenter,
+                   length_text(h * self.k, self.unit, True))
         p.restore()
         if self.problem:
             p.setPen(QtGui.QColor("#c0392b"))
@@ -355,9 +374,10 @@ class ColumnSectionView(_View):
         p.setFont(f)
         bottom = cy + H * s / 2
         if circle:
-            txt = f"D {_fmt(W * self.k)} {self.unit},  {self.n_round} bars"
+            txt = f"D {length_text(W * self.k, self.unit, True)} {self.unit},  {self.n_round} bars"
         else:
-            txt = f"{_fmt(W * self.k)} (local 3) x {_fmt(H * self.k)} (local 2) {self.unit},  " \
+            txt = f"{length_text(W * self.k, self.unit, True)} (local 3) x " \
+                  f"{length_text(H * self.k, self.unit, True)} (local 2) {self.unit},  " \
                   f"{2 * self.n2 + 2 * self.n3 - 4} bars"
         p.drawText(QtCore.QRectF(r.left(), bottom + 4, r.width(), 16), QtCore.Qt.AlignCenter, txt)
         if self.problem:
@@ -880,14 +900,14 @@ class BeamElevationView(_View):
         # dimensions: the parts above, the spans (centre to centre of supports) below
         bounds = sorted({round(a, 9) for _, a, *_ in parts} | {round(b, 9) for _, _, b, *_ in parts})
         if len(bounds) > 1:
-            self._chain(p, X, y_dim1, bounds, [_fmt((b - a) * self.kl) for a, b in zip(bounds, bounds[1:])], dim)
+            self._chain(p, X, y_dim1, bounds, [length_text((b - a) * self.kl, self.ul) for a, b in zip(bounds, bounds[1:])], dim)
         y_dim2 = yB + stub * s + 34 + 13 * (rows[1] - 2)
         sb = sorted({round(g_.start, 9) for g_ in ln.segments} | {round(g_.end, 9) for g_ in ln.segments})
         texts = []
         for a, b in zip(sb, sb[1:]):
             seg = next((g_ for g_ in ln.segments if abs(g_.start - a) < 1e-9), None)
             texts.append(("cantilever " if seg is not None and seg.kind == "cantilever" else "L = ")
-                         + _fmt((b - a) * self.kl))
+                         + length_text((b - a) * self.kl, self.ul))
         if len(sb) > 1:
             self._chain(p, X, y_dim2, sb, texts, dim, above=False)
         y_last = y_dim2
@@ -896,7 +916,7 @@ class BeamElevationView(_View):
             sbounds = sorted({round(pt[1], 9) for pt in mp} | {round(pt[2], 9) for pt in mp})
             if len(sbounds) > 1:
                 y_last = y_dim2 + 20
-                self._chain(p, X, y_last, sbounds, [_fmt((b - a) * self.kl) for a, b in zip(sbounds, sbounds[1:])],
+                self._chain(p, X, y_last, sbounds, [length_text((b - a) * self.kl, self.ul) for a, b in zip(sbounds, sbounds[1:])],
                             QtGui.QColor(tie_col), above=False)
         # legend and a scale bar (the drawing is to scale in both directions)
         y_leg = min(r.bottom() - 14, y_last + 22)
@@ -1097,7 +1117,7 @@ class ColumnStackView(_View):
                         p.drawLine(QtCore.QPointF(xd, y0), QtCore.QPointF(xd, y1))
                         for yy in (y0, y1):
                             p.drawLine(QtCore.QPointF(xd - 3, yy), QtCore.QPointF(xd + 3, yy))
-                        t = _fmt(ln * self.k)
+                        t = length_text(ln * self.k, self.unit)
                         tw = fm.horizontalAdvance(t)
                         p.drawText(QtCore.QRectF(xd + 5, (y0 + y1) / 2 - 7, tw + 2, 14),
                                    QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, t)
@@ -1132,7 +1152,7 @@ class ColumnStackView(_View):
         for i, y in enumerate(ys):
             z = self.storeys[0]["z0"] if i == 0 else self.storeys[i - 1]["z1"]
             name = "base" if i == 0 else (self.storeys[i - 1]["story"] or "")
-            p.drawText(QtCore.QPointF(r.left() + 6, y - 3), f"{name}  {z * self.k:+.2f}")
+            p.drawText(QtCore.QPointF(r.left() + 6, y - 3), f"{name}  {'+' if z >= 0 else ''}{length_text(z * self.k, self.unit)}")
         # (2026-12-09) each storey's height: a dimension left of the columns, the value beside it
         xh = xc - wmax_px / 2 - 16
         for i, s in enumerate(self.storeys):
@@ -1141,7 +1161,7 @@ class ColumnStackView(_View):
             p.drawLine(QtCore.QPointF(xh, ya), QtCore.QPointF(xh, yb_))
             for yy in (ya, yb_):
                 p.drawLine(QtCore.QPointF(xh - 4, yy + 4), QtCore.QPointF(xh + 4, yy - 4))
-            t = f"H {(s['z1'] - s['z0']) * self.k:.2f}"
+            t = f"H {length_text((s['z1'] - s['z0']) * self.k, self.unit)}"
             tw = fm.horizontalAdvance(t)
             p.drawText(QtCore.QRectF(xh - tw - 6, (ya + yb_) / 2 - 7, tw + 2, 14),
                        QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, t)

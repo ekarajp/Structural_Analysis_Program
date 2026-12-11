@@ -141,13 +141,117 @@ def item_of(quantity: Optional[str], owner: Optional[str] = None, field: Optiona
     return QUANTITY_ITEM.get(quantity)
 
 
+# ---------------------------------------------------------------- decimals (2026-12-11)
+# How many decimals a value is shown with, by its unit: the bigger the unit, the more (m 2,
+# cm 1, mm 0).  A display item can be given its own number (Options > Display Units); it is
+# kept with the item's unit in ``display_units`` under the key "<item>.decimals".  A value
+# typed (a dimension, a load) is never shown rounded: it gets more decimals when it needs
+# them (0.075 m); a value computed (a result) is rounded to them.
+DECIMALS_KEY = ".decimals"
+MAX_DECIMALS = 8
+DEFAULT_DECIMALS: Dict[str, Dict[str, int]] = {
+    "length": {"m": 2, "cm": 1, "mm": 0, "in": 2, "ft": 2},
+    "displacement": {"m": 4, "cm": 2, "mm": 2, "in": 3, "ft": 4},
+    "area": {"m^2": 4, "cm^2": 2, "mm^2": 0, "in^2": 2, "ft^2": 3},
+    "inertia": {"m^4": 6, "cm^4": 0, "mm^4": 0, "in^4": 1, "ft^4": 4},
+    "force": {"N": 0, "kN": 2, "MN": 3, "kgf": 0, "tonf": 2, "lb": 0, "kip": 2},
+    "moment": {"N-m": 0, "N-mm": 0, "kN-m": 2, "kN-mm": 0, "kgf-m": 0, "kgf-cm": 0, "tonf-m": 2, "lb-in": 0,
+               "lb-ft": 0, "kip-in": 1, "kip-ft": 2},
+    "force_per_length": {"N/m": 0, "kN/m": 2, "N/mm": 2, "kgf/m": 0, "tonf/m": 2, "lb/ft": 0, "kip/ft": 2,
+                         "kip/in": 3},
+    "force_per_area": {"N/m^2": 0, "kN/m^2": 2, "kPa": 2, "kgf/m^2": 0, "tonf/m^2": 2, "psf": 0, "ksf": 3},
+    "stress": {"Pa": 0, "kPa": 0, "MPa": 2, "GPa": 3, "kN/m^2": 0, "N/mm^2": 2, "N/m^2": 0, "ksc": 0,
+               "kgf/cm^2": 0, "tonf/m^2": 0, "psi": 0, "ksi": 2},
+    "weight_per_volume": {"N/m^3": 0, "kN/m^3": 2, "kgf/m^3": 0, "tonf/m^3": 2, "pcf": 1, "kcf": 3},
+}
+
+
+_DECIMALS_REF = {"length": ("m", 2), "displacement": ("m", 4), "area": ("m^2", 4), "inertia": ("m^4", 6),
+                 "force": ("kN", 2), "moment": ("kN-m", 2), "force_per_length": ("kN/m", 2),
+                 "force_per_area": ("kN/m^2", 2), "stress": ("MPa", 2), "weight_per_volume": ("kN/m^3", 2)}
+
+
+def units_only(display: Optional[dict]) -> Dict[str, str]:
+    """``display`` without the decimals given to its items (to tell which unit set it is)."""
+    return {k: v for k, v in dict(display or {}).items() if not str(k).endswith(DECIMALS_KEY)}
+
+
+def default_decimals(item: Optional[str], label: str) -> int:
+    """The decimals a value of ``item`` is shown with in the unit ``label`` when none are
+    set: from the table; a unit not in it - by its size (a value of about one of it has three
+    digits that count)."""
+    q = "displacement" if item == "displacement" else ITEM_QUANTITY.get(item, item)
+    text = force_label(str(label)).strip()
+    table = DEFAULT_DECIMALS.get(q or "", {})
+    if text in table:
+        return table[text]
+    ref = _DECIMALS_REF.get(q or "")
+    if ref is None:
+        return 3
+    try:  # (a unit ten times bigger: one decimal more)
+        import math
+        return max(0, min(6, ref[1] + int(round(math.log10(unit_si(text) / unit_si(ref[0]))))))
+    except (ValueError, ZeroDivisionError):
+        return 2
+
+
+def decimals_text(value: float, places: int, typed: bool = False) -> str:
+    """``value`` with ``places`` decimals ("3.00").  ``typed``: a value given by the user is
+    not rounded - more decimals when it needs them (0.075); otherwise a value that is not
+    zero is not shown as zero (0.0004 with two decimals: "0.0004")."""
+    import math
+    v = float(value)
+    if not math.isfinite(v):
+        return str(v)
+    n = max(0, min(int(places), MAX_DECIMALS))
+    if typed:
+        while n < MAX_DECIMALS and abs(round(v, n) - v) > 1e-9 * max(1.0, abs(v)):
+            n += 1
+    elif v != 0.0 and round(v, n) == 0.0 and abs(v) > 1e-12:
+        n = min(12, max(n, 1 - int(math.floor(math.log10(abs(v))))))  # (two digits that count)
+        out = f"{v:.{n}f}".rstrip("0")
+        return out + "0" if out.endswith(".") else out
+    out = f"{v:.{n}f}"
+    return "0" + out[2:] if out.startswith("-0") and float(out) == 0.0 else out
+
+
 class DisplayUnits:
     """The units things are shown / typed in: the model's consistent units with
-    the per-item choices of ``model.display_units`` on top."""
+    the per-item choices of ``model.display_units`` on top (and the decimals given to an
+    item, 2026-12-11: its key + ".decimals")."""
 
     def __init__(self, units: UnitSystem, chosen: Optional[Dict[str, str]] = None):
         self.units = units
-        self.chosen = {k: force_label(v) for k, v in (chosen or {}).items() if v}
+        chosen = dict(chosen or {})
+        self.places: Dict[str, int] = {}
+        for k in [k for k in chosen if str(k).endswith(DECIMALS_KEY)]:
+            v = chosen.pop(k)
+            try:
+                self.places[str(k)[:-len(DECIMALS_KEY)]] = max(0, min(MAX_DECIMALS, int(float(v))))
+            except (TypeError, ValueError):
+                pass
+        self.chosen = {k: force_label(v) for k, v in chosen.items() if v}
+
+    def decimals(self, item: Optional[str], quantity: Optional[str] = None) -> int:
+        """The decimals values of ``item`` are shown with: those given to it, else the
+        default of its unit."""
+        if item in self.places:
+            return self.places[item]
+        q = ITEM_QUANTITY.get(item, quantity)
+        if not q:
+            return 3
+        label = self.chosen[item] if item in self.chosen else self.units.label(q)
+        return default_decimals(item if item in ITEM_QUANTITY else q, label)
+
+    def text(self, shown: float, item: Optional[str], typed: bool = False, quantity: Optional[str] = None) -> str:
+        """A value already in the display unit, with the item's decimals (``typed``: not
+        rounded - see :func:`decimals_text`)."""
+        return decimals_text(shown, self.decimals(item, quantity), typed)
+
+    def show_text(self, value: float, item: Optional[str], typed: bool = False,
+                  quantity: Optional[str] = None) -> str:
+        """A value in the model's units, converted and with the item's decimals."""
+        return self.text(value * self.factor(item, quantity), item, typed, quantity)
 
     @classmethod
     def of(cls, model) -> "DisplayUnits":

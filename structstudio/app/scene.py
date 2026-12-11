@@ -2862,7 +2862,7 @@ def build_diagram_actors(model: Model, results, case: str, component: str = "M3"
                         continue
                     ext = (k == k_pos and abs(v - float(hi[k])) < 1e-12) or (k == k_neg and abs(v - float(lo[k])) < 1e-12)
                     lab_pts.append(a + v1 * float(x[k]) + direction * v * scale)
-                    lab_txt.append(fmt_value(v * k_disp))
+                    lab_txt.append(_du.text(v * k_disp, _item))  # (2026-12-11: the item's decimals)
                     lab_pri.append((2.0 if ext else 1.0) + abs(v) / max(vmax, 1e-30))
                     ext_vals.append(v)
     actors = []
@@ -2902,7 +2902,7 @@ def build_diagram_actors(model: Model, results, case: str, component: str = "M3"
         hi = max(ext_vals) * k_disp if ext_vals else 0.0
         lo = min(ext_vals) * k_disp if ext_vals else 0.0
         cap = vtk.vtkTextActor()
-        cap.SetInput(f"{component} [{unit}]   max {fmt_value(hi)}   min {fmt_value(lo)}")
+        cap.SetInput(f"{component} [{unit}]   max {_du.text(hi, _item)}   min {_du.text(lo, _item)}")
         tp = cap.GetTextProperty()
         tp.SetFontSize(13)
         tp.SetBold(True)
@@ -3188,7 +3188,7 @@ def build_reaction_actors(model: Model, results, case: str, labels: bool = True,
     k = du.factor("force")  # labels in the display units
 
     def fmt(v: float) -> str:  # v in display units
-        return "0" if abs(v) < 1e-6 * fmax * k else f"{v:.4g}"
+        return "0" if abs(v) < 1e-6 * fmax * k else du.text(v, "force")  # (2026-12-11: its decimals)
 
     for r in rows:
         p = model.points.get(r.get("Point") or r.get("Joint") or "")

@@ -154,3 +154,82 @@ def test_old_saved_force_labels_load_as_kgf_tonf():
     data["display_units"] = {"force": "ton", "moment": "ton-m", "line_load": "kg/m"}
     m2 = Model.from_dict(data)
     assert m2.display_units == {"force": "tonf", "moment": "tonf-m", "line_load": "kgf/m"}
+
+
+def test_decimals_by_unit_and_given_to_an_item(tmp_path):
+    """(2026-12-11) Each unit has its own decimals (m 2, cm 1, mm 0 ...); an item can be given
+    its own - kept with its unit in display_units ("<item>.decimals"), saved, undone; a value
+    typed is never rounded, a result is, and a value that is not zero is not shown as zero."""
+    from structstudio.app.document import Document
+    from structstudio.display_units import decimals_text, default_decimals, units_only
+    assert [default_decimals("coordinates", u) for u in ("m", "cm", "mm")] == [2, 1, 0]
+    assert default_decimals("displacement", "mm") == 2 and default_decimals("stress", "ksc") == 0
+    assert default_decimals("force", "tonf") == 2 and default_decimals("force", "kgf") == 0
+    assert default_decimals("stress", "kip/in^2") == 3  # (not in the table: by the unit's size)
+    for q, labels in CHOICES.items():  # (every unit offered has decimals of its own)
+        for lab in labels:
+            assert 0 <= default_decimals(q, lab) <= 6
+    du = DisplayUnits(UnitSystem("kN", "m"), dict(THAI[1], **{"coordinates.decimals": "3", "force.decimals": 1}))
+    assert du.chosen == THAI[1] and du.places == {"coordinates": 3, "force": 1}
+    assert du.decimals("coordinates") == 3 and du.decimals("section_dim") == 1 and du.decimals("displacement") == 2
+    assert du.text(6.0, "coordinates") == "6.000" and du.text(30.0, "section_dim") == "30.0"
+    assert du.show_text(0.0025, "displacement") == "2.50" and du.show_text(98.0665, "force") == "10.0"
+    assert DisplayUnits(UnitSystem("N", "mm")).text(152.4, "section_dim", typed=True) == "152.4"
+    assert decimals_text(0.075, 2, typed=True) == "0.075" and decimals_text(0.15, 2, typed=True) == "0.15"
+    assert decimals_text(0.0004, 2) == "0.0004" and decimals_text(-0.0, 2) == "0.00" and decimals_text(3, 0) == "3"
+    assert units_only(du.chosen | {"force.decimals": "1"}) == THAI[1]
+    # saved with the model, undone with the units
+    m = Model("t", "kN m")
+    doc = Document(m)
+    doc.change_units("kN m", dict(THAI[1], **{"coordinates.decimals": "3"}))
+    assert DisplayUnits.of(doc.model).decimals("coordinates") == 3
+    p = tmp_path / "m.ssj.json"
+    doc.model.to_json(str(p))
+    assert DisplayUnits.of(Model.from_json(str(p))).places == {"coordinates": 3}
+    assert doc.undo() and DisplayUnits.of(doc.model).decimals("coordinates") == 2
+
+
+@pytest.mark.skipif(not os.environ.get("QT_QPA_PLATFORM"), reason="needs Qt (offscreen)")
+def test_decimals_in_the_units_form_and_where_they_show():
+    from PySide6 import QtWidgets
+    from structstudio.app import forms
+    from structstudio.app.panels import _RowsModel, table_in_display_units, table_places
+    from structstudio.app.reinforcement_dialogs import LengthBox
+    from structstudio.app.reinforcement_views import length_text
+    from structstudio.app.units_ui import UnitsDialog
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    d = UnitsDialog(UnitSystem("kN", "m"), None, display={"section_dim": "cm", "coordinates.decimals": "3"})
+    ed = d.editor
+    assert ed.decimal_boxes["coordinates"].value() == 3 and ed.decimal_boxes["section_dim"].value() == -1
+    assert ed.decimal_boxes["section_dim"].specialValueText() == "Auto (1)"
+    ed.item_boxes["section_dim"].setCurrentText("mm")
+    assert ed.decimal_boxes["section_dim"].specialValueText() == "Auto (0)"
+    ed.decimal_boxes["force"].setValue(0)
+    assert d.display() == {"section_dim": "mm", "coordinates.decimals": "3", "force.decimals": "0"} and not ed.problem()
+    ed._apply_preset(3)  # (a unit set: its own decimals)
+    assert not any(k.endswith(".decimals") for k in d.display())
+    # the result tables, the drawings' lengths and the length boxes
+    m = Model("t", "kN m")
+    m.display_units = {"displacement": "mm", "force.decimals": "1"}
+    rows = table_in_display_units(m, "Joint displacements", [{"Point": "P1", "Uz": -0.0025123, "Rx": 0.001}])
+    tm = _RowsModel()
+    tm.places = table_places(m, "Joint displacements")
+    tm.set_rows(rows)
+    assert [tm.data(tm.index(0, c)) for c in range(3)] == ["P1", "-2.51", "0.001"]
+    forms.DISPLAY["units"] = DisplayUnits.of(m)
+    try:
+        assert length_text(6.0, "m") == "6.00" and length_text(0.125, "m", typed=True) == "0.125"
+        assert length_text(30.0, "cm") == "30.0" and length_text(150.0, "mm") == "150"
+        box = LengthBox(m, 1.0, "m", 0.05, 0.40, 0.025)
+        box.set_model_value(0.15)
+        assert box.text() == "0.15 m" and box.model_value() == 0.15
+        box.stepUp()  # (a step smaller than the decimals shown is not rounded away)
+        assert box.text() == "0.175 m" and box.model_value() == pytest.approx(0.175)
+        box.set_model_value(0.075)
+        assert box.text() == "0.075 m"
+        box.lineEdit().setText("0.125 m")  # (typed: kept as typed)
+        box.interpretText()
+        assert box.model_value() == pytest.approx(0.125) and box.text() == "0.125 m"
+    finally:
+        forms.DISPLAY["units"] = None
+    assert app is not None

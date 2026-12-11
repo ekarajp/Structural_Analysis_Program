@@ -20,7 +20,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..model.beam_rebar import (FREE, MOMENT, Span, bottom_layout, end_info, grid_crossings, read_span,
                                 stirrup_layout, zone_layout)
 from ..model.reinforcement import layer_gap
-from .reinforcement_views import _fmt, _pen
+from .reinforcement_views import _fmt, _pen, length_text
 
 ZONE_COLORS = {"start": "#d35400", "mid": "#2471a3", "end": "#c0392b", "cant": "#7d3c98"}
 
@@ -609,7 +609,7 @@ class SpanElevationView(QtWidgets.QWidget):
                 p.drawLine(QtCore.QPointF(X(x), y - 6), QtCore.QPointF(X(x), y + 6))
             for (a, b), v in zip(zip(st_, st_[1:]), ch["texts"]):
                 w = X(b) - X(a)
-                t = ("L = " if ch["where"] == "spans" else "") + _fmt(v * self.kl)
+                t = ("L = " if ch["where"] == "spans" else "") + length_text(v * self.kl, self.ul)
                 if fm.horizontalAdvance(t) + 4 <= w:
                     p.drawText(QtCore.QRectF(X(a), y - 16, w, 14), QtCore.Qt.AlignCenter, t)
         p.setPen(dim)

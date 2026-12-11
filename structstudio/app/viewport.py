@@ -4065,7 +4065,10 @@ class ModelViewport(QtWidgets.QWidget):
         if xyz is not None:
             pl = self.plane()
             where = self.config.story if pl.kind == "plan" else (self.config.grid or "3D")
-            st.cursor_moved.emit(f"X {xyz[0]:.3f}  Y {xyz[1]:.3f}  Z {xyz[2]:.3f}  [{where}]")
+            # (2026-12-11: in the unit of the coordinates - they were in the model's - with its decimals)
+            unit, uf = self._length_unit()
+            x_, y_, z_ = (self._len_text(c * uf) for c in xyz[:3])
+            st.cursor_moved.emit(f"X {x_}  Y {y_}  Z {z_} {unit}  [{where}]")
 
     def _on_right_press(self, obj, event):
         self._right_press = self.interactor.GetEventPosition()
@@ -4344,6 +4347,16 @@ class ModelViewport(QtWidgets.QWidget):
         if ch in ("+",) and not self._typed:
             return None  # +/- zoom when nothing is typed
         return ch
+
+    def _len_text(self, shown: float) -> str:
+        """(2026-12-11) A length read while drawing, already in the display unit: with one
+        decimal more than the unit is shown with (m 3, cm 2, mm 1) - to draw to."""
+        from ..display_units import DisplayUnits, decimals_text
+        try:
+            n = DisplayUnits.of(self.doc.model).decimals("coordinates") + 1
+        except Exception:
+            n = 3
+        return decimals_text(shown, n)
 
     def _length_unit(self):
         """(label, factor model -> shown) of the lengths typed / shown while drawing:
@@ -4975,7 +4988,7 @@ class ModelViewport(QtWidgets.QWidget):
             # where the point is, in full: two candidates can overlap on the screen (D04 / D14)
             p = res.xyz
             st_ = self.doc.model.story_at(p[2], max(self.doc.model.options.merge_tolerance, 1e-6))
-            where = f"{p[0] * uf:.3f}, {p[1] * uf:.3f}, {p[2] * uf:.3f} {unit}"
+            where = f"{self._len_text(p[0] * uf)}, {self._len_text(p[1] * uf)}, {self._len_text(p[2] * uf)} {unit}"
             where += f"  {st_.name}" if st_ is not None else ""
             if not snapped and res.plane:
                 where += f"  (free, {res.plane})"
@@ -4987,9 +5000,9 @@ class ModelViewport(QtWidgets.QWidget):
             # lengths of the tools are in model units: show them in the display unit, with the unit
             # (the unit once, after the length; dX dY dZ in the same unit)
             pv.text = re.sub(r"\b(L =|trim|extend)\s+([-+]?\d+(?:\.\d+)?)",
-                             lambda m: f"{m.group(1)} {float(m.group(2)) * uf:.4g} {unit}", pv.text)
+                             lambda m: f"{m.group(1)} {self._len_text(float(m.group(2)) * uf)} {unit}", pv.text)
             pv.text = re.sub(r"\b(dX|dY|dZ)\s+([-+]?\d+(?:\.\d+)?)",
-                             lambda m: f"{m.group(1)} {float(m.group(2)) * uf:.4g}", pv.text)
+                             lambda m: f"{m.group(1)} {self._len_text(float(m.group(2)) * uf)}", pv.text)
         dyn = self._dyn_text(unit, uf)
         if pv.text and not (dyn and self._box_mode() == "polar"
                             and re.fullmatch(r"L = \S+ \S+(\s+\u2220\s*\S+)?", pv.text.strip())):
@@ -5051,7 +5064,8 @@ class ModelViewport(QtWidgets.QWidget):
         self._ref = (tuple(self._hover[0]), self._hover[1])
         unit, uf = self._length_unit()
         x, y, z = (c * uf for c in self._ref[0])
-        self.state.status.emit(f"Reference point: {self._ref[1]} ({x:.3f}, {y:.3f}, {z:.3f} {unit}) - "
+        self.state.status.emit(f"Reference point: {self._ref[1]} ({self._len_text(x)}, {self._len_text(y)}, "
+                               f"{self._len_text(z)} {unit}) - "
                                "type the distance from it (1.5 towards the cursor, or dx,dy; Tab: next box); "
                                "Esc clears it")
         if self._last_xy:
@@ -5116,10 +5130,10 @@ class ModelViewport(QtWidgets.QWidget):
         spots, texts = [], []
         if abs(du) > 1e-9:
             spots.append(0.5 * (b3 + corner))
-            texts.append(f"{nu} {du * uf:.3f}")
+            texts.append(f"{nu} {self._len_text(du * uf)}")
         if abs(dv) > 1e-9:
             spots.append(0.5 * (corner + c3))
-            texts.append(f"{nv} {dv * uf:.3f}")
+            texts.append(f"{nv} {self._len_text(dv * uf)}")
         out.append(scene._text_labels(scene._points_of(spots), scene._strings(texts), color,
                                       scene._text_pt(0), background=True))
         return out
@@ -5162,7 +5176,7 @@ class ModelViewport(QtWidgets.QWidget):
             out.append(scene._dashed_lines_actor(self.doc.model, [P(ub, vb), P(ub + r * 1.35, vb)], color, 1.2))
         unit, uf = self._length_unit()
         spots = [P(0.5 * (a0[0] + a1[0]) + nu * 10 * wpp, 0.5 * (a0[1] + a1[1]) + nv * 10 * wpp)]
-        texts = [f"{L * uf:.3f}"]
+        texts = [self._len_text(L * uf)]
         if arc:
             spots.append(P(ub + 1.25 * r * math.cos(ang / 2), vb + 1.25 * r * math.sin(ang / 2)))
             texts.append(f"{math.degrees(ang):.1f}°")
@@ -5317,8 +5331,8 @@ class ModelViewport(QtWidgets.QWidget):
         lock = " (locked)"
         # the box being typed in: [typed_] - empty: [the cursor's value]; the other box: its
         # typed (locked) value or the cursor's
-        live_a = f"{la:.3f}"
-        live_b = f"{lb:.1f}" if ub == "°" else f"{lb:.3f}"
+        live_a = self._len_text(la)
+        live_b = f"{lb:.1f}" if ub == "°" else self._len_text(lb)
         fa = (f"[{a}_]{ua}" if a else f"[{live_a}]{ua}") if not second else \
             (f"{a}{ua}{lock}" if a else f"{live_a}{ua}")
         fb = (f"[{b}_]{ub}" if b else f"[{live_b}]{ub}") if second else \

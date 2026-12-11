@@ -996,6 +996,7 @@ class ResultsPanel(QtWidgets.QWidget):
                 rows = res.frame_forces(self.selected_frame, case).table() if self.selected_frame else []
             elif kind == "Shell forces":
                 # rows as arrays: cell text (in the display units) made when a cell is drawn
+                self.model_rows.places = table_places(self.doc.model, kind)
                 table = UnitsTable.of(self.doc.model, kind, res.shell_forces_table(case))
                 self._rows = table
                 if len(table):
@@ -1027,6 +1028,7 @@ class ResultsPanel(QtWidgets.QWidget):
         self._rows = rows
         if not rows:
             return
+        self.model_rows.places = table_places(self.doc.model, kind)
         self.model_rows.set_rows(rows)
         self._fit_columns()
 
@@ -1130,6 +1132,7 @@ class _RowsModel(QtCore.QAbstractTableModel):
         self.rows = []
         self.cols: List[str] = []
         self._base_cols: List[str] = []
+        self.places: Dict[str, int] = {}  # (2026-12-11: column -> decimals shown; the rest 6 digits)
 
     def set_rows(self, rows):
         self.beginResetModel()
@@ -1154,6 +1157,12 @@ class _RowsModel(QtCore.QAbstractTableModel):
             v = self.rows.value(index.row(), self._base_cols[index.column()])
         else:
             v = self.rows[index.row()].get(self.cols[index.column()], "")
+        if isinstance(v, float) and self.places:
+            base = self.cols[index.column()].split(" [")[0]
+            n = self.places.get(base, self.places.get(base[:-3]) if base.endswith("Min") else None)
+            if n is not None:
+                from ..display_units import decimals_text
+                return decimals_text(v, n)
         return f"{v:.6g}" if isinstance(v, float) else str(v)
 
     def headerData(self, section, orientation, role=QtCore.Qt.DisplayRole):
@@ -1177,6 +1186,17 @@ _COLUMN_ITEMS = {
     "Story shears": {"VX": "force", "VY": "force", "P": "force"},
     "Base reactions": {"FX": "force", "FY": "force", "FZ": "force", "MX": "moment", "MY": "moment", "MZ": "moment"},
 }
+
+
+def table_places(model, kind: str) -> Dict[str, int]:
+    """(2026-12-11) The decimals of a result table's columns: those of each column's display
+    item (Options > Display Units)."""
+    from ..display_units import DisplayUnits
+    key = next((k for k in _COLUMN_ITEMS if kind.startswith(k)), None)
+    if key is None:
+        return {}
+    du = DisplayUnits.of(model)
+    return {col: du.decimals(item[:-4] if item.endswith("/len") else item) for col, item in _COLUMN_ITEMS[key].items()}
 
 
 def table_in_display_units(model, kind: str, rows: List[dict]) -> List[dict]:

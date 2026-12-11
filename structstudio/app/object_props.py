@@ -942,17 +942,19 @@ def results_summary(model, results, case=None) -> List[tuple]:
     except Exception:
         D = np.zeros((0, 6))
     if len(D):
+        from ..display_units import DisplayUnits as _DU
+        _dq = _DU.of(model)  # (2026-12-11: the results with their items' decimals)
         Lf = results.U.factor("length")
         k = int(np.argmax(np.abs(D[:, 2])))
         x, y, z = (np.asarray(am.nodes[k].xyz, float) / Lf)
         where = am.nodes[k].point or f"({x:.2f}, {y:.2f}, {z:.2f})"
-        rows.append(("Largest vertical deflection", f"{fmt_value(D[k, 2] * fac)} {unit} at {where}"))
+        rows.append(("Largest vertical deflection", f"{_dq.text(D[k, 2] * fac, 'displacement')} {unit} at {where}"))
         k2 = int(np.argmax(np.linalg.norm(D[:, :2], axis=1)))
         if np.linalg.norm(D[k2, :2]) > 1e-12:
             x, y, z = (np.asarray(am.nodes[k2].xyz, float) / Lf)
             where = am.nodes[k2].point or f"({x:.2f}, {y:.2f}, {z:.2f})"
             rows.append(("Largest horizontal displacement",
-                         f"{fmt_value(float(np.linalg.norm(D[k2, :2])) * fac)} {unit} at {where}"))
+                         f"{_dq.text(float(np.linalg.norm(D[k2, :2])) * fac, 'displacement')} {unit} at {where}"))
     try:
         from ..display_units import DisplayUnits
         dq = DisplayUnits.of(model)
@@ -960,11 +962,11 @@ def results_summary(model, results, case=None) -> List[tuple]:
         base = np.asarray(results.base_reactions(case), float) * kf
         big = max(float(np.max(np.abs(base[:3]))), 1e-30)
         rows.append(("Base reaction FX / FY / FZ",
-                     " / ".join(fmt_value(v if abs(v) > 1e-9 * big else 0.0) for v in base[:3]) + f" {fu}"))
+                     " / ".join(dq.text(v if abs(v) > 1e-9 * big else 0.0, "force") for v in base[:3]) + f" {fu}"))
         reac = results.joint_reactions(case)
         if reac:
             r = max(reac, key=lambda q: abs(q.get("FZ", 0.0)))
-            rows.append(("  Largest support FZ", f"{fmt_value(r['FZ'] * kf)} {fu} at {r.get('Point') or '?'}"))
+            rows.append(("  Largest support FZ", f"{dq.text(r['FZ'] * kf, 'force')} {fu} at {r.get('Point') or '?'}"))
     except Exception:
         pass
     issues = [i for i in getattr(results, "issues", []) if getattr(i, "severity", "") in ("error", "warning")]

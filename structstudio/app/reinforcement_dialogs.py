@@ -68,9 +68,14 @@ class LengthBox(QtWidgets.QDoubleSpinBox):
         self._L = model.units.factor("length")  # model -> m
         self._k = k  # model -> shown
         f = k / self._L  # m -> shown
-        self._dec = 0 if f >= 1000 else 1 if f >= 100 else 3
+        # (2026-12-11) the decimals of the unit (Options > Display Units: m 2, cm 1, mm 0 unless
+        # given) - a value that needs more is shown with them (set_model_value)
+        from ..display_units import DisplayUnits
+        du = DisplayUnits.of(model)
+        self._dec = du.decimals("section_dim") if du.label("section_dim") == unit else \
+            du.decimals("coordinates") if du.label("coordinates") == unit else (0 if f >= 1000 else 1 if f >= 100 else 2)
         self._lo, self._hi = lo_m * f, hi_m * f
-        self.setDecimals(self._dec)
+        self.setDecimals(max(6, self._dec))  # (what can be typed; shown: _dec, more when needed)
         self.setRange(self._lo, self._hi)
         self.setSingleStep(step_m * f)
         self.setSuffix(f" {unit}")
@@ -79,6 +84,15 @@ class LengthBox(QtWidgets.QDoubleSpinBox):
         self._exact = None  # (the model value given, while the box shows it unchanged)
         self._shown = None
 
+    def textFromValue(self, v: float) -> str:
+        """The unit's decimals, more when the value needs them (0.075 m): never rounded."""
+        n = self._dec
+        while n < self.decimals() and abs(round(v, n) - v) > 1e-9 * max(1.0, abs(v)):
+            n += 1
+        loc = QtCore.QLocale(self.locale())
+        loc.setNumberOptions(loc.numberOptions() | QtCore.QLocale.OmitGroupSeparator)
+        return loc.toString(float(v), "f", n)
+
     def model_value(self) -> float:
         if self._exact is not None and self._shown is not None and abs(self.value() - self._shown) < 1e-12:
             return self._exact  # (not changed: the value as it was, to the last digit)
@@ -86,11 +100,7 @@ class LengthBox(QtWidgets.QDoubleSpinBox):
 
     def set_model_value(self, v: float):
         import math
-        shown = v * self._k
-        dec = self._dec  # (enough decimals to show it as it is: 152.4, 41.275)
-        while dec < 6 and abs(round(shown, dec) - shown) > 1e-9 * max(1.0, abs(shown)):
-            dec += 1
-        self.setDecimals(dec)
+        shown = v * self._k  # (shown with the decimals it needs: 152.4, 41.275 - textFromValue)
         lo, hi = min(self._lo, shown), max(self._hi, shown)
         self.setRange(lo, hi)
         out = math.isfinite(shown) and (shown < self._lo - 1e-9 or shown > self._hi + 1e-9)
