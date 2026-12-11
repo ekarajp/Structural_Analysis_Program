@@ -226,6 +226,66 @@ class LoadCombination:
         return self
 
 
+COMBO_KINDS = ("linearadd", "envelope", "absolute", "srss", "range")
+
+
+def combo_kind(type_text) -> Optional[str]:
+    """The kind of a combination from its type as written (the program's own names, and
+    those of imported files - "Linear Add", "ADD", "Absolute Add", "Range Add", "ENVE"):
+    one of :data:`COMBO_KINDS`, or None when the text names none of them.  The one place
+    that reads a combination's type: results, pictures and Show Loads all ask here."""
+    t = "".join(ch for ch in str(type_text or "").lower() if ch.isalnum())
+    if t in ("linearadd", "linear", "additive", "add"):
+        return "linearadd"
+    if t.startswith("env"):
+        return "envelope"
+    if t.startswith("abs"):
+        return "absolute"
+    if t == "srss":
+        return "srss"
+    if t.startswith("range"):
+        return "range"
+    return None
+
+
+def combination_cycles(combinations: Dict[str, "LoadCombination"]) -> List[List[str]]:
+    """Combinations that hold themselves, directly or through others: each ring once, as
+    the names in order (["A", "B"]: A holds B and B holds A).  Their results cannot be formed."""
+    out: List[List[str]] = []
+    seen_rings = set()
+    done = set()
+
+    def walk(name, path):
+        if name in path:
+            ring = path[path.index(name):]
+            key = frozenset(ring)
+            if key not in seen_rings:
+                seen_rings.add(key)
+                out.append(list(ring))
+            return
+        if name in done:
+            return
+        for it in combinations[name].items:
+            if it.name in combinations:
+                walk(it.name, path + [name])
+        done.add(name)
+
+    for n in combinations:
+        walk(n, [])
+    return out
+
+
+def combination_holds(combinations: Dict[str, "LoadCombination"], name: str, other: str, _seen=None) -> bool:
+    """True when combination ``name`` holds ``other`` (itself, or inside its combinations)."""
+    if name == other:
+        return True
+    seen = set() if _seen is None else _seen
+    if name in seen or name not in combinations:
+        return False
+    seen.add(name)
+    return any(combination_holds(combinations, it.name, other, seen) for it in combinations[name].items)
+
+
 def spectrum_case_problems(case) -> List[Tuple[str, str]]:
     """(code, message) of the options of a response spectrum case that are unknown or not
     implemented.  They are refused, never replaced by another method."""

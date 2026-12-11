@@ -568,7 +568,7 @@ class _Checker:
 
         def env(n):
             if n in combos:
-                c = combos[n]
+                c = self.res._combo(n)  # (refused when it holds itself)
                 items = [it for it in c.items if not (strip_e and it.name not in combos and it.name in eq)]
                 if not items:
                     return Envelope.single(np.zeros(1))

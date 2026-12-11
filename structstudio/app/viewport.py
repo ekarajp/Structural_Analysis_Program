@@ -2983,6 +2983,7 @@ class ModelViewport(QtWidgets.QWidget):
                 self._overlay_actors += scene.build_offset_axis_actors(self.doc.model, res.am, frames=fr)
             except Exception as exc:
                 print("mesh display error:", exc)
+        why_not = None
         if res is not None and rd.display_case and self.config.results:
             try:
                 # a plan / elevation window shows the results of its own plan / frame line only
@@ -3023,6 +3024,8 @@ class ModelViewport(QtWidgets.QWidget):
                                                                         points=pt)
             except Exception as exc:  # display must never crash the app
                 print("overlay error:", exc)
+                if getattr(exc, "code", "") == "NOT_AVAILABLE":  # a result the case does not have: said
+                    why_not = str(exc)
         self._build_panels(rd)
         self._overlay_actors += self._grid_selection_actors()
         pats = self.doc.model.load_patterns
@@ -3049,6 +3052,13 @@ class ModelViewport(QtWidgets.QWidget):
             t = vtk.vtkTextActor()
             t.SetInput(f"No results for case '{gone}' - choose a case")
             t.GetTextProperty().SetFontSize(14)
+            t.GetTextProperty().SetColor(0.8, 0.1, 0.1)
+            t.SetDisplayPosition(10, 10)
+            self._overlay_actors.append(t)
+        elif why_not:
+            t = vtk.vtkTextActor()
+            t.SetInput(why_not)
+            t.GetTextProperty().SetFontSize(13)
             t.GetTextProperty().SetColor(0.8, 0.1, 0.1)
             t.SetDisplayPosition(10, 10)
             self._overlay_actors.append(t)

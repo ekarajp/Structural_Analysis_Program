@@ -1775,7 +1775,15 @@ class Model:
             for pt in (lk.point_i, lk.point_j):
                 if pt is not None and pt not in self.points:
                     err("UNKNOWN_POINT", f"Link {lname!r}: unknown point {pt!r}")
+        from .loads import combination_cycles, combo_kind
+        for ring in combination_cycles(self.load_combinations):
+            err("COMBO_CYCLE", "Combination " + " > ".join(repr(n) for n in ring + ring[:1]) + ": it holds itself - "
+                "its results cannot be formed (Define > Load Combinations: take one out of the other)",
+                f"load_combinations.{ring[0]}")
         for name, combo in self.load_combinations.items():
+            if combo_kind(combo.type) is None:
+                err("INVALID_COMBO", f"Combination {name!r}: unknown combination type {combo.type!r} "
+                    "(LinearAdd, Envelope, Absolute, SRSS or Range)", f"load_combinations.{name}")
             for it in combo.items:
                 if it.is_combo and it.name not in self.load_combinations:
                     err("UNKNOWN_CASE", f"Combination {name!r} uses unknown combination {it.name!r}")

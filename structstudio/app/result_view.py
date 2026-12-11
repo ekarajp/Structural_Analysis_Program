@@ -23,6 +23,7 @@ from vtkmodules.util import numpy_support
 
 from ..mesh.geometry import frame_axes, polygon_normal
 from ..model import Model
+from ..model.loads import combo_kind
 from . import extrude as ex
 
 FRAME_QUANTITIES = ("P", "V2", "V3", "T", "M2", "M3", "Stress ratio")
@@ -75,13 +76,13 @@ def _event_leaves(model: Model, results, name: str, scale: float = 1.0, seen=Non
     combos = model.load_combinations
     if name in combos and name not in seen:
         c = combos[name]
-        t = c.type.replace(" ", "").lower()
+        t = combo_kind(c.type)
         if t == "envelope":
             out = []
             for it in c.items:
                 out += _event_leaves(model, results, it.name, scale * it.scale, seen | {name})
             return out
-        if t in ("linearadd", "additive", "add"):
+        if t == "linearadd":
             ok = all(_simultaneous(model, results, it.name, seen | {name}) for it in c.items)
             return [(scale, name, ok)]
         return [(scale, name, False)]
@@ -95,7 +96,7 @@ def _simultaneous(model: Model, results, name: str, seen=None) -> bool:
         if name in seen:
             return False
         c = combos[name]
-        if c.type.replace(" ", "").lower() not in ("linearadd", "additive", "add"):
+        if combo_kind(c.type) != "linearadd":
             return False
         return all(_simultaneous(model, results, it.name, seen | {name}) for it in c.items)
     r = getattr(results, "cases", {}).get(name)

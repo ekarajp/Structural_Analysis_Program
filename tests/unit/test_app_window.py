@@ -1991,6 +1991,8 @@ def test_mode_box_commits_typed_numbers_and_follows_the_case(window, app):
 
 
 def test_joint_displacement_min_columns_decided_once_per_table():
+    """(2026-12-11: decided by what the case is - an Envelope has the Min columns in every
+    row, a linear sum of static cases none - see tests/unit/test_combination_matrix.py)"""
     from structstudio.api import analyze
     from tests.unit.test_app_scene import small_building
     m = small_building()
@@ -1998,21 +2000,9 @@ def test_joint_displacement_min_columns_decided_once_per_table():
     m.add_combination("ENV", {"DL": 1.0, "UP": 1.0}, type="Envelope")
     m.add_combination("ADD", {"DL": 1.2})
     res = analyze(m)
-    import numpy as np
-    calls = []
-    orig = np.array_equal
-
-    def counted(*a, **k):
-        calls.append(1)
-        return orig(*a, **k)
-    np.array_equal, saved = counted, np.array_equal
-    try:
-        rows = res.joint_displacements("ENV")
-        assert len(calls) == 1
-    finally:
-        np.array_equal = saved
+    rows = res.joint_displacements("ENV")
     env = res.displacement_envelope("ENV")
-    assert "UxMin" in rows[0] and len(rows) == len(m.points)
+    assert all("UxMin" in r for r in rows) and len(rows) == len(m.points)
     for r in rows:
         nid = res._node_of_point(r["Point"])
         assert r["Ux"] == float(env.max[nid, 0]) and r["UxMin"] == float(env.min[nid, 0])
@@ -2040,8 +2030,8 @@ def test_shell_forces_table_rows_units_and_export_match_the_list_form(tmp_path):
         export_rows(rows, str(a))
         export_rows(t.iter_rows(), str(b), cols=t.columns())
         assert a.read_text() == b.read_text()
-    two = t.base.two  # the envelope has elements with a distinct minimum (Min columns)
-    assert two.any() and any("Min [" in k for r in range(len(t)) for k in t.columns(r)[:12])
+    # the envelope: a two-valued case (Min columns in every row)
+    assert t.base.two is True and all(any("Min [" in k for k in t.columns(r)[:12]) for r in (0, len(t) - 1))
 
 
 @gui

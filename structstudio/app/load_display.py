@@ -56,7 +56,8 @@ def combo_pattern_factors(model: Model, name: str, _seen: Optional[Set[str]] = N
         raise ValueError(f"Combination {name!r} refers to itself")
     seen.add(name)
     combo = model.load_combinations[name]
-    if combo.type != "LinearAdd":
+    from ..model.loads import combo_kind
+    if combo_kind(combo.type) != "linearadd":
         raise ValueError(f"{name} is a {combo.type} combination: it has no single set of loads to draw "
                          "(only linear-add combinations can be shown)")
     out: Dict[str, float] = {}

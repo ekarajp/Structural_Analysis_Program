@@ -334,6 +334,36 @@ class Block:
         Vn = np.einsum("ij,njk->nik", ext, V[:, order])
         return F, M, V, Fn, Mn, Vn
 
+    def nodal_resultants_many(self, u_global: np.ndarray) -> np.ndarray:
+        """The nodal resultants of :meth:`resultants` for several displacement sets at once
+        (the modes of a response spectrum): ``u_global`` (k, n, 24) -> (k, n, 4, 8)
+        [F11 F22 F12, M11 M22 M12, V13 V23].  The element matrices are formed once."""
+        k, n = u_global.shape[0], self.n
+        u = np.einsum("nkj,mnaj->mnak", self.axes, u_global.reshape(k, n, 8, 3)).reshape(k, n, 24)
+        F = np.empty((k, n, 4, 3))
+        M = np.empty((k, n, 4, 3))
+        V = np.empty((k, n, 4, 2))
+        for g, (xi, eta) in enumerate(_GP):
+            _, Bm, Bb, Bs, _, _ = self.matrices(xi, eta)
+            F[:, :, g] = np.einsum("nil,mnl->mni", self.Dm @ Bm, u)
+            M[:, :, g] = np.einsum("nil,mnl->mni", self.Db @ Bb, u)
+            V[:, :, g] = np.einsum("nil,mnl->mni", self.Ds @ Bs, u)
+        s = np.sqrt(3.0)
+        ext = np.array([[S._shape(s * a, s * b)[0][j] for j in range(4)]
+                        for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+        order = [0, 2, 3, 1]
+        if np.any(self.dkq):
+            P = np.stack([np.einsum("i,nij->nj", _SHAPES[p][0], self.xy) for p in _GP], axis=1)  # (n, 4, 2)
+            A = np.concatenate([np.ones((n, 4, 1)), P], axis=2)
+            coef = np.einsum("dij,mdjc->mdic", np.linalg.pinv(A[self.dkq]), M[:, self.dkq])
+            v13 = coef[:, :, 1, 0] + coef[:, :, 2, 2]
+            v23 = coef[:, :, 1, 2] + coef[:, :, 2, 1]
+            V[:, self.dkq] = np.stack([v13, v23], axis=2)[:, :, None, :] * S.SHEAR_SIGN
+        M = -M
+        return np.concatenate([np.einsum("ij,mnjc->mnic", ext, F[:, :, order]),
+                               np.einsum("ij,mnjc->mnic", ext, M[:, :, order]),
+                               np.einsum("ij,mnjc->mnic", ext, V[:, :, order])], axis=3)
+
 
 # ---------------------------------------------------------------- front end
 def element_dofs(shells: Sequence["S.ShellFormulation"]) -> np.ndarray:
@@ -402,6 +432,28 @@ def resultants(shells: Sequence["S.ShellFormulation"], u_full: np.ndarray):
         return ShellResultants(ids, z3, z3, z2, z3, z3, z2, _GAUSS_LIST)
     arrays = [np.concatenate([p[k] for p in parts]) if len(parts) > 1 else parts[0][k] for k in range(6)]
     return ShellResultants(ids, *arrays, gauss=_GAUSS_LIST)
+
+
+def nodal_resultants_many(shells: Sequence["S.ShellFormulation"], u_sets: np.ndarray) -> np.ndarray:
+    """(k, n, 4, 8) nodal resultants (F, M, V) of ``shells`` for the ``k`` full displacement
+    vectors ``u_sets`` (k, n_full) - the same numbers as :func:`resultants` set by set."""
+    u_sets = np.asarray(u_sets, float)
+    if not len(shells):
+        return np.zeros((u_sets.shape[0], 0, 4, 8))
+    if not supported():
+        out = []
+        for u in u_sets:
+            rows = []
+            for se in shells:
+                r = se.resultants(u[element_dofs([se])[0]])
+                rows.append(np.concatenate([r["F_nodes"], r["M_nodes"], r["V_nodes"]], axis=1))
+            out.append(np.stack(rows))
+        return np.stack(out)
+    parts = []
+    for sl in chunks(len(shells)):
+        part = shells[sl]
+        parts.append(Block(part).nodal_resultants_many(u_sets[:, element_dofs(part)]))
+    return np.concatenate(parts, axis=1) if len(parts) > 1 else parts[0]
 
 
 def zero_resultants(shells: Sequence["S.ShellFormulation"]):

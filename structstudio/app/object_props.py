@@ -987,7 +987,8 @@ def results_summary(model, results, case=None) -> List[tuple]:
     rows.append(("Load case", case))
     fac, unit = display_length(model)
     try:
-        D = np.asarray(results.displacement_envelope(case).max, float)
+        # (a two-valued case - an envelope, a spectrum: the larger of its maximum and minimum)
+        D = np.asarray(results.displacement_envelope(case).governing(), float)
     except Exception:
         D = np.zeros((0, 6))
     if len(D):
@@ -1008,14 +1009,25 @@ def results_summary(model, results, case=None) -> List[tuple]:
         from ..display_units import DisplayUnits
         dq = DisplayUnits.of(model)
         kf, fu = dq.factor("force"), dq.label("force")
-        base = np.asarray(results.base_reactions(case), float) * kf
-        big = max(float(np.max(np.abs(base[:3]))), 1e-30)
-        rows.append(("Base reaction FX / FY / FZ",
-                     " / ".join(dq.text(v if abs(v) > 1e-9 * big else 0.0, "force") for v in base[:3]) + f" {fu}"))
+        benv = results.base_reaction_envelope(case)
+        two = bool(results.two_valued(case))
+        big = max(float(np.max(np.abs(benv.max[:3]))), float(np.max(np.abs(benv.min[:3]))), 1e-30) * kf
+
+        def base_text(vec):
+            return " / ".join(dq.text(v if abs(v) > 1e-9 * big else 0.0, "force")
+                              for v in np.asarray(vec[:3], float) * kf) + f" {fu}"
+        if two:  # both extremes: neither alone is the base reaction
+            rows.append(("Base reaction FX / FY / FZ, max", base_text(benv.max)))
+            rows.append(("Base reaction FX / FY / FZ, min", base_text(benv.min)))
+        else:
+            rows.append(("Base reaction FX / FY / FZ", base_text(benv.max)))
         reac = results.joint_reactions(case)
         if reac:
-            r = max(reac, key=lambda q: abs(q.get("FZ", 0.0)))
-            rows.append(("  Largest support FZ", f"{dq.text(r['FZ'] * kf, 'force')} {fu} at {r.get('Point') or '?'}"))
+            def fz(q):  # the larger of a support's maximum and minimum, with its sign
+                a, b = q.get("FZ", 0.0), q.get("FZMin", q.get("FZ", 0.0))
+                return b if abs(b) > abs(a) else a
+            r = max(reac, key=lambda q: abs(fz(q)))
+            rows.append(("  Largest support FZ", f"{dq.text(fz(r) * kf, 'force')} {fu} at {r.get('Point') or '?'}"))
     except Exception:
         pass
     issues = [i for i in getattr(results, "issues", []) if getattr(i, "severity", "") in ("error", "warning")]

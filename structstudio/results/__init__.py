@@ -15,9 +15,10 @@ import numpy as np
 from ..engine.results import CaseResult, ModalData, ShellResultants
 from ..mesh.analysis_model import AnalysisModel
 from ..model import Model, ModelError
-from ..model.loads import LoadCombination
+from ..model.loads import LoadCombination, combo_kind
 
 DOF_LABELS = ("Ux", "Uy", "Uz", "Rx", "Ry", "Rz")
+REACTION_LABELS = ("FX", "FY", "FZ", "MX", "MY", "MZ")
 FORCE_LABELS = ("P", "V2", "V3", "T", "M2", "M3")
 
 
@@ -52,6 +53,26 @@ class Envelope:
             return Envelope(self.max * sf, self.min * sf)
         return Envelope(self.min * sf, self.max * sf)
 
+    def governing(self) -> np.ndarray:
+        """The value of larger magnitude of every entry, with its sign (the maximum where
+        max = min): what a picture or a one-line summary of a two-valued result shows -
+        never the maximum alone, which hides a larger negative value."""
+        mx, mn = np.asarray(self.max, float), np.asarray(self.min, float)
+        return np.where(np.abs(mn) > np.abs(mx), mn, mx)
+
+
+def envelope_row(head: dict, labels: Sequence[str], vmax, vmin, two: bool) -> dict:
+    """One table row of a result: ``head`` (the key columns), then each label with its
+    value and - for a two-valued case (:meth:`Results.two_valued`) - ``<label>Min`` beside
+    it.  Every result table makes its rows here: the columns of a table are those of its
+    case, the same in every row (a row whose max = min shows that value in both)."""
+    row = dict(head)
+    for j, lab in enumerate(labels):
+        row[lab] = float(vmax[j])
+        if two:
+            row[lab + "Min"] = float(vmin[j])
+    return row
+
 
 @dataclass
 class FrameStationForces:
@@ -62,15 +83,10 @@ class FrameStationForces:
     forces_min: Optional[np.ndarray] = None  # for envelopes/combos
 
     def table(self) -> List[dict]:
-        rows = []
-        for k in range(len(self.station)):
-            row = {"Frame": self.frame, "OutputCase": self.case, "Station": float(self.station[k])}
-            for j, lab in enumerate(FORCE_LABELS):
-                row[lab] = float(self.forces[k, j])
-                if self.forces_min is not None:
-                    row[lab + "Min"] = float(self.forces_min[k, j])
-            rows.append(row)
-        return rows
+        two = self.forces_min is not None  # (set by Results: a two-valued case, never per frame)
+        return [envelope_row({"Frame": self.frame, "OutputCase": self.case, "Station": float(self.station[k])},
+                             FORCE_LABELS, self.forces[k], self.forces_min[k] if two else None, two)
+                for k in range(len(self.station))]
 
     def max_abs(self, component: str) -> float:
         j = FORCE_LABELS.index(component)
@@ -82,15 +98,14 @@ class ShellForcesTable:
     """Shell forces rows held as arrays (read-only): row r is node ``kk[r]`` of
     element ``el[r]`` of the stacked envelope.  ``row(r)`` gives the same dict
     as the list form; ``value(r, column)`` one cell.  The ...Min columns are there
-    when any element has a distinct minimum - every row then has them (an element
-    whose max = min shows that value)."""
+    for a two-valued case (``two``, :meth:`Results.two_valued`) - in every row."""
 
     def __init__(self, case, components, env, two, el, kk, node, eid, obj):
         self.case, self.components = case, list(components)
-        self.env, self.two = env, two
+        self.env, self.two = env, bool(np.any(two))
         self.el, self.kk, self.node, self.eid, self.obj = el, kk, node, eid, obj
         self._col = {lab: j for j, lab in enumerate(self.components)}
-        self._any_two = bool(len(self.el)) and bool(np.any(np.asarray(self.two)[np.asarray(self.el, int)]))
+        self._any_two = self.two
 
     def __len__(self) -> int:
         return len(self.el)
@@ -118,8 +133,7 @@ class ShellForcesTable:
         if col.endswith("Min") and col[:-3] in self._col:
             if not self._any_two:
                 return ""
-            which = self.env.min if self.two[k] else self.env.max  # (max = min for this element)
-            return float(which[k, self.kk[r], self._col[col[:-3]]])
+            return float(self.env.min[k, self.kk[r], self._col[col[:-3]]])
         j = self._col.get(col)
         return "" if j is None else float(self.env.max[k, self.kk[r], j])
 
@@ -221,17 +235,11 @@ class Results:
         env = self.displacement_envelope(case)
         rows = []
         names = points if points is not None else list(self.model.points)
-        # Min columns when the envelope has distinct max / min anywhere in the model
-        # (decided once per query, not per point and DOF)
-        with_min = not np.array_equal(env.max, env.min)
+        two = self.two_valued(case)  # (Min columns: by the case, the same in every table of it)
         for p in names:
             nid = self._node_of_point(p)
-            row = {"Point": p, "Story": self.model.points[p].story, "OutputCase": case}
-            for j, lab in enumerate(DOF_LABELS):
-                row[lab] = float(env.max[nid, j])
-                if with_min:
-                    row[lab + "Min"] = float(env.min[nid, j])
-            rows.append(row)
+            rows.append(envelope_row({"Point": p, "Story": self.model.points[p].story, "OutputCase": case},
+                                     DOF_LABELS, env.max[nid], env.min[nid], two))
         return rows
 
     def reaction_envelope(self, case: str) -> Dict[int, Envelope]:
@@ -258,18 +266,22 @@ class Results:
     def joint_reactions(self, case: str) -> List[dict]:
         env = self.reaction_envelope(case)
         rows = []
-        # Min columns when any support has distinct max / min (decided once per query:
-        # every row has the same columns, a support whose max = min shows that value)
-        with_min = any(not np.array_equal(e.max, e.min) for e in env.values())
+        two = self.two_valued(case)
         for nid, e in sorted(env.items()):
             node = self.am.nodes[nid]
-            row = {"Point": node.point, "Story": node.story, "OutputCase": case}
-            for j, lab in enumerate(("FX", "FY", "FZ", "MX", "MY", "MZ")):
-                row[lab] = float(e.max[j])
-                if with_min:
-                    row[lab + "Min"] = float(e.min[j])
-            rows.append(row)
+            rows.append(envelope_row({"Point": node.point, "Story": node.story, "OutputCase": case},
+                                     REACTION_LABELS, e.max, e.min, two))
         return rows
+
+    def base_reaction_rows(self, case: str) -> List[dict]:
+        """The Base reactions table: the six components about the global origin - one row
+        ("Value"), or the two extremes of a two-valued case ("Max", "Min")."""
+        env = self.base_reaction_envelope(case)
+        mx, mn = np.asarray(env.max, float), np.asarray(env.min, float)
+        if not self.two_valued(case):
+            return [envelope_row({"Case": case, "Step": "Value"}, REACTION_LABELS, mx, mn, False)]
+        return [envelope_row({"Case": case, "Step": "Max"}, REACTION_LABELS, mx, mn, False),
+                envelope_row({"Case": case, "Step": "Min"}, REACTION_LABELS, mn, mn, False)]
 
     def base_reactions(self, case: str) -> np.ndarray:
         """Sum of support reactions (FX, FY, FZ) in model units (the max of an envelope).
@@ -323,7 +335,26 @@ class Results:
         """For each element of the object: (element id, x along element (SI),
         x along object (SI)) at the output stations.  Stations exclude the
         end offsets (CSI convention)."""
-        obj = self.model.frames[frame]
+        elems = self._object_elements(frame)
+        L_obj = self._object_length(frame)
+        out = []
+        for eid in elems:
+            el = self.am.frames[eid]
+            fe = self.engine.asm.frames[eid]
+            xs = element_stations(fe, el)
+            x_obj = el.rel_start * L_obj + xs
+            out.append((eid, xs, x_obj))
+        return out
+
+    def _object_length(self, frame: str) -> float:
+        """Length (SI) of a frame object from its first analysis element."""
+        for eid in self.am.object_to_frames.get(frame, []):
+            el = self.am.frames[eid]
+            return self.engine.asm.frames[eid].kin.L / max(el.rel_end - el.rel_start, 1e-12)
+        return 0.0
+
+    def _object_elements(self, frame: str) -> List[int]:
+        """The analysis elements of a frame object that carry its forces, in order."""
         elems = self.am.object_to_frames.get(frame, [])
         # a beam piece inside a column's cross-section, where the slab is tied to
         # the column as a rigid body, does not deform: its forces would read zero.
@@ -340,18 +371,7 @@ class Results:
                       if body_of.get(self.am.frames[eid].node_i, -1) == body_of.get(self.am.frames[eid].node_j, -2)]
             if inside and len(inside) < len(elems):
                 elems = [e for e in elems if e not in inside]
-        L_obj = None
-        out = []
-        for eid in elems:
-            el = self.am.frames[eid]
-            fe = self.engine.asm.frames[eid]
-            L = fe.kin.L
-            if L_obj is None:
-                L_obj = L / max(el.rel_end - el.rel_start, 1e-12)
-            xs = element_stations(fe, el)
-            x_obj = el.rel_start * L_obj + xs
-            out.append((eid, xs, x_obj))
-        return out
+        return list(elems)
 
     def frame_forces(self, frame: str, case: str) -> FrameStationForces:
         """Internal forces P V2 V3 T M2 M3 at the output stations of a frame
@@ -384,11 +404,13 @@ class Results:
                     u = r.displacements.reshape(-1)[d]
                     f = fe.internal_forces(u, r.frame_loads.get(eid, []), xs, _exact_end(r, eid))
                     forces.append(f)
+                    forces_min.append(f)  # (one value: its own minimum)
                 stations.append(x_obj)
             st = np.concatenate(stations) / self.U.factor("length")
             ff = self._force_factor()
             F = np.concatenate(forces) * ff
-            Fmin = np.concatenate(forces_min) * ff if forces_min else None
+            # a minimum beside the maximum for a two-valued case - every element of it, or none
+            Fmin = np.concatenate(forces_min) * ff if self.two_valued(case) else None
             res = FrameStationForces(frame, case, st, F, Fmin)
         self._station_cache[key] = res
         return res
@@ -397,7 +419,8 @@ class Results:
         """Internal forces at arbitrary distances from end I of the object
         (model length units).  Envelope cases are evaluated mode by mode at
         each station (as ETABS does), so no interpolation of envelopes occurs.
-        Points inside an end offset are evaluated at the face of the offset."""
+        Points inside an end offset (or a column's rigid zone) are evaluated at its
+        face; at a joint between two elements: the element that ends there."""
         if frame not in self.model.frames:
             raise ModelError("UNKNOWN_FRAME", f"Frame {frame!r} is not defined")
         if case in self.model.load_combinations:
@@ -408,24 +431,24 @@ class Results:
                 return Envelope.single(st.forces) if st.forces_min is None else Envelope(st.forces, st.forces_min)
 
             env = self._combine(combo, getter)
-            return FrameStationForces(frame, case, np.asarray(stations, float), env.max, env.min)
+            return FrameStationForces(frame, case, np.asarray(stations, float), env.max,
+                                      env.min if self.two_valued(case) else None)
         r = self._case(case)
         Lf = self.U.factor("length")
-        elems = self.am.object_to_frames.get(frame, [])
+        # (the elements that carry the forces: a place inside a column's rigid zone reads the
+        # face, as the stations of frame_forces start there - never the zero of the rigid piece)
+        elems = self._object_elements(frame)
         spans = []
-        L_obj = None
+        L_obj = self._object_length(frame)
         for eid in elems:
             el = self.am.frames[eid]
             fe = self.engine.asm.frames[eid]
-            L = fe.kin.L
-            if L_obj is None:
-                L_obj = L / max(el.rel_end - el.rel_start, 1e-12)
             spans.append((el.rel_start * L_obj, el.rel_end * L_obj, eid, fe, el))
         ff = self._force_factor()
         th = self._th_env(r)
         th_st = th.get("stations") if th is not None else None
         out = np.zeros((len(stations), 6))
-        out_min = np.zeros((len(stations), 6)) if (r.is_envelope or th_st is not None) else None
+        out_min = np.zeros((len(stations), 6)) if self.two_valued(case) else None
         for k, x in enumerate(stations):
             xs = float(x) * Lf
             for a, b, eid, fe, el in spans:
@@ -444,14 +467,21 @@ class Results:
                         u = r.displacements.reshape(-1)[d]
                         out[k] = fe.internal_forces(u, r.frame_loads.get(eid, []), np.array([xl]),
                                                     _exact_end(r, eid))[0] * ff
+                        if out_min is not None:
+                            out_min[k] = out[k]
                     break
         return FrameStationForces(frame, case, np.asarray(stations, float), out, out_min)
 
-    def _rs_combine(self, r: CaseResult, value_of_u) -> np.ndarray:
+    def _rs_combine(self, r: CaseResult, value_of_u, values_of_sets=None) -> np.ndarray:
         """Spectrum combination of a quantity that is linear in the displacements: the
         quantity of every signed mode / direction is combined (modal rule with the rigid
         part, then the directional rule), and the accidental-torsion response added.
-        ``value_of_u(u_full SI) -> array``.  Never the difference of combined values."""
+        ``value_of_u(u_full SI) -> array``.  Never the difference of combined values.
+        ``values_of_sets((k, n_full)) -> (k, ...)``: the same quantity for several
+        displacement vectors at once (all the modes of a direction), where that is cheaper."""
+        if values_of_sets is not None:
+            def value_of_u(u):
+                return values_of_sets(np.asarray(u, float).reshape(1, -1))[0]
         from ..engine.solvers import _combine_directions, _correlation, _combine_modes, _rigid_fractions
         case = self.model.load_cases[r.case]
         omega = r.modal.omega
@@ -459,7 +489,10 @@ class Results:
         alpha = _rigid_fractions(omega, case)
         per_dir = []
         for u_modes in r.modal_displacements:  # (n_modes, n_nodes, 6)
-            vals = np.array([value_of_u(u_modes[n].reshape(-1)) for n in range(u_modes.shape[0])])
+            if values_of_sets is not None:
+                vals = np.asarray(values_of_sets(np.asarray(u_modes, float).reshape(u_modes.shape[0], -1)))
+            else:
+                vals = np.array([value_of_u(u_modes[n].reshape(-1)) for n in range(u_modes.shape[0])])
             if alpha is None:
                 per_dir.append(_combine_modes(vals, rho))
             else:
@@ -698,9 +731,22 @@ class Results:
 
     def point_displacement_at(self, xyz: Sequence[float], diaphragm: str, story: str, case: str) -> np.ndarray:
         """Rigid-body in-plane displacement (Ux, Uy) of any point of a rigid
-        diaphragm, e.g. its centre of mass, in model units."""
-        d = self.diaphragm_displacement(diaphragm, story, case)
+        diaphragm, e.g. its centre of mass, in model units (the maximum of a two-valued
+        case).  Formed from the signed response of each case / mode and then combined -
+        never from the separately combined Ux, Uy and Rz of the master."""
         c = self.diaphragm_center(diaphragm, story)
+        master = next(k.master for k in self.am.constraints if k.name == diaphragm and k.story == story)
+        L = self.U.factor("length")
+        dx, dy = (xyz[0] - c[0]) * L, (xyz[1] - c[1]) * L  # (SI, as the displacements)
+        b = 6 * master
+        try:
+            env = self._signed_envelope(case, lambda u: np.array([u[b] - u[b + 5] * dy, u[b + 1] + u[b + 5] * dx]))
+            return env.max / L
+        except ModelError as exc:
+            if getattr(exc, "code", "") != "NOT_AVAILABLE":
+                raise
+        # a time history without every joint recorded: from the master's own extremes
+        d = self.diaphragm_displacement(diaphragm, story, case)
         dx, dy = xyz[0] - c[0], xyz[1] - c[1]
         return np.array([d[0] - d[2] * dy, d[1] + d[2] * dx])
 
@@ -732,18 +778,23 @@ class Results:
 
     def _th_history_envelope(self, r, value_of_u) -> Optional[Envelope]:
         """Envelope over the saved steps of a time history of a quantity linear in the
-        displacements; None unless every joint was recorded."""
+        displacements; None when it needs a joint that was not recorded (a joint not
+        recorded is not-a-number here: a quantity that never reads it is still formed)."""
         h = r.history
         mon = list(h.get("monitor_nodes", []))
         disp = h.get("displacements")
-        if disp is None or len(mon) < self.am.n_nodes:
+        if disp is None or not mon:
             return None
         D = np.asarray(disp)
         vals = []
-        for k in range(D.shape[0]):
-            u = np.zeros((self.am.n_nodes, 6))
-            u[mon] = D[k]
-            vals.append(np.asarray(value_of_u(u.reshape(-1)), float))
+        with np.errstate(invalid="ignore"):
+            for k in range(D.shape[0]):
+                u = np.full((self.am.n_nodes, 6), np.nan)
+                u[mon] = D[k]
+                v = np.asarray(value_of_u(u.reshape(-1)), float)
+                if np.isnan(v).any():
+                    return None
+                vals.append(v)
         V = np.array(vals)
         return Envelope(V.max(axis=0), V.min(axis=0))
 
@@ -896,13 +947,10 @@ class Results:
         tmax = env.max.reshape(-1, 3)
         tmin = env.min.reshape(-1, 3)
         rows = []
+        two = self.two_valued(case)
         for k, (name, _) in enumerate(cuts):
-            row = {"Story": name, **({"Tower": tower} if tower is not None else {}), "OutputCase": case,
-                   "VX": float(tmax[k, 0] / F), "VY": float(tmax[k, 1] / F), "P": float(tmax[k, 2] / F)}
-            if not np.allclose(tmax[k], tmin[k]):
-                row.update({"VXMin": float(tmin[k, 0] / F), "VYMin": float(tmin[k, 1] / F),
-                            "PMin": float(tmin[k, 2] / F)})
-            rows.append(row)
+            rows.append(envelope_row({"Story": name, **({"Tower": tower} if tower is not None else {}),
+                                      "OutputCase": case}, ("VX", "VY", "P"), tmax[k] / F, tmin[k] / F, two))
         return rows
 
     def _story_cut_forces(self, u_full: np.ndarray, z_cuts: np.ndarray, r: Optional[CaseResult],
@@ -1053,6 +1101,10 @@ class Results:
             if case in self.model.load_combinations and case not in self.cases:
                 combo = self._combo(case)
                 parts = {it.name: self._shell_stack(it.name) for it in combo.items}  # each case once
+                none = [n for n, (ids_, _e) in parts.items() if not len(ids_)]
+                if none and len(none) < len(parts):  # (never a combination of the items that have some)
+                    raise ModelError("NOT_AVAILABLE", f"Shell forces of {case!r} are not available: "
+                                                      f"{', '.join(repr(n) for n in none)} keeps none")
                 common = None
                 for ids_, _ in parts.values():
                     common = set(ids_.tolist()) if common is None else common & set(ids_.tolist())
@@ -1065,6 +1117,11 @@ class Results:
                 env = self._combine(combo, pick) if len(ids) else Envelope(np.zeros((0, 4, 8)), np.zeros((0, 4, 8)))
             else:
                 r = self._case(case)
+                if len(self.am.shells) and self._th_env(r) is not None:
+                    return self._th_shell_stack(case, r, fac)
+                if len(self.am.shells) and r.is_envelope and r.modal_displacements is not None \
+                        and not len(r.shell_resultants):
+                    return self._rs_shell_stack(case, r, fac)
                 ids = np.array(sorted(r.shell_resultants), dtype=int)
                 sr = r.shell_resultants
                 if len(ids) and isinstance(sr, ShellResultants):  # (arrays: no per-element dicts)
@@ -1081,6 +1138,56 @@ class Results:
                 a.setflags(write=False)  # shared by every view: must not be changed in place
             return ids, env
         return self._cached(key, make)
+
+    @staticmethod
+    def _stacked(sr, shells) -> np.ndarray:
+        """(n, 4, 8) nodal resultants F11 F22 F12 M11 M22 M12 V13 V23 (SI) in the order of ``shells``."""
+        if isinstance(sr, ShellResultants):
+            pos = sr.position([se.el.id for se in shells])
+            return np.concatenate([sr.Fn[pos], sr.Mn[pos], sr.Vn[pos]], axis=2)
+        return np.concatenate([np.stack([sr[se.el.id]["F_nodes"] for se in shells]),
+                               np.stack([sr[se.el.id]["M_nodes"] for se in shells]),
+                               np.stack([sr[se.el.id]["V_nodes"] for se in shells])], axis=2)
+
+    def _shell_asm(self, case: str):
+        """The assembly whose shells carry the stiffness set of ``case`` (as the story shears)."""
+        return self.engine.asm_for_case(case) if hasattr(self.engine, "asm_for_case") else self.engine.asm
+
+    RS_SHELL_CHUNK = 4000  # elements combined at a time (the modal values of a chunk are held together)
+
+    def _rs_shell_stack(self, case: str, r: CaseResult, fac: np.ndarray):
+        """Shell resultants of a response spectrum: the resultants of every signed mode and
+        direction, combined as the case says (the modal rule, then the directional one, the
+        accidental torsion added) - like its frame forces; formed when first asked for."""
+        asm = self._shell_asm(case)
+        shells = sorted(asm.shells, key=lambda se: se.el.id)
+        vals = np.zeros((len(shells), 4, 8))
+        from ..engine.elements import shell_batch
+        for a in range(0, len(shells), self.RS_SHELL_CHUNK):
+            part = shells[a:a + self.RS_SHELL_CHUNK]
+            # (all the modes of a direction at once: the element matrices of the chunk formed once)
+            vals[a:a + len(part)] = self._rs_combine(
+                r, None, lambda sets, part=part: shell_batch.nodal_resultants_many(part, sets))
+        ids = np.array([se.el.id for se in shells], dtype=int)
+        env = Envelope.symmetric(vals * fac)
+        for arr in (env.max, env.min):
+            arr.setflags(write=False)
+        return ids, env
+
+    def _th_shell_stack(self, case: str, r: CaseResult, fac: np.ndarray):
+        """Shell resultants of a time history: their extremes over its saved steps where every
+        joint of the mesh was recorded; else said - the forces of the last step alone are
+        not the result of the history."""
+        asm = self._shell_asm(case)
+        shells = sorted(asm.shells, key=lambda se: se.el.id)
+        env = self._th_history_envelope(r, lambda u: self._stacked(asm.shell_resultants(u, shells), shells))
+        if env is None:
+            raise ModelError("NOT_AVAILABLE", f"Shell forces of {case!r} are not available: a time history keeps "
+                                              "those of its last step only")
+        env = Envelope(env.max * fac, env.min * fac)
+        for arr in (env.max, env.min):
+            arr.setflags(write=False)
+        return np.array([se.el.id for se in shells], dtype=int), env
 
     def shell_element_envelope(self, case: str) -> Dict[int, Envelope]:
         """Element id -> Envelope of (4 nodes, 8) nodal stress resultants
@@ -1100,6 +1207,8 @@ class Results:
         """The rows of :meth:`shell_forces` as arrays (a row made only when asked
         for): a large model has hundreds of thousands of element nodes."""
         ids, env = self._shell_stack(case)
+        if not len(ids) and len(self.am.shells):
+            raise ModelError("NOT_AVAILABLE", f"Shell forces of {case!r} are not available: the case keeps none")
         key = ("shell_rows", len(ids), None if areas is None else frozenset(areas))
 
         def make():
@@ -1119,8 +1228,9 @@ class Results:
             n_rows = lens[keep]
             el = np.repeat(pos[keep], n_rows)
             first = np.repeat(start[keep], n_rows)
-            kk = np.arange(int(n_rows.sum()), dtype=np.int64) - np.repeat(
-                np.concatenate([[0], np.cumsum(n_rows)[:-1]]).astype(np.int64), n_rows)
+            # (no element kept - a case without shell forces, areas without shells: no rows)
+            first_row = np.concatenate([[0], np.cumsum(n_rows)[:-1]]).astype(np.int64)[:len(n_rows)]
+            kk = np.arange(int(n_rows.sum()), dtype=np.int64) - np.repeat(first_row, n_rows)
             node = conn[first + kk]
             eid = np.repeat(sid[keep], n_rows)
             obj = np.repeat(objs[keep], n_rows)
@@ -1129,17 +1239,13 @@ class Results:
                 a.setflags(write=False)
             return arrays
         el, kk, node, eid, obj = self._cached(key, make)
-        # Min columns for the elements whose minimum differs (as np.allclose decides)
-        if env.min is None or not len(ids):
-            two = np.zeros(len(ids), bool)
-        else:
-            two = ~np.isclose(env.min, env.max).reshape(len(ids), -1).all(axis=1)
-        return ShellForcesTable(case, self.SHELL_COMPONENTS, env, two, el, kk, node, eid, obj)
+        return ShellForcesTable(case, self.SHELL_COMPONENTS, env, self.two_valued(case), el, kk, node, eid, obj)
 
     def shell_node_values(self, case: str, component: str, average: bool = True) -> Tuple[np.ndarray, np.ndarray]:
-        """Per-element nodal values (n_shells, 4) of one component (max of the
-        envelope) and the per-element node ids (n_shells, 4); nodal averaging
-        over the elements of the same area object when ``average``."""
+        """Per-element nodal values (n_shells, 4) of one component and the per-element
+        node ids (n_shells, 4); nodal averaging over the elements of the same area
+        object when ``average``.  A two-valued case: the value of larger magnitude of
+        its maximum and minimum (each averaged first), with its sign."""
         j = self.SHELL_COMPONENTS.index(component)
         fac = self._shell_factor()
         key = ("nodes", case, component, bool(average), tuple(np.round(fac, 15)))
@@ -1151,27 +1257,36 @@ class Results:
             if not shells:
                 return np.zeros((0, 4)), np.zeros((0, 4), int)
             pos = np.searchsorted(ids, np.array([se.id for se in shells]))
-            vals = np.array(env.max[pos, :, j], float)
             nodes = np.array([se.nodes for se in shells], int)
-            if average:
-                # the slab inside a column (rigid zone) does not bend: its elements do not
-                # take part in the averaging, so the values at the column face are the slab's
-                rigid = self.rigid_zone_shells()
-                use = np.array([se.id not in rigid for se in shells])
-                objs = {}
-                obj = np.array([objs.setdefault(se.object, len(objs)) for se in shells], int)
-                # one key per (area object, node): averages never cross objects
-                keys = obj[:, None].astype(np.int64) * (int(nodes.max()) + 1) + nodes
-                k_use = keys[use].ravel()
-                uniq, inv = np.unique(k_use, return_inverse=True)
-                tot = np.bincount(inv, weights=vals[use].ravel(), minlength=len(uniq))
-                cnt = np.bincount(inv, minlength=len(uniq))
-                vals[use] = (tot / cnt)[inv].reshape(-1, 4)
+            fields = [np.array(env.max[pos, :, j], float)]
+            if self.two_valued(case):
+                fields.append(np.array(env.min[pos, :, j], float))
+            for vals in fields:
+                self._average_at_nodes(vals, nodes, shells, average)
+            vals = fields[0] if len(fields) == 1 else Envelope(fields[0], fields[1]).governing()
             vals.setflags(write=False)
             nodes.setflags(write=False)
             return vals, nodes
         vals, nodes = self._cached(key, make)
         return vals.copy(), nodes.copy()
+
+    def _average_at_nodes(self, vals: np.ndarray, nodes: np.ndarray, shells, average: bool) -> None:
+        """Nodal averaging of (n_shells, 4) values over the elements of the same area object, in place."""
+        if not average:
+            return
+        # the slab inside a column (rigid zone) does not bend: its elements do not
+        # take part in the averaging, so the values at the column face are the slab's
+        rigid = self.rigid_zone_shells()
+        use = np.array([se.id not in rigid for se in shells])
+        objs = {}
+        obj = np.array([objs.setdefault(se.object, len(objs)) for se in shells], int)
+        # one key per (area object, node): averages never cross objects
+        keys = obj[:, None].astype(np.int64) * (int(nodes.max()) + 1) + nodes
+        k_use = keys[use].ravel()
+        uniq, inv = np.unique(k_use, return_inverse=True)
+        tot = np.bincount(inv, weights=vals[use].ravel(), minlength=len(uniq))
+        cnt = np.bincount(inv, minlength=len(uniq))
+        vals[use] = (tot / cnt)[inv].reshape(-1, 4)
 
     def rigid_zone_shells(self) -> set:
         """Ids of the shell elements lying inside a column's cross-section (all
@@ -1194,10 +1309,39 @@ class Results:
 
     # ----------------------------------------------------------- combos
     def _combo(self, name: str) -> LoadCombination:
+        """The combination ``name`` - refused when it holds itself (directly or through
+        its combinations): every result of a combination starts here."""
+        combos = self.model.load_combinations
         try:
-            return self.model.load_combinations[name]
+            combo = combos[name]
         except KeyError:
             raise ModelError("UNKNOWN_COMBO", f"Combination {name!r} is not defined")
+
+        def walk(n, path):
+            if n in path:
+                ring = path[path.index(n):] + (n,)
+                raise ModelError("COMBO_CYCLE", "Combination " + " > ".join(repr(x) for x in ring) +
+                                 ": it holds itself - its results cannot be formed")
+            for it in combos[n].items:
+                if it.name in combos:
+                    walk(it.name, path + (n,))
+        walk(name, ())
+        return combo
+
+    def two_valued(self, case: str) -> bool:
+        """True when the results of a case / combination are a maximum and a minimum: a
+        response spectrum, a time history, a combination that is not a linear sum, or a
+        linear sum that holds one of those.  False: one value (max = min exactly) - a
+        static case, or a linear sum of such.  Decided by what the case IS, never by its
+        numbers: every table, export and picture of a case shows the same columns."""
+        combos = self.model.load_combinations
+        if case in combos:
+            combo = self._combo(case)
+            if combo_kind(combo.type) != "linearadd":
+                return True
+            return any(self.two_valued(it.name) for it in combo.items)
+        r = self._case(case)
+        return bool(r.is_envelope) or self._th_env(r) is not None
 
     def _combine(self, combo: LoadCombination, getter) -> Envelope:
         """Generic CSI combination over Envelope-valued contributions."""
@@ -1207,20 +1351,20 @@ class Results:
             parts.append(env.scaled(it.scale))
         if not parts:
             raise ModelError("EMPTY_COMBO", f"Combination {combo.name!r} has no items")
-        t = combo.type.replace(" ", "").lower()
-        if t in ("linearadd", "additive", "add"):
+        t = combo_kind(combo.type)
+        if t == "linearadd":
             mx = sum(p.max for p in parts)
             mn = sum(p.min for p in parts)
             return Envelope(mx, mn)
-        if t in ("envelope",):
+        if t == "envelope":
             return Envelope(np.max([p.max for p in parts], axis=0), np.min([p.min for p in parts], axis=0))
-        if t in ("absolute", "abs"):
+        if t == "absolute":
             mx = sum(np.maximum(np.abs(p.max), np.abs(p.min)) for p in parts)
             return Envelope(mx, -mx)
-        if t in ("srss",):
+        if t == "srss":
             mx = np.sqrt(sum(np.maximum(np.abs(p.max), np.abs(p.min)) ** 2 for p in parts))
             return Envelope(mx, -mx)
-        if t in ("range",):
+        if t == "range":
             mx = sum(np.maximum(p.max, 0.0) for p in parts)
             mn = sum(np.minimum(p.min, 0.0) for p in parts)
             return Envelope(mx, mn)
@@ -1252,7 +1396,50 @@ class Results:
 
         env = self._combine(combo, getter)
         st0 = self.frame_forces(frame, combo.items[0].name)
-        return FrameStationForces(frame, name, st0.station, env.max, env.min)
+        return FrameStationForces(frame, name, st0.station, env.max, env.min if self.two_valued(name) else None)
+
+    # ----------------------------------------------------------- tables
+    # Every result table of the program, with the columns that hold results: ``values`` are
+    # linear in the response (a combination combines them; a two-valued case has a
+    # ``<value>Min`` column beside each, or - ``steps`` - a "Max" and a "Min" row), ``keys``
+    # name the row.  The Results panel lists these and takes its rows from :meth:`table`;
+    # tests/unit/test_combination_matrix.py checks each of them against the cases combined by
+    # hand, for every kind of combination - a new table belongs here, and is then checked too.
+    TABLES = {
+        "Joint displacements": {"keys": ("Point",), "values": DOF_LABELS},
+        "Joint reactions": {"keys": ("Point",), "values": REACTION_LABELS},
+        "Frame forces": {"keys": ("Frame", "Station"), "values": FORCE_LABELS, "needs": "frame"},
+        "Shell forces": {"keys": ("Element", "Node"), "values": SHELL_COMPONENTS},
+        "Modal periods": {"keys": ("Mode",), "values": (), "modal": True},
+        "Modal mass ratios": {"keys": ("Mode",), "values": (), "modal": True},
+        "Story drifts": {"keys": ("Story", "Tower", "Direction"), "values": (), "magnitude": ("Drift",)},
+        "Story shears": {"keys": ("Story", "Tower"), "values": ("VX", "VY", "P")},
+        "Base reactions": {"keys": ("Case",), "values": REACTION_LABELS, "steps": True},
+    }
+
+    def table(self, kind: str, case: str, frame: Optional[str] = None):
+        """The rows of result table ``kind`` (a name of :attr:`TABLES`) for a case or a
+        combination, in model units: a list of dicts, or - Shell forces - an array-backed
+        :class:`ShellForcesTable`.  ``frame``: the frame of a Frame forces table."""
+        if kind.startswith("Frame forces"):
+            return self.frame_forces(frame, case).table() if frame else []
+        if kind not in self.TABLES:
+            raise ModelError("UNKNOWN_TABLE", f"No result table {kind!r}; the tables: {', '.join(self.TABLES)}")
+        if kind == "Joint displacements":
+            return self.joint_displacements(case)
+        if kind == "Joint reactions":
+            return self.joint_reactions(case)
+        if kind == "Shell forces":
+            return self.shell_forces_table(case)
+        if kind == "Modal periods":
+            return self.modal_periods(case)
+        if kind == "Modal mass ratios":
+            return self.modal_participating_mass_ratios(case)
+        if kind == "Story drifts":
+            return self.story_drifts(case)
+        if kind == "Story shears":
+            return self.story_shears(case)
+        return self.base_reaction_rows(case)
 
     # ---------------------------------------------------------- export
     def to_dict(self, cases: Optional[Iterable[str]] = None, combinations: bool = True,
@@ -1292,7 +1479,10 @@ class Results:
             if r.type != "Modal":
                 entry["frame_forces"] = [row for f in self.model.frames for row in self.frame_forces(f, n).table()]
                 if shells and len(self.am.shells):
-                    entry["shell_forces"] = _table_rows(self.shell_forces_table(n))
+                    try:
+                        entry["shell_forces"] = _table_rows(self.shell_forces_table(n))
+                    except ModelError as exc:  # (a time history keeps none)
+                        entry.setdefault("not_available", {})["shell_forces"] = str(exc)
             out["cases"][n] = entry
         if combinations and self.model.load_combinations:
             out["combinations"] = {}

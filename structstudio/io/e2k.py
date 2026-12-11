@@ -20,7 +20,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from ..model import (FIXED, FREE, Area, Diaphragm, Frame, FrameModifiers, FrameSection, LoadPattern, MassSource,
                      Material, Model, ModelError, Point, ShellModifiers, ShellSection, Story)
 from ..model.objects import Tower
-from ..model.loads import (ComboItem, LinearStaticCase, LoadCombination, ModalCase, ResponseSpectrumCase,
+from ..model.loads import (ComboItem, LinearStaticCase, LoadCombination, ModalCase, ResponseSpectrumCase, combo_kind,
                            ResponseSpectrumFunction, SpectrumLoad)
 from ..units import UnitSystem
 from .section_db import DEFAULT_SEARCH_PATHS, SectionLibrary
@@ -883,7 +883,9 @@ class E2KImporter:
             combo = LoadCombination(name=name)
             for it in items:
                 if it[0] == "TYPE":
-                    combo.type = it[1].replace(" ", "")
+                    # ("Linear Add", "Absolute Add", "Range Add" ...: the program's own name of that kind)
+                    combo.type = {"linearadd": "LinearAdd", "envelope": "Envelope", "absolute": "Absolute",
+                                  "srss": "SRSS", "range": "Range"}.get(combo_kind(it[1]), it[1].replace(" ", ""))
                 elif it[0] == "CASE":
                     if it[1] in self.model.load_cases:
                         combo.items.append(ComboItem(it[1], it[2], False))

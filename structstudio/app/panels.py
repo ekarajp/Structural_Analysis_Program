@@ -482,7 +482,11 @@ def scale_choices(model, obj, field_name: str, extra_tables=None):
     if isinstance(obj, LoadCombination) and field_name == "items":
         cases = list(model.load_cases) if "load_cases" not in tables else list(tables["load_cases"])
         combos = list(model.load_combinations) if "load_combinations" not in tables else list(tables["load_combinations"])
-        combos = [c for c in combos if c != obj.name]
+        # (not itself, and no combination that already holds it: a ring has no results)
+        from ..model.loads import combination_holds
+        held = model.load_combinations if "load_combinations" not in tables else tables["load_combinations"]
+        combos = [c for c in combos if c != obj.name
+                  and not (isinstance(held, dict) and combination_holds(held, c, obj.name))]
         return cases + combos, combos
     if field_name in ("loads",):
         pats = list(model.load_patterns) if "load_patterns" not in tables else list(tables["load_patterns"])
@@ -918,6 +922,7 @@ def _parse(editor, old):
 class ResultsPanel(QtWidgets.QWidget):
     """Tables of results for the selected case / frame."""
 
+    # the tables of structstudio.results.Results.TABLES (their rows: Results.table)
     TABLES = ["Joint displacements", "Joint reactions", "Frame forces (selected frame)", "Shell forces",
               "Modal periods", "Modal mass ratios", "Story drifts", "Story shears", "Base reactions"]
 
@@ -988,40 +993,17 @@ class ResultsPanel(QtWidgets.QWidget):
             return
         kind = self.table_box.currentText()
         try:
-            if kind == "Joint displacements":
-                rows = res.joint_displacements(case)
-            elif kind == "Joint reactions":
-                rows = res.joint_reactions(case)
-            elif kind.startswith("Frame forces"):
-                rows = res.frame_forces(self.selected_frame, case).table() if self.selected_frame else []
-            elif kind == "Shell forces":
+            if kind == "Shell forces":
                 # rows as arrays: cell text (in the display units) made when a cell is drawn
                 self.model_rows.places = table_places(self.doc.model, kind)
-                table = UnitsTable.of(self.doc.model, kind, res.shell_forces_table(case))
+                table = UnitsTable.of(self.doc.model, kind, res.table(kind, case))
                 self._rows = table
                 if len(table):
                     self.model_rows.set_rows(table)
                     self._fit_columns()
                 return
-            elif kind == "Modal periods":
-                rows = res.modal_periods(case)
-            elif kind == "Modal mass ratios":
-                rows = res.modal_participating_mass_ratios(case)
-            elif kind == "Story drifts":
-                rows = res.story_drifts(case)
-            elif kind == "Story shears":
-                rows = res.story_shears(case)
-            else:
-                # all six components about the global origin, both extremes of an envelope /
-                # spectrum / time history (min = max for a single static result), with the case
-                env = res.base_reaction_envelope(case)
-                comps = ("FX", "FY", "FZ", "MX", "MY", "MZ")
-                mx, mn = np.asarray(env.max, float), np.asarray(env.min, float)
-                if np.allclose(mx, mn, rtol=0.0, atol=0.0):
-                    rows = [{"Case": case, "Step": "Value", **{c: float(v) for c, v in zip(comps, mx)}}]
-                else:
-                    rows = [{"Case": case, "Step": "Max", **{c: float(v) for c, v in zip(comps, mx)}},
-                            {"Case": case, "Step": "Min", **{c: float(v) for c, v in zip(comps, mn)}}]
+            # (the rows of every table come from the results: one place makes them)
+            rows = res.table(kind, case, frame=self.selected_frame)
         except Exception as exc:
             rows = [{"error": str(exc)}]
         rows = table_in_display_units(self.doc.model, kind, rows)

@@ -2454,7 +2454,7 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
         title = f"Mode {mode}\ndisplacement"
         fac = 1.0
     else:
-        D = np.asarray(results.displacement_envelope(case).max, float)
+        D = np.asarray(_shown_displacements(results, case), float)
         fac, unit = display_length(model)
         title = f"Displacement\n[{unit}]"
     if not len(D):
@@ -2716,8 +2716,16 @@ def _displacement_field(model: Model, results, case: str, mode: Optional[int]) -
     if mode is not None:
         phi = results.mode_shape(case, mode, normalize="max")
         return np.array([phi[results.am.point_to_node[n]] for n in names])
+    D = _shown_displacements(results, case)
+    return np.array([D[results.am.point_to_node[n]] for n in names])
+
+
+def _shown_displacements(results, case: str) -> np.ndarray:
+    """The joint displacements a picture of a case shows: its values - of a two-valued case
+    (an envelope, a spectrum, a time history) the larger of the maximum and the minimum of
+    each component, with its sign (the maximum alone would hide a larger sag)."""
     env = results.displacement_envelope(case)
-    return np.array([env.max[results.am.point_to_node[n]] for n in names])
+    return env.governing() if hasattr(env, "governing") else env.max
 
 
 def _plan_side(nv, v1) -> np.ndarray:
@@ -3158,13 +3166,22 @@ def _shell_display(model: Model, component: str) -> Tuple[str, float]:
 def _deformed_positions(model: Model, results, case: str):
     """Node positions of the deformed shape (same scaling as build_deformed_actor)."""
     am = results.am
-    env = results.displacement_envelope(case).max
+    env = _shown_displacements(results, case)
     ext = model_extent(model)
     dmax = float(np.max(np.abs(env[:, :3]))) if len(env) else 0.0
     scale = (0.05 * ext / dmax) if dmax > 0 else 1.0
     Lf = results.U.factor("length")
     pos = _mesh_arrays(am).X / Lf + scale * np.asarray(env, float)[:, :3]  # row i = analysis node i
     return pos, scale
+
+
+def reaction_shown(row: dict, comp: str) -> float:
+    """The reaction drawn and labelled from a Joint reactions row: of a two-valued case the
+    larger of its maximum and minimum, with its sign (the maximum alone would hide a
+    larger uplift)."""
+    a = float(row.get(comp, 0.0))
+    b = float(row.get(comp + "Min", a))
+    return b if abs(b) > abs(a) else a
 
 
 def build_reaction_actors(model: Model, results, case: str, labels: bool = True,
@@ -3176,7 +3193,8 @@ def build_reaction_actors(model: Model, results, case: str, labels: bool = True,
     if not rows:
         return []
     ext = model_extent(model)
-    fmax = max(max(abs(r.get("FX", 0.0)), abs(r.get("FY", 0.0)), abs(r.get("FZ", 0.0))) for r in rows) or 1.0
+    shown = reaction_shown
+    fmax = max(max(abs(shown(r, "FX")), abs(shown(r, "FY")), abs(shown(r, "FZ"))) for r in rows) or 1.0
     L = 0.12 * ext
     append = vtk.vtkAppendPolyData()
     pts = vtk.vtkPoints()
@@ -3195,7 +3213,7 @@ def build_reaction_actors(model: Model, results, case: str, labels: bool = True,
         if p is None:
             continue
         for comp, d in (("FX", (1, 0, 0)), ("FY", (0, 1, 0)), ("FZ", (0, 0, 1))):
-            v = float(r.get(comp, 0.0))
+            v = shown(r, comp)
             if abs(v) < 1e-9 * fmax:
                 continue
             length = L * abs(v) / fmax
@@ -3222,8 +3240,8 @@ def build_reaction_actors(model: Model, results, case: str, labels: bool = True,
             append.AddInputData(tpd.GetOutput())
         if labels:
             pts.InsertNextPoint(p.x, p.y, p.z)
-            texts.InsertNextValue(f"{fmt(r.get('FX', 0) * k)}, {fmt(r.get('FY', 0) * k)}, "
-                                  f"{fmt(r.get('FZ', 0) * k)} {du.label('force')}")
+            texts.InsertNextValue(f"{fmt(shown(r, 'FX') * k)}, {fmt(shown(r, 'FY') * k)}, "
+                                  f"{fmt(shown(r, 'FZ') * k)} {du.label('force')}")
     out: List[vtk.vtkProp] = []
     if append.GetNumberOfInputConnections(0):
         append.Update()
