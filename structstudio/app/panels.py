@@ -1124,7 +1124,7 @@ class UnitsTable:
 
 
 class _RowsModel(QtCore.QAbstractTableModel):
-    """Read-only table of result rows: a list of dicts (columns of the first row)
+    """Read-only table of result rows: a list of dicts (every column of the rows)
     or a :class:`UnitsTable` (values read from its arrays when a cell is drawn)."""
 
     def __init__(self, parent=None):
@@ -1141,7 +1141,7 @@ class _RowsModel(QtCore.QAbstractTableModel):
             self.cols = rows.columns(0) if len(rows) else []
             self._base_cols = rows._base_columns(0) if len(rows) else []
         else:
-            self.cols = list(rows[0].keys()) if rows else []
+            self.cols = _all_columns(rows)
         self.endResetModel()
 
     def rowCount(self, parent=QtCore.QModelIndex()):
@@ -1199,6 +1199,17 @@ def table_places(model, kind: str) -> Dict[str, int]:
     return {col: du.decimals(item[:-4] if item.endswith("/len") else item) for col, item in _COLUMN_ITEMS[key].items()}
 
 
+def _all_columns(rows) -> List[str]:
+    """The columns of a list of row dicts: every key, in the order it first comes (a
+    column only later rows have - an envelope's minimum - is not lost)."""
+    cols: Dict[str, None] = {}
+    for r in rows:
+        for k in r:
+            if k not in cols:
+                cols[k] = None
+    return list(cols)
+
+
 def table_in_display_units(model, kind: str, rows: List[dict]) -> List[dict]:
     """Result rows with the values in the display units and the unit in the column
     name ("Uz [mm]", "M3 [tonf-m]")."""
@@ -1237,10 +1248,10 @@ def table_in_display_units(model, kind: str, rows: List[dict]) -> List[dict]:
 def export_rows(rows, path: str, cols: Optional[List[str]] = None):
     """Write table rows (dicts; a list or an iterator, written as they come) to
     .csv or .xlsx (openpyxl when available).  ``cols``: the columns (default:
-    those of the first row)."""
+    every column of the rows, in the order they first come)."""
     if cols is None:
         rows = list(rows)
-        cols = list(rows[0].keys())
+        cols = _all_columns(rows)
     if path.lower().endswith(".xlsx"):
         from openpyxl import Workbook
         wb = Workbook()

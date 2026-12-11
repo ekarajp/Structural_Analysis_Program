@@ -1508,7 +1508,8 @@ class MenuCommandsMixin:
 
     def delete_loads_on_selection(self):
         """Load > Delete Loads on Selection: the loads of one pattern (or all) on the
-        selected joints, frames, areas (their area-load panels) and panels."""
+        selected joints (forces, moments and prescribed displacements), frames, areas
+        (their area-load panels) and panels."""
         m = self.doc.model
         st = self.state
         pts, frs, ars, pls = set(st.points), set(st.frames), set(st.areas), set(st.panels)
@@ -1516,6 +1517,7 @@ class MenuCommandsMixin:
             self.state.status.emit("Select the objects whose loads are to be deleted")
             return
         pats = sorted({ld.pattern for n in pts for ld in m.points[n].loads} |
+                      {gd.pattern for n in pts for gd in m.points[n].ground_displacements} |
                       {ld.pattern for n in frs for ld in m.frames[n].loads} |
                       {c.pattern for p in m.panel_loads.values() if p.area in ars or p.name in pls for c in p.loads})
         if not pats:
@@ -1530,6 +1532,9 @@ class MenuCommandsMixin:
         def mutate(model):
             for n in pts:
                 model.points[n].loads = [ld for ld in model.points[n].loads if keep(ld.pattern)]
+                # (a prescribed support displacement - a settlement - is a load of its pattern too)
+                model.points[n].ground_displacements = [gd for gd in model.points[n].ground_displacements
+                                                        if keep(gd.pattern)]
             for n in frs:
                 model.frames[n].loads = [ld for ld in model.frames[n].loads if keep(ld.pattern)]
             for p in list(model.panel_loads.values()):

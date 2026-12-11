@@ -556,11 +556,11 @@ class Document:
     DESIGN_KEYS = ("design", "design_strips", "info", "label_rules", "references", "attachments")
 
     def _analysis_part(self, model) -> dict:
-        """The model as the analysis sees it: no design data, and no labels of joints /
-        frames / shells (display names)."""
+        """The model as the analysis sees it: no design data (the bars of the members
+        among it), and no labels of joints / frames / shells (display names)."""
         d = {k: v for k, v in model.to_dict().items() if k not in self.DESIGN_KEYS}
         for table in ("points", "frames", "areas"):
-            d[table] = {n: {f: v for f, v in o.items() if f not in ("label", "reinforcement")}
+            d[table] = {n: {f: v for f, v in o.items() if f not in ("label", "reinforcement", "rebar")}
                         if isinstance(o, dict) else o
                         for n, o in (d.get(table) or {}).items()}
         return d

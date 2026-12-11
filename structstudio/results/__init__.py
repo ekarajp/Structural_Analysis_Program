@@ -81,14 +81,16 @@ class FrameStationForces:
 class ShellForcesTable:
     """Shell forces rows held as arrays (read-only): row r is node ``kk[r]`` of
     element ``el[r]`` of the stacked envelope.  ``row(r)`` gives the same dict
-    as the list form; ``value(r, column)`` one cell ("" where a row has no such
-    column: an element without a distinct minimum has no ...Min columns)."""
+    as the list form; ``value(r, column)`` one cell.  The ...Min columns are there
+    when any element has a distinct minimum - every row then has them (an element
+    whose max = min shows that value)."""
 
     def __init__(self, case, components, env, two, el, kk, node, eid, obj):
         self.case, self.components = case, list(components)
         self.env, self.two = env, two
         self.el, self.kk, self.node, self.eid, self.obj = el, kk, node, eid, obj
         self._col = {lab: j for j, lab in enumerate(self.components)}
+        self._any_two = bool(len(self.el)) and bool(np.any(np.asarray(self.two)[np.asarray(self.el, int)]))
 
     def __len__(self) -> int:
         return len(self.el)
@@ -96,7 +98,7 @@ class ShellForcesTable:
     def columns(self, r: int = 0) -> List[str]:
         """Column names of row ``r`` (the table shows those of its first row)."""
         cols = ["Area", "Element", "Node", "Case"]
-        two = len(self.el) and bool(self.two[self.el[r]])
+        two = self._any_two
         for lab in self.components:
             cols.append(lab)
             if two:
@@ -114,9 +116,10 @@ class ShellForcesTable:
             return self.case
         k = int(self.el[r])
         if col.endswith("Min") and col[:-3] in self._col:
-            if not self.two[k]:
+            if not self._any_two:
                 return ""
-            return float(self.env.min[k, self.kk[r], self._col[col[:-3]]])
+            which = self.env.min if self.two[k] else self.env.max  # (max = min for this element)
+            return float(which[k, self.kk[r], self._col[col[:-3]]])
         j = self._col.get(col)
         return "" if j is None else float(self.env.max[k, self.kk[r], j])
 
@@ -255,12 +258,15 @@ class Results:
     def joint_reactions(self, case: str) -> List[dict]:
         env = self.reaction_envelope(case)
         rows = []
+        # Min columns when any support has distinct max / min (decided once per query:
+        # every row has the same columns, a support whose max = min shows that value)
+        with_min = any(not np.array_equal(e.max, e.min) for e in env.values())
         for nid, e in sorted(env.items()):
             node = self.am.nodes[nid]
             row = {"Point": node.point, "Story": node.story, "OutputCase": case}
             for j, lab in enumerate(("FX", "FY", "FZ", "MX", "MY", "MZ")):
                 row[lab] = float(e.max[j])
-                if not np.array_equal(e.max, e.min):
+                if with_min:
                     row[lab + "Min"] = float(e.min[j])
             rows.append(row)
         return rows
