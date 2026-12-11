@@ -1494,7 +1494,15 @@ class MenuCommandsMixin:
             if "=" in item:
                 k, val = item.split("=", 1)
                 if k.strip():
-                    loads[k.strip()] = float(val)
+                    try:
+                        loads[k.strip()] = float(val)
+                    except ValueError:
+                        QtWidgets.QMessageBox.warning(self, "Mass Source", f"{item.strip()}: not a number")
+                        return
+        same = (v["element"], v["added"], v["lateral"], v["vertical"], v["lump"]) == \
+            (ms.include_element_mass, ms.include_added_mass, ms.include_lateral, ms.include_vertical, ms.lump_at_stories)
+        if same and loads == {k: float(x) for k, x in ms.load_patterns.items()}:
+            return  # (OK with nothing changed: the model is not touched)
 
         def mutate(model):
             s = model.mass_sources[ms.name]
@@ -2285,8 +2293,8 @@ class MenuCommandsMixin:
         if btn is not None:
             btn.refresh()
         self.logger.log(f"Units: {old.text} -> {units.text} (all values converted; results kept)")
-        self.statusBar().showMessage(f"Units {units.text}: every value converted, results kept - "
-                                     f"Edit > Undo goes back", 8000)
+        self.statusBar().showMessage((f"Units {units.text}: every value converted, results kept" if units != old
+                                      else "Display units changed") + " - Edit > Undo goes back", 8000)
 
     def _convert_session_values(self, old, new):
         """Values typed in the Properties of Object form, the values each tool keeps,

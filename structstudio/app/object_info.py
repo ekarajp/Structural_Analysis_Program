@@ -559,7 +559,7 @@ class JointInfoDialog(ObjectInfoDialog):
         # Loads
         self.tabs.addTab(_Grid(self._load_rows() or [("Loads", "none")]), "Loads")
         self.hint.setText("Click a support picture or tick the DOFs; the inclined box rotates the joint axes "
-                          "(CYPE 3D style roller on a slope).  Changes are applied with Apply / OK and can be undone.")
+                          "(a roller on a slope).  Changes are applied with Apply / OK and can be undone.")
 
     def _restraints_changed(self):
         self._edit("restraints", self.picker.restraints())

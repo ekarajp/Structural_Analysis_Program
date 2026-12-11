@@ -406,7 +406,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Check Model...", "analyze.check"),
         ("Set Active Degrees of Freedom...", "analyze.dof"),
         ("Set Load Cases to Run...", "analyze.cases_to_run"),
-        ("Advanced SAPFire Options...", "analyze.solver"),
+        ("Advanced Solver Options...", "analyze.solver"),
         ("Advanced Design and Response Recovery Options...", "analyze.recovery"),
         ("Analysis Model Defaults (end offsets, rigid zones, mesh check)...", "analyze.model_defaults"),
         ("Automatic Mesh Settings for Floors...", "analyze.floor_mesh"),

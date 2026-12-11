@@ -494,7 +494,7 @@ def integrator_contract(integrator, gamma, beta, alpha):
     if name == "HHT":
         if not (2.0 / 3.0 - 1e-12 <= alpha <= 1.0 + 1e-12):
             errors.append(("INVALID_INTEGRATOR_PARAMETER", f"HHT: alpha = {alpha:g} is outside the supported range "
-                           "[2/3, 1] (OpenSees convention; alpha = 1 is Newmark average acceleration)"))
+                           "[2/3, 1] (alpha = 1 is Newmark average acceleration)"))
             return None, errors, warnings
         g, b = 1.5 - alpha, (2.0 - alpha) ** 2 / 4.0
         if (gamma, beta) not in ((0.5, 0.25), (g, b)):

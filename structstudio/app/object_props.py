@@ -61,11 +61,19 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
         lay.addWidget(self.table, 1)
         # the section picker of the Assign Frame Section command (built per refresh)
-        self.picker_box = QtWidgets.QWidget()
+        # (in a scroll area as tall as its form: a form taller than the screen allows - a small
+        # or enlarged screen - scrolls, its buttons below stay in reach)
+        self.picker_box = _PickerBox()
         self.picker_lay = QtWidgets.QVBoxLayout(self.picker_box)
         self.picker_lay.setContentsMargins(0, 0, 0, 0)
+        self.picker_scroll = _FitScroll()
+        self.picker_scroll.setWidgetResizable(True)
+        self.picker_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.picker_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.picker_scroll.setWidget(self.picker_box)
+        self.picker_box._scroll = self.picker_scroll
         self.picker_box.setVisible(False)
-        lay.addWidget(self.picker_box)
+        lay.addWidget(self.picker_scroll)
         self.hint = QtWidgets.QLabel("")
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet("color: gray")
@@ -687,6 +695,36 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         return None
 
 
+class _PickerBox(QtWidgets.QWidget):
+    """The form of an Assign command: shown / hidden together with the scroll area it is in."""
+
+    _scroll = None
+
+    def setVisible(self, on: bool):
+        super().setVisible(on)
+        if self._scroll is not None:
+            self._scroll.setVisible(on)
+
+
+class _FitScroll(QtWidgets.QScrollArea):
+    """A scroll area that asks for the size of what it holds (it scrolls only when the window
+    cannot be that tall)."""
+
+    def sizeHint(self):
+        w = self.widget()
+        if w is None:
+            return super().sizeHint()
+        f = 2 * self.frameWidth()
+        return w.sizeHint() + QtCore.QSize(f, f)
+
+    def minimumSizeHint(self):
+        w = self.widget()
+        base = super().minimumSizeHint()
+        if w is None:
+            return base
+        return QtCore.QSize(w.minimumSizeHint().width() + 2 * self.frameWidth(), min(base.height(), 120))
+
+
 class AssignWindow(QtWidgets.QDialog):
     """The window of an Assign / load command: its own window (not modal - pick objects in
     the model while it is open), with Apply / OK / Cancel.  Shown while such a command
@@ -725,6 +763,7 @@ class AssignWindow(QtWidgets.QDialog):
             if not self.isVisible():
                 self._place()
                 self.show()
+            self._keep_on_screen()
             self.raise_()
         elif self.isVisible():
             self.hide()
@@ -737,6 +776,16 @@ class AssignWindow(QtWidgets.QDialog):
         top = self.parentWidget().window()
         g = top.geometry()
         self.move(g.x() + 260, g.y() + 120)
+
+    def _keep_on_screen(self):
+        """The whole window on its screen (a tall form on a small or enlarged screen: moved up
+        so its buttons are in reach)."""
+        scr = (self.screen() or QtWidgets.QApplication.primaryScreen()).availableGeometry()
+        g = self.frameGeometry()
+        x = min(max(g.x(), scr.left()), max(scr.left(), scr.right() - g.width() + 1))
+        y = min(max(g.y(), scr.top()), max(scr.top(), scr.bottom() - g.height() + 1))
+        if (x, y) != (g.x(), g.y()):
+            self.move(x, y)
 
     def reject(self):  # Esc / X: cancel the command (nothing assigned)
         if getattr(self.state.tool, "picks", None):

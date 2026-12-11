@@ -719,14 +719,14 @@ class ColorEditor(QtWidgets.QWidget):
         lay.addWidget(self.button, 1)
         lay.addWidget(self.auto)
         # the drawing uses these colours only when it colours by section / material
-        hint = "Used when the objects are coloured by section or material (Options > Graphics Colors > " \
-               "Display Colors > Color objects by)"
+        hint = "Used when the objects are coloured by section or material (Window > Graphics > Graphics " \
+               "Colors > Display Colors > Color objects by)"
         self.button.setToolTip("Choose a colour. " + hint)
         self.hint = QtWidgets.QLabel("")
         try:
             from .scene import DISPLAY as _SD
             if _SD.get("color_by", "object") == "object":  # (said under the buttons, small)
-                self.hint.setText("Not shown now: the objects are coloured by object type (Options > Graphics Colors)")
+                self.hint.setText("Not shown now: the objects are coloured by object type (Window > Graphics > Graphics Colors)")
                 self.hint.setToolTip(hint)
                 self.hint.setWordWrap(True)
                 f = self.hint.font()

@@ -90,7 +90,7 @@ class PanelLoadDialog(QtWidgets.QDialog):
         f.addRow("", self.edge_mode)
         self.receivers = QtWidgets.QLineEdit("" if panel.receivers is None else ", ".join(panel.receivers))
         self.receivers.setPlaceholderText("all frames inside the panel")
-        self.receivers.setToolTip("Frames that may receive load from this panel (CYPE 'Assign'): names separated by "
+        self.receivers.setToolTip("Frames that may receive load from this panel: names separated by "
                                   "commas; empty = every frame in the panel plane")
         f.addRow("Receiving frames", self.receivers)
         lay.addWidget(grp)

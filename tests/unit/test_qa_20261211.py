@@ -991,3 +991,42 @@ def test_a_code_page_file_reads_right_in_its_code_page():
     assert decode_bytes(b"\xef\xbb\xbfP1")[0] == "P1" and decode_bytes(b"plain")[1:] == ("utf-8", "")
     t, e, n = decode_bytes(b"P\xe9 P\xe8")
     assert len(set(t.split())) == 2 and "�" not in t and "does not say its encoding" in n
+
+
+# ------------------------------------------------------------------------ the rest
+def test_mass_source_ok_with_nothing_changed_leaves_the_model(app, monkeypatch):
+    """Define > Mass Source, OK as it is: no edit (multipliers written 1 stay 1 - the file is
+    not marked changed, the results stay)."""
+    from structstudio.app import menu_commands as MC
+    m = _tip_model()
+    ms = next(iter(m.mass_sources.values()))
+    ms.load_patterns = {"P": 1}
+    w = _window(app, m)
+    try:
+        before = w.doc.model.to_json()
+        asked = {}
+
+        def ask(_parent, _title, fields):
+            asked.update({f[0]: f[2] for f in fields if f[0] != "-"})
+            return dict(asked)
+        monkeypatch.setattr(MC, "ask", ask)
+        w.doc.dirty = False
+        w.define_mass_source()
+        assert asked["patterns"] == "P=1" and w.doc.model.to_json() == before and not w.doc.dirty
+        asked["patterns"] = "P=0.5"  # (a real change is still made)
+        monkeypatch.setattr(MC, "ask", lambda *_a: dict(asked))
+        w.define_mass_source()
+        assert next(iter(w.doc.model.mass_sources.values())).load_patterns == {"P": 0.5}
+    finally:
+        _close(app, w)
+
+
+def test_no_other_programs_named_in_these_texts(app):
+    """The menu and the hints name no other program."""
+    from structstudio.app import menus, object_info, panel_dialog
+    import inspect
+    for mod in (menus, object_info, panel_dialog):
+        src = inspect.getsource(mod)
+        strings = [line for line in src.splitlines() if not line.strip().startswith("#") and '"""' not in line]
+        assert not any("SAPFire" in line for line in strings)
+    assert "CYPE" not in inspect.getsource(object_info.JointInfoDialog.build)
