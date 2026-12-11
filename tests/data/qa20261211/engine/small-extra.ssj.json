@@ -1,0 +1,1272 @@
+{
+ "schema_version": "2.14",
+ "units": {
+  "force": "kN",
+  "length": "m",
+  "temperature": "C"
+ },
+ "display_units": {},
+ "info": {
+  "_type": "ProjectInfo",
+  "name": "slab-metre-reference",
+  "engineer": "",
+  "company": "",
+  "notes": "",
+  "number": "",
+  "location": "",
+  "owner": "",
+  "license_no": "",
+  "checker": "",
+  "logo": "",
+  "revision": "",
+  "date": "",
+  "design_codes": ""
+ },
+ "options": {
+  "_type": "AnalysisOptions",
+  "active_dofs": [
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ],
+  "floor_mesh_max_size": null,
+  "wall_mesh_max_size": null,
+  "merge_tolerance": 0.001,
+  "auto_line_constraints": true,
+  "default_stations": 3,
+  "gravity": null,
+  "auto_base_restraints": false,
+  "slab_column_rigid_zone": true,
+  "frame_auto_end_offsets": true,
+  "rigid_zone_factor_concrete": 0.5,
+  "rigid_zone_factor_steel": 0.0,
+  "rigid_zone_factor_other": 0.0,
+  "mesh_refine_check": false,
+  "mesh_refine_tolerance": 0.02,
+  "fine_mesh_factor": null,
+  "fine_mesh_report": "",
+  "fine_mesh_signature": "",
+  "fine_mesh_size_min": null,
+  "fine_mesh_size_max": null,
+  "use_fine_mesh": false,
+  "grid_mode": "story"
+ },
+ "materials": {
+  "C": {
+   "_type": "Material",
+   "name": "C",
+   "E": 30000000.0,
+   "weight_density": 0,
+   "fc": 30000.0
+  }
+ },
+ "rebar_sizes": {},
+ "frame_sections": {
+  "Col": {
+   "_type": "FrameSection",
+   "name": "Col",
+   "material": "C",
+   "shape": "Rectangular",
+   "t3": 0.4,
+   "t2": 0.4,
+   "A": 0.16000000000000003,
+   "J": 0.0036053333333333345,
+   "I33": 0.002133333333333334,
+   "I22": 0.002133333333333334,
+   "As2": 0.13333333333333336,
+   "As3": 0.13333333333333336
+  },
+  "Brace": {
+   "_type": "FrameSection",
+   "name": "Brace",
+   "material": "C",
+   "shape": "Rectangular",
+   "t3": 0.22,
+   "t2": 0.22,
+   "A": 0.0484,
+   "J": 0.0003299105333333333,
+   "I33": 0.00019521333333333334,
+   "I22": 0.00019521333333333334,
+   "As2": 0.04033333333333334,
+   "As3": 0.04033333333333334
+  }
+ },
+ "shell_sections": {
+  "S180": {
+   "_type": "ShellSection",
+   "name": "S180",
+   "material": "C",
+   "thickness": 0.18
+  },
+  "S300": {
+   "_type": "ShellSection",
+   "name": "S300",
+   "material": "C",
+   "thickness": 0.3
+  }
+ },
+ "stories": {
+  "Base": {
+   "_type": "Story",
+   "name": "Base",
+   "elevation": 0
+  },
+  "Roof": {
+   "_type": "Story",
+   "name": "Roof",
+   "elevation": 3.5,
+   "height": 3.5
+  }
+ },
+ "towers": {},
+ "grid_systems": {},
+ "grid_lines": [],
+ "diaphragms": {},
+ "points": {
+  "B00": {
+   "_type": "Point",
+   "name": "B00",
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "T00": {
+   "_type": "Point",
+   "name": "T00",
+   "z": 3.5,
+   "story": "Roof",
+   "loads": [
+    {
+     "_type": "PointLoad",
+     "pattern": "EQ",
+     "force": [
+      70.0,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "B01": {
+   "_type": "Point",
+   "name": "B01",
+   "y": 4.0,
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "T01": {
+   "_type": "Point",
+   "name": "T01",
+   "y": 4.0,
+   "z": 3.5,
+   "story": "Roof",
+   "loads": [
+    {
+     "_type": "PointLoad",
+     "pattern": "EQ",
+     "force": [
+      70.0,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "B02": {
+   "_type": "Point",
+   "name": "B02",
+   "y": 8.0,
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "T02": {
+   "_type": "Point",
+   "name": "T02",
+   "y": 8.0,
+   "z": 3.5,
+   "story": "Roof",
+   "loads": [
+    {
+     "_type": "PointLoad",
+     "pattern": "EQ",
+     "force": [
+      70.0,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "B10": {
+   "_type": "Point",
+   "name": "B10",
+   "x": 4.0,
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "T10": {
+   "_type": "Point",
+   "name": "T10",
+   "x": 4.0,
+   "z": 3.5,
+   "story": "Roof",
+   "loads": [
+    {
+     "_type": "PointLoad",
+     "pattern": "EQ",
+     "force": [
+      70.0,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "B11": {
+   "_type": "Point",
+   "name": "B11",
+   "x": 4.0,
+   "y": 4.0,
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "T11": {
+   "_type": "Point",
+   "name": "T11",
+   "x": 4.0,
+   "y": 4.0,
+   "z": 3.5,
+   "story": "Roof",
+   "loads": [
+    {
+     "_type": "PointLoad",
+     "pattern": "EQ",
+     "force": [
+      70.0,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "B12": {
+   "_type": "Point",
+   "name": "B12",
+   "x": 4.0,
+   "y": 8.0,
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "T12": {
+   "_type": "Point",
+   "name": "T12",
+   "x": 4.0,
+   "y": 8.0,
+   "z": 3.5,
+   "story": "Roof",
+   "loads": [
+    {
+     "_type": "PointLoad",
+     "pattern": "EQ",
+     "force": [
+      70.0,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "B20": {
+   "_type": "Point",
+   "name": "B20",
+   "x": 8.0,
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "T20": {
+   "_type": "Point",
+   "name": "T20",
+   "x": 8.0,
+   "z": 3.5,
+   "story": "Roof",
+   "loads": [
+    {
+     "_type": "PointLoad",
+     "pattern": "EQ",
+     "force": [
+      70.0,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "B21": {
+   "_type": "Point",
+   "name": "B21",
+   "x": 8.0,
+   "y": 4.0,
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "T21": {
+   "_type": "Point",
+   "name": "T21",
+   "x": 8.0,
+   "y": 4.0,
+   "z": 3.5,
+   "story": "Roof",
+   "loads": [
+    {
+     "_type": "PointLoad",
+     "pattern": "EQ",
+     "force": [
+      70.0,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "B22": {
+   "_type": "Point",
+   "name": "B22",
+   "x": 8.0,
+   "y": 8.0,
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "T22": {
+   "_type": "Point",
+   "name": "T22",
+   "x": 8.0,
+   "y": 8.0,
+   "z": 3.5,
+   "story": "Roof",
+   "loads": [
+    {
+     "_type": "PointLoad",
+     "pattern": "EQ",
+     "force": [
+      70.0,
+      0.0,
+      0.0
+     ]
+    }
+   ]
+  },
+  "Tiny-base": {
+   "_type": "Point",
+   "name": "Tiny-base",
+   "x": 20.0,
+   "y": 4.0,
+   "story": "Base",
+   "restraints": [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+   ]
+  },
+  "Tiny-tip": {
+   "_type": "Point",
+   "name": "Tiny-tip",
+   "x": 20.0,
+   "y": 4.0,
+   "z": 3.5,
+   "story": "Roof"
+  },
+  "P1": {
+   "_type": "Point",
+   "name": "P1",
+   "x": 19.85,
+   "y": 3.85,
+   "z": 3.5,
+   "story": "Roof"
+  },
+  "P2": {
+   "_type": "Point",
+   "name": "P2",
+   "x": 20.15,
+   "y": 3.85,
+   "z": 3.5,
+   "story": "Roof"
+  },
+  "P3": {
+   "_type": "Point",
+   "name": "P3",
+   "x": 20.15,
+   "y": 4.15,
+   "z": 3.5,
+   "story": "Roof"
+  },
+  "P4": {
+   "_type": "Point",
+   "name": "P4",
+   "x": 19.85,
+   "y": 4.15,
+   "z": 3.5,
+   "story": "Roof"
+  }
+ },
+ "frames": {
+  "C00": {
+   "_type": "Frame",
+   "name": "C00",
+   "point_i": "B00",
+   "point_j": "T00",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  },
+  "C01": {
+   "_type": "Frame",
+   "name": "C01",
+   "point_i": "B01",
+   "point_j": "T01",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  },
+  "C02": {
+   "_type": "Frame",
+   "name": "C02",
+   "point_i": "B02",
+   "point_j": "T02",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  },
+  "C10": {
+   "_type": "Frame",
+   "name": "C10",
+   "point_i": "B10",
+   "point_j": "T10",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  },
+  "C11": {
+   "_type": "Frame",
+   "name": "C11",
+   "point_i": "B11",
+   "point_j": "T11",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  },
+  "C12": {
+   "_type": "Frame",
+   "name": "C12",
+   "point_i": "B12",
+   "point_j": "T12",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  },
+  "C20": {
+   "_type": "Frame",
+   "name": "C20",
+   "point_i": "B20",
+   "point_j": "T20",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  },
+  "C21": {
+   "_type": "Frame",
+   "name": "C21",
+   "point_i": "B21",
+   "point_j": "T21",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  },
+  "C22": {
+   "_type": "Frame",
+   "name": "C22",
+   "point_i": "B22",
+   "point_j": "T22",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  },
+  "Tiny-col": {
+   "_type": "Frame",
+   "name": "Tiny-col",
+   "point_i": "Tiny-base",
+   "point_j": "Tiny-tip",
+   "section": "Col",
+   "type": "Column",
+   "story": "Roof",
+   "auto_end_offsets": false
+  }
+ },
+ "areas": {
+  "A00": {
+   "_type": "Area",
+   "name": "A00",
+   "points": [
+    "T00",
+    "T10",
+    "T11",
+    "T01"
+   ],
+   "section": "S180",
+   "story": "Roof",
+   "mesh_divisions": [
+    3,
+    3
+   ]
+  },
+  "A01": {
+   "_type": "Area",
+   "name": "A01",
+   "points": [
+    "T01",
+    "T11",
+    "T12",
+    "T02"
+   ],
+   "section": "S180",
+   "story": "Roof",
+   "mesh_divisions": [
+    3,
+    3
+   ]
+  },
+  "A10": {
+   "_type": "Area",
+   "name": "A10",
+   "points": [
+    "T10",
+    "T20",
+    "T21",
+    "T11"
+   ],
+   "section": "S180",
+   "story": "Roof",
+   "mesh_divisions": [
+    3,
+    3
+   ]
+  },
+  "A11": {
+   "_type": "Area",
+   "name": "A11",
+   "points": [
+    "T11",
+    "T21",
+    "T22",
+    "T12"
+   ],
+   "section": "S180",
+   "story": "Roof",
+   "mesh_divisions": [
+    3,
+    3
+   ]
+  },
+  "Tiny-slab": {
+   "_type": "Area",
+   "name": "Tiny-slab",
+   "points": [
+    "P1",
+    "P2",
+    "P3",
+    "P4"
+   ],
+   "section": "S180",
+   "story": "Roof",
+   "mesh_divisions": [
+    2,
+    2
+   ]
+  }
+ },
+ "groups": {},
+ "line_springs": {},
+ "tendons": {},
+ "panel_loads": {
+  "PL1": {
+   "_type": "PanelLoad",
+   "name": "PL1",
+   "points": [
+    [
+     0.0,
+     0.0,
+     3.5
+    ],
+    [
+     4.0,
+     0.0,
+     3.5
+    ],
+    [
+     4.0,
+     4.0,
+     3.5
+    ],
+    [
+     0.0,
+     4.0,
+     3.5
+    ]
+   ],
+   "distribution": "shells",
+   "loads": [
+    {
+     "_type": "PanelLoadCase",
+     "pattern": "G",
+     "value": 12.0
+    }
+   ],
+   "story": "Roof",
+   "area": "A00"
+  },
+  "PL2": {
+   "_type": "PanelLoad",
+   "name": "PL2",
+   "points": [
+    [
+     0.0,
+     4.0,
+     3.5
+    ],
+    [
+     4.0,
+     4.0,
+     3.5
+    ],
+    [
+     4.0,
+     8.0,
+     3.5
+    ],
+    [
+     0.0,
+     8.0,
+     3.5
+    ]
+   ],
+   "distribution": "shells",
+   "loads": [
+    {
+     "_type": "PanelLoadCase",
+     "pattern": "G",
+     "value": 12.0
+    }
+   ],
+   "story": "Roof",
+   "area": "A01"
+  },
+  "PL3": {
+   "_type": "PanelLoad",
+   "name": "PL3",
+   "points": [
+    [
+     4.0,
+     0.0,
+     3.5
+    ],
+    [
+     8.0,
+     0.0,
+     3.5
+    ],
+    [
+     8.0,
+     4.0,
+     3.5
+    ],
+    [
+     4.0,
+     4.0,
+     3.5
+    ]
+   ],
+   "distribution": "shells",
+   "loads": [
+    {
+     "_type": "PanelLoadCase",
+     "pattern": "G",
+     "value": 12.0
+    }
+   ],
+   "story": "Roof",
+   "area": "A10"
+  },
+  "PL4": {
+   "_type": "PanelLoad",
+   "name": "PL4",
+   "points": [
+    [
+     4.0,
+     4.0,
+     3.5
+    ],
+    [
+     8.0,
+     4.0,
+     3.5
+    ],
+    [
+     8.0,
+     8.0,
+     3.5
+    ],
+    [
+     4.0,
+     8.0,
+     3.5
+    ]
+   ],
+   "distribution": "shells",
+   "loads": [
+    {
+     "_type": "PanelLoadCase",
+     "pattern": "G",
+     "value": 12.0
+    }
+   ],
+   "story": "Roof",
+   "area": "A11"
+  },
+  "PL5": {
+   "_type": "PanelLoad",
+   "name": "PL5",
+   "points": [
+    [
+     19.85,
+     3.85,
+     3.5
+    ],
+    [
+     20.15,
+     3.85,
+     3.5
+    ],
+    [
+     20.15,
+     4.15,
+     3.5
+    ],
+    [
+     19.85,
+     4.15,
+     3.5
+    ]
+   ],
+   "distribution": "shells",
+   "loads": [
+    {
+     "_type": "PanelLoadCase",
+     "pattern": "G",
+     "value": 12.0
+    }
+   ],
+   "story": "Roof",
+   "area": "Tiny-slab"
+  }
+ },
+ "design_strips": {},
+ "references": {},
+ "attachments": {},
+ "load_patterns": {
+  "G": {
+   "_type": "LoadPattern",
+   "name": "G"
+  },
+  "EQ": {
+   "_type": "LoadPattern",
+   "name": "EQ",
+   "type": "Seismic"
+  }
+ },
+ "mass_sources": {
+  "MsSrc1": {
+   "_type": "MassSource"
+  }
+ },
+ "functions": {},
+ "load_cases": {
+  "G": {
+   "_type": "LinearStaticCase",
+   "name": "G",
+   "loads": {
+    "G": 1
+   }
+  },
+  "EQ": {
+   "_type": "LinearStaticCase",
+   "name": "EQ",
+   "loads": {
+    "EQ": 1
+   },
+   "cd": 4,
+   "ie": 1
+  }
+ },
+ "load_combinations": {
+  "G+E": {
+   "_type": "LoadCombination",
+   "name": "G+E",
+   "items": [
+    {
+     "_type": "ComboItem",
+     "name": "G",
+     "scale": 1.2
+    },
+    {
+     "_type": "ComboItem",
+     "name": "EQ",
+     "scale": 1
+    }
+   ]
+  }
+ },
+ "nonlinear_materials": {},
+ "fiber_sections": {},
+ "frame_nonlinear": {},
+ "hinge_properties": {},
+ "link_properties": {},
+ "links": {},
+ "design": {
+  "_type": "DesignPreferences"
+ },
+ "label_rules": {
+  "_type": "LabelRules"
+ },
+ "defaults": {
+  "Material": {
+   "type": "Concrete",
+   "nu": 0.2,
+   "G": null,
+   "mass_density": null,
+   "alpha": 0.0,
+   "fy": null,
+   "fu": null,
+   "damping": 0.0,
+   "color": null,
+   "notes": "",
+   "nonlinear": null
+  },
+  "FrameSection": {
+   "tf": null,
+   "tw": null,
+   "t2b": null,
+   "tfb": null,
+   "dis": null,
+   "lip": null,
+   "r": null,
+   "r2": null,
+   "modifiers": {
+    "_type": "FrameModifiers",
+    "A": 1.0,
+    "As2": 1.0,
+    "As3": 1.0,
+    "J": 1.0,
+    "I22": 1.0,
+    "I33": 1.0,
+    "mass": 1.0,
+    "weight": 1.0
+   },
+   "mass_per_length": 0.0,
+   "weight_per_length": 0.0,
+   "design_type": "",
+   "rebar": {},
+   "color": null,
+   "notes": "",
+   "nonprismatic": [],
+   "params": {},
+   "geometry": [],
+   "source": ""
+  },
+  "ShellSection": {
+   "type": "Slab",
+   "model_type": "ShellThick",
+   "bending_thickness": null,
+   "modifiers": {
+    "_type": "ShellModifiers",
+    "f11": 1.0,
+    "f22": 1.0,
+    "f12": 1.0,
+    "m11": 1.0,
+    "m22": 1.0,
+    "m12": 1.0,
+    "v13": 1.0,
+    "v23": 1.0,
+    "mass": 1.0,
+    "weight": 1.0
+   },
+   "lateral_modifiers": null,
+   "mass_per_area": 0.0,
+   "weight_per_area": 0.0,
+   "color": null,
+   "notes": "",
+   "rebar_cover": null,
+   "post_tensioned": false,
+   "fpc1": null,
+   "fpc2": null,
+   "one_way_load": false
+  },
+  "Story": {
+   "height": 0.0,
+   "is_master": false,
+   "similar_to": null,
+   "color": null,
+   "tower": null
+  },
+  "Point": {
+   "x": 0.0,
+   "y": 0.0,
+   "z": 0.0,
+   "label": null,
+   "springs": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotational_springs": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "mass": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotational_mass": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "diaphragm": null,
+   "panel_zone": null,
+   "loads": [],
+   "is_auto": false,
+   "local_axes": null,
+   "ground_displacements": [],
+   "restraints": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ]
+  },
+  "PointLoad": {
+   "moment": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "Frame": {
+   "label": null,
+   "angle": 0.0,
+   "releases_i": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "releases_j": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "fixity_i_trans": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "fixity_i_rot": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "fixity_j_trans": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "fixity_j_rot": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "end_offset_i": 0.0,
+   "end_offset_j": 0.0,
+   "rigid_factor": null,
+   "cardinal_point": 10,
+   "display_cardinal": null,
+   "joint_offset_i": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "joint_offset_j": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "joint_offset_local": false,
+   "offsets_in_analysis": true,
+   "real_axis": null,
+   "real_axis_offset_i": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "real_axis_offset_j": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "modifiers": null,
+   "mass_per_length": 0.0,
+   "tension_limit": null,
+   "compression_limit": null,
+   "auto_mesh": true,
+   "mesh_at_intersections": true,
+   "mesh_at_floor": true,
+   "max_station_spacing": null,
+   "min_stations": 3,
+   "pier": null,
+   "spandrel": null,
+   "loads": [],
+   "group": null,
+   "foundation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "nonlinear": null,
+   "hinges": [],
+   "reinforcement": null,
+   "rebar": null
+  },
+  "Area": {
+   "type": "Floor",
+   "label": null,
+   "diaphragm": null,
+   "angle": 0.0,
+   "modifiers": null,
+   "lateral_modifiers": null,
+   "mass_per_area": 0.0,
+   "auto_mesh": true,
+   "mesh_type": "Rectangular",
+   "max_mesh_size": null,
+   "fine_mesh": false,
+   "edge_releases": null,
+   "spring": 0.0,
+   "pier": null,
+   "spandrel": null,
+   "loads": [],
+   "group": null
+  },
+  "PanelLoad": {
+   "span_dir": null,
+   "receivers": null,
+   "label": null,
+   "group": null
+  },
+  "PanelLoadCase": {
+   "direction": "Gravity",
+   "varying": false,
+   "value_lower": 0.0,
+   "value_upper": 0.0
+  },
+  "LoadPattern": {
+   "type": "Other",
+   "self_weight_multiplier": 0.0,
+   "auto_load": null
+  },
+  "MassSource": {
+   "name": "MsSrc1",
+   "include_element_mass": true,
+   "include_added_mass": true,
+   "include_lateral": true,
+   "include_vertical": false,
+   "lump_at_stories": true,
+   "load_patterns": {},
+   "is_default": true
+  },
+  "LinearStaticCase": {
+   "acceleration_loads": {},
+   "stiffness_from": null,
+   "design_type": null,
+   "type": "LinearStatic",
+   "stiffness": "auto",
+   "nonlinear": false,
+   "cd": null,
+   "ie": 1.0
+  },
+  "LoadCombination": {
+   "type": "LinearAdd",
+   "is_auto": false,
+   "notes": ""
+  },
+  "ComboItem": {
+   "is_combo": false
+  },
+  "DesignPreferences": {
+   "concrete_frame": {
+    "_type": "ConcreteFramePrefs",
+    "beam_cover": null,
+    "column_cover": null,
+    "slab_cover": null,
+    "seismic": true,
+    "seismic_frame": "special"
+   },
+   "project": {
+    "_type": "ProjectSettings",
+    "concrete_code": "ACI 318-19",
+    "steel_code": "AISC 360-16",
+    "cold_formed_code": "AISI S100-16",
+    "wind_code": "ASCE 7-16",
+    "seismic_code": "ASCE 7-16",
+    "also_meet": [],
+    "local_laws": [],
+    "concrete_frame": "",
+    "concrete_slab": "",
+    "concrete_wall": "",
+    "steel": "",
+    "cold_formed": "",
+    "rebar": "",
+    "tie": "",
+    "detailing_code": "ACI 318-19",
+    "detailing_own": {},
+    "units": "",
+    "display_units": {}
+   },
+   "slab_column_drift": {
+    "_type": "SlabColumnDriftPrefs",
+    "code": "ACI 318-19",
+    "phi": 0.75,
+    "lam": 1.0,
+    "combos": [],
+    "seismic_cases": []
+   },
+   "slab_model": {
+    "_type": "SlabDesignModelPrefs",
+    "beams": "flexible",
+    "columns": "fixed",
+    "include_shell": true,
+    "stories": []
+   },
+   "beam_reinforcement": {},
+   "column_reinforcement": {}
+  },
+  "LabelRules": {
+   "prefixes": {
+    "Beam": "B",
+    "Column": "C",
+    "Brace": "D",
+    "Null": "N",
+    "Rigid": "RL",
+    "Floor": "F",
+    "Wall": "W",
+    "Ramp": "R",
+    "Opening": "O",
+    "Joint": ""
+   },
+   "order": "YX",
+   "corner": "bottom-left",
+   "per_story": true,
+   "by_type": true,
+   "start": 1,
+   "step": 1,
+   "digits": 0,
+   "story_tag": "none",
+   "story_sep": "-",
+   "joints": true,
+   "frames": true,
+   "shells": true
+  }
+ }
+}

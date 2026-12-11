@@ -28,8 +28,13 @@ What is found from the model:
   smallest bo is used, and the continuous sides give αs (40 / 30 / 20, 22.6.5.3);
 * d = h - (distance to the reinforcement centroid, the slab section's ``rebar_cover``,
   default 30 mm), and for prestressed slabs not less than 0.8h (22.6.2.2);
-* Vu: the column axial force below minus above the joint, formed case by case (and mode
-  by mode for spectra) before the combination - never from envelopes;
+* Vu: the force the slab delivers to the column - the column axial force below minus
+  above the joint, less the vertical force of the inclined members (braces, raking
+  columns) that meet the joint - formed case by case (and mode by mode for spectra)
+  before the combination, never from envelopes.  The shear of a beam in the floor plane
+  (an edge beam) stays in Vu.  No downward slab shear in any combination: not checked;
+* slabs of different thickness meeting at the column: the smallest d is used (the
+  section lies at least that deep on every side), whatever the order of the slabs;
 * the design drift: Cd / Ie x the elastic drift of the column itself (its two ends),
   each direction, greater of the stories above and below, the largest over the
   earthquake cases.
@@ -57,6 +62,7 @@ SQRT_FC_MAX = 8.3  # MPa, 22.6.3.1
 SQRT_FC_MAX_PT = 5.8  # MPa, 22.6.5.5
 FPC_MAX = 3.5  # MPa, 22.6.5.5
 SIN_VERTICAL = 1e-3
+SIN_IN_PLANE = 1e-2  # a member rising less than this (sine) from the floor is a beam of it
 
 
 # ---------------------------------------------------------------- results
@@ -207,14 +213,17 @@ class _Level:
         self.openings = openings
         self.tol = tol
 
-    def slab_at(self, p) -> Optional[tuple]:
+    def slabs_at(self, p) -> List[tuple]:
+        """The floor slabs at p (several where slabs meet there), the thinnest first -
+        the same answer whatever the order the slabs were drawn in."""
         for op in self.openings:
             if _strictly_inside(op, p, self.tol):
-                return None
-        for fl in self.floors:
-            if _inside(fl[0], p, self.tol):
-                return fl
-        return None
+                return []
+        return sorted((fl for fl in self.floors if _inside(fl[0], p, self.tol)), key=lambda fl: (fl[1], fl[2], fl[3]))
+
+    def slab_at(self, p) -> Optional[tuple]:
+        fls = self.slabs_at(p)
+        return fls[0] if fls else None
 
     def edge_distance(self, start, u, from_t: float, until: float, step: float) -> Optional[float]:
         """Distance along u from the point start + from_t u to the first point that is
@@ -252,7 +261,7 @@ class _Level:
         return False
 
 
-def _critical_section(c1, c2, d, edges) -> Tuple[float, int, Tuple[bool, bool, bool, bool], dict]:
+def _critical_section(c1, c2, d, edges) -> Optional[Tuple[float, int, Tuple[bool, bool, bool, bool], dict]]:
     """bo (smallest) of the critical section at d/2 from a c1 x c2 column whose faces
     (+a, -a, +b, -b) are at ``edges`` (distance from the face to the slab edge, None = no
     edge near).  A side may run to the slab edge instead of closing at d/2; a side
@@ -415,17 +424,32 @@ class _Checker:
                 return nxt, abs(z - z0)
             cur = nxt
 
+    def in_floor_plane(self, f) -> bool:
+        """A member lying in the floor (a beam of the slab), not rising out of it."""
+        v = self.xyz(f.point_j) - self.xyz(f.point_i)
+        L = np.linalg.norm(v)
+        return L > 0 and abs(v[2]) <= max(self.tol, SIN_IN_PLANE * L)
+
     def beam_directions(self, pt: str) -> List[np.ndarray]:
+        """Plan directions of the beams in the floor plane at pt (a brace or a raking
+        column rising out of the floor is not a beam of the slab)."""
         out = []
         for fn in self.adj.get(pt, []):
             f = self.m.frames[fn]
-            if f.type in ("Null", "Rigid") or self.vertical(f):
+            if f.type in ("Null", "Rigid") or self.vertical(f) or not self.in_floor_plane(f):
                 continue
             v = self.xyz(f.point_j) - self.xyz(f.point_i)
             if np.linalg.norm(v[:2]) < 1e-9:
                 continue
             out.append(v[:2] / np.linalg.norm(v[:2]))
         return out
+
+    def inclined_members(self, pt: str) -> List[str]:
+        """The members at pt that are neither vertical nor in the floor plane (braces,
+        raking columns): their force is not the slab's."""
+        return [fn for fn in self.adj.get(pt, [])
+                if self.m.frames[fn].type not in ("Null", "Rigid") and not self.vertical(self.m.frames[fn])
+                and not self.in_floor_plane(self.m.frames[fn])]
 
     def column_plan(self, f) -> Tuple[float, float, np.ndarray, np.ndarray, List[str]]:
         """c1 (along local 2), c2 (along local 3), the plan directions of 2 and 3 (m)."""
@@ -481,9 +505,49 @@ class _Checker:
 
         return val
 
-    def shear_envelope(self, name: str, below: str, above: Optional[str], pt: str, strip_e: bool, eq: set):
-        """Envelope (model force units) of Vu = P_above - P_below (the slab's shear
-        delivered to the column, + downward) for a case or combination."""
+    def _end_up_u(self, frame: str, at_point: str):
+        """function u -> the upward (global Z) force the member applies to the joint
+        at_point (model units), from its section forces at that end.  The section forces
+        [P, V2, V3] are those the part beyond the cut applies to the part before it: the
+        member pushes the joint with them at end I and with their opposite at end J."""
+        f = self.m.frames[frame]
+        elems = self.res.am.object_to_frames.get(frame, [])
+        if not elems:
+            raise ModelError("NO_ELEMENTS", f"Frame {frame} is not in the analysis model")
+        at_i = f.point_i == at_point
+        eid = elems[0] if at_i else elems[-1]
+        el = self.res.am.frames[eid]
+        fe = self.res.engine.asm.frames[eid]
+        x = np.array([el.end_offset_i if at_i else fe.kin.L - el.end_offset_j])
+        d = self.res.engine.asm._element_dofs(fe.el.nodes)
+        ez = np.asarray(fe.kin.axes, float)[:, 2] * (1.0 if at_i else -1.0) / self.Ff  # local 1, 2, 3 -> global Z
+
+        def val(u):
+            return float(ez @ fe.internal_forces(u[d], [], x)[0][:3])
+
+        return val
+
+    def _end_up_case(self, frame: str, at_point: str):
+        f = self.m.frames[frame]
+        elems = self.res.am.object_to_frames.get(frame, [])
+        if not elems:
+            raise ModelError("NO_ELEMENTS", f"Frame {frame} is not in the analysis model")
+        at_i = f.point_i == at_point
+        fe = self.res.engine.asm.frames[elems[0] if at_i else elems[-1]]
+        ez = np.asarray(fe.kin.axes, float)[:, 2] * (1.0 if at_i else -1.0)
+        idx = 0 if at_i else -1
+
+        def val(r):
+            return float(ez @ np.asarray(self.res.frame_forces(frame, r.case).forces[idx][:3], float))
+
+        return val
+
+    def shear_envelope(self, name: str, below: str, above: Optional[str], pt: str, strip_e: bool, eq: set,
+                       others: Sequence[str] = ()):
+        """Envelope (model force units) of Vu, the slab's shear delivered to the column
+        (+ downward), for a case or combination: P_above - P_below, plus the upward force
+        of the inclined members ``others`` on the joint (what they carry is not the
+        slab's - vertical equilibrium of the joint)."""
         from ..results import Envelope
         ub = self._end_axial_u(below, pt)
         cb = self._end_axial_case(below, pt)
@@ -491,12 +555,14 @@ class _Checker:
             ua, ca = self._end_axial_u(above, pt), self._end_axial_case(above, pt)
         else:
             ua = ca = (lambda _x: 0.0)
+        ou = [self._end_up_u(fn, pt) for fn in others]
+        oc = [self._end_up_case(fn, pt) for fn in others]
 
         def vu_u(u):
-            return np.array([ua(u) - ub(u)])
+            return np.array([ua(u) - ub(u) + sum(g(u) for g in ou)])
 
         def vu_c(r):
-            return np.array([ca(r) - cb(r)])
+            return np.array([ca(r) - cb(r) + sum(g(r) for g in oc)])
 
         combos = self.m.load_combinations
 
@@ -585,10 +651,18 @@ class _Checker:
             lv = self.level(xyz[2])
             if not lv.floors:
                 continue
-            fl = lv.slab_at(xyz[:2])
-            if fl is None:
+            fls = lv.slabs_at(xyz[:2])
+            if not fls:
                 continue
-            chk = self._check(pt, below, xyz, lv, fl, combos, strip_e, eq, drift_cases, amp)
+            try:
+                chk = self._check(pt, below, xyz, lv, fls, combos, strip_e, eq, drift_cases, amp)
+            except Exception as exc:  # (one connection must not take the others' results with it)
+                P = self.m.points[pt]
+                chk = SlabColumnCheck(story=P.story or "", point=pt, column=below, column_above=None, x=P.x, y=P.y, z=P.z,
+                                      status="Not checked",
+                                      notes=[f"could not be checked: {getattr(exc, 'message', None) or exc!s} "
+                                             f"({type(exc).__name__})"])
+                rep.warnings.append(f"{pt}: not checked - {chk.notes[0]}")
             if chk is not None:
                 rep.checks.append(chk)
         if not rep.checks:
@@ -596,7 +670,24 @@ class _Checker:
                                 "no beams framing in two directions)")
         return rep
 
-    def _check(self, pt, below, xyz, lv, fl, combos, strip_e, eq, drift_cases, amp) -> Optional[SlabColumnCheck]:
+    def _slab_d(self, fl) -> Tuple[float, float, object, bool, Optional[float], Optional[float]]:
+        """d (m), h, the section, PT with fpc both ways, fpc1, fpc2 (MPa) of a floor slab."""
+        _poly, h, sec_name, _ = fl
+        sec = self.dm.shell_sections.get(sec_name) or self.m.shell_sections.get(sec_name)
+        if sec.rebar_cover is not None:
+            cover = sec.rebar_cover * self.Lf
+        else:  # (the project's slab cover: Define > Project Settings, else 30 mm)
+            pc = getattr(getattr(getattr(self.dm, "design", None), "concrete_frame", None), "slab_cover", None)
+            cover = pc * self.Lf if pc else DEFAULT_COVER
+        d = h - cover
+        fpc1 = None if sec.fpc1 is None else sec.fpc1 * self.Sf / 1e6
+        fpc2 = None if sec.fpc2 is None else sec.fpc2 * self.Sf / 1e6
+        pt_slab = bool(sec.post_tensioned) and fpc1 is not None and fpc2 is not None
+        if pt_slab:
+            d = max(d, 0.8 * h)  # 22.6.2.2
+        return d, h, sec, pt_slab, fpc1, fpc2
+
+    def _check(self, pt, below, xyz, lv, fls, combos, strip_e, eq, drift_cases, amp) -> Optional[SlabColumnCheck]:
         p = self.p
         P = self.m.points[pt]
         above = self.column_end(pt, up=True)
@@ -610,8 +701,17 @@ class _Checker:
             return c
         if dirs:
             c.notes.append("a beam frames in along one direction (edge beam)")
-        poly, h, sec_name, _ = fl
-        sec = self.dm.shell_sections.get(sec_name) or self.m.shell_sections.get(sec_name)
+        inclined = self.inclined_members(pt)
+        if inclined:
+            c.notes.append(f"inclined member{'s' if len(inclined) > 1 else ''} {', '.join(sorted(inclined))}: "
+                           "force not in Vu (slab shear only)")
+        # slabs of several thicknesses at the column: the smallest d (every side is at least that deep)
+        cands = sorted(((self._slab_d(fl), fl) for fl in fls), key=lambda t: (t[0][0], t[0][1], t[1][2], t[1][3]))
+        (d, h, sec, pt_slab, fpc1, fpc2), fl = cands[0]
+        sec_name = fl[2]
+        if len({round(t[0][0] * 1e6) for t in cands}) > 1:
+            c.notes.append("slabs of d = " + " / ".join(f"{v / 1e3:.0f}" for v in sorted({round(t[0][0] * 1e6) for t in cands}))
+                           + " mm meet at the column: the smallest used")
         c.slab, c.h = sec_name, h
         mat = self.dm.materials.get(sec.material) or self.m.materials.get(sec.material)
         if mat is None or not mat.fc:
@@ -620,17 +720,6 @@ class _Checker:
             return c
         Sf = self.Sf
         c.fc = mat.fc * Sf / 1e6
-        if sec.rebar_cover is not None:
-            cover = sec.rebar_cover * self.Lf
-        else:  # (the project's slab cover: Define > Project Settings, else 30 mm)
-            pc = getattr(getattr(getattr(self.dm, "design", None), "concrete_frame", None), "slab_cover", None)
-            cover = pc * self.Lf if pc else DEFAULT_COVER
-        d = h - cover
-        fpc1 = None if sec.fpc1 is None else sec.fpc1 * Sf / 1e6
-        fpc2 = None if sec.fpc2 is None else sec.fpc2 * Sf / 1e6
-        pt_slab = bool(sec.post_tensioned) and fpc1 is not None and fpc2 is not None
-        if pt_slab:
-            d = max(d, 0.8 * h)  # 22.6.2.2
         if d <= 0:
             c.status = "Not checked"
             c.notes.append(f"d = h - cover = {d * 1e3:.0f} mm")
@@ -651,7 +740,12 @@ class _Checker:
         step = max(min(0.25 * d, 0.05), 0.005)
         faces = ((e2, 0.5 * c1), (-e2, 0.5 * c1), (e3, 0.5 * c2), (-e3, 0.5 * c2))
         edges = [lv.edge_distance(o, u, f0, f0 + search, step) for u, f0 in faces]
-        bo, n_closed, closed, _ = _critical_section(c1, c2, d, edges)
+        crit = _critical_section(c1, c2, d, edges)
+        if crit is None:
+            c.status = "Not checked"
+            c.notes.append("no critical section: the slab ends within d/2 of every column face")
+            return c
+        bo, n_closed, closed, _ = crit
         c.bo = bo
         c.alpha_s, c.location = _alpha_s(n_closed)
         if n_closed < 2:
@@ -679,15 +773,21 @@ class _Checker:
         best = (0.0, "")
         for n in combos:
             try:
-                e = self.shear_envelope(n, below, above, pt, strip_e, eq)
+                e = self.shear_envelope(n, below, above, pt, strip_e, eq, inclined)
             except ModelError as exc:
                 c.status = "Not checked"
                 c.notes.append(f"{n}: {exc.message}")
                 return c
             v = float(np.max(e.max)) * self.Ff
-            if v > best[0] or not best[1]:
-                best = (max(v, 0.0), n)
-        c.Vu, c.combo = best
+            if not best[1] or v > best[0]:
+                best = (v, n)
+        c.Vu, c.combo = max(best[0], 0.0), best[1]
+        if best[1] and best[0] <= 0.0:
+            # (zero is not a finding: with no downward shear the criterion has no meaning)
+            c.status = "Not checked"
+            c.notes.append(f"no downward slab shear in the combinations (largest {best[0] / 1e3:.1f} kN, {best[1]}): "
+                           "check by hand")
+            return c
         c.vu = c.Vu / (bo * d) / 1e6
         c.ratio = c.vu / c.phi_vc
         # design drift

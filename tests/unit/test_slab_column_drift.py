@@ -353,3 +353,123 @@ def test_gui_drift_dialog(tmp_path, monkeypatch):
     w.close()
     for _ in range(3):
         app.processEvents()
+
+
+# ------------------------------------- program QA of 11 Dec 2026 (E-01 ... E-04)
+QA = Path(__file__).parents[1] / "data" / "qa20261211" / "engine"
+
+
+def _qa(name):
+    from structstudio import analyze
+    m = Model.from_json(str(QA / f"{name}.ssj.json"))
+    rep = check_slab_column_drift(analyze(m), model=m)
+    assert not rep.errors
+    return m, rep, {c.point: c for c in rep.checks}
+
+
+def test_vu_is_the_slab_shear_not_the_brace_force():
+    """E-03.  A brace at the column head: Vu is what the slab delivers.  The references
+    are the slab forces found apart from the checker (the end forces of every shell at
+    the joint, K u less the equivalent loads): slab + brace = column in each model."""
+    _, _, plain = _qa("uniform")
+    assert plain["T11"].Vu / 1e3 == pytest.approx(283.412912, abs=1e-5) and plain["T11"].status == "Required"
+    _, _, one = _qa("one-brace")  # the brace pulls the joint down: column 642.761 = slab 276.720 + brace 366.041
+    assert one["T11"].Vu / 1e3 == pytest.approx(276.720151, abs=1e-5)
+    m, rep, rev = _qa("one-brace-EQreverse2")  # the brace pushes up: column -456.378 = slab 297.191 - 753.569
+    c = rev["T11"]
+    assert c.Vu / 1e3 == pytest.approx(297.191306, abs=1e-5)
+    # the criterion with that shear (d, bo, φvc as before): 0.035 - 0.05 vu/φvc
+    assert c.d == pytest.approx(0.150) and c.bo == pytest.approx(2.200)
+    assert c.limit == pytest.approx(0.035 - 0.05 * c.Vu / (c.bo * c.d) / 1e6 / c.phi_vc)
+    assert c.limit == pytest.approx(0.00178331, abs=1e-7) and c.drift == pytest.approx(0.006836956, abs=1e-8)
+    assert c.status == "Required"
+    assert any("inclined member added0" in n for n in c.notes)
+    # the other eight connections: no brace, as without it in kind
+    assert all(not any("inclined" in n for n in k.notes) for p, k in rev.items() if p != "T11")
+
+
+def test_no_downward_slab_shear_is_not_a_zero_finding():
+    """E-03.  Vu <= 0 in every combination is reported as not checked, never as
+    Vu = 0 and 'Not required'."""
+    from structstudio import analyze
+    m = Model.from_json(str(QA / "uniform.ssj.json"))
+    for c in m.load_combinations.values():
+        for it in c.items:
+            if it.name not in earthquake_cases(m):
+                it.scale = -abs(it.scale)  # (gravity turned upward)
+    rep = check_slab_column_drift(analyze(m), model=m)
+    c = next(k for k in rep.checks if k.point == "T11")
+    assert c.status == "Not checked" and c.Vu == 0.0
+    assert any("no downward slab shear" in n for n in c.notes)
+
+
+def test_braces_are_not_beams_of_the_slab():
+    """E-02.  Two braces rising to the column head from two directions: still a
+    slab-column connection.  Two beams in the floor plane: not one."""
+    _, _, br = _qa("braces")
+    c = br["T11"]
+    assert c.status in ("Required", "Not required") and c.d == pytest.approx(0.150) and c.bo == pytest.approx(2.200)
+    assert c.Vu > 0 and any("inclined members added0, added1" in n for n in c.notes)
+    assert not any("edge beam" in n or "two directions" in n for n in c.notes)
+    _, _, one = _qa("one-brace")
+    assert not any("edge beam" in n for n in one["T11"].notes)
+    _, _, bm = _qa("beams")
+    assert bm["T11"].status == "Not checked" and "beams frame in two directions" in bm["T11"].notes[0]
+
+
+def test_slab_order_does_not_change_the_connection():
+    """E-01.  180 and 300 mm slabs meet at the column: the same answer whichever was
+    drawn first - the smallest d (the section is at least that deep on every side)."""
+    _, ra, a = _qa("mixed")
+    _, rb, b = _qa("mixed-reversed")
+    assert [c.point for c in ra.checks] == [c.point for c in rb.checks]
+    for p in a:
+        ca, cb = a[p], b[p]
+        assert (ca.slab, ca.status, ca.location) == (cb.slab, cb.status, cb.location)
+        for f in ("h", "d", "bo", "Vu", "vu", "phi_vc", "drift", "limit"):
+            assert getattr(ca, f) == pytest.approx(getattr(cb, f), rel=1e-9, abs=1e-12), (p, f)
+    c = a["T11"]
+    assert c.h == pytest.approx(0.180) and c.d == pytest.approx(0.150) and c.bo == pytest.approx(2.200)
+    assert c.Vu / 1e3 == pytest.approx(252.725526, abs=1e-5) and c.status == "Required"
+    assert any("150 / 270 mm meet at the column" in n for n in c.notes)
+    # one thickness: as before, no such note
+    _, _, u = _qa("uniform")
+    assert not any("meet at the column" in n for k in u.values() for n in k.notes)
+
+
+def test_a_connection_without_a_critical_section_does_not_stop_the_report():
+    """E-04.  A 300 mm plate on a 400 mm column has no critical section: that joint is
+    not checked, the nine others keep their results."""
+    assert _critical_section(0.4, 0.4, 0.15, [0.0] * 4) is None
+    _, rep, extra = _qa("small-extra")
+    _, _, plain = _qa("uniform")
+    assert len(rep.checks) == 10
+    odd = [c for c in rep.checks if c.point not in plain]
+    assert len(odd) == 1 and odd[0].status == "Not checked"
+    assert "no critical section" in odd[0].notes[0]
+    for p, ref in plain.items():
+        c = extra[p]
+        assert c.status == ref.status
+        for f in ("d", "bo", "Vu", "drift", "limit"):
+            assert getattr(c, f) == pytest.approx(getattr(ref, f), rel=1e-9, abs=1e-12), (p, f)
+
+
+def test_one_failing_connection_is_reported_and_the_rest_kept(monkeypatch):
+    """E-04.  Whatever goes wrong at one joint, it is named and the others stand."""
+    from structstudio import analyze
+    from structstudio.design import slab_column_drift as scd
+    m = Model.from_json(str(QA / "uniform.ssj.json"))
+    res = analyze(m)
+    real = scd._Checker._check
+
+    def check(self, pt, *a, **k):
+        if pt == "T11":
+            raise ValueError("boom")
+        return real(self, pt, *a, **k)
+
+    monkeypatch.setattr(scd._Checker, "_check", check)
+    rep = check_slab_column_drift(res, model=m)
+    by = {c.point: c for c in rep.checks}
+    assert len(rep.checks) == 9 and by["T11"].status == "Not checked" and "boom" in by["T11"].notes[0]
+    assert rep.warnings and "T11" in rep.warnings[0]
+    assert sum(c.status != "Not checked" for c in rep.checks) == 8
