@@ -568,3 +568,109 @@ def test_a_new_column_does_not_start_with_a_spacing_warning(app):
     assert d.column_value("C0").tie_spacing == pytest.approx(0.100)
     assert not [x for x in d.checks.items if x["severity"] == "warning"]
     d.reject()
+
+
+# ------------------------------------------------------- beam bars and the 3-D picture
+@pytest.mark.parametrize("name, width", [("beam-width-0.5-0.3", 0.3), ("beam-width-0.3-0.5", 0.5),
+                                         ("beam-width-0.3-0.3", 0.3)])
+def test_stirrups_keep_the_cover_in_each_frame_of_a_span(name, width):
+    """D05.  A span of two frames of different widths: each stirrup is as wide as its own
+    frame (cover 30 mm to its outer side in both), and the bars that run through lie inside
+    the narrower."""
+    from structstudio.app.rebar_3d import model_bars
+    m = _load("design", name)
+    b = model_bars(m, ["B3"])
+    w1 = float(name.split("-")[2])
+    for x_lo, x_hi, w in ((0.3, 2.9, w1), (3.1, 5.7, width)):
+        rings = [p for p, _d, _o, _s in b.tie if len(p) > 20 and x_lo < p[:, 0].mean() < x_hi]
+        assert rings
+        for p in rings:
+            outer = float(np.abs(p[:, 1]).max()) + 0.009 / 2
+            assert w / 2 - outer == pytest.approx(0.030, abs=1e-6)
+    least = min(w1, width)
+    for p, d, _o, _s in b.long:
+        if p[:, 0].min() < 2.5 and p[:, 0].max() > 3.5:  # (through both frames)
+            assert float(np.abs(p[:, 1]).max()) + d / 2 <= least / 2 - 0.030 + 1e-6
+
+
+def test_beam_end_hooks_lie_inside_the_column_bars():
+    """B1.  At an end column the hooked bars turn inside the column's far-face bars (its
+    cover + tie + bar from the face), the bottom bars' hooks one bar further in than the
+    top bars' - not at the beam's cover from the face, outside the column's ties."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_beam_rebar import _bars, _model, _span
+    from structstudio.app.rebar_3d import model_bars
+    from structstudio.model.beam_rebar import write_span
+    m = _model()
+    write_span(m, _span(m, "B0"), _bars())
+
+    def hooked(model):
+        out = {}
+        for p, d, o, _s in model_bars(model, ["B0"]).long:
+            if o == "B0" and len(p) > 2 and p[:, 0].min() < 0.0:
+                top = p[np.argmin(p[:, 0])][2] < p[:, 2].max() - 1e-6  # (turned down: a top bar)
+                out.setdefault(top, set()).add((round(float(p[:, 0].min()), 4), d))
+        return out
+    h = hooked(m)  # (no bars on the column: the beam's cover to the bar's outer side)
+    assert h[True] == {(round(-(0.200 - 0.030 - 0.008), 4), 0.016)}
+    assert h[False] == {(round(-(0.200 - 0.030 - 0.016 - 0.008), 4), 0.016)}
+    for c in ("C0", "C6", "C12"):
+        m.frames[c].rebar = _col("DB20")
+    h = hooked(m)
+    inside = 0.200 - (0.040 + 0.009 + 0.020)  # (the inner side of the column's far-face bars)
+    assert h[True] == {(round(-(inside - 0.008), 4), 0.016)}
+    assert h[False] == {(round(-(inside - 0.016 - 0.008), 4), 0.016)}
+
+
+def test_bars_need_sizes_and_a_material_to_choose_from(app, monkeypatch):
+    """A2.  A model with no bar sizes and no rebar material (the shipped office example):
+    Add/Edit Beam / Column Rebar says what to define first - no window, no bars of no size."""
+    from PySide6 import QtWidgets
+    m = Model.from_json(str(Path(__file__).parents[2] / "examples" / "office.ssj.json"))
+    assert not m.rebar_sizes
+    w = _window(app, m)
+    try:
+        said = []
+        monkeypatch.setattr(QtWidgets.QMessageBox, "information", staticmethod(lambda *a, **k: said.append(a[2])))
+        opened = []
+        monkeypatch.setattr(QtWidgets.QDialog, "exec", lambda self, *a, **k: opened.append(type(self).__name__) or 0)
+        before = w.doc.model.to_json()
+        beam = next(n for n, f in w.doc.model.frames.items() if f.type == "Beam")
+        col = next(n for n, f in w.doc.model.frames.items() if f.type == "Column")
+        for name, action in ((beam, "design.concrete.add_beam"), (col, "design.concrete.add_column")):
+            w.state.set_selection(frames=[name])
+            w.menu_actions[action].trigger()
+            app.processEvents()
+        assert len(said) == 2 and all("Define first: bar sizes (Define > Reinforcing Bar Sizes) and a rebar material"
+                                      in s for s in said)
+        assert not opened and w.doc.model.to_json() == before
+    finally:
+        _close(app, w)
+
+
+def test_join_frames_tells_a_refused_pair_once():
+    """A4.  A pair that cannot be joined is tried from each of its frames: told once."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_beam_rebar import _model
+    from structstudio.app import commands as C
+    from structstudio.app.document import Document
+    doc = Document(_model(xs=(0, 6, 12), cols=(0, 6, 12)))  # (B0 and B6 meet on the column at 6)
+    assert C.join_frames(doc, ["B0", "B6"]) == []
+    told = C.join_frames.last_problems
+    assert len(told) == 1 and "is on a column" in told[0]
+    assert sorted(told[0].split(":")[0].split(" + ")) == ["B0", "B6"]
+
+
+def test_ties_of_one_shape_are_worked_out_once():
+    """C1.  The 3-D picture of a whole building: a tie's ring placed in one go, its shape
+    kept - the same points as one by one."""
+    from structstudio.app.rebar_3d import _Place, _hoop_2d, hoop_2d
+    m = _load("design", "lap-equal")
+    pts, n = _hoop_2d(0.15, 0.25, 0.02, 0.075)
+    arr, n2 = hoop_2d(0.15, 0.25, 0.02, 0.075)
+    assert n == n2 and np.allclose(arr, np.array(pts)) and hoop_2d(0.15, 0.25, 0.02, 0.075)[0] is arr
+    pl = _Place(m, "C0")
+    one = np.array([pl.at(0.3, v, u) for u, v in pts])
+    assert np.allclose(pl.at_many(0.3, arr[:, 1], arr[:, 0]), one)

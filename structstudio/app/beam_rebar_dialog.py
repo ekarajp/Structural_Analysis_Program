@@ -493,7 +493,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         head_row.addWidget(self.fit_line)
         lay.addLayout(head_row)
         if self.left_out:
-            note = QtWidgets.QLabel(f"Skipped (not in a concrete span): {', '.join(self.left_out[:8])}")
+            note = QtWidgets.QLabel(f"Not shown (another beam line, or not concrete): {', '.join(self.left_out[:8])}")
             note.setWordWrap(True)
             lay.addWidget(note)
         # what the spans shown share

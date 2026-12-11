@@ -440,7 +440,7 @@ class MenuCommandsMixin:
         """Design > Concrete Frame Design > Add/Edit Beam Rebar: as Assign - the beams selected (or,
         nothing selected, picked then Enter / right-click), then the bars of their spans (one
         beam line, one after the other) in the window - a property of the beams, span by span."""
-        if not self._need("frame"):
+        if not self._need("frame") or not self._rebar_ready("Add/Edit Beam Rebar"):
             return
         self._convert_beam_sets()
         from .beam_rebar_dialog import BeamRebarDialog
@@ -450,6 +450,20 @@ class MenuCommandsMixin:
             QtWidgets.QMessageBox.information(self, "Add/Edit Beam Rebar", str(exc))
             return
         dlg.exec()
+
+    def _rebar_ready(self, title: str) -> bool:
+        """Bars need bar sizes and a rebar material to choose from: a model with neither (one
+        made elsewhere, an old file) is told so - the window would give bars of no size."""
+        m = self.doc.model
+        lack = []
+        if not m.rebar_sizes:
+            lack.append("bar sizes (Define > Reinforcing Bar Sizes)")
+        if not any((getattr(mt, "type", "") or "").startswith("Rebar") for mt in m.materials.values()):
+            lack.append("a rebar material (Define > Material Properties)")
+        if lack:
+            QtWidgets.QMessageBox.information(self, title, "Define first: " + " and ".join(lack) + ".")
+            return False
+        return True
 
     def _convert_beam_sets(self):
         """Beam rebar sets still in the model (made before 2026-12-09, not from a file opened
@@ -519,7 +533,7 @@ class MenuCommandsMixin:
         """Design > Concrete Frame Design > Add/Edit Column Rebar: as Assign - the columns selected
         (or picked then Enter / right-click), then their bars in the window - a property of each
         column, one above the other in one stack."""
-        if not self._need("frame"):
+        if not self._need("frame") or not self._rebar_ready("Add/Edit Column Rebar"):
             return
         self._convert_column_sets()
         from .column_rebar_dialog import ColumnRebarDialog

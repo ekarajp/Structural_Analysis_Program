@@ -51,7 +51,10 @@ def test_beam_bars_where_the_windows_draw_them():
     # the end at the line's end: into the column (400 mm) less the cover, a standard 90-degree
     # hook down - bent at 6 db inside (centre line radius 3.5 db), 12 db straight past the bend
     first = min((p for p, _db, _o, _s in b.long), key=lambda p: p[:, 0].min())
-    assert first[:, 0].min() == pytest.approx(-0.2 + 0.03)
+    # (2026-12-11, on purpose - audit B1: the hook turns inside the column's far-face bars - its
+    # cover 40 + tie 9 + bar 20 from the face, the bar's centre half a DB16 further in - not at
+    # the beam's cover from the face, outside the column's ties)
+    assert first[:, 0].min() == pytest.approx(-0.2 + 0.040 + 0.009 + 0.020 + 0.008)
     R = 3.5 * 0.016
     assert np.ptp(first[:, 2]) == pytest.approx(12 * 0.016 + R)
     tail = first[0], first[1]

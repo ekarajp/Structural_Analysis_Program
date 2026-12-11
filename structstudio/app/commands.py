@@ -1719,9 +1719,17 @@ def join_frames(doc: Document, frames: Sequence[str]) -> List[str]:
                     break
 
     doc.edit(mutate)
-    if problems:
-        doc.note("Not joined: " + "; ".join(dict.fromkeys(problems)), "warning")
-    join_frames.last_problems = list(dict.fromkeys(problems))
+    # (a pair is tried from each of its frames: "B1 + B2" and "B2 + B1" are one refusal)
+    seen, told = set(), []
+    for p_ in problems:
+        head, _sep, why = p_.partition(": ")
+        key = (frozenset(head.split(" + ")), why)
+        if key not in seen:
+            seen.add(key)
+            told.append(p_)
+    if told:
+        doc.note("Not joined: " + "; ".join(told), "warning")
+    join_frames.last_problems = told
     join_frames.last_pairs = found["pairs"]
     return joined
 

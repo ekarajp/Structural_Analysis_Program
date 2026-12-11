@@ -23,9 +23,14 @@ AUTO_REFRESH_FRAMES = 150  # (more members than this: the picture waits for Refr
 CONCRETE_COLOR = (0.72, 0.72, 0.70)
 
 
-def _tubes(polys, ids, L: float, sides: int = 8):
+LINES_ABOVE = 400_000  # (points of stirrups / ties: more than this and they are drawn as lines)
+
+
+def _tubes(polys, ids, L: float, sides: int = 8, tubes: bool = True):
     """The bars as tubes of their own diameters: one polydata of the centre lines (points
-    (n, 3), diameter m, ...), the radius as point scalars, each line's bar id as cell data."""
+    (n, 3), diameter m, ...), the radius as point scalars, each line's bar id as cell data.
+    ``tubes`` False: the centre lines themselves (a very large picture: its ties as lines -
+    a tube round each would be millions of faces)."""
     from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
     from vtkmodules.vtkCommonCore import vtkIntArray
     from vtkmodules.vtkFiltersCore import vtkTubeFilter
@@ -54,6 +59,8 @@ def _tubes(polys, ids, L: float, sides: int = 8):
     for _p, i in keep:
         bid.InsertNextValue(int(i))
     pd.GetCellData().AddArray(bid)
+    if not tubes:
+        return pd
     tube = vtkTubeFilter()
     tube.SetInputData(pd)
     tube.SetVaryRadiusToVaryRadiusByAbsoluteScalar()
@@ -248,7 +255,8 @@ class Rebar3DWindow(QtWidgets.QDialog):
             if not ids:
                 continue
             self._shown[kind] = polys
-            pd = _tubes([polys[i] for i in ids], ids, L, 6 if kind == "tie" else 8)
+            as_lines = kind == "tie" and sum(len(polys[i][0]) for i in ids) > LINES_ABOVE
+            pd = _tubes([polys[i] for i in ids], ids, L, 6 if kind == "tie" else 8, tubes=not as_lines)
             if pd is None:
                 continue
             mp = vtk.vtkPolyDataMapper()
@@ -257,6 +265,9 @@ class Rebar3DWindow(QtWidgets.QDialog):
             a = vtk.vtkActor()
             a.SetMapper(mp)
             a.GetProperty().SetColor(*color)
+            if as_lines:
+                a.GetProperty().SetLineWidth(1.5)
+                a.GetProperty().LightingOff()
             a._kind = kind
             self.bar_actors[kind] = a
             self.ren.AddActor(a)

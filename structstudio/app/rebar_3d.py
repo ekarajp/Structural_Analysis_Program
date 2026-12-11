@@ -70,6 +70,12 @@ class _Place:
         p = self.a + t * (self.b - self.a)
         return p + (y2 - self.off[0]) * self.ax[1] + (y3 * self.sign - self.off[1]) * self.ax[2]
 
+    def at_many(self, t: float, y2: np.ndarray, y3: np.ndarray) -> np.ndarray:
+        """:meth:`at` for many (y2, y3) at one t - (n, 3) (a tie's ring in one go)."""
+        p = self.a + t * (self.b - self.a)
+        return p + np.outer(np.asarray(y2, float) - self.off[0], self.ax[1]) + \
+            np.outer(np.asarray(y3, float) * self.sign - self.off[1], self.ax[2])
+
 
 def _sizes(model) -> Dict[str, float]:
     L = model.units.factor("length")
@@ -136,7 +142,25 @@ def _arc(c, R: float, a0: float, a1: float, step_deg: float = 15.0) -> List[np.n
 _D = math.sqrt(0.5)
 
 
+_HOOPS: Dict[tuple, tuple] = {}
+
+
 def hoop_2d(a: float, b: float, R: float, ext: float):
+    """:func:`_hoop_2d` as an array (n, 2) and n_close - kept by its sizes (the ties of a member
+    are one shape: worked out once, not at every tie)."""
+    key = (round(a, 9), round(b, 9), round(R, 9), round(ext, 9))
+    hit = _HOOPS.get(key)
+    if hit is None:
+        if len(_HOOPS) > 4096:
+            _HOOPS.clear()
+        pts, n_close = _hoop_2d(a, b, R, ext)
+        arr = np.array(pts, float)
+        arr.setflags(write=False)
+        hit = _HOOPS[key] = (arr, n_close)
+    return hit
+
+
+def _hoop_2d(a: float, b: float, R: float, ext: float):
     """A closed stirrup / tie in its plane (2-D: u across, v up): its centre line a rectangle of
     half sizes a, b bent round each corner bar at centre-line radius R, closed at the corner
     (-a, b) by two 135-degree hooks that wrap that corner's bar and run ``ext`` straight past
@@ -171,8 +195,10 @@ def hug(R: float, td: float, db: float) -> float:
 
 
 # ------------------------------------------------------------------------------- beams
-def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
+def _beam_line_bars(model, line, out: Bars, only: Optional[set], cols_at: Optional[Dict[str, List[str]]] = None):
+    """``cols_at``: the columns at each joint (their bars: the beams' end hooks go inside them)."""
     from ..model.beam_rebar import FREE, Span, bottom_layout, end_info, read_span, stirrup_layout, zone_layout
+    from ..model.column_rebar import own_bars
     from ..model.reinforcement import layer_xs, leg_bars, spread_legs
     from .beam_elevation import _layers_offsets
     from .reinforcement_dialogs import support_geometry
@@ -189,6 +215,11 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
             places[f] = (_Place(m, f, 1.0 if fwd else -1.0), fwd, line.stations[k], line.stations[k + 1])
         except (ValueError, KeyError):
             continue
+
+    widths = {}
+    for f_, (pl_, _fwd, _s0, _s1) in places.items():
+        sec_ = m.frame_sections.get(m.frames[f_].section)
+        widths[id(pl_)] = ((sec_.t2 or 0.0) * L if sec_ is not None else 0.0) or 0.3
 
     def where(st: float):
         """(place, t) of station ``st`` (beyond the line's ends: its first / last frame, on)."""
@@ -209,6 +240,19 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
         t = (st - s0) / ((s1 - s0) or 1.0)
         return pl, (t if fwd else 1.0 - t)
 
+    def width_at(st: float) -> float:
+        """The width (m) of the frame at station ``st`` (a span may be of frames of several
+        widths: each stirrup is its own frame's)."""
+        pl, _t = where(st)
+        return widths.get(id(pl), 0.3)
+
+    def width_over(a: float, b: float) -> float:
+        """The least width (m) of the frames between stations a and b: a bar that runs
+        through them lies inside the narrowest."""
+        ws = [widths[id(places[f][0])] for f in line.frames
+              if f in places and places[f][2] < b - 1e-9 and places[f][3] > a + 1e-9]
+        return min(ws) if ws else width_at((a + b) / 2)
+
     def run(a: float, b: float, y2_of, y3: float) -> List[np.ndarray]:
         """The points of a bar from station a to b (a corner at each frame end between)."""
         sts = [a] + [s for s in line.stations[1:-1] if a + 1e-9 < s < b - 1e-9] + [b]
@@ -228,8 +272,7 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
             continue
         out.frames.extend(f for f in sp.frames if f not in out.frames)
         owner = sp.frames[0]
-        sec = m.frame_sections.get(m.frames[sp.frames[0]].section)
-        width = (sec.t2 or 0.0) * L if sec is not None else 0.3
+        width = width_over(g.start, g.end)  # (the span's least width: its through bars fit every frame)
         ends = end_info(m, sp, r)
         cover = r.cover * L
         top_parts = zone_layout(m, sp, r, ends)
@@ -237,7 +280,20 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
         sti_parts = stirrup_layout(m, sp, r, (faces.get(round(g.start, 9), 0.0), faces.get(round(g.end, 9), 0.0)),
                                    ends)
 
+        def far_inset(st) -> float:
+            """How far in from the support's far face a hooked bar's outer side lies (m): inside
+            the far-face bars of the column there (its cover + tie + bar), so the hook's tail runs
+            in the column's core; no column bars known: the beam's cover."""
+            i = min(range(len(line.stations)), key=lambda q: abs(line.stations[q] - st))
+            best = 0.0
+            for cn in (cols_at or {}).get(line.points[i], ()):
+                cr = own_bars(m.frames[cn])
+                if cr is not None:
+                    best = max(best, cr.cover * L + diam.get(cr.tie_size, 0.0) + diam.get(cr.bar_size, 0.0))
+            return best or cover
+
         def end_of(st, side, top_side):
+            """(the station a bar's outer side reaches, hooked?) at an end of its run."""
             info = ends[0] if abs(st - g.start) < 1e-9 else ends[1] if abs(st - g.end) < 1e-9 else None
             if info is None:
                 return st, False
@@ -245,8 +301,13 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
                 return st + side * (-cover / L), top_side
             if abs(st) < 1e-9 or abs(st - line.length) < 1e-9 or info["next"] is None:
                 w = sups.get(round(st, 9), ("", 0.0, 0.0))[1]
-                return st + side * max(w / 2 - cover, 0.0) / L, True
+                return st + side * max(w / 2 - far_inset(st), 0.0) / L, True
             return st, False
+
+        # the top bars' hooks and the bottom bars' at one end: the bottom ones one bar further in
+        # (their tails pass, not meet in one plane)
+        top_d = max((d_ for z_ in r.zones.values() for lay_ in z_.top_layers()[:1]
+                     for d_ in lay_.diameters(lambda s_: diam.get(s_, 0.016))), default=0.0)
 
         for top_side, parts, layers_of in ((True, top_parts, lambda z: z.top_layers()),
                                            (False, bot_parts, lambda z: z.bottom_layers())):
@@ -261,14 +322,16 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
                     a_, hook_a = end_of(a, -1, top_side)
                     b_, hook_b = end_of(b, 1, top_side)
                     names = layer.diameters(lambda sz: sz)
-                    xs = layer_xs(width, cover, dt, dias)
+                    xs = layer_xs(width_over(a_, b_), cover, dt, dias)
                     for j, (x, db, size) in enumerate(zip(xs, dias, names)):
                         k = hug(Rt, dt, db) if (li == 0 and z.stirrup_size and j in (0, len(xs) - 1)
                                                 and len(xs) > 1) else 0.0
                         x = x - math.copysign(k, x)
                         o = off + k
                         y2 = (lambda pl, o=o: pl.hi[0] - o / L) if top_side else (lambda pl, o=o: pl.lo[0] + o / L)
-                        pts = run(a_, b_, y2, x / L)
+                        # (a hooked end: the bar's centre half a bar in from where its outer side lies)
+                        back = db / 2 + (0.0 if top_side else top_d)
+                        pts = run(a_ + (back / L if hook_a else 0.0), b_ - (back / L if hook_b else 0.0), y2, x / L)
                         if len(pts) < 2:
                             continue
                         # a standard 90-degree hook at an end in the far face: top bars turned
@@ -308,19 +371,21 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set]):
             z = zone_at(s_hi)
             if z is not None and z.stirrup_size and z.stirrup_spacing > 0:
                 stations.append((s_hi, z))
+        tie_of = {}
         for st, z in stations:
             pl, t = where(st)
             if pl is None:
                 continue
             dt = diam.get(z.stirrup_size, 0.009)
-            hk = hooks_of(m, z.stirrup_size, dt)
-            R = zone_tie_R(m, z, diam) / L
+            if id(z) not in tie_of:  # (the zone's hooks and bend: once, not at every stirrup)
+                tie_of[id(z)] = (hooks_of(m, z.stirrup_size, dt), zone_tie_R(m, z, diam) / L)
+            hk, R = tie_of[id(z)]
             c = (cover + dt / 2) / L
             y_t, y_b = pl.hi[0] - c, pl.lo[0] + c
             vmid, hb = (y_t + y_b) / 2, (y_t - y_b) / 2
-            h3 = width / 2 / L - c
+            h3 = width_at(st) / 2 / L - c  # (this frame's width: the cover kept in each)
             pts2, n_close = hoop_2d(h3, hb, R, hk["ext135"] / L)
-            ring = np.array([pl.at(t, vmid + v, u) for u, v in pts2])
+            ring = pl.at_many(t, vmid + pts2[:, 1], pts2[:, 0])
             ring[-n_close:] += pl.ax[0] * (dt / L)  # (the closing hook beside the first)
             out.tie.append((ring, dt, owner, z.stirrup_size))
             inner = max(0, (z.stirrup_legs or 2) - 2)
@@ -466,7 +531,7 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
         h2, h3 = (d2 / 2 - c) / L, (d3 / 2 - c) / L
         pts2, n_close = hoop_2d(h3, h2, R, hk["ext135"] / L)  # (u along local 3, v along local 2)
         su, sv = ((1, 1), (-1, 1), (-1, -1), (1, -1))[turn % 4]  # (the closing corner goes round)
-        ring = np.array([pl.at(t, sv * v, su * u) for u, v in pts2])
+        ring = pl.at_many(t, sv * pts2[:, 1], su * pts2[:, 0])
         ring[-n_close:] += axis * (td / L)
         out.tie.append((ring, td, name, r.tie_size))
         # cross ties: legs beyond 2 in each direction, wrapped round the bars between the corners
@@ -549,8 +614,13 @@ def model_bars(model, frames: Optional[Sequence[str]] = None) -> Bars:
     out = Bars()
     if beams:
         only = set(beams)
+        cols_at: Dict[str, List[str]] = {}
+        for n, f in m.frames.items():
+            if f.type == "Column":
+                cols_at.setdefault(f.point_i, []).append(n)
+                cols_at.setdefault(f.point_j, []).append(n)
         for line in beam_lines(m, beams):
-            _beam_line_bars(m, line, out, only)
+            _beam_line_bars(m, line, out, only, cols_at)
     if cols:
         from ..model.reinforcement import column_stacks
         above, below, level = {}, {}, {}

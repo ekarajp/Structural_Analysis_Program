@@ -891,6 +891,9 @@ def test_problems_ringed_in_red_in_the_drawings(app):
     d.reject()
     m2 = _stack_model(3)
     c = ColumnRebarDialog(Document(m2), ["C0", "U0", "V0"])
+    # (2026-12-11, on purpose - audit B3: the bars first offered no longer start with a spacing
+    # warning; a spacing wider than 18.7.5.5 allows is typed here to have one)
+    c.tab_of["U0"].tie_spacing.set_model_value(0.15)
     c.redraw()
     assert ColumnRebarDialog.problem_spots("ties at the ends @150 > 100 mm") == ["bottom", "top"]
     assert ColumnRebarDialog.problem_spots("closer ties at the top over 300 < lo 450 mm") == ["top"]
