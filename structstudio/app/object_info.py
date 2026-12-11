@@ -38,6 +38,12 @@ def _du(model):
     return DisplayUnits.of(model)
 
 
+def _shown(du, value: float, item: str) -> str:
+    """A value of the model in the display unit of ``item``: as typed (not rounded) when that
+    is the model's own unit, with the unit's decimals when it is converted."""
+    return du.show_text(value, item, typed=abs(du.factor(item) - 1.0) < 1e-12)
+
+
 class _Grid(QtWidgets.QTableWidget):
     """Two-column (item / value) read-mostly grid, like the ETABS forms."""
 
@@ -277,6 +283,39 @@ class ObjectInfoDialog(QtWidgets.QDialog):
         if getattr(self.doc, "project_serial", 0) != self._serial:
             self._changes = {}
             self.close()
+            return
+        if what in ("lock", "results", "references", "file") or getattr(self, "_refreshing", False):
+            return
+        # the model changed under the form (loads assigned / deleted, undo, redo ...): nothing
+        # typed - shown again as it is now; values typed and not applied - kept, the loads
+        # (never typed here) shown as they are now, and said
+        self._refreshing = True
+        QtCore.QTimer.singleShot(0, self, self._follow_model)
+
+    def _follow_model(self):
+        self._refreshing = False
+        try:
+            if self.obj() is None:
+                return
+        except Exception:  # (the object is gone: Apply says so)
+            return
+        if not self._changes and not self._bad:
+            cur = self.tabs.currentIndex()
+            self.reload()
+            self.tabs.setCurrentIndex(min(cur, self.tabs.count() - 1))
+            return
+        rows = self._load_rows()
+        for i in range(self.tabs.count()):
+            if self.tabs.tabText(i) == "Loads" and isinstance(self.tabs.widget(i), _Grid) and rows is not None:
+                cur = self.tabs.currentIndex()
+                self.tabs.removeTab(i)
+                self.tabs.insertTab(i, _Grid(rows or [("Loads", "none")]), "Loads")
+                self.tabs.setCurrentIndex(cur)
+        self.hint.setText("The model changed: typed values kept (Reset shows the model's).")
+
+    def _load_rows(self):
+        """The rows of the Loads tab as the model has them now (None: the form has none)."""
+        return None
 
     # ---- helpers
     def obj(self):
@@ -442,6 +481,25 @@ class JointInfoDialog(ObjectInfoDialog):
     def obj(self) -> Optional[Point]:
         return self.doc.model.points.get(self.name)
 
+    def _load_rows(self):
+        """The joint's loads in the display units, each with its unit (Options > Display
+        Units: forces, moments, displacements) - the values as typed, not rounded."""
+        p = self.obj()
+        if p is None:
+            return []
+        du = _du(self.doc.model)
+
+        def vec(v, item):
+            return "(" + ", ".join(_shown(du, x, item) for x in v) + f") {du.label(item)}"
+        rows = []
+        for ld in p.loads:
+            rows.append((f"Force {ld.pattern}", f"F = {vec(ld.force, 'force')}  M = {vec(ld.moment, 'moment')}"))
+        for gd in p.ground_displacements:
+            rows.append((f"Ground displacement {gd.pattern}",
+                         f"U = {vec(gd.translations, 'displacement')}  "
+                         f"R = ({', '.join(_num(v) for v in gd.rotations)}) rad  [{gd.coord_sys}]"))
+        return rows
+
     def build(self):
         m = self.doc.model
         p = self.obj()
@@ -499,15 +557,7 @@ class JointInfoDialog(ObjectInfoDialog):
         sc.setWidget(a)
         self.tabs.addTab(sc, "Assignments")
         # Loads
-        rows = []
-        for ld in p.loads:
-            rows.append((f"Force {ld.pattern}", f"F = ({', '.join(_num(v) for v in ld.force)})  "
-                                               f"M = ({', '.join(_num(v) for v in ld.moment)})"))
-        for gd in p.ground_displacements:
-            rows.append((f"Ground displacement {gd.pattern}",
-                         f"U = ({', '.join(_num(v) for v in gd.translations)})  "
-                         f"R = ({', '.join(_num(v) for v in gd.rotations)})  [{gd.coord_sys}]"))
-        self.tabs.addTab(_Grid(rows or [("Loads", "none")]), "Loads")
+        self.tabs.addTab(_Grid(self._load_rows() or [("Loads", "none")]), "Loads")
         self.hint.setText("Click a support picture or tick the DOFs; the inclined box rotates the joint axes "
                           "(CYPE 3D style roller on a slope).  Changes are applied with Apply / OK and can be undone.")
 
@@ -533,6 +583,40 @@ class FrameInfoDialog(ObjectInfoDialog):
 
     def obj(self) -> Optional[Frame]:
         return self.doc.model.frames.get(self.name)
+
+    def _load_rows(self):
+        """The frame's loads in the display units, each with its unit (line loads, forces,
+        moments; a distance along the frame in the coordinates' unit when absolute)."""
+        fr = self.obj()
+        if fr is None:
+            return []
+        du = _du(self.doc.model)
+
+        def val(v, ld):
+            if ld.kind == "point":
+                item = "moment" if ld.load_type == "Moment" else "force"
+                return f"{_shown(du, v, item)} {du.label(item)}"
+            if ld.load_type == "Moment":  # (a moment per length)
+                label, k = du.per_length("moment")
+                return f"{_num(v * k)} {label}"
+            return f"{_shown(du, v, 'line_load')} {du.label('line_load')}"
+
+        def at(x, ld):
+            return f"{_shown(du, x, 'coordinates')} {du.label('coordinates')}" if ld.absolute else _num(x)
+        rows = []
+        for ld in fr.loads:
+            if ld.kind == "distributed":
+                rows.append((f"Distributed {ld.load_type} {ld.pattern}",
+                             f"{ld.direction}: {val(ld.value_a, ld)} -> {val(ld.value_b, ld)} "
+                             f"from {at(ld.rel_a, ld)} to {at(ld.rel_b, ld)}"))
+            elif ld.kind == "point":
+                rows.append((f"Point {ld.load_type} {ld.pattern}",
+                             f"{ld.direction}: {val(ld.value_a, ld)} at {at(ld.rel_a, ld)}"))
+            elif ld.kind == "temperature":
+                rows.append((f"Temperature {ld.load_type} {ld.pattern}", f"{_num(ld.value_a)} / {_num(ld.value_b)}"))
+            else:
+                rows.append((f"{ld.kind} {ld.pattern}", f"{ld.direction} x {_num(ld.value_a)}"))
+        return rows
 
     def build(self):
         m = self.doc.model
@@ -605,20 +689,7 @@ class FrameInfoDialog(ObjectInfoDialog):
             sa.setWidgetResizable(True)
             sa.setWidget(adv)
             self.tabs.addTab(sa, "Advanced")
-        rows = []
-        for ld in fr.loads:
-            if ld.kind == "distributed":
-                rows.append((f"Distributed {ld.load_type} {ld.pattern}",
-                             f"{ld.direction}: {_num(ld.value_a)} -> {_num(ld.value_b)} "
-                             f"from {_num(ld.rel_a)} to {_num(ld.rel_b)}{' (abs)' if ld.absolute else ''}"))
-            elif ld.kind == "point":
-                rows.append((f"Point {ld.load_type} {ld.pattern}",
-                             f"{ld.direction}: {_num(ld.value_a)} at {_num(ld.rel_a)}{' (abs)' if ld.absolute else ''}"))
-            elif ld.kind == "temperature":
-                rows.append((f"Temperature {ld.load_type} {ld.pattern}", f"{_num(ld.value_a)} / {_num(ld.value_b)}"))
-            else:
-                rows.append((f"{ld.kind} {ld.pattern}", f"{ld.direction} x {_num(ld.value_a)}"))
-        self.tabs.addTab(_Grid(rows or [("Loads", "none")]), "Loads")
+        self.tabs.addTab(_Grid(self._load_rows() or [("Loads", "none")]), "Loads")
         sec = m.frame_sections.get(fr.section)
         self.hint.setText("Design: " + (f"{sec.shape} section, material {sec.material}" if sec else "no section"))
 

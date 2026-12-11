@@ -190,6 +190,9 @@ class CsiImporter:
         imp.section_library.search_paths.insert(0, imp.source_dir)
         imp.model.info.name = os.path.splitext(os.path.basename(path))[0]
         imp.build()
+        note = getattr(ts, "encoding_note", "")
+        if note:
+            imp.warnings.insert(0, note)
         return imp
 
     @classmethod
@@ -1487,8 +1490,9 @@ class CsiImporter:
         for c in cands:
             if c and os.path.isfile(c):
                 xs, ys = [], []
-                with open(c, encoding="utf-8", errors="replace") as fh:
-                    for k, line in enumerate(fh):
+                from .text_decode import read_text
+                for k, line in enumerate(read_text(c)[0].splitlines()):
+                    if True:
                         if k < skip:
                             continue
                         nums = [to_float(v) for v in re.split(r"[\s,;]+", line.strip()) if v]

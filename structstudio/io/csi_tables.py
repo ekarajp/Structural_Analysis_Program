@@ -230,6 +230,7 @@ class TableSet:
     tables: Dict[str, Table] = field(default_factory=dict)
     source: str = ""
     container: str = ""  # text | xlsx | access | csv
+    encoding_note: str = ""  # a text file that does not say its encoding: what it was read as
 
     def add(self, table: Table) -> Table:
         k = table.key
@@ -550,11 +551,10 @@ def read_tables(path: str, field_keys: Optional[FieldKeys] = None) -> TableSet:
     elif ext in (".mdb", ".accdb"):
         ts = read_access_tables(path)
     else:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
-        if text.startswith("\ufeff"):
-            text = text[1:]
+        from .text_decode import read_text
+        text, _enc, note = read_text(path)
         ts = read_text_tables(text, source=path)
+        ts.encoding_note = note  # (said in the import report: a file that does not say its encoding)
     keys = field_keys if field_keys is not None else FieldKeys.installed()
     if keys is not None:
         ts.apply_field_keys(keys)

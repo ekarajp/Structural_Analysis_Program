@@ -98,9 +98,11 @@ class LegacyS2KImporter:
 
     @classmethod
     def read(cls, path: str) -> "LegacyS2KImporter":
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
+        from .text_decode import read_text
+        text, _enc, note = read_text(path)
         imp = cls()
+        if note:
+            imp.warnings.append(note)
         imp.model.info.name = os.path.splitext(os.path.basename(path))[0]
         imp.parse(text)
         return imp

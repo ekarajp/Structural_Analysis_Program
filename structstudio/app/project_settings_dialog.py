@@ -15,6 +15,8 @@ Design > Concrete Frame Design > View/Revise Preferences opens it on Rebar
 (``ConcretePrefsDialog``)."""
 from __future__ import annotations
 
+import math
+
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..display_units import DisplayUnits
@@ -88,7 +90,10 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         v.addWidget(self.units, 1)
         row = QtWidgets.QHBoxLayout()
         self.units_now = QtWidgets.QCheckBox("Switch the model to these now")
-        self.units_now.setChecked(True)
+        # (a model working in other units than the project's default stays in them when OK is
+        # pressed for something else: switched when the units here are changed, or this ticked)
+        self.units_now.setChecked(u0 == m.units and d0 == dict(m.display_units or {}))
+        self.units.changed.connect(lambda: self.units_now.setChecked(True))
         use = QtWidgets.QPushButton("Use current")
         use.setAutoDefault(False)
         use.clicked.connect(lambda: self.units.set_units(m.units, dict(m.display_units or {})))
@@ -439,9 +444,9 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             v = float(text) / self._show if text not in ("", "-") else 0.0
         except ValueError:
             v = None
-        if v is not None and v < 0:
+        if v is not None and (not math.isfinite(v) or v < 0):  # (inf, 1e309, NaN: not lengths)
             v = None
-        if v is None:  # (not a length: back as it was)
+        if v is None:  # (not a length: back as it was - a length given before is kept)
             QtCore.QTimer.singleShot(0, self._fill_detail)
             return
         mine = self.own.setdefault(size, {})

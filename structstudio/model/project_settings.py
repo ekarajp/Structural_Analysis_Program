@@ -77,10 +77,17 @@ _TH_LIVE = [("Assembly: fixed seats", "300", "kg/m²"), ("Assembly: seats not fi
             ("Parking: buses, empty trucks", "800", "kg/m²"),
             ("Fire stairs", "400", "kg/m², not less than the stairs of the building's group"),
             ("Walkways between buildings, dance floors", "500", "kg/m²"),
-            ("Roofs", "50", "kg/m²"), ("Concrete canopies", "100", "kg/m²"), ("Roof decks", "200", "kg/m²")]
-_TH_REDUCE = [("Roof; 1st and 2nd floors below it", "0 %", "clause 13, on floor live loads"),
+            ("Roofs", "50", "kg/m²"), ("Concrete canopies", "100", "kg/m²"), ("Roof decks", "200", "kg/m²"),
+            # (clause 12, as the Gazette has it: the part that carries more takes the greater load)
+            ("Heavier actual load", "the greater",
+             "clause 12: machines, equipment or other live load above the table - for the part that carries it")]
+_TH_REDUCE = [("Reduction applies to", "foundations, columns, walls",
+               "clause 13: the load carried down to them, subject to clause 14; dead load in full"),
+              ("Roof; 1st and 2nd floors below it", "0 %", "clause 13, on floor live loads"),
               ("3rd floor below the roof", "10 %", ""), ("4th", "20 %", ""), ("5th", "30 %", ""),
               ("6th", "40 %", ""), ("7th and below", "50 %", ""),
+              ("Other parts of the building", "-", "clause 13: by the Minister's announcement or the agencies' "
+                                                   "criteria - not added to the reduction by floors"),
               ("Not reduced", "-", "clause 14: assembly, libraries, museums, stands, warehouses, factories, "
                                    "schools, hospitals, parking; live load over 500 kg/m²"),
               ("Impact: lifts, hoists", "+100 %", "clause 16"), ("Impact: light machinery", "+20 %", ""),
@@ -284,7 +291,21 @@ def detailing_code(model) -> str:
 
 
 def own_lengths(model) -> Dict[str, Dict[str, float]]:
-    return dict(getattr(settings(model), "detailing_own", None) or {})
+    """The lengths given by hand, {bar size: {key: m}} - only lengths: a value that is not a
+    finite positive number (a file holding Infinity, NaN, text) is not one and is left out."""
+    out = {}
+    for size, vals in (getattr(settings(model), "detailing_own", None) or {}).items():
+        good = {k: float(v) for k, v in (vals or {}).items() if _is_length(v)}
+        if good:
+            out[size] = good
+    return out
+
+
+def _is_length(v) -> bool:
+    try:
+        return math.isfinite(float(v)) and float(v) > 0 and not isinstance(v, bool)
+    except (TypeError, ValueError):
+        return False
 
 
 def apply_own_lengths(model, row: dict, own: Optional[Dict[str, Dict[str, float]]] = None) -> dict:

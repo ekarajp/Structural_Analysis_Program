@@ -172,6 +172,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
             if getattr(self.doc, "project_serial", 0) != self._serial:
                 self._serial = getattr(self.doc, "project_serial", 0)
                 self._stale = False
+                self.bars = Bars()  # (nothing of the project before is left to show or click)
                 self.close()
                 return
             if what in ("lock", "results", "references", "file"):

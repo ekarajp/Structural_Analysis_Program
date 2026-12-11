@@ -674,3 +674,320 @@ def test_ties_of_one_shape_are_worked_out_once():
     pl = _Place(m, "C0")
     one = np.array([pl.at(0.3, v, u) for u, v in pts])
     assert np.allclose(pl.at_many(0.3, arr[:, 1], arr[:, 0]), one)
+
+
+# ------------------------------------------------ windows left open (U01, U02, U04, U05)
+def _beam_doc():
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_beam_rebar import _bars, _model, _span
+    from structstudio.app.document import Document
+    from structstudio.model.beam_rebar import write_span
+    m = _model()
+    write_span(m, _span(m, "B0"), _bars())
+    return Document(m)
+
+
+def test_rebar_3d_keeps_a_bars_length_through_a_change_of_units(app):
+    """U01.  The window left open while the units go kN m -> N mm -> kip ft and back by
+    undo: the bar clicked is 1.89 m long every time, as in a window opened anew."""
+    from structstudio.app.rebar_3d_view import Rebar3DWindow
+    from structstudio.units import UnitSystem
+    doc = _beam_doc()
+    w = Rebar3DWindow(doc, ["B0"])
+    first = w.bar_text("long", 0)
+    assert "length 1.89 m" in first
+    for units in (UnitSystem("N", "mm", "C"), UnitSystem("kip", "ft", "F")):
+        doc.change_units(units, {})
+        assert w.bar_text("long", 0) == first  # (before the picture is drawn again: its own units)
+        app.processEvents()
+        assert w.bar_text("long", 0) == first and w.bar_text("tie", 0).startswith("RB9")
+        assert Rebar3DWindow(doc, ["B0"]).bar_text("long", 0) == first
+    doc.undo()
+    app.processEvents()
+    assert w.bar_text("long", 0) == first
+    w.close()
+
+
+def test_rebar_3d_follows_the_model_and_closes_with_its_project(app, tmp_path):
+    """U02.  A member deleted: the open window draws the model as it is (no bars of the
+    deleted beam, the filters work); undo: its bars are back; another project opened: the
+    window of the project before is closed."""
+    from structstudio.app.rebar_3d_view import Rebar3DWindow
+    doc = _beam_doc()
+    w = Rebar3DWindow(doc, ["B0"])
+    assert len(w.bars.long) == 12 and "1 members with bars" in w.info.text()
+    doc.edit(lambda m: m.frames.pop("B0"))
+    w.show_cols.setChecked(False)  # (a filter clicked before the picture is drawn again: no KeyError)
+    w.show_cols.setChecked(True)
+    app.processEvents()
+    assert not w.bars.long and not w.bars.tie and w.info.text().startswith("No members with bars")
+    w.show_beams.setChecked(False)
+    w.show_beams.setChecked(True)
+    doc.undo()
+    app.processEvents()
+    assert len(w.bars.long) == 12 and w.bar_text("long", 0).startswith("DB16 (16 mm) bar of B0")
+    # a change of the bars themselves is followed too
+    doc.edit_design(lambda m: setattr(m.frames["B0"], "rebar", None))
+    app.processEvents()
+    assert not w.bars.long
+    doc.undo()
+    app.processEvents()
+    # another project (one with a frame of the same name B0, and an empty one)
+    import shiboken6
+    path = str(tmp_path / "b.ssj.json")
+    Model("B", "kN m").to_json(path)
+    doc.open(path)
+    app.processEvents()
+    assert not shiboken6.isValid(w) or (not w.bars.frames and not w.bars.long and not w.isVisible())
+    w2 = Rebar3DWindow(doc, None)
+    assert not w2.bars.frames and w2.info.text().startswith("No members with bars")
+    w2.close()
+
+
+def test_a_large_picture_waits_for_refresh(app, monkeypatch):
+    from structstudio.app import rebar_3d_view as V
+    doc = _beam_doc()
+    monkeypatch.setattr(V, "AUTO_REFRESH_FRAMES", 0)
+    w = V.Rebar3DWindow(doc, ["B0"])
+    doc.edit_design(lambda m: setattr(m.frames["B0"], "rebar", None))
+    app.processEvents()
+    assert len(w.bars.long) == 12 and not w.refresh_btn.isHidden() and "Refresh" in w.info.text()
+    w.refresh_btn.click()
+    assert not w.bars.long and w.refresh_btn.isHidden()
+    w.close()
+
+
+def _tip_model():
+    from structstudio.model.properties import FrameSection
+    m = Model("t", "kN m")
+    m.add_material("C", type="Concrete", E=25e6, fc=28000.0)
+    m.add_frame_section(FrameSection.rectangular("B", "C", depth=0.5, width=0.3))
+    m.add_point(0, 0, 0, name="A")
+    m.add_point(3, 0, 0, name="TIP")
+    m.points["A"].restraints = (True,) * 6
+    m.add_frame("A", "TIP", "B", name="F")
+    m.add_load_pattern("P", "Other")
+    m.add_linear_static_case("P", {"P": 1.0})
+    m.add_point_load("TIP", "P", force=(0, 0, -10.0), moment=(0, 1.5, 0))
+    m.add_frame_distributed_load("F", "P", 5.0)
+    m.add_frame_point_load("F", "P", 2.0, rel=0.5)
+    return m
+
+
+def _loads_tab(d):
+    i = next(i for i in range(d.tabs.count()) if d.tabs.tabText(i) == "Loads")
+    g = d.tabs.widget(i)
+    return [(g.item(r, 0).text(), g.item(r, 1).text()) for r in range(g.rowCount())]
+
+
+@pytest.mark.parametrize("display, force, moment", [
+    ({}, "F = (0.00, 0.00, -10.00) kN", "M = (0.00, 1.50, 0.00) kN-m"),
+    ({"force": "N", "moment": "N-mm"}, "F = (0, 0, -10000) N", "M = (0, 1500000, 0) N-mm"),
+    ({"force": "kgf", "moment": "kgf-cm"}, "", ""),
+    ({"force": "kip", "moment": "kip-ft"}, "F = (0.00, 0.00, -2.25) kip", "M = (0.00, 1.11, 0.00) kip-ft")])
+def test_joint_information_shows_loads_in_the_display_units(app, display, force, moment):
+    """U05.  Forces shown in N for a kN model: the joint's -10 kN reads -10000 N, the
+    moment in its own unit, each with the unit - as the labels in the model windows."""
+    from structstudio.app.document import Document
+    from structstudio.app.object_info import FrameInfoDialog, JointInfoDialog
+    m = _tip_model()
+    m.display_units = dict(display)
+    doc = Document(m)
+    d = JointInfoDialog(doc, "TIP")
+    (name, text), = _loads_tab(d)
+    assert name == "Force P"
+    if display.get("force") == "kgf":
+        f = float(text.split("(")[1].split(")")[0].split(",")[2])
+        assert f == pytest.approx(-10000 / 9.80665, abs=0.51) and " kgf  M = " in text and text.endswith("kgf-cm")
+    else:
+        assert force in text and moment in text
+    fr = dict(_loads_tab(FrameInfoDialog(doc, "F")))
+    unit = display.get("force", "kN")
+    assert fr["Distributed Force P"].startswith("Gravity: 5") and "kN/m" in fr["Distributed Force P"]
+    assert fr["Point Force P"].split(" at ")[0].endswith(" " + unit)
+    d.close()
+
+
+def test_joint_information_follows_loads_deleted_and_undone(app, monkeypatch):
+    """U04.  The form left open: Delete Loads on Selection, Undo, Redo each show in its
+    Loads tab; a value typed and not applied is kept, the loads still shown as they are."""
+    from PySide6 import QtWidgets
+    from structstudio.app.object_info import JointInfoDialog
+    w = _window(app, _tip_model())
+    try:
+        doc = w.doc
+        d = JointInfoDialog(doc, "TIP")
+        d.show()
+        app.processEvents()
+        assert "F = (0.00, 0.00, -10.00) kN" in _loads_tab(d)[0][1]
+        monkeypatch.setattr(QtWidgets.QInputDialog, "getItem", staticmethod(lambda *a, **k: ("(all patterns)", True)))
+        w.state.set_selection(points=["TIP"])
+        w.menu_actions["load.delete"].trigger()
+        app.processEvents()
+        assert not doc.model.points["TIP"].loads and _loads_tab(d) == [("Loads", "none")]
+        doc.undo()
+        app.processEvents()
+        assert "F = (0.00, 0.00, -10.00) kN" in _loads_tab(d)[0][1]
+        doc.redo()
+        app.processEvents()
+        assert _loads_tab(d) == [("Loads", "none")]
+        doc.undo()
+        app.processEvents()
+        # a value typed, not applied: kept through a change of the loads, and said
+        d._edit("x", 2.0)
+        doc.edit(lambda m: setattr(m.points["TIP"], "loads", []))
+        app.processEvents()
+        assert d._changes == {"x": 2.0} and _loads_tab(d) == [("Loads", "none")]
+        assert "typed values kept" in d.hint.text()
+        d.reject()
+    finally:
+        _close(app, w)
+
+
+# ------------------------------------------- project settings (P04, P05, P06), imports
+def _detail_cell(d, size, key):
+    from structstudio.model.project_settings import DETAIL_KEYS
+    row = next(i for i, x in enumerate(d._rows) if x["size"] == size)
+    col = 2 + [k for k, _ in DETAIL_KEYS].index(key)
+    return d.detail.item(row, col), row, col
+
+
+@pytest.mark.parametrize("typed, kept", [("900", 0.9), ("1e309", 0.85), ("inf", 0.85), ("NaN", 0.85), ("abc", 0.85),
+                                         ("-5", 0.85), ("", None), ("0", None)])
+def test_a_length_by_hand_is_a_finite_number_or_stays_as_it_was(app, tmp_path, typed, kept):
+    """P04.  Project Settings > Rebar, a length typed over the code's: a number is kept;
+    Infinity (1e309), NaN, text, a negative leave the length given before (850 mm); empty or
+    0 goes back to the code's.  The saved file is strict JSON either way."""
+    import json
+    from structstudio.app.document import Document
+    from structstudio.app.project_settings_dialog import ProjectSettingsDialog
+    m = _load("design", "lap-equal")
+    m.display_units = {"section_dim": "mm"}  # (the table in mm)
+    m.design.project.detailing_own = {"DB20": {"lap": 0.85}}
+    doc = Document(m)
+    d = ProjectSettingsDialog(doc, page="Rebar")
+    item, row, col = _detail_cell(d, "DB20", "lap")
+    d.detail.setCurrentCell(row, col)
+    item.setText(typed)
+    app.processEvents()
+    d.accept()
+    got = doc.model.design.project.detailing_own.get("DB20", {}).get("lap")
+    assert got == (pytest.approx(kept) if kept is not None else None)
+    path = str(tmp_path / "p.ssj.json")
+    doc.save(path)
+
+    def refuse(x):
+        raise ValueError(x)
+    json.loads(open(path, encoding="utf-8").read(), parse_constant=refuse)  # (no Infinity / NaN in it)
+
+
+def test_a_file_holding_infinity_as_a_length_is_read_without_it():
+    """P04.  A file written before (lap = Infinity for DB20): the value is not a length -
+    the code's lap is used, never 'lap inf'."""
+    from structstudio.model.column_rebar import column_rows
+    from structstudio.model.project_settings import own_lengths
+    m = _load("project", "value-1e309")
+    assert own_lengths(m).get("DB20", {}).get("lap") is None
+    assert "inf" not in column_rows(m)[0]["lap"] and "lap 1156" in column_rows(m)[0]["lap"]
+
+
+def test_ok_on_another_page_leaves_the_working_units(app):
+    """P05.  The project's default units kN m, the model switched to kip in: Project
+    Settings opened on Standards and OK keeps kip in.  Ticking 'Switch the model to these
+    now', or changing the units on the Units page, still switches."""
+    from structstudio.app.document import Document
+    from structstudio.app.project_settings_dialog import ProjectSettingsDialog
+    from structstudio.units import UnitSystem
+
+    def doc_in_kip():
+        m = _load("design", "lap-equal")
+        m.design.project.units = "kN, m, C"
+        m.design.project.display_units = {"section_dim": "mm"}
+        doc = Document(m)
+        doc.change_units(UnitSystem("kip", "in", "F"), {"section_dim": "in"})
+        return doc
+    doc = doc_in_kip()
+    d = ProjectSettingsDialog(doc, page="Standards")
+    assert not d.units_now.isChecked()
+    d.accept()
+    assert doc.model.units.text == "kip, in, F" and doc.model.display_units == {"section_dim": "in"}
+    assert doc.model.design.project.units == "kN, m, C"  # (the default itself: untouched)
+    # the switch asked for
+    doc = doc_in_kip()
+    d = ProjectSettingsDialog(doc, page="Units")
+    d.units_now.setChecked(True)
+    d.accept()
+    assert doc.model.units.text == "kN, m, C"
+    # the units changed on the page: switched to them (as before)
+    doc = doc_in_kip()
+    d = ProjectSettingsDialog(doc, page="Units")
+    d.units.set_units(UnitSystem("N", "mm", "C"), {})
+    d.units.changed.emit()
+    assert d.units_now.isChecked()
+    d.accept()
+    assert doc.model.units.text == "N, mm, C"
+    # a model already in the project's units: ticked, nothing to switch, nothing changes
+    m = _load("design", "lap-equal")
+    doc = Document(m)
+    d = ProjectSettingsDialog(doc, page="Standards")
+    assert d.units_now.isChecked()
+    d.accept()
+    assert doc.model.units == m.units
+
+
+def test_thai_regulation_reference_says_where_the_values_apply():
+    """P06.  MR 2566 (Royal Gazette vol. 140 part 54 Kor): clause 12 beside the live loads
+    (a heavier actual load governs the part that carries it), clause 13's scope beside the
+    reductions (loads carried down to foundations, columns, walls; dead load in full; other
+    reductions by announcement, not added) and clause 14's exceptions - reference only."""
+    from structstudio.model.project_settings import LOCAL_LAWS
+    by = {c: (what, use, vals) for c, what, use, vals in LOCAL_LAWS["Thailand"]}
+    live = by["MR 2566 · 11-12"]
+    assert live[1] == "not used yet" and ("Office areas", "250", "kg/m²") in live[2]
+    assert any("clause 12" in n and "the part that carries it" in n for _i, _v, n in live[2])
+    red = by["MR 2566 · 13-16"]
+    assert red[1] == "not used yet"
+    scope = next(x for x in red[2] if x[0] == "Reduction applies to")
+    assert scope[1] == "foundations, columns, walls" and "clause 14" in scope[2] and "dead load in full" in scope[2]
+    pct = {i: v for i, v, _n in red[2]}
+    assert (pct["Roof; 1st and 2nd floors below it"], pct["3rd floor below the roof"], pct["4th"], pct["5th"],
+            pct["6th"], pct["7th and below"]) == ("0 %", "10 %", "20 %", "30 %", "40 %", "50 %")
+    assert any(i == "Other parts of the building" and "not added" in n for i, _v, n in red[2])
+    assert any(i == "Not reduced" and "clause 14" in n and "500 kg/m²" in n for i, _v, n in red[2])
+
+
+@pytest.mark.parametrize("name, legacy", [("clean", False), ("comma", False), ("bom", False), ("utf16be", False),
+                                          ("thai-new", False), ("french-new", False), ("thai-legacy", True),
+                                          ("french-legacy", True)])
+def test_text_tables_in_any_encoding_give_the_same_model(name, legacy):
+    """I01, I02.  The same two-joint model saved as UTF-8 (with / without a mark), UTF-16
+    little- and big-endian, and in the Thai and Western code pages of older programs: two
+    joints, one frame, kip in, 1.5 kip at the support - never two names turned into one.  A
+    file that does not say its encoding is read byte for byte and the import says so."""
+    from structstudio.io.importers import import_model
+    res = import_model(str(QA / "imports" / f"{name}.s2k"))
+    m = res.model
+    assert len(m.points) == 2 and len(m.frames) == 1 and m.units.text == "kip, in, F"
+    assert not res.skipped and "�" not in "".join(m.points)
+    case = next(iter(m.load_cases))
+    rx = [r for r in analyze(m).joint_reactions(case)]
+    assert len(rx) == 1 and rx[0]["FZ"] == pytest.approx(1.5)
+    said = [w for w in res.warnings if "does not say its encoding" in w]
+    assert bool(said) == legacy
+    if name == "thai-new":
+        assert set(m.points) == {"Pก", "Pข"}
+    if name == "french-new":
+        assert set(m.points) == {"Pé", "Pè"}
+
+
+def test_a_code_page_file_reads_right_in_its_code_page():
+    """I02.  The Thai file of an older program read as cp874 (the code page of a Thai
+    Windows, taken there by itself): the names as written."""
+    from structstudio.io.text_decode import decode_bytes, read_text
+    text, enc, note = read_text(str(QA / "imports" / "thai-legacy.s2k"), "cp874")
+    assert "Pก" in text and "Pข" in text and enc == "cp874" and note == ""
+    assert decode_bytes("Pé".encode("utf-16"))[:2] == ("Pé", "utf-16")
+    assert decode_bytes(b"\xef\xbb\xbfP1")[0] == "P1" and decode_bytes(b"plain")[1:] == ("utf-8", "")
+    t, e, n = decode_bytes(b"P\xe9 P\xe8")
+    assert len(set(t.split())) == 2 and "�" not in t and "does not say its encoding" in n

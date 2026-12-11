@@ -116,10 +116,12 @@ class E2KImporter:
 
     # ------------------------------------------------------------------ api
     @classmethod
-    def read(cls, path: str, encoding: str = "utf-8") -> "E2KImporter":
-        with open(path, encoding=encoding, errors="replace") as fh:
-            text = fh.read()
+    def read(cls, path: str, encoding: Optional[str] = None) -> "E2KImporter":
+        from .text_decode import read_text
+        text, _enc, note = read_text(path, encoding)
         imp = cls()
+        if note:
+            imp.warnings.append(note)
         imp.source_dir = os.path.dirname(os.path.abspath(path))
         imp.section_library.search_paths.insert(0, imp.source_dir)
         imp._parse(text)
