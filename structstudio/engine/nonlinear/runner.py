@@ -13,7 +13,8 @@ from scipy import sparse
 from ...model.base import ModelError
 from ..results import CaseResult
 from ..solvers import _scale_load
-from .analysis import ConvergenceTest, Damping, GroundMotion, StaticAnalysis, StepFailed, TimeLoad, TransientAnalysis
+from .analysis import (ConvergenceTest, Damping, GroundMotion, StaticAnalysis, StepFailed, TimeLoad, TransientAnalysis,
+                       rayleigh_period_pair)
 from .elements import ElementNonConvergence
 from .builder import NonlinearBuilder
 from .domain import NonlinearDomain
@@ -379,6 +380,16 @@ class NonlinearRunner:
                              f"(lowest {float(np.min(w2)):.4g} rad^2/s^2): the stiffness or the mass is not positive")
         return np.sqrt(w2), phi
 
+    def _auto_pair(self, case, periods, second: int):
+        """The two periods of automatic Rayleigh damping (rayleigh_period_pair), what was
+        done about equal ones said with the case."""
+        T1, T2, why = rayleigh_period_pair(periods, second)
+        if why:
+            note = f"Case {case.name}: {why}"
+            if note not in self.am.warnings:
+                self.am.warnings.append(note)
+        return T1, T2
+
     def _damping(self, case, dom: NonlinearDomain) -> Damping:
         kind = (case.damping or "None").lower()
         if kind == "none":
@@ -397,10 +408,10 @@ class NonlinearRunner:
             T1, T2 = case.damping_periods
         else:
             om, phi = self._modes(dom, 12)
-            om = om[om > 0]
+            keep = om > 0
+            om, phi = om[keep], phi[:, keep]
             if len(om) < 2:
-                T1 = 2 * math.pi / om[0]
-                T2 = T1 / 5.0
+                T1, T2, why = rayleigh_period_pair(2 * math.pi / om, 1)
             else:
                 T = 2 * math.pi / om
                 # second period: the mode where 90 % of the lateral mass participates
@@ -411,7 +422,13 @@ class NonlinearRunner:
                 cy = np.cumsum((phi.T @ (dom.M @ ry)) ** 2) / my
                 c = np.minimum(cx, cy) if my > 1.0 and mx > 1.0 else np.maximum(cx, cy)
                 k = int(np.argmax(c >= 0.9)) if np.any(c >= 0.9) else len(T) - 1
-                T1, T2 = T[0], T[max(k, 1)]
+                # (the two must be two periods: a structure alike in X and Y has its first
+                # modes at one - CS03)
+                T1, T2, why = rayleigh_period_pair(T, max(k, 1))
+            if why:
+                self._damping_note = f"Case {case.name}: {why}"
+                if self._damping_note not in self.am.warnings:
+                    self.am.warnings.append(self._damping_note)
         return Damping.rayleigh_from_periods(z, T1, z, T2, case.rayleigh_stiffness)
 
     def time_history(self, case) -> CaseResult:
@@ -677,7 +694,7 @@ class NonlinearRunner:
             else:
                 pos = om[om > 1e-9]
                 T = 2 * np.pi / pos if len(pos) else np.array([1.0])
-                T1, T2 = case.damping_periods or (T[0], T[min(2, len(T) - 1)])
+                T1, T2 = case.damping_periods or self._auto_pair(case, T, 2)
                 d = Damping.rayleigh_from_periods(case.damping_ratio, T1, case.damping_ratio, T2)
                 a0, a1 = d.alpha_m, d.beta_k
             z = a0 / (2 * np.maximum(om, 1e-12)) + a1 * om / 2
@@ -852,7 +869,7 @@ class NonlinearRunner:
             if case.mass_coefficient is not None or case.stiffness_coefficient is not None:
                 a0, a1 = case.mass_coefficient or 0.0, case.stiffness_coefficient or 0.0
             else:
-                T1, T2 = case.damping_periods or (modal.periods[0], modal.periods[min(2, m - 1)])
+                T1, T2 = case.damping_periods or self._auto_pair(case, modal.periods, 2)
                 d = Damping.rayleigh_from_periods(case.damping_ratio, T1, case.damping_ratio, T2)
                 a0, a1 = d.alpha_m, d.beta_k
             z = a0 / (2 * np.maximum(om, 1e-12)) + a1 * om / 2

@@ -28,9 +28,30 @@ from ..model.nonlinear import TimeHistoryLoad
 from .records import G, GroundMotionRecord
 
 
+class EdpNotAvailable(ValueError):
+    """The demand parameter cannot be measured from these results (no story to measure a
+    drift between): the run is not judged - neither safe nor collapsed."""
+
+
 def peak_story_drift(res, case: str) -> float:
+    """Peak story drift ratio over the time history: from the diaphragms' joints when the
+    model has diaphragms, else from the joints that stand above each other (the story drifts
+    of the results, every step).  EdpNotAvailable when neither can be measured - never 0 for
+    "not measured" (CQ01, 2026-12-12: a frame without a diaphragm gave an EDP of 0 at every
+    intensity)."""
     rows = res.story_drift_history(case)
-    return max((r["MaxDrift"] for r in rows), default=0.0)
+    if rows:
+        return max(r["MaxDrift"] for r in rows)
+    vals = [abs(float(r["Drift"])) for r in res.story_drifts(case) if r.get("Drift") is not None]
+    if not vals:
+        raise EdpNotAvailable("no story drift can be measured: the model has no diaphragm and no joint above "
+                              "another joint of the story below (give an edp function of your own)")
+    return max(vals)
+
+
+# analysis failures that are the structure's answer (it does not stand at this intensity) -
+# every other failure is a mistake in what was asked, and is no result
+_INSTABILITY = ("NONCONVERGENCE", "DIVERGED", "STEP_FAILED", "UNSTABLE", "NEGATIVE_PIVOT")
 
 
 def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], intensities: Sequence[float],
@@ -41,8 +62,26 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
     """Run an IDA.  ``im``: "PGA" (g) or "Sa" with ``im_function(record) -> Sa(T1)`` of
     the unscaled record; ``intensities`` in the same units.  ``case_template``:
     extra :class:`~structstudio.model.nonlinear.TimeHistoryCase` fields
-    (damping, integrator, tolerance ...).  Returns one row per run."""
+    (damping, integrator, tolerance ...).  Returns one row per run.
+
+    Each row has ``status``:
+
+    * "ok" - the run finished and the EDP is below ``collapse_edp`` (``collapse`` False);
+    * "collapse" - the EDP reached ``collapse_edp``, or the analysis stopped by dynamic
+      instability (``collapse`` True, EDP inf when it stopped);
+    * "after collapse" - a higher intensity of a record that already collapsed, not run
+      (``collapse`` True);
+    * "error" - no result: the analysis or the EDP function failed for another reason, or
+      the EDP is not a number.  ``collapse`` is None, ``EDP`` NaN, ``error`` says why.  Such
+      a run is neither safe nor collapsed, does not stop the record's higher intensities and
+      is not used by :func:`collapse_intensities` (CQ02, 2026-12-12: a misspelt joint name
+      was counted as a collapse at the lowest intensity, and an EDP of NaN as "no collapse").
+
+    A gravity case that is not in the model is refused before anything is run."""
     U = model.units
+    if gravity_case is not None and gravity_case not in model.load_cases:
+        raise ValueError(f"gravity_case {gravity_case!r} is not a load case of the model "
+                         f"(its cases: {', '.join(list(model.load_cases)[:8]) or 'none'})")
     out = []
     for k, rec in enumerate(records):
         if im.upper() == "PGA":
@@ -51,10 +90,13 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
             if im_function is None:
                 raise ValueError("im='Sa' needs im_function(record) -> Sa of the unscaled record")
             im0 = float(im_function(rec))
+        if not (math.isfinite(im0) and im0 > 0):
+            raise ValueError(f"record {rec.name or k}: its intensity measure is {im0!r} - it cannot be scaled")
         collapsed = False
         for level in intensities:
             if collapsed and stop_after_collapse:
-                out.append({"record": rec.name or k, "IM": level, "EDP": np.inf, "collapse": True, "scale": None})
+                out.append({"record": rec.name or k, "IM": level, "EDP": np.inf, "collapse": True, "scale": None,
+                            "status": "after collapse", "error": ""})
                 continue
             sf = level / im0
             m = copy.deepcopy(model)
@@ -66,16 +108,33 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
             m.add_time_history_case(name, [TimeHistoryLoad("Acceleration", direction, fn,
                                                            sf * G / U.factor("acceleration"))], **kw)
             cases = ([gravity_case] if gravity_case else []) + [name]
+            status, error, e = "ok", "", math.nan
             try:
                 res = analyze(m, cases)
-                stopped = bool(res._case(name).history.get("failed"))
-                e = float(edp(res, name))
-            except Exception as exc:  # dynamic instability / divergence
-                stopped, e = True, np.inf
-            col = stopped or e >= collapse_edp
-            collapsed = collapsed or col
-            row = {"record": rec.name or k, "IM": float(level), "EDP": e if not stopped else np.inf,
-                   "collapse": col, "scale": sf}
+            except Exception as exc:
+                code = str(getattr(exc, "code", "") or "")
+                text = f"{type(exc).__name__}: {exc}"
+                if code in _INSTABILITY or any(w in text.upper() for w in _INSTABILITY):
+                    status, e = "collapse", np.inf  # dynamic instability: the record's flatline
+                else:
+                    status, error = "error", f"the analysis failed - {text}"
+            else:
+                if bool(res._case(name).history.get("failed")):
+                    status, e = "collapse", np.inf
+                else:
+                    try:
+                        e = float(edp(res, name))
+                    except Exception as exc:
+                        status, error = "error", f"the EDP could not be evaluated - {type(exc).__name__}: {exc}"
+                    else:
+                        if math.isnan(e):
+                            status, error = "error", "the EDP is not a number (NaN)"
+                        elif e >= collapse_edp:
+                            status = "collapse"
+            col = True if status == "collapse" else (None if status == "error" else False)
+            collapsed = collapsed or bool(col)
+            row = {"record": rec.name or k, "IM": float(level), "EDP": math.nan if status == "error" else e,
+                   "collapse": col, "scale": sf, "status": status, "error": error}
             out.append(row)
             if progress:
                 progress(row)
@@ -83,12 +142,20 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
 
 
 def collapse_intensities(rows: List[dict]) -> Dict[str, float]:
-    """Lowest intensity at which each record collapsed (IDA flatline)."""
+    """Lowest intensity at which each record collapsed (IDA flatline).  Runs without a result
+    (status "error") are not collapses and are not counted."""
     out: Dict[str, float] = {}
     for r in rows:
-        if r["collapse"]:
+        if r["collapse"] is True:
             out[r["record"]] = min(out.get(r["record"], math.inf), r["IM"])
     return out
+
+
+def unusable_runs(rows: List[dict]) -> List[dict]:
+    """The runs that gave no result (status "error"): to be put right and run again before
+    a fragility is fitted - a record with such a run below its collapse is not known to
+    have stood there."""
+    return [r for r in rows if r.get("status") == "error"]
 
 
 def fit_fragility_ida(im_values: Sequence[float]) -> Dict[str, float]:

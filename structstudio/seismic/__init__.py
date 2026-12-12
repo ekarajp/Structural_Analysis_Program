@@ -9,11 +9,11 @@
 * :mod:`.ida`       - incremental dynamic analysis driver and fragility
   fitting (lognormal, maximum likelihood).
 """
-from .records import GroundMotionRecord, read_peer_at2, read_record
+from .records import GroundMotionRecord, RecordError, inspect_record, read_peer_at2, read_record
 from .spectra import response_spectrum
 from .pushover import asce41_target_displacement, bilinear_asce41, n2_target_displacement
 from .ida import fit_fragility_ida, fit_fragility_mle, incremental_dynamic_analysis
 
-__all__ = ["GroundMotionRecord", "read_peer_at2", "read_record", "response_spectrum", "bilinear_asce41",
+__all__ = ["GroundMotionRecord", "RecordError", "inspect_record", "read_peer_at2", "read_record", "response_spectrum", "bilinear_asce41",
            "asce41_target_displacement", "n2_target_displacement", "incremental_dynamic_analysis",
            "fit_fragility_ida", "fit_fragility_mle"]

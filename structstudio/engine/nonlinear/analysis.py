@@ -527,10 +527,48 @@ class Damping:
 
     @classmethod
     def rayleigh_from_periods(cls, zeta1: float, T1: float, zeta2: float, T2: float, stiffness: str = "initial"):
+        """Mass- and stiffness-proportional damping with the ratios ``zeta1`` at period ``T1``
+        and ``zeta2`` at ``T2``.  The two periods must be two: equal ones give two equal
+        equations and no answer - said as that (DAMPING_PERIODS), not as a "singular matrix",
+        which reads as a structure that cannot stand (CS03, 2026-12-12)."""
+        for T in (T1, T2):
+            if not (isinstance(T, (int, float, np.floating)) and math.isfinite(T) and T > 0):
+                raise ModelError("DAMPING_PERIODS", f"Rayleigh damping: the period {T!r} is not a number > 0")
+        if not periods_differ(T1, T2):
+            raise ModelError("DAMPING_PERIODS",
+                             f"Rayleigh damping needs two different periods; both are {float(T1):.6g} s. Give two "
+                             "periods (the first mode's T and T/5 is a common choice), or use modal damping")
         w1, w2 = 2 * math.pi / T1, 2 * math.pi / T2
         A = np.array([[1 / (2 * w1), w1 / 2], [1 / (2 * w2), w2 / 2]])
         a, b = np.linalg.solve(A, [zeta1, zeta2])
         return cls(float(a), float(b), stiffness)
+
+
+def periods_differ(T1: float, T2: float, rel: float = 0.01) -> bool:
+    """Two periods far enough apart to fix the two coefficients of Rayleigh damping (1 %:
+    closer, and the damping between and beyond them is set by round-off)."""
+    return abs(float(T1) - float(T2)) > rel * max(abs(float(T1)), abs(float(T2)))
+
+
+def rayleigh_period_pair(periods, second: int) -> Tuple[float, float, str]:
+    """The two periods of automatic Rayleigh damping from the periods of the modes (longest
+    first): the first mode's and the one at index ``second`` - when that one is a period of
+    its own.  A structure alike in X and Y has its first two modes at one period: then the
+    next mode with another period, and when there is none (a single mass) T1 / 5, the rule of
+    a model with one mode.  Returns (T1, T2, what was done - "" when nothing had to be)."""
+    T = [float(t) for t in periods if math.isfinite(float(t)) and float(t) > 0]
+    if not T:
+        raise ModelError("DAMPING_PERIODS", "Rayleigh damping: the model has no mode with a period to take")
+    T1 = T[0]
+    k = min(max(int(second), 0), len(T) - 1)
+    if k > 0 and periods_differ(T1, T[k]):
+        return T1, T[k], ""
+    later = [t for t in T[k + 1:] if periods_differ(T1, t)] or [t for t in T[1:] if periods_differ(T1, t)]
+    if later:
+        return T1, later[0], (f"Rayleigh damping: the modes it would be set at have one period ({T1:.6g} s) - "
+                              f"set at {T1:.6g} s and the next other period, {later[0]:.6g} s")
+    why = "the model has one mode" if len(T) == 1 else f"its modes have one period ({T1:.6g} s)"
+    return T1, T1 / 5.0, f"Rayleigh damping: {why} - set at T = {T1:.6g} s and T / 5 = {T1 / 5.0:.6g} s"
 
 
 class TransientAnalysis:
