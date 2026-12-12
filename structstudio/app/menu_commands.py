@@ -173,6 +173,7 @@ class MenuCommandsMixin:
             "analyze.floor_mesh": lambda: self.analyze_mesh("floor"),
             "analyze.wall_mesh": lambda: self.analyze_mesh("wall"),
             "analyze.log": self.show_log,
+            "analyze.equilibrium": self.show_equilibrium,
             # Display
             "display.undeformed": self.display_undeformed,
             "load.show": self.show_loads_dialog,
@@ -952,6 +953,17 @@ class MenuCommandsMixin:
         if v:
             # (titles for reports: the analysis results do not depend on them - they are kept)
             self.doc.edit_design(lambda m: [setattr(m.info, k, val) for k, val in v.items()])
+
+    def show_equilibrium(self):
+        """Analyze > Equilibrium Check: loads against reactions, and the mass by source."""
+        if self.doc.results is None:
+            QtWidgets.QMessageBox.information(self, "No results", "Run the analysis first.")
+            return None
+        from .equilibrium_ui import EquilibriumDialog
+        d = EquilibriumDialog(self.doc.results, self)
+        self._equilibrium_dialog = d
+        d.show()
+        return d
 
     def show_log(self):
         self.dock_log.show()

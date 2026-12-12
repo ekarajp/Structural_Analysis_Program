@@ -265,8 +265,23 @@ class ObjectInfoDialog(QtWidgets.QDialog):
         # in other units than they were typed in
         self._serial = getattr(doc, "project_serial", 0)
         self._units = self._units_key()
+        # ... and to this object, not to whatever has its name later (deleted, then another one
+        # made with the name: nothing typed here goes into that one - 2026-12-12)
+        self._uid = self._identity()
         doc.on_change(self._doc_changed)
         self.reload()
+
+    def _identity(self):
+        from ..model.base import identity
+        try:
+            return identity(self.obj())
+        except Exception:
+            return None
+
+    def _other_object(self) -> bool:
+        """The name is another object's now (not: the object is gone)."""
+        uid = self._identity()
+        return uid is not None and self._uid is not None and uid != self._uid
 
     def _units_key(self):
         try:
@@ -298,6 +313,9 @@ class ObjectInfoDialog(QtWidgets.QDialog):
             if self.obj() is None:
                 return
         except Exception:  # (the object is gone: Apply says so)
+            return
+        if self._other_object():  # (another object has the name: its values are not shown as this one's)
+            self.hint.setText(f"{self.name} is another object now - this form is of the one that was deleted.")
             return
         if not self._changes and not self._bad:
             cur = self.tabs.currentIndex()
@@ -353,9 +371,18 @@ class ObjectInfoDialog(QtWidgets.QDialog):
         if not self._changes:
             return True
         try:
-            self.obj()
+            gone = self.obj() is None
         except Exception:
+            gone = True
+        if gone:
             QtWidgets.QMessageBox.warning(self, "Not applied", f"{self.name} is no longer in the model.")
+            self._changes = {}
+            self.close()
+            return False
+        if self._other_object():
+            QtWidgets.QMessageBox.warning(self, "Not applied", f"{self.name} is another object now (the one of this "
+                                          "form was deleted). Nothing was changed.")
+            self._changes = {}
             self.close()
             return False
         if self._units_key() != self._units:

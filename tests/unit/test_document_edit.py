@@ -1,5 +1,7 @@
 """Document.edit: a command that changes nothing is no edit; a locked model asks to
 unlock only when the command changes something."""
+import dataclasses
+
 import pytest
 
 from structstudio import Model
@@ -38,7 +40,9 @@ def test_locked_model_asks_only_for_a_real_change():
     doc.ask_unlock = lambda: asked.append(1) or False
     doc.edit(lambda m: None)
     # objects made again with the same values (a form that rebuilds its list) change nothing either
-    doc.edit(lambda m: m.points.update({"P1": type(m.points["P1"])(**vars(m.points["P1"]))}))
+    # (made again from its fields: vars() of a joint also holds what it carries beside them -
+    # the number that tells it from another joint of its name, 2026-12-12)
+    doc.edit(lambda m: m.points.update({"P1": dataclasses.replace(m.points["P1"])}))
     assert asked == [] and doc.locked and doc.results is not None and not doc.can_undo
     # a real change: asked; refused -> the model is as it was, still locked, results kept
     with pytest.raises(ModelError) as e:

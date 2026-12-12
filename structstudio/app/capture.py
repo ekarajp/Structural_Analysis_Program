@@ -132,6 +132,9 @@ def save_picture(parent, pm: QtGui.QPixmap, title: str, name: str) -> Optional[s
         path, _ = QtWidgets.QFileDialog.getSaveFileName(parent, title, start, "PNG (*.png);;JPEG (*.jpg)")
         if not path:
             return None
+        from . import file_guard
+        if file_guard.refuse(parent, path, "Picture"):  # (never over the open project)
+            return None
         ok = bool(pm.save(path)) and os.path.isfile(path)
         if ok:
             if hasattr(parent, "statusBar"):

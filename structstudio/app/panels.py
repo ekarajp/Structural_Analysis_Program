@@ -1034,6 +1034,9 @@ class ResultsPanel(QtWidgets.QWidget):
                                                           "CSV (*.csv);;Excel (*.xlsx)")
         if not path:
             return
+        from . import file_guard
+        if file_guard.refuse(self, path, "Export Table"):  # (never over the open project)
+            return
         try:
             if isinstance(self._rows, UnitsTable):  # every row, written as it is made
                 export_rows(self._rows.iter_rows(), path, cols=self._rows.columns())

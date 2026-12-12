@@ -166,6 +166,7 @@ def main(argv=None) -> int:
     win = MainWindow(doc, settings)
     win.show()
     _warm_new_model(settings)
+    QtCore.QTimer.singleShot(0, win.offer_recovery)  # (work a crash left: shown before anything else)
     if len(argv) > 1:
         win._open(argv[1])
     elif "--no-wizard" not in argv:

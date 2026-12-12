@@ -202,6 +202,9 @@ class RebarSizesDialog(QtWidgets.QDialog):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export rebar sizes", "rebar_sizes.csv", "CSV (*.csv)")
         if not path:
             return
+        from . import file_guard
+        if file_guard.refuse(self, path, "Export"):  # (never over the open project)
+            return
         from ..catalog import rebar_csv
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(rebar_csv(list(self.sizes.values()), self.model.units))

@@ -2606,6 +2606,9 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
                                                              filt)
         if not path:
             return
+        from . import file_guard
+        if file_guard.refuse(self, path, "Export Rebar Table"):  # (never over the open project)
+            return
         if not os.path.splitext(path)[1]:
             path += ".xlsx" if "xlsx" in chosen else ".csv"
         try:

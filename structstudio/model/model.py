@@ -67,21 +67,26 @@ def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
     removed, an exception) never leaves a truncated file: the text goes to a
     temporary file next to it, is flushed to disk, and only then replaces the old
     file in one step (audit G02).  With ``backup`` the previous file is kept as
-    ``<path>.bak``.  On failure the temporary file is removed and the old file is
-    untouched; the error is raised."""
+    ``<path>.bak`` - once the new one is in place: when the write fails, the file AND
+    the backup of the version before it are as they were (CW02, 2026-12-12: the backup
+    was overwritten before the replace, so a failed save lost the older version).  On
+    failure the temporary files are removed; the error is raised."""
     import os
     import shutil
     import time
     path = os.fspath(path)
     folder = os.path.dirname(os.path.abspath(path))
     tmp = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.tmp")
+    held = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.bak.tmp")  # the file as it is now
+    keep = False
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
         if backup and os.path.isfile(path):
-            shutil.copy2(path, path + ".bak")
+            shutil.copy2(path, held)
+            keep = True
         for attempt in range(5):  # Windows: a scanner may hold the old file a moment
             try:
                 os.replace(tmp, path)
@@ -91,11 +96,116 @@ def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
                     raise
                 time.sleep(0.2)
     except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        for f in (tmp, held):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
         raise
+    if keep:  # (the new file is in place: now the one before it becomes the backup)
+        try:
+            os.replace(held, path + ".bak")
+        except OSError:  # (the backup is held by someone: the older backup stays, the save stands)
+            try:
+                os.remove(held)
+            except OSError:
+                pass
+
+
+LOCK_WAIT = 20.0  # seconds a save waits for another program that is saving the same file
+LOCK_STALE = 600.0  # a lock of another computer older than this was left behind
+
+
+class save_lock:
+    """Held while a model file is checked and replaced, so that two programs saving the same
+    file at the same moment take turns: the second one then sees that the file changed
+    (CW05, 2026-12-12: both passed the check before either wrote, both said saved and one's
+    work was gone).  A file ``<path>.lock`` made with O_EXCL (also on a shared folder),
+    holding the process and the computer; a lock left by a program that died is taken over.
+    OSError (EBUSY) when the other program is still saving after LOCK_WAIT.  Where a lock
+    file cannot be made at all (a folder without that right) the save goes on without."""
+
+    def __init__(self, path: str):
+        import os
+        self.file = os.path.abspath(os.fspath(path)) + ".lock"
+        self.mine = False
+
+    def _left_behind(self) -> bool:
+        import os
+        import socket
+        import time
+        try:
+            with open(self.file, "r", encoding="utf-8") as fh:
+                pid, _, host = fh.read().strip().partition(" ")
+            age = time.time() - os.stat(self.file).st_mtime
+        except OSError:
+            return False  # (gone meanwhile, or being written)
+        except ValueError:
+            return True
+        if host == socket.gethostname() and pid.isdigit():
+            return not _process_alive(int(pid))
+        return age > LOCK_STALE
+
+    def __enter__(self):
+        import errno
+        import os
+        import socket
+        import time
+        end = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fd = os.open(self.file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                if self._left_behind():
+                    try:
+                        os.remove(self.file)
+                    except OSError:
+                        pass
+                    continue
+                if time.monotonic() >= end:
+                    raise OSError(errno.EBUSY, "another window or program is saving this file - try again in a "
+                                  "moment", self.file[:-5])
+                time.sleep(0.05)
+                continue
+            except OSError:
+                return self  # (no lock possible here: as before)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(f"{os.getpid()} {socket.gethostname()}\n")
+            self.mine = True
+            return self
+
+    def __exit__(self, *exc):
+        import os
+        if self.mine:
+            try:
+                os.remove(self.file)
+            except OSError:
+                pass
+        return False
+
+
+def _process_alive(pid: int) -> bool:
+    import os
+    import sys
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return k.GetLastError() == 5  # (access denied: it is there)
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _version_tuple(text) -> tuple:
@@ -1961,7 +2071,19 @@ class Model:
         """Return a copy of the model expressed in another unit system."""
         new_units = new_units if isinstance(new_units, UnitSystem) else UnitSystem.parse(new_units)
         src = self.units
+        unk = list((getattr(self, "unknown_data", None) or {}).keys())
+        unf = list(getattr(self, "unknown_fields", None) or [])
+        if (unk or unf) and new_units != src:
+            # data of a newer version: what it measures is not known, so it cannot be put in
+            # other units - and it is not dropped to let the model through (CI06, 2026-12-12)
+            names = ", ".join((unk + unf)[:6]) + (" ..." if len(unk) + len(unf) > 6 else "")
+            raise ModelError("UNKNOWN_DATA", f"Units not changed: the file holds data this version does not know "
+                             f"({names}) and cannot convert. Display units can still be changed", (unk + unf)[0])
         out = Model(self.info.name, new_units)
+        if unk:
+            out.unknown_data = copy.deepcopy(self.unknown_data)
+        if unf:
+            out.unknown_fields = list(unf)
         out.info = dataclasses.replace(self.info)
         for attr in ("materials", "rebar_sizes", "frame_sections", "shell_sections", "stories", "towers", "grid_systems", "diaphragms",
                      "points", "frames", "areas", "groups", "line_springs", "tendons", "panel_loads", "design_strips",

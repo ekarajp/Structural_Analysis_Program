@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import traceback
 from typing import Optional
 
@@ -104,6 +105,27 @@ def _build_tag() -> str:
     import os
     tag = os.environ.get("STRUCTSTUDIO_BUILD_TAG", "").strip()
     return f" [{tag}]" if tag else ""
+
+def _is_backup(path: str) -> bool:
+    """The program's own backup of a model file (Save keeps the version before as .bak)."""
+    return path.lower().endswith(".json.bak")
+
+
+def _beside_backup(path: str) -> str:
+    """Where Save As starts for a model opened from a backup: beside it, a name of its own
+    (never the project's)."""
+    base = path[:-len(".bak")]
+    stem = base[:-len(".ssj.json")] if base.lower().endswith(".ssj.json") else os.path.splitext(base)[0]
+    return f"{stem}-from-backup.ssj.json"
+
+
+def file_guard_refuse(parent, path: str, title: str) -> bool:
+    from . import file_guard
+    return file_guard.refuse(parent, path, title)
+
+
+_ABANDONED: list = []  # import threads of windows that closed while they ran (kept until they end)
+
 
 class AnalysisWorker(QtCore.QThread):
     finished_ok = QtCore.Signal(object)
@@ -210,6 +232,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._build_menus()
         self._build_toolbars()
         self.doc.on_change(self._on_doc_change)
+        self._start_recovery()
         self.doc.ask_unlock = self._ask_unlock
         self.state.selection_changed.connect(self._selection_changed)
         self.state.status.connect(self._status)
@@ -1127,6 +1150,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
 
     # ----------------------------------------------------------- handlers
     def _on_doc_change(self, what: str):
+        if what == "file" and not self.doc.dirty and getattr(self, "recovery", None) is not None:
+            self.recovery.clear()  # (saved: nothing to recover)
         if what == "model" and getattr(self, "_issues_serial", None) is not None:
             self._current_issues()  # another project opened: the last one's problems list goes
         dlg = getattr(self, "_issues_dlg", None)
@@ -2183,6 +2208,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             event.ignore()
             return
         self.views.save()
+        self._abandon_import()
+        rec = getattr(self, "recovery", None)
+        if rec is not None:  # (closed knowingly - saved or discarded: nothing to recover)
+            rec.clear()
+            self._recovery_timer.stop()
         from ..model import point_ops
         if point_ops.CONFLICT_RESOLVER == self._ask_merge_choices:
             point_ops.CONFLICT_RESOLVER = None  # never ask through a closed window
@@ -2669,6 +2699,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         """Before the model is replaced or closed (New, Open, Import, Close, Exit):
         unsaved changes are saved, discarded or the command is cancelled.  True when
         the command may go on (function audit FA04)."""
+        if action != "Exit" and self._import_running():
+            # (the import was started for the model as it was: nothing else takes its place
+            # meanwhile - CW01, 2026-12-12)
+            QtWidgets.QMessageBox.information(self, action, "An import is running. Wait for it to finish.")
+            return False
         if not self.doc.dirty:
             return True
         name = os.path.basename(self.doc.path) if self.doc.path else (self.doc.model.info.name or "Untitled")
@@ -2714,14 +2749,17 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         if not self.maybe_save_changes("Open"):
             return
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Open model", "", "Structural Studio (*.ssj.json *.json);;" + FILE_FILTER)
+            self, "Open model", "", "Structural Studio (*.ssj.json *.json);;Backups (*.ssj.json.bak);;" + FILE_FILTER)
         if path:
             self._open(path, asked=True)
 
     def _open(self, path: str, asked: bool = False):
-        """Open a Structural Studio model; ETABS / SAP2000 / SAFE files go through Import."""
+        """Open a Structural Studio model; ETABS / SAP2000 / SAFE files go through Import.
+        The program's own backup (``.ssj.json.bak``) opens as a new, unsaved copy."""
         if not asked and not self.maybe_save_changes("Open"):
             return None
+        if _is_backup(path):
+            return self._open_copy(path, _beside_backup(path), "backup")
         if not path.lower().endswith(".json"):
             return self.import_csi(path, asked=True)
         try:
@@ -2734,6 +2772,22 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._sync_grid_mode()
         self.logger.log(f"Opened {path}")
         self._remember(path)
+        return path
+
+    def _open_copy(self, path: str, suggested: str, what: str):
+        """The model of a backup or a recovery point, as a new unsaved model: the file it is
+        read from - and the project it belongs to - are not written (CW03 / P-B)."""
+        try:
+            self.doc.open(path, as_copy=True, suggested=suggested)
+        except Exception as exc:  # (damaged: said; the model here and every file stay as they are)
+            QtWidgets.QMessageBox.critical(self, "Open failed", f"This {what} cannot be read:\n"
+                                           f"{os.path.basename(path)}\n{exc}\n\nNo file was changed.")
+            return None
+        for vp in self.views.viewports:
+            vp.apply_camera()
+        self._sync_grid_mode()
+        self.logger.log(f"Opened the {what} {path} as a copy, not saved yet (File > Save As)")
+        self.statusBar().showMessage(f"Opened as a copy - not saved yet", 8000)
         return path
 
     def import_e2k(self):  # kept for scripts / older shortcuts
@@ -2766,20 +2820,140 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         dlg.setWindowModality(QtCore.Qt.WindowModal)
         dlg.setMinimumDuration(300)
         self._import_worker = worker
+        # the import belongs to the document as it is now: what it reads replaces THIS model,
+        # not one that was opened or changed while the file was being read (CW01, 2026-12-12)
+        job = {"running": True, "key": self._doc_key(), "path": path}
+        self._import_job = job
+        self.statusBar().showMessage(f"Importing {os.path.basename(path)} ...")
 
         def done(res):
             dlg.close()
+            job["running"] = False
+            self.statusBar().clearMessage()
+            if self._import_job is not job or self._doc_key() != job["key"]:
+                self.logger.log(f"Import of {path} finished after the model changed: not opened")
+                QtWidgets.QMessageBox.information(
+                    self, "Import", f"{os.path.basename(path)} was read, but the model changed meanwhile.\n"
+                    "It was not opened. Import it again.")
+                return
             self.doc.set_imported(res.model, res.report)
             self._after_import(path, res)
 
         def failed(msg):
             dlg.close()
+            job["running"] = False
+            self.statusBar().clearMessage()
             QtWidgets.QMessageBox.critical(self, "Import failed", msg)
 
         worker.finished_ok.connect(done)
         worker.failed.connect(failed)
         worker.start()
         return worker
+
+    # ------------------------------------------------------------ recovery (P-B)
+    def _start_recovery(self):
+        """This window's recovery point: written now and then while there is unsaved work."""
+        from .recovery import RecoveryPoint
+        self.recovery = RecoveryPoint(self.doc)
+        self._recovery_last = time.monotonic()
+        t = QtCore.QTimer(self)
+        t.setInterval(30_000)
+        t.timeout.connect(self._recovery_tick)
+        t.start()
+        self._recovery_timer = t
+
+    def _recovery_minutes(self) -> float:
+        from .recovery import MINUTES
+        try:
+            v = self.qsettings.value("recovery/minutes", MINUTES) if self.qsettings is not None else MINUTES
+            return max(0.0, float(v))
+        except (TypeError, ValueError):
+            return MINUTES
+
+    def _recovery_tick(self, force: bool = False) -> bool:
+        """Write the recovery point when it is time (``force``: now).  True when written."""
+        rec = getattr(self, "recovery", None)
+        if rec is None:
+            return False
+        if not self.doc.dirty:
+            if rec._file:  # (the work is in its file: no point is left behind)
+                rec.clear()
+            self._recovery_last = time.monotonic()
+            return False
+        minutes = self._recovery_minutes()
+        if not force and (minutes <= 0 or time.monotonic() - self._recovery_last < minutes * 60):
+            return False
+        if not rec.due():
+            return False
+        self._recovery_last = time.monotonic()
+        if rec.write():
+            return True
+        if rec.error != getattr(self, "_recovery_said", None):  # (said once per reason, never a form)
+            self._recovery_said = rec.error
+            self.logger.log(f"Recovery point not written: {rec.error}")
+            self.statusBar().showMessage(f"Recovery point not written: {rec.error}", 10000)
+        return False
+
+    def offer_recovery(self) -> int:
+        """At start: the work a program that did not close left behind is shown (when, which
+        project, what is in it) and can be opened as a copy.  Returns how many there are."""
+        from . import recovery
+        try:
+            entries = recovery.found()
+        except OSError:
+            return 0
+        if not entries:
+            return 0
+        from .recovery_ui import RecoveryDialog
+        d = RecoveryDialog(entries, self)
+        self._recovery_dialog = d
+        if d.exec() and d.chosen is not None:
+            self.open_recovered(d.chosen)
+        return len(entries)
+
+    def open_recovered(self, entry: dict):
+        """Open a recovery point as an unsaved copy; the project file and its backup are not
+        touched.  The point is removed once this window has written one of its own."""
+        from . import recovery
+        if entry.get("damaged"):
+            QtWidgets.QMessageBox.warning(self, "Recover", f"This recovery point cannot be read: {entry['damaged']}.")
+            return None
+        if not self.maybe_save_changes("Recover"):
+            return None
+        got = self._open_copy(entry["path"], recovery.suggested_name(entry), "recovery point")
+        if got is not None and self._recovery_tick(force=True):
+            recovery.discard(entry)
+        return got
+
+    def _doc_key(self):
+        """The document as it is now: which project, and which state of it."""
+        d = self.doc
+        return (getattr(d, "project_serial", 0), getattr(d, "_state", None), id(d.model))
+
+    def _abandon_import(self) -> None:
+        """The window closes while a file is still being read: what the reader gives belongs
+        to no document any more, and its thread is kept until it ends (a thread destroyed
+        while it runs stops the program)."""
+        job, w = getattr(self, "_import_job", None), getattr(self, "_import_worker", None)
+        if not (job and job.get("running")) or w is None:
+            return
+        job["running"] = False
+        self._import_job = None
+        for sig in (w.finished_ok, w.failed):
+            try:
+                sig.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        if not w.wait(200):
+            _ABANDONED.append(w)
+            w.finished.connect(lambda w=w: _ABANDONED.remove(w) if w in _ABANDONED else None)
+            app = QtWidgets.QApplication.instance()
+            if app is not None:  # (the program ends first: the reader is stopped, not left running)
+                app.aboutToQuit.connect(lambda w=w: (w.terminate(), w.wait(2000)) if w.isRunning() else None)
+
+    def _import_running(self) -> bool:
+        job = getattr(self, "_import_job", None)
+        return bool(job and job.get("running"))
 
     def _after_import(self, path, res):
         self.logger.log(f"Imported {path}")
@@ -2843,7 +3017,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         """Save As: a file chosen; a place that cannot be written (a folder that is not there,
         no permission) is said and another one asked for - the model stays as it is."""
         B = QtWidgets.QMessageBox
-        start = self.doc.path or "model.ssj.json"
+        start = self.doc.path or getattr(self.doc, "suggested_path", None) or "model.ssj.json"
         while True:
             path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save model", start, "Structural Studio (*.ssj.json)")
             if not path:
@@ -2873,12 +3047,24 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                      "Shell forces are the rows of the Shell forces table (large for big models).")
         if not v:
             return
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export results", "results.json", "JSON (*.json)")
+        from . import file_guard
+        start = file_guard.suggest(self.doc.path)
+        if self.doc.path:
+            start = os.path.join(os.path.dirname(self.doc.path), start)
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export results", start, "JSON (*.json)")
+        if path and file_guard.refuse(self, path, "Export Results"):
+            return  # (the open project or its backup: not written, whatever the form asked)
         if path:
+            tmp = f"{path}.{os.getpid()}.tmp"
             try:
                 data = self.doc.results.to_dict(combinations=v["combos"], shells=v["shells"])
-                with open(path, "w", encoding="utf-8") as fh:
-                    json.dump(data, fh, indent=1)
+                try:  # (complete, then in place: a failure part way leaves the file that was there)
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        json.dump(data, fh, indent=1)
+                    os.replace(tmp, path)
+                finally:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
             except (OSError, ValueError) as exc:
                 QtWidgets.QMessageBox.warning(self, "Export Results", f"The results could not be written to\n{path}"
                                               f"\n\n{exc}")
@@ -2888,6 +3074,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
 
     def screenshot(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save screenshot", "view.png", "PNG (*.png)")
+        if path and file_guard_refuse(self, path, "Screenshot"):
+            return
         if path:
             self.views.active.screenshot(path)
 

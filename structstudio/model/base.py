@@ -7,8 +7,9 @@ systems and so the mesher knows how to convert a value to SI.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 from dataclasses import dataclass, field, fields
-from typing import Any
+from typing import Any, Optional
 
 from ..units import UnitSystem
 
@@ -44,14 +45,41 @@ class ModelError(Exception):
         return d
 
 
+# what an object may carry beside its fields: the fields of a newer version (kept and written
+# back as read), and which object it is (see identity)
+HIDDEN = ("_unknown_fields", "_uid")
+_UIDS = itertools.count(1)
+
+
+def identity(obj) -> Optional[int]:
+    """Which object this is, apart from its name: a number of its own, kept through edits,
+    undo / redo and a change of units, never written to a file.  An object that was deleted
+    and another one made with its name: another number (an open form of the first must not
+    write into the second - 2026-12-12).  None for None."""
+    if obj is None:
+        return None
+    uid = obj.__dict__.get("_uid")
+    if uid is None:
+        uid = obj.__dict__["_uid"] = next(_UIDS)
+    return uid
+
+
 def convert_dataclass(obj, src: UnitSystem, dst: UnitSystem):
     """Return a copy of ``obj`` with all quantity-tagged fields converted."""
     if src == dst:
         return obj
     hook = getattr(obj, "convert_units", None)
-    if callable(hook):
-        return hook(src, dst)
-    return convert_tagged(obj, src, dst)
+    out = hook(src, dst) if callable(hook) else convert_tagged(obj, src, dst)
+    return _carry(obj, out)
+
+
+def _carry(obj, out):
+    """``out`` is ``obj`` in other units: what ``obj`` carries beside its fields goes with it."""
+    if out is not obj and hasattr(out, "__dict__") and hasattr(obj, "__dict__"):
+        for key in HIDDEN:
+            if key in obj.__dict__ and key not in out.__dict__:
+                out.__dict__[key] = obj.__dict__[key]
+    return out
 
 
 def convert_tagged(obj, src: UnitSystem, dst: UnitSystem):
@@ -80,7 +108,7 @@ def convert_tagged(obj, src: UnitSystem, dst: UnitSystem):
             changes[f.name] = {k: v * ratio for k, v in value.items()}
         else:
             changes[f.name] = value * ratio
-    return dataclasses.replace(obj, **changes)
+    return _carry(obj, dataclasses.replace(obj, **changes))
 
 
 def to_dict(obj) -> Any:

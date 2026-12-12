@@ -419,6 +419,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         "-",
         ("Last Analysis Run Log...", "analyze.log"),
         ("Last Analysis Problems...", "analyze.problems"),
+        ("Equilibrium Check...", "analyze.equilibrium"),
         ("Lock/Unlock Model", "analyze.lock"),
         ("Analysis Model for Nonlinear Hinges", "analyze.hinge_model"),
     ]),

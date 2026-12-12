@@ -362,6 +362,9 @@ class IssuesDialog(QtWidgets.QDialog):
                                                          "Text file (*.txt);;All files (*)")
         if not path:
             return
+        from . import file_guard
+        if file_guard.refuse(self, path, "Save"):  # (never over the open project)
+            return
         try:
             self.save_to(path)
         except OSError as e:

@@ -21,6 +21,38 @@ def _stamp(path: str) -> Optional[tuple]:
     return (os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size)
 
 
+def _touch_later(path: str, before: tuple) -> Optional[tuple]:
+    """Give the file a later time than ``before`` has (see Document.save)."""
+    for step in (1, 2_000_000_000, 4_000_000_000):  # ns; drives keeping 2 s need the larger ones
+        try:
+            st = os.stat(path)
+            os.utime(path, ns=(st.st_atime_ns, before[1] + step))
+        except OSError:
+            break
+        now = _stamp(path)
+        if now != before:
+            return now
+    return _stamp(path)
+
+
+def _mark_identities(model, source=None) -> None:
+    """Every joint, frame and area has a number of its own (model.base.identity) before the
+    model goes into the history: the object an undo / redo brings back is known to be the
+    one it was - or, with ``source`` (the same model made again, e.g. display units only),
+    takes the number its name has there."""
+    from ..model.base import _UIDS
+    for table in ("points", "frames", "areas"):
+        objs = getattr(model, table, None) or {}
+        had = getattr(source, table, None) if source is not None else None
+        for name, o in objs.items():
+            d = o.__dict__
+            if "_uid" in d:
+                continue
+            was = had.get(name) if had else None
+            uid = was.__dict__.get("_uid") if was is not None else None
+            d["_uid"] = uid if uid is not None else next(_UIDS)
+
+
 def _copy_ref(r):
     import copy
     return copy.deepcopy(r)
@@ -61,6 +93,7 @@ class Document:
         self.revision = 0
         self.generation = 0
         self._file_stamp: Optional[tuple] = None  # the model file as this document last read / wrote it
+        self.suggested_path: Optional[str] = None
         self._blob_hold: Dict[str, object] = {}  # the embedded copies the undo history refers to
         self.notes: List[Tuple[str, str]] = []  # (level, text) said by the last command
         # duplicate / overlapping members made by the last command (drawing, copy, move,
@@ -236,6 +269,31 @@ class Document:
             live = {id(x) for x in self._undo + self._redo + self._place_undo + self._place_redo}
             self._seq = {k: v for k, v in self._seq.items() if k in live}
 
+    def _note_home(self, snap) -> None:
+        """Where the model file was when this step of the history was written: its linked
+        drawings are named from there (see _rebase_references)."""
+        homes = self.__dict__.setdefault("_snap_home", {})
+        if len(homes) > 4 * self.MAX_UNDO + 50:
+            live = {id(x) for x in self._undo} | {id(x) for x in self._redo}
+            for k in [k for k in homes if k not in live]:
+                del homes[k]
+        homes[id(snap)] = self.path
+
+    def _rebase_references(self, model: Model, snap) -> None:
+        """A model brought back by undo / redo names its linked drawings from where the model
+        file was when the step was written.  The file is elsewhere now (Save As to another
+        folder): the links are put from there, to the SAME files - a drawing of the same name
+        beside the new model file is another drawing (CW04, 2026-12-12: undo of a joint turned
+        the 4 m plan into the other project's 14 m one, and Save kept it)."""
+        refs = getattr(model, "references", None)
+        home = self.__dict__.get("_snap_home", {}).get(id(snap), self.path)
+        if not refs or not home or not self.path:
+            return
+        if os.path.normcase(os.path.abspath(home)) == os.path.normcase(os.path.abspath(self.path)):
+            return
+        from .cadref import update_rel_paths
+        update_rel_paths(model, self.path, home)
+
     def _latest_is_placement(self, redo: bool = False) -> bool:
         """Undo (redo False): is the step to take back now a drawing's (not the model's)?
         Redo: is the step to bring back a drawing's?"""
@@ -276,6 +334,7 @@ class Document:
         att = getattr(model, "attachments", None)
         if att:
             self._blob_hold.update(att)
+        _mark_identities(model)
         return pickle.dumps(model, protocol=pickle.HIGHEST_PROTOCOL)
 
     @staticmethod
@@ -302,6 +361,7 @@ class Document:
     def _replaced(self):
         """Another document took this one's place (new / open / import)."""
         self.generation += 1
+        self.suggested_path = None  # (where Save As starts for a model opened as a copy)
         self._blob_hold = {}  # (the last model's embedded copies: let go - the new one holds its own)
         self._place_undo, self._place_redo, self._place_diff = [], [], {}
         self.reference_lock = None
@@ -352,6 +412,7 @@ class Document:
         snap = self._snapshot(self.model)
         self._undo.append(snap)
         self._stamp(snap)
+        self._note_home(snap)
         if len(self._undo) > self.MAX_UNDO:
             self._undo.pop(0)
         self._redo.clear()
@@ -592,6 +653,7 @@ class Document:
             return
         old = self.model.units
         new = self.model.convert_units(units) if units != old else Model.from_dict(self.model.to_dict())
+        _mark_identities(new, self.model)  # (the same objects, shown in other units)
         if display is not None:  # what each kind of value is shown in (display only)
             from ..display_units import force_label
             new.display_units = {k: force_label(v) for k, v in dict(display).items() if v}
@@ -636,6 +698,7 @@ class Document:
         if self.busy:
             raise ModelError("ANALYSIS_RUNNING", "The analysis is running - wait for it to finish or press Cancel")
         other = self._restore(source[-1])
+        self._rebase_references(other, source[-1])
         # the drawings stay where they are now (the moves after this step are undone already -
         # one history), but for what this step itself changed of them
         own = self._place_diff.get(id(source[-1]), {})
@@ -655,6 +718,7 @@ class Document:
         snap = self._snapshot(self.model)
         name = self._names.get(id(source[-1]), "Edit")
         target.append(snap)
+        self._note_home(snap)
         self._seq[id(snap)] = self._seq.get(id(source[-1]), 0)
         if units_only:
             self._mark_units_only(snap)
@@ -711,11 +775,15 @@ class Document:
         self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
         self._emit("model")
 
-    def open(self, path: str):
+    def open(self, path: str, as_copy: bool = False, suggested: Optional[str] = None):
         """Open a Structural Studio model, or import an ETABS / SAP2000 / SAFE file
-        (text, tables, or native files converted by the installed CSI program)."""
+        (text, tables, or native files converted by the installed CSI program).
+        ``as_copy``: the file is one of the program's own that is not a project to work in -
+        a backup (``.ssj.json.bak``) or a recovery point: its model is opened as a new,
+        unsaved one (Save asks for a name, starting at ``suggested``) and the file itself is
+        never written (CW03 / P-B, 2026-12-12)."""
         low = path.lower()
-        if low.endswith(".json"):
+        if low.endswith(".json") or as_copy:
             self.model = Model.from_json(path)
             self.locked = False
             self.path = path
@@ -768,6 +836,18 @@ class Document:
             self._redo.clear()
             self._replaced()
             self.project_serial = getattr(self, "project_serial", 0) + 1
+            self.suggested_path = None
+            if as_copy:
+                if getattr(self.model, "references", None):  # (its drawings: the files they are now)
+                    from .cadref import update_rel_paths
+                    update_rel_paths(self.model, path, path)
+                self.path = None
+                self._file_stamp = None
+                self._state_count += 1
+                self._state = self._state_count
+                self._saved_state = None
+                self.dirty = True
+                self.suggested_path = suggested
             self._emit("model")
             return report
         from ..io.importers import import_model
@@ -836,10 +916,6 @@ class Document:
         path = path or self.path
         if not path:
             raise ValueError("no file name")
-        if not force and self.file_changed(path):
-            raise ModelError("FILE_CHANGED", f"{os.path.basename(path)} was saved by another window or program after "
-                                             "it was opened here; saving now would overwrite that work",
-                             path)
         bad = nonfinite_points(self.model)
         if bad:  # a file Open would refuse is not written (the file on disk stays as it was)
             from ..model.model import coordinate_limit
@@ -848,20 +924,35 @@ class Document:
                              f"Not saved: point {bad[0]} is at ({p.x:.6g}, {p.y:.6g}, {p.z:.6g}) {self.model.units.length}, "
                              f"beyond the {coordinate_limit(self.model.units):.3g} {self.model.units.length} the program "
                              f"can open again ({len(bad)} point(s)); {os.path.basename(path)} was not changed", path)
+        from ..model.model import save_lock
         refs = getattr(self.model, "references", None)
         kept = {n: (r.path, r.rel_path) for n, r in refs.items()} if refs else {}
-        try:
-            if refs:
-                from .cadref import update_rel_paths
-                update_rel_paths(self.model, path, self.path)  # (the linked drawings: also from where the model is)
-            self.model.to_json(path)
-        except BaseException:
-            for n, (pth, rel) in kept.items():  # (not saved: the links are as they were)
-                if n in refs:
-                    refs[n].path, refs[n].rel_path = pth, rel
-            raise
+        # the check and the replace are one step among the programs that have the file open:
+        # two saving at the same moment take turns, and the second is told (CW05)
+        with save_lock(path):
+            if not force and self.file_changed(path):
+                raise ModelError("FILE_CHANGED", f"{os.path.basename(path)} was saved by another window or program "
+                                                 "after it was opened here; saving now would overwrite that work",
+                                 path)
+            before = _stamp(path)
+            try:
+                if refs:
+                    from .cadref import update_rel_paths
+                    update_rel_paths(self.model, path, self.path)  # (the linked drawings: also from where the model is)
+                self.model.to_json(path)
+            except BaseException:
+                for n, (pth, rel) in kept.items():  # (not saved: the links are as they were)
+                    if n in refs:
+                        refs[n].path, refs[n].rel_path = pth, rel
+                raise
+            stamp = _stamp(path)
+            if before is not None and stamp == before:
+                # the same size at the same time (a drive that keeps time coarsely): the file
+                # must still tell the others that it was written
+                stamp = _touch_later(path, before)
         self.path = path
-        self._file_stamp = _stamp(path)
+        self.suggested_path = None
+        self._file_stamp = stamp
         self.dirty = False
         self._mark_saved()
         self._emit("file")
