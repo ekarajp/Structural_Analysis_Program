@@ -1016,9 +1016,9 @@ class GridStoriesDialog(QtWidgets.QDialog):
         self.box_g.setEnabled(kind == "Cartesian")
         self._refresh_preview()
         self.type_label.setText(kind)
-        self.ox.setText(f"{d['origin'][0]:g}")
-        self.oy.setText(f"{d['origin'][1]:g}")
-        self.rot.setText(f"{d['rotation']:g}")
+        self.ox.setText(format_number(d['origin'][0]))
+        self.oy.setText(format_number(d['origin'][1]))
+        self.rot.setText(format_number(d['rotation']))
 
     def _new_name(self, base: str) -> str:
         k = 1
@@ -1109,7 +1109,8 @@ class GridStoriesDialog(QtWidgets.QDialog):
         r = table.rowCount()
         table.insertRow(r)
         for c, v in enumerate(values):
-            table.setItem(r, c, QtWidgets.QTableWidgetItem(f"{v:g}" if isinstance(v, float) else str(v)))
+            # (as the cells are read back: the decimal sign of Options > Number Format)
+            table.setItem(r, c, QtWidgets.QTableWidgetItem(format_number(v) if isinstance(v, float) else str(v)))
 
     def _with_buttons(self, table, blank) -> QtWidgets.QWidget:
         w = QtWidgets.QWidget()

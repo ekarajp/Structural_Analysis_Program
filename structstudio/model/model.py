@@ -220,7 +220,7 @@ _KNOWN_KEYS = {"schema_version", "units", "display_units", "info", "options", "m
                "frames", "areas", "groups", "line_springs", "tendons", "panel_loads", "design_strips", "load_patterns",
                "mass_sources", "functions", "label_rules", "load_cases", "load_combinations", "nonlinear_materials", "fiber_sections",
                "frame_nonlinear", "hinge_properties", "link_properties", "links", "design", "defaults",
-               "references", "attachments"}
+               "references", "attachments", "import_issues"}
 
 _CASE_TYPES = {
     "LinearStatic": LinearStaticCase,
@@ -1913,13 +1913,31 @@ class Model:
             names = ", ".join((unk + unf)[:6]) + (" ..." if len(unk) + len(unf) > 6 else "")
             err("UNKNOWN_DATA", f"The file holds data this version does not know ({names}); it is kept and saved "
                 "back unchanged, but the model cannot be analysed with it", (unk + unf)[0])
+        lost = list(getattr(self, "import_issues", None) or [])
+        if lost:
+            # (loads / objects of the imported file that are not in the model: results without
+            # them are not the file's - not analysed until the user accepts the list, CI04 / CI05)
+            err("IMPORT_INCOMPLETE", f"The imported file holds {len(lost)} item(s) that are not in the model: "
+                f"{'; '.join(lost[:3])}{' ...' if len(lost) > 3 else ''}. Correct the file and import it again, "
+                "or accept the list (Run Analysis asks)", "import_issues")
         return errors
+
+    def accept_import_issues(self) -> List[str]:
+        """The user has read what the import left out and goes on without it; returns the list."""
+        lost = list(getattr(self, "import_issues", None) or [])
+        self.import_issues = []
+        return lost
 
     def _validate_values(self, err):
         """Ranges of material, section, support, mass and case values (meaningless values
         are refused before an analysis instead of giving results that look normal)."""
         from .loads import ModalCase, spectrum_case_problems, spectrum_function_problems
         fin = lambda v: isinstance(v, (int, float)) and math.isfinite(v)
+        for name, rs in self.rebar_sizes.items():  # (a file from before the import checked them, CD06)
+            for what, v in (("diameter", rs.diameter), ("area", rs.area)):
+                if not fin(v) or v <= 0:
+                    err("REBAR_SIZE", f"Bar size {name!r}: its {what} must be a finite number > 0 (it is {v!r}) - "
+                        "Define > Reinforcing Bar Sizes", f"rebar_sizes.{name}")
         for name, m in self.materials.items():
             if fin(m.nu) and not (-1.0 < m.nu < 0.5):
                 err("INVALID_MATERIAL", f"Material {name!r}: Poisson's ratio {m.nu:g} must be in (-1, 0.5)",
@@ -2084,6 +2102,7 @@ class Model:
             out.unknown_data = copy.deepcopy(self.unknown_data)
         if unf:
             out.unknown_fields = list(unf)
+        out.import_issues = list(getattr(self, "import_issues", None) or [])
         out.info = dataclasses.replace(self.info)
         for attr in ("materials", "rebar_sizes", "frame_sections", "shell_sections", "stories", "towers", "grid_systems", "diaphragms",
                      "points", "frames", "areas", "groups", "line_springs", "tendons", "panel_loads", "design_strips",
@@ -2177,6 +2196,8 @@ class Model:
             "links": to_dict(self.links),
             "design": to_dict(self.design),
             "label_rules": to_dict(self.label_rules),
+            # (what an import could not bring in and the user has not accepted yet: only when there is some)
+            **({"import_issues": list(self.import_issues)} if getattr(self, "import_issues", None) else {}),
             **{k: v for k, v in (getattr(self, "unknown_data", None) or {}).items() if k not in _KNOWN_KEYS},
         }
 
@@ -2184,7 +2205,15 @@ class Model:
         """The model as JSON text (written to ``path`` when given).  ``compact``: fields
         equal to their default are left out (see :func:`compact_dict`); read back exactly."""
         d = self.to_dict()
-        text = json.dumps(compact_dict(d) if compact else d, indent=indent, ensure_ascii=False)
+        try:
+            # a file is strict JSON - every other program's reader refuses Infinity / NaN (P04)
+            text = json.dumps(compact_dict(d) if compact else d, indent=indent, ensure_ascii=False,
+                              allow_nan=not path)
+        except ValueError:
+            bad = list(nonfinite_values(d))
+            raise ModelError("NONFINITE_VALUE", f"Not saved: {len(bad)} value(s) are not finite numbers - "
+                             f"{', '.join(bad[:3])}{' ...' if len(bad) > 3 else ''}. Correct them (Analyze > Check "
+                             "Model lists them); the file was not changed", bad[0] if bad else None) from None
         if path:
             write_text_atomic(path, text)
         return text
@@ -2207,6 +2236,7 @@ class Model:
         _DEFAULTS = data.get("defaults") if isinstance(data.get("defaults"), dict) else None
         try:
             m = cls._from_dict_checked(data)
+            m.import_issues = [str(x) for x in (data.get("import_issues") or [])]
             m.unknown_data = {k: v for k, v in data.items() if k not in _KNOWN_KEYS}
             m.unknown_fields = list(_UNKNOWN)
         finally:
@@ -2252,6 +2282,8 @@ class Model:
             m.options.mesh_refine_check = False  # was saved on by default: the analysis took minutes
             m.options.mesh_refine_tolerance = max(m.options.mesh_refine_tolerance, 0.02)
         m.retired_confinement = m.retire_material_confinement()
+        from .project_settings import drop_bad_own_lengths
+        m.dropped_values = drop_bad_own_lengths(m)
         m.split_rebar_sets = []
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 5) and \
                 (m.design.beam_reinforcement or m.design.column_reinforcement):

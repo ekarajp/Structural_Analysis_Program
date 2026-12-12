@@ -47,6 +47,10 @@ class ImportResult:
     warnings: List[str] = field(default_factory=list)
     skipped: dict = field(default_factory=dict)
     report: str = ""
+    # what the file holds and the model does not (see CsiImporter.losses), and the counts
+    # per kind of thing: {"Joint loads": {"source": 3, "read": 2, "skipped": 1, "rejected": 0}}
+    losses: List[str] = field(default_factory=list)
+    counts: dict = field(default_factory=dict)
 
 
 def _head(path: str, size: int = 65536) -> str:
@@ -89,12 +93,37 @@ def program_of(path: str) -> str:
             ".$f2": "SAFE", ".b2k": "CSiBridge"}.get(ext, "")
 
 
+def encoding_choices(path: str):
+    """For a text file that does not say its encoding (no mark, not UTF-8): (the code page
+    this computer would take, [(encoding, its name, sample names as it reads them)]) - the
+    form that asks shows them.  None when there is nothing to choose (UTF-8, a mark, a
+    workbook, a native file)."""
+    from .text_decode import guessed, needs_choice, previews
+    if os.path.splitext(path)[1].lower() in (".xlsx", ".xlsm", ".xls", ".mdb", ".accdb") or detect(path) == "native":
+        return None
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    if not needs_choice(raw):
+        return None
+    return guessed(raw), previews(raw)
+
+
 def import_model(path: str, convert_native: bool = True, out_dir: Optional[str] = None,
-                 timeout: float = 900.0) -> ImportResult:
-    """Import any ETABS / SAP2000 / SAFE model file (see module docs)."""
+                 timeout: float = 900.0, encoding: Optional[str] = None) -> ImportResult:
+    """Import any ETABS / SAP2000 / SAFE model file (see module docs).  ``encoding``: the code
+    page of a text file that does not say its own (see :func:`encoding_choices`); it is not
+    used for a file that does (UTF-8, a byte-order mark)."""
     if not os.path.isfile(path):
         raise FileNotFoundError(path)
     kind = detect(path)
+    if encoding and kind != "native":
+        from .text_decode import needs_choice
+        with open(path, "rb") as fh:
+            if not needs_choice(fh.read()):
+                encoding = None
     if kind == "native":
         if not convert_native:
             raise ValueError(f"{os.path.basename(path)} is a native {program_of(path) or 'CSI'} file; "
@@ -117,7 +146,7 @@ def import_model(path: str, convert_native: bool = True, out_dir: Optional[str] 
     if kind == "e2k":
         from .e2k import E2KImporter
 
-        imp = E2KImporter.read(path)
+        imp = E2KImporter.read(path, encoding)
         prog = "ETABS"
         return ImportResult(imp.model, "e2k", prog, "", path, None, list(imp.warnings), dict(imp.skipped), imp.report())
     if kind == "tables":
@@ -126,13 +155,14 @@ def import_model(path: str, convert_native: bool = True, out_dir: Optional[str] 
         if os.path.splitext(path)[1].lower() == ".xls":
             raise ValueError("Excel 97-2003 (.xls) files are not supported; save the workbook as .xlsx "
                              "or export the tables from the CSI program as .xlsx / text")
-        imp = CsiImporter.read(path)
+        imp = CsiImporter.read(path, encoding=encoding)
         return ImportResult(imp.model, "tables", imp.program, imp.version, path, None, list(imp.warnings),
-                            dict(imp.skipped), imp.report())
+                            dict(imp.skipped), imp.report(), list(imp.losses),
+                            {k: dict(v) for k, v in imp.counts.items()})
     if kind == "s2k_legacy":
         from .s2k_legacy import LegacyS2KImporter
 
-        imp = LegacyS2KImporter.read(path)
+        imp = LegacyS2KImporter.read(path, encoding)
         return ImportResult(imp.model, "s2k_legacy", "SAP2000", "v6-v7", path, None, list(imp.warnings),
                             dict(imp.skipped), imp.report())
     raise ValueError(f"{os.path.basename(path)}: not a recognised ETABS / SAP2000 / SAFE model file")

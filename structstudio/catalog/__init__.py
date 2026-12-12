@@ -124,15 +124,46 @@ def read_steel(text: str, default_standard: str = "Imported") -> List[SteelEntry
 
 def read_rebar(text: str, default_standard: str = "Imported") -> List[RebarEntry]:
     """Rebar sizes from CSV text: name, diameter (mm) and optionally area (mm2,
-    default pi d^2 / 4), mass (kg/m) and standard."""
+    default pi d^2 / 4), mass (kg/m) and standard.  Every row is checked as the form checks
+    what is typed: a name, a finite diameter > 0, an area and a mass that are finite and > 0
+    when given (empty: worked out).  One row that is wrong and nothing is brought in: each is
+    named with its line, name and field (CD06, 2026-12-12: an area of -200 mm2 came in and
+    was exported as -1.57 kg/m)."""
     import math
-    out = []
+    out, bad, seen = [], [], set()
+
+    def number(r, key, n, required=False):
+        raw = (r.get(key) or "").strip()
+        if not raw:
+            if required:
+                bad.append(f"line {n} ({r.get('name') or 'no name'}): {key} is missing")
+            return None
+        try:
+            v = float(raw)
+        except ValueError:
+            bad.append(f"line {n} ({r.get('name') or 'no name'}): {key} {raw!r} is not a number")
+            return None
+        if not math.isfinite(v) or v <= 0:
+            bad.append(f"line {n} ({r.get('name') or 'no name'}): {key} must be a finite number > 0 (not {raw})")
+            return None
+        return v
     for n, r in enumerate(_rows(text, ("name", "diameter")), start=2):
-        d = _f(r["diameter"])
-        if not d or d <= 0:
-            raise CatalogError(f"line {n}: diameter must be > 0")
-        a = _f(r.get("area")) or math.pi * d * d / 4.0
-        out.append(RebarEntry(r.get("standard") or default_standard, r["name"], d, a, _f(r.get("mass"))))
+        name = (r.get("name") or "").strip()
+        if not name:
+            bad.append(f"line {n}: the size has no name")
+        elif name in seen:
+            bad.append(f"line {n} ({name}): the name is in the file twice")
+        seen.add(name)
+        before = len(bad)
+        d = number(r, "diameter", n, required=True)
+        a = number(r, "area", n)
+        mass = number(r, "mass", n)
+        if len(bad) > before or not name:
+            continue
+        out.append(RebarEntry(r.get("standard") or default_standard, name, d, a or math.pi * d * d / 4.0, mass))
+    if bad:
+        raise CatalogError("; ".join(bad[:12]) + (f"; ... and {len(bad) - 12} more" if len(bad) > 12 else "")
+                           + " - nothing was imported")
     return out
 
 

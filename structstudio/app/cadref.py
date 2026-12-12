@@ -1789,6 +1789,62 @@ def update_rel_paths(model: Model, model_path: str, old_model_path: Optional[str
             r.rel_path = ""
 
 
+def file_fingerprint(path: Optional[str]) -> dict:
+    """Which file this is, apart from its name: {"path", "bytes", "sha" (the first 12 hex digits
+    of its SHA-256), "modified"} - {} when it cannot be read.  Two drawings called plan.dxf in
+    two folders have the same name and nothing else in common (P-C, 2026-12-12)."""
+    import datetime
+    import hashlib
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        st = os.stat(path)
+    except OSError:
+        return {}
+    return {"path": os.path.abspath(path), "bytes": st.st_size, "sha": h.hexdigest()[:12],
+            "modified": datetime.datetime.fromtimestamp(st.st_mtime).isoformat(sep=" ", timespec="seconds")}
+
+
+def source_info(ref: CadReference, model: Model, model_path: Optional[str] = None) -> dict:
+    """The drawing a reference shows now: {"kind": "file" | "embedded" | "missing", "path",
+    "bytes", "sha", "modified", "unit", "scale", "size" (w, h in the model's length unit or
+    None), "other" (a file of the same reference that is there and not used)}."""
+    kind, where = source_of(ref, model, model_path)
+    out = {"kind": kind, "unit": ref.unit, "scale": float(ref.scale), "other": other_file(ref, model_path),
+           "path": where if kind == "file" else None}
+    if kind == "file":
+        out.update(file_fingerprint(where))
+    dwg = drawing_of(ref, model, model_path)[0]
+    out["size"] = _size(dwg, ref.unit, ref.scale, model.units.length)
+    return out
+
+
+def source_text(info: dict, length_unit: str) -> str:
+    """:func:`source_info` / :func:`file_fingerprint` in two lines: the path, then its size on
+    disk, check code, unit, scale and size in the model."""
+    if info.get("kind") == "missing":
+        return "file not found"
+    first = info.get("path") or "(the copy in the model)"
+    parts = []
+    if info.get("bytes") is not None:
+        parts.append(f"{info['bytes']:,} bytes")
+    if info.get("sha"):
+        parts.append(f"check {info['sha']}")
+    if info.get("modified"):
+        parts.append(info["modified"])
+    if info.get("unit"):
+        parts.append(f"unit {info['unit']}")
+    if info.get("scale") not in (None, 1.0):
+        parts.append(f"scale {info['scale']:g}")
+    if info.get("size"):
+        parts.append(f"{info['size'][0]:,.4g} x {info['size'][1]:,.4g} {length_unit}")
+    return first + ("\n" + " · ".join(parts) if parts else "")
+
+
 def describe(ref: CadReference, model: Model, model_path: Optional[str] = None) -> str:
     """One line for lists: where it is from and whether it can be shown."""
     kind, where = source_of(ref, model, model_path)

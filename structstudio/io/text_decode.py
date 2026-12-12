@@ -66,3 +66,50 @@ def decode_start(raw: bytes) -> str:
         return codecs.getincrementaldecoder("utf-8")(errors="strict").decode(raw, final=False)
     except UnicodeDecodeError:
         return decode_bytes(raw)[0]  # (a legacy code page: one byte a character, nothing to cut)
+
+
+# ------------------------------------------------------------------ the code page, chosen (I02)
+# the code pages of the Windows programs that wrote such files, most likely here first
+CODE_PAGES = (("cp874", "Thai"), ("cp1252", "Western European"), ("cp1250", "Central European"),
+              ("cp1251", "Cyrillic"), ("cp1253", "Greek"), ("cp1258", "Vietnamese"), ("cp932", "Japanese"),
+              ("cp936", "Chinese (Simplified)"), ("cp949", "Korean"), ("cp950", "Chinese (Traditional)"))
+
+
+def needs_choice(raw: bytes) -> bool:
+    """The bytes do not say how they are to be read: no byte-order mark, not UTF-8 (so: letters
+    of a code page).  What the names of such a file are depends on the code page taken - the
+    computer that reads it cannot know which one wrote it (2026-12-12, I02: the same file gave
+    other joint names on another computer, and Save kept them)."""
+    for bom, _enc in _BOMS:
+        if raw.startswith(bom):
+            return False
+    try:
+        raw.decode("utf-8")
+        return False
+    except UnicodeDecodeError:
+        return True
+
+
+def guessed(raw: bytes) -> str:
+    """The code page :func:`decode_bytes` takes when none is given."""
+    return decode_bytes(raw)[1]
+
+
+def previews(raw: bytes, limit: int = 6) -> list:
+    """[(encoding, its name, [the first names of the file with letters beyond ASCII, as that
+    code page reads them])] for the code pages that can read the file - to choose by eye."""
+    import re
+    out = []
+    for enc, label in CODE_PAGES:
+        try:
+            text = raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        seen = []
+        for tok in re.findall(r"[^\s=\"',;()]*[^\x00-\x7f][^\s=\"',;()]*", text):
+            if tok not in seen:
+                seen.append(tok)
+                if len(seen) >= limit:
+                    break
+        out.append((enc, label, seen))
+    return out

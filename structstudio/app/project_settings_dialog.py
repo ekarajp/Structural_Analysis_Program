@@ -240,6 +240,11 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         bv.addLayout(mid, 1)
         self.detail_note = _grey("")
         bv.addWidget(self.detail_note)
+        self.detail_error = QtWidgets.QLabel("")  # (what was typed and is not a length: said, P04)
+        self.detail_error.setStyleSheet("color: #c0392b")
+        self.detail_error.setWordWrap(True)
+        self.detail_error.hide()
+        bv.addWidget(self.detail_error)
         v.addWidget(box, 1)
         self.stack.addWidget(w)
         self.own = {k: dict(vv) for k, vv in own_lengths(m).items()}
@@ -393,6 +398,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         k = self._show
         dec = 0 if k >= 1000 else 1 if k >= 100 else 3
         self._fmt = lambda x: f"{x * k:.{dec}f}" if x and x > 0 else "-"
+        # (a length typed by hand: shown as typed - 850.4 mm is not 850)
+        self._fmt_own = lambda x: f"{float(f'{x * k:.7g}'):.{max(dec, 6)}f}".rstrip("0").rstrip(".") if x and x > 0 else "-"
         if rows and rows[0]["fc"] > 0 and rows[0]["fy"] > 0:
             self.detail_basis.setText(f"{conc} (f'c {rows[0]['fc']:.0f} MPa) · {bar} (fy {rows[0]['fy']:.0f} MPa) · "
                                       f"{self._unit}")
@@ -406,7 +413,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         self.detail.blockSignals(True)
         self.detail.setRowCount(len(rows))
         for i, r in enumerate(rows):
-            for j, text in enumerate([r["size"], self._fmt(r["db"])] + [self._fmt(r[key]) for key, _t in DETAIL_KEYS]):
+            for j, text in enumerate([r["size"], self._fmt(r["db"])] +
+                                     [(self._fmt_own if key in r["own"] else self._fmt)(r[key]) for key, _t in DETAIL_KEYS]):
                 it = QtWidgets.QTableWidgetItem(text)
                 if j < 2:
                     it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
@@ -439,16 +447,28 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         if col < 2 or row >= len(self._rows):
             return
         size, key = self._rows[row]["size"], DETAIL_KEYS[col - 2][0]
-        text = item.text().strip().replace(",", ".")
+        raw = item.text().strip()
+        text = raw.replace(",", ".")
+        import re
+        zero = text in ("", "-") or re.fullmatch(r"[+-]?0*(\.0*)?", text) is not None
         try:
-            v = float(text) / self._show if text not in ("", "-") else 0.0
+            v = 0.0 if zero else float(text) / self._show
         except ValueError:
             v = None
         if v is not None and (not math.isfinite(v) or v < 0):  # (inf, 1e309, NaN: not lengths)
             v = None
-        if v is None:  # (not a length: back as it was - a length given before is kept)
+        if v is not None and not zero and v < 1e-6:
+            # a number that is not written as zero and is nothing (1e-400, 1e-30): a slip of the
+            # hand - not "empty", which would throw away the length given before (P04)
+            v = None
+        if v is None:  # (not a length: back as it was - a length given before is kept - and said)
+            title = DETAIL_KEYS[col - 2][1] if len(DETAIL_KEYS[col - 2]) > 1 else key
+            self.detail_error.setText(f"{size}, {title}: {raw!r} is not a length - the value was kept. "
+                                      "Type a number > 0, or leave it empty for the code's.")
+            self.detail_error.show()
             QtCore.QTimer.singleShot(0, self._fill_detail)
             return
+        self.detail_error.hide()
         mine = self.own.setdefault(size, {})
         if v > 0 and abs(v - self._rows[row]["code"][key]) > 1e-9:
             mine[key] = v

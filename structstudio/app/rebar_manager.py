@@ -21,7 +21,11 @@ COLS = ("Name", "Standard", "Diameter", "Area", "Mass")
 
 
 def _fmt(v: float, digits: int = 4) -> str:
-    return f"{v:.{digits}g}"
+    """A number of the table as the table reads it back when it is edited: the decimal sign of
+    Options > Number Format (CD04, 2026-12-12: shown 1.409 with a decimal comma chosen, the
+    last digit changed and read as 1408 in - a bar of 35 763 mm)."""
+    from .numbers import format_number
+    return format_number(v, f".{digits}g")
 
 
 def _mass_kg_m(size: RebarSize, units) -> float:
@@ -214,10 +218,12 @@ class RebarSizesDialog(QtWidgets.QDialog):
         renames = {o: n for o, n in self.renames.items() if o != n and o in self.model.rebar_sizes}
         if sizes != self.model.rebar_sizes or renames:
             def change(m):
-                from ..model.reinforcement import rename_rebar_size
+                from ..model.reinforcement import rename_rebar_sizes
                 m.rebar_sizes = sizes
-                for o, n in renames.items():  # (renamed only: the sets keep their bars)
-                    rename_rebar_size(m.design, o, n, m.frames)
+                # (renamed only: the sets keep their bars - all the names at once, each
+                # reference by the name it had: DB20 > TEMP, DB16 > DB20, TEMP > DB16 is a
+                # swap, not "everything DB20", CD03)
+                rename_rebar_sizes(m.design, renames, m.frames)
             self.doc.edit(change)
         self.accept()
 
@@ -226,6 +232,14 @@ def _positive(txt: str, what: str) -> float:
     """A number typed - read by Options > Number Format (a decimal comma or point, thousands
     grouped as the forms read them): finite and > 0, else ValueError naming an example."""
     from .numbers import decimal_sign, parse_number
+    import re
+    t = str(txt).strip()
+    m = re.fullmatch(r"[+-]?(\d{1,3})([.,])(\d{3})", t)
+    if m and m.group(2) != decimal_sign():
+        # one sign and three digits after it: thousands as the forms read it, a decimal as it
+        # may have been meant (1.408 in with a decimal comma is 1408 in) - asked, not guessed
+        raise ValueError(f"{what}: {t!r} can be read two ways - type {m.group(1)}{m.group(3)} or "
+                         f"{m.group(1)}{decimal_sign()}{m.group(3)}")
     try:
         v = parse_number(txt)
     except ValueError:

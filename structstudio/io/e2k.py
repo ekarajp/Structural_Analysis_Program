@@ -118,8 +118,10 @@ class E2KImporter:
     @classmethod
     def read(cls, path: str, encoding: Optional[str] = None) -> "E2KImporter":
         from .text_decode import read_text
-        text, _enc, note = read_text(path, encoding)
+        text, enc, note = read_text(path, encoding)
         imp = cls()
+        if encoding and not note:
+            note = f"Read as {enc} (the code page chosen for this file)"
         if note:
             imp.warnings.append(note)
         imp.source_dir = os.path.dirname(os.path.abspath(path))

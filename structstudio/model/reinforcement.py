@@ -1516,7 +1516,20 @@ def rename_rebar_size(design, old: str, new: str, frames=None) -> int:
     """Every reference of the rebar sets (and of the beams' own bars, ``frames`` given) to bar
     size ``old`` renamed ``new`` (Define > Reinforcing Bar Sizes renames a size: the sets and
     beams keep their bars); the references changed."""
+    return rename_rebar_sizes(design, {old: new}, frames)
+
+
+def rename_rebar_sizes(design, names: dict, frames=None) -> int:
+    """Several bar sizes renamed at once (``names``: the name before -> the name now): every
+    reference is looked up by the name it has BEFORE any of the renames, so names that are
+    exchanged (A -> B and B -> A, as a rename through a temporary name leaves them) keep each
+    member on its own bar.  Applied one after the other the second rename also took what the
+    first had just renamed (CD03, 2026-12-12: column bars went from 20 mm to 16 mm, 36 % of
+    their area).  Returns the references changed."""
     import dataclasses
+    names = {o: n for o, n in names.items() if o != n}
+    if not names:
+        return 0
     n = 0
 
     def walk(o):
@@ -1529,8 +1542,8 @@ def rename_rebar_size(design, old: str, new: str, frames=None) -> int:
             return
         for f in dataclasses.fields(o):
             v = getattr(o, f.name)
-            if f.name in _SIZE_FIELDS and v == old:
-                setattr(o, f.name, new)
+            if f.name in _SIZE_FIELDS and isinstance(v, str) and v in names:
+                setattr(o, f.name, names[v])
                 n += 1
             elif isinstance(v, (list, dict)) or dataclasses.is_dataclass(v):
                 walk(list(v.values()) if isinstance(v, dict) else v)
@@ -1539,9 +1552,12 @@ def rename_rebar_size(design, old: str, new: str, frames=None) -> int:
     if frames is not None:
         walk([f.rebar for f in frames.values() if getattr(f, "rebar", None) is not None])
     own = getattr(getattr(design, "project", None), "detailing_own", None)
-    if own and old in own and new not in own:  # (the lengths given by hand go with the size)
-        own[new] = own.pop(old)
-        n += 1
+    if own and any(o in own for o in names):  # (the lengths given by hand go with their sizes)
+        moved = {names.get(k, k): v for k, v in own.items()}
+        if len(moved) == len(own):
+            n += sum(1 for k in own if k in names)
+            own.clear()
+            own.update(moved)
     return n
 
 

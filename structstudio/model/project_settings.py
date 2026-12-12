@@ -227,6 +227,27 @@ class ProjectSettings:
         return copy.deepcopy(self)
 
 
+def drop_bad_own_lengths(model) -> List[str]:
+    """Lengths given by hand per bar size that are no lengths (infinite, NaN, not > 0 - an old
+    file) are taken out: the code's length is used, as for a size without one.  Returns what
+    was taken out, to be said (P04, 2026-12-12: an Infinity read from an old file was written
+    back by Save As, into a file strict JSON readers refuse)."""
+    import math
+    s = getattr(model.design, "project", None)
+    own = getattr(s, "detailing_own", None) if s is not None else None
+    out = []
+    for size in list(own or {}):
+        vals = own[size]
+        for key in list(vals if isinstance(vals, dict) else {}):
+            v = vals[key]
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v <= 0:
+                out.append(f"{size} {key} = {v!r}")
+                del vals[key]
+        if not vals:
+            del own[size]
+    return out
+
+
 def settings(model) -> ProjectSettings:
     s = getattr(model.design, "project", None)
     return s if s is not None else ProjectSettings()

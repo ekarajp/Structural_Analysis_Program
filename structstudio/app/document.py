@@ -65,7 +65,8 @@ class Document:
         self.model: Model = model or Model("Untitled", "kN m")
         self.path: Optional[str] = None
         self.dirty = False
-        self.results: Optional[Results] = None
+        self.results_lost = False
+        self.results = None
         self._undo: List[str] = []
         # what each undo step was (Undo Move): the command running (set by the menus) or
         # the drawing / editing tool (``name_hint``); id of a snapshot -> its name
@@ -361,6 +362,7 @@ class Document:
     def _replaced(self):
         """Another document took this one's place (new / open / import)."""
         self.generation += 1
+        self.results_lost = False  # (another project: it has no results yet, it did not lose any)
         self.suggested_path = None  # (where Save As starts for a model opened as a copy)
         self._blob_hold = {}  # (the last model's embedded copies: let go - the new one holds its own)
         self._place_undo, self._place_redo, self._place_diff = [], [], {}
@@ -798,6 +800,11 @@ class Document:
                           f"confinement belongs to the ties of a section. The material has the unconfined curve now"
                           f"{' (it had: ' + had + ', model units)' if had else ''}. The file changes when it is saved",
                           "warning")
+            gone = getattr(self.model, "dropped_values", None) or []
+            if gone:
+                self.note("Lengths given by hand that were not numbers were taken out (the code's lengths are "
+                          f"used): {'; '.join(gone[:8])}{' ...' if len(gone) > 8 else ''}. The file changes when "
+                          "it is saved", "warning")
             mig = getattr(self.model, "migrated_rebar_sections", None) or []
             if mig:
                 self.note("Reinforcement: a beam rebar set has the sections 1-5 only now; bars kept by beam size "
@@ -966,6 +973,43 @@ class Document:
             self._states = {k: v for k, v in self._states.items() if k in live}
 
     # ------------------------------------------------------------- results
+    # ------------------------------------------------------------------ the state of the results
+    @property
+    def results(self):
+        return self.__dict__.get("_results")
+
+    @results.setter
+    def results(self, value):
+        had = self.__dict__.get("_results")
+        self.__dict__["_results"] = value
+        if value is not None:
+            self.results_lost = False
+        elif had is not None:
+            # (results there were, and are no more: the model changed - said until the next
+            # analysis or another project, P-D)
+            self.results_lost = True
+
+    def results_status(self):
+        """(code, text) of the results against the model as it is now - shown all the time:
+        "current" (they are of this model), "partial" (some cases of the model have none),
+        "changed" (the model changed after the analysis: the results were dropped), "none"."""
+        res = self.results
+        if res is None:
+            if getattr(self, "busy", False):
+                return "running", "Analysing ..."
+            if self.__dict__.get("results_lost"):
+                return "changed", "No results - model changed"
+            return "none", "No results"
+        try:
+            have = set(res.case_names)
+            want = [n for n in self.model.load_cases]
+            missing = [n for n in want if n not in have]
+        except Exception:
+            missing = []
+        if missing:
+            return "partial", f"Results: {len(want) - len(missing)} of {len(want)} cases"
+        return "current", "Results: current"
+
     def set_results(self, results: Results, lock: bool = True):
         self.results = results
         self._emit("results")

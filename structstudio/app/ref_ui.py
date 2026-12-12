@@ -57,6 +57,25 @@ def _wh(size, unit: str) -> str:
     return f"{size[0]:,.4g} x {size[1]:,.4g} {unit}"
 
 
+def confirm_source(parent, name: str, now: dict, path: str, reading: dict, unit: str) -> bool:
+    """Before a reference takes another file: both are shown - path, size on disk, check code,
+    size in the model - and the person says yes.  The same file chosen again (a reload): no
+    question."""
+    new = cadref.file_fingerprint(path)
+    if now.get("sha") and now.get("sha") == new.get("sha") and now.get("bytes") == new.get("bytes"):
+        return True
+    after = (reading or {}).get("sizes", {}).get((reading or {}).get("default", "follow"))
+    B = QtWidgets.QMessageBox
+    box = B(B.Question, "Choose File", f"Reference {name}: use another drawing?", B.NoButton, parent)
+    box.setInformativeText("Now: " + cadref.source_text(now, unit) + "\n\nNew: "
+                           + cadref.source_text({**new, "size": after}, unit))
+    yes = box.addButton("Use This File", B.AcceptRole)
+    box.addButton(B.Cancel)
+    box.setDefaultButton(B.Cancel)
+    box.exec()
+    return box.clickedButton() is yes
+
+
 def ask_reading(parent, title: str, name: str, reading: dict, unit: str) -> Optional[str]:
     """Ask the person what a new reading of a reference means for its size (see
     cadref.new_reading): "follow" | "keep" | None (cancelled).  Without a question to
@@ -1314,8 +1333,9 @@ class ManageReferencesDialog(QtWidgets.QDialog):
                 if c == 1:  # (the file read now: the project's own, when it was moved or copied)
                     mp = getattr(self.doc, "path", None)
                     kind, where = cadref.source_of(ref, m, mp)
-                    tip = where if kind == "file" else ("(the copy in the model)" if kind == "embedded" else
-                                                        f"(not found: {ref.path or ref.rel_path})")
+                    # (which file it is, not only its name: path, size, check code, unit, size - P-C)
+                    tip = cadref.source_text(cadref.source_info(ref, m, mp), m.units.length) if kind != "missing" \
+                        else f"(not found: {ref.path or ref.rel_path})"
                     other = cadref.other_file(ref, mp)
                     if other:
                         tip += f"\n(the file it was placed from is there too, not used: {other})"
@@ -1505,6 +1525,8 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         got = {}
         if not self._try(lambda: got.update(r=cadref.relink_check(self.doc, name, path, mp))):
             return
+        if not confirm_source(self, name, cadref.source_info(ref, self.doc.model, mp), path, got["r"], lu):
+            return  # (another drawing: used for drawing and snapping only once it is confirmed)
         choice = ask_reading(self, self.windowTitle(), name, got["r"], lu)
         if choice is None:
             return

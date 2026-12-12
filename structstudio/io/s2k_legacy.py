@@ -97,10 +97,14 @@ class LegacyS2KImporter:
     warnings: List[str] = field(default_factory=list)
 
     @classmethod
-    def read(cls, path: str) -> "LegacyS2KImporter":
-        from .text_decode import read_text
-        text, _enc, note = read_text(path)
+    def read(cls, path: str, encoding: Optional[str] = None) -> "LegacyS2KImporter":
+        from .text_decode import needs_choice, read_text
+        with open(path, "rb") as fh:
+            ask = needs_choice(fh.read())
+        text, enc, note = read_text(path, encoding if ask else None)
         imp = cls()
+        if ask and encoding:
+            note = f"Read as {enc} (the code page chosen for this file)"
         if note:
             imp.warnings.append(note)
         imp.model.info.name = os.path.splitext(os.path.basename(path))[0]

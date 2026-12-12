@@ -86,14 +86,15 @@ class _NamedTables(list):
             yield t
 
 
-def column_unit_factor(label: str, U: UnitSystem) -> Optional[float]:
-    """Factor turning a value given in ``label`` ("lb", "kip-in", "kN/m2", "lb/in^2", "in4",
-    "1/F", "kip-s2/in", "C") into the model units ``U``; 1.0 for dimensionless / time /
-    angle labels, None when a part of the label is not understood."""
+def unit_parts(label: str) -> Optional[Tuple[float, int, int, int]]:
+    """(SI value of one unit, power of force, of length, of temperature) of a unit label
+    ("lb", "kip-in", "kN/m2", "lb/in^2", "in4", "1/F", "kip-s2/in", "C"); (1, 0, 0, 0) for
+    dimensionless / time / angle labels, None when a part of the label is not understood."""
     from ..units import _FORCE, _LENGTH, _TEMPERATURE
     t = str(label or "").strip().replace(" ", "").replace("^", "").replace("·", "-").replace("*", "-")
+    t = t.replace("²", "2").replace("³", "3").replace("⁴", "4")
     if t.lower() in _UNIT_NEUTRAL:
-        return 1.0
+        return (1.0, 0, 0, 0)
     num, _, den = t.partition("/")
     si, fe, le, te = 1.0, 0, 0, 0
     for part, sgn in ((num, 1), (den, -1)):
@@ -121,11 +122,43 @@ def column_unit_factor(label: str, U: UnitSystem) -> Optional[float]:
                 continue
             else:
                 return None
+    return (si, fe, le, te)
+
+
+def column_unit_factor(label: str, U: UnitSystem) -> Optional[float]:
+    """Factor turning a value given in ``label`` into the model units ``U``; 1.0 for
+    dimensionless / time / angle labels, None when a part of the label is not understood."""
+    from ..units import _FORCE, _LENGTH, _TEMPERATURE
+    got = unit_parts(label)
+    if got is None:
+        return None
+    si, fe, le, te = got
     model = (_FORCE[U.force] ** fe) * (_LENGTH[U.length] ** le) * (_TEMPERATURE[U.temperature] ** te)
     return si / model
 
 
-def _direction(text, default: str = "Gravity") -> str:
+# what a column of a known name measures: (power of force, of length) and the word for it.  A
+# unit of another kind on such a column (a moment unit on a force) is a mistake in the file
+# that no factor can mend - the import stops and names the column (CI03, 2026-12-12)
+_KINDS = {(1, 0): "a force", (1, 1): "a moment", (0, 1): "a length", (1, -1): "a force per length",
+          (1, -2): "a force per area", (0, 2): "an area", (0, 4): "a length to the fourth power",
+          (1, -3): "a force per volume", (0, 0): "a number without a unit", (0, 3): "a volume",
+          (0, -1): "one over a length"}
+_COLUMN_KIND = {}
+for _names, _dim in ((("f1", "f2", "f3", "fx", "fy", "fz", "fgrav", "fgravity"), (1, 0)),
+                     (("m1", "m2", "m3", "mx", "my", "mz"), (1, 1)),
+                     (("xorr", "x", "y", "z", "globalx", "globaly", "globalz", "absdist", "absdista", "absdistb",
+                       "t3", "t2", "tf", "tw"), (0, 1)),
+                     (("foverla", "foverlb", "foverl"), (1, -1)),
+                     (("unifload", "e1", "g12"), (1, -2)),
+                     (("area", "as2", "as3"), (0, 2)),
+                     (("i33", "i22", "torsconst"), (0, 4)),
+                     (("unitweight",), (1, -3))):
+    for _n in _names:
+        _COLUMN_KIND[_n] = _dim
+
+
+def _direction(text, default: Optional[str] = "Gravity") -> Optional[str]:
     t = norm(text or "")
     mapping = {
         "gravity": "Gravity", "grav": "Gravity", "gravityprojected": "GravityProjected", "gravproj": "GravityProjected",
@@ -180,11 +213,19 @@ class CsiImporter:
     _used: set = field(default_factory=set)
     _null_lines: Dict[str, Tuple[str, str]] = field(default_factory=dict)
     _point_towers: Dict[str, str] = field(default_factory=dict)  # ETABS towers: point -> tower
+    # what the file holds and the model does not (a load on an object that is not there, in a
+    # coordinate system / direction that is not converted): said one by one, counted, and the
+    # model is not analysed until the user accepts the list (CI04 / CI05, 2026-12-12)
+    losses: List[str] = field(default_factory=list)
+    # per kind of thing: rows in the file ("source"), brought in ("read"), left out because the
+    # file names nothing to put them on ("skipped") or because they cannot be converted
+    # ("rejected") - source = read + skipped + rejected (P-C)
+    counts: Dict[str, Counter] = field(default_factory=dict)
 
     # ------------------------------------------------------------------ api
     @classmethod
     def read(cls, path: str, **kw) -> "CsiImporter":
-        ts = read_tables(path, kw.pop("field_keys", None))
+        ts = read_tables(path, kw.pop("field_keys", None), kw.pop("encoding", None))
         imp = cls(tables=ts, **kw)
         imp.source_dir = os.path.dirname(os.path.abspath(path))
         imp.section_library.search_paths.insert(0, imp.source_dir)
@@ -220,6 +261,79 @@ class CsiImporter:
     def _warn(self, text: str):
         if text not in self.warnings:
             self.warnings.append(text)
+
+    def _count(self, category: str, what: str, n: int = 1) -> None:
+        self.counts.setdefault(category, Counter())[what] += n
+
+    def _loss(self, category: str, table, text: str, pattern: str = "", how: str = "skipped") -> None:
+        """One row of the file that is not in the model: counted and listed (table, what, pattern)."""
+        self._count(category, how)
+        tname = getattr(table, "name", table) or ""
+        self.losses.append(f"{text} ({tname}{', pattern ' + pattern if pattern else ''})")
+
+    def _reject(self, category: str, table, text: str, pattern: str = "") -> None:
+        """A row whose object was found (counted as read by _target) but that cannot be converted."""
+        self.counts.setdefault(category, Counter())["read"] -= 1
+        self._loss(category, table, text, pattern, "rejected")
+
+    def _target(self, row, table, kind: str, objects, keys=("Name",), name: Optional[str] = None):
+        """(object, pattern) a load row is for - or (None, None) with the row counted and listed
+        as lost: its joint / frame / area is not in the model, or its load pattern is not defined."""
+        cat = f"{kind} loads"
+        self._count(cat, "source")
+        name = name if name is not None else (gets(row, *keys) or "")
+        pname = gets(row, "LoadPat", "LoadPattern", "LoadCase", "Pattern", "Case") or ""
+        obj = objects.get(name)
+        if obj is None:
+            self._loss(cat, table, f"{kind} {name or '(no name)'} is not in the model: its load is lost", pname)
+            return None, None
+        pat = self._pattern(row)
+        if pat is None:
+            self._loss(cat, table, f"{kind} {name}: load pattern {pname or '(none)'} is not defined: its load is "
+                       "lost", pname)
+            return None, None
+        self._count(cat, "read")
+        return obj, pat
+
+    def _system_axes(self, cs: str):
+        """The global directions of the X and Y axes of coordinate system ``cs`` (upper case) as
+        ((xx, xy), (yx, yy)) - None when the system is not in the file or is turned about more
+        than Z (not converted: said, never taken as global)."""
+        if cs in ("", "GLOBAL"):
+            return ((1.0, 0.0), (0.0, 1.0))
+        if getattr(self, "_csys_cache", None) is None:
+            self._csys_cache = self._coord_systems()
+        got = self._csys_cache.get(cs)
+        if got is None:
+            return None
+        _o, rz, ry, rx = got
+        if ry or rx:
+            return None
+        c, s_ = math.cos(math.radians(rz)), math.sin(math.radians(rz))
+        snap = lambda v: 0.0 if abs(v) < 1e-12 else (1.0 if abs(v - 1) < 1e-12 else (-1.0 if abs(v + 1) < 1e-12 else v))
+        return ((snap(c), snap(s_)), (snap(-s_), snap(c)))
+
+    def _frame_directions(self, row, table, frame, pattern: str):
+        """[(direction, factor)] a frame load row acts in: one global / local direction, or the
+        two global ones of a direction X / Y of a turned coordinate system.  [] (the row
+        rejected and listed) when its direction or its coordinate system is not understood -
+        never Gravity for a direction that is not known (CI04)."""
+        text = gets(row, "Dir", "Direction")
+        d = _direction(text, None) if text not in (None, "") else "Gravity"
+        cs = (gets(row, "CoordSys", default="GLOBAL") or "GLOBAL").upper()
+        if d is None:
+            self._reject("Frame loads", table, f"Frame {frame}: direction {text!r} is not understood: its load "
+                         "is lost", pattern)
+            return []
+        if cs in ("GLOBAL", "LOCAL") or d not in ("X", "Y", "XProjected", "YProjected"):
+            return [(d, 1.0)]
+        axes = self._system_axes(cs)
+        if axes is None or d.endswith("Projected"):
+            self._reject("Frame loads", table, f"Frame {frame}: direction {text} of coordinate system {cs} is "
+                         "not converted: its load is lost", pattern)
+            return []
+        vx, vy = axes[0] if d == "X" else axes[1]
+        return [(g, k) for g, k in (("X", vx), ("Y", vy)) if k]
 
     # --------------------------------------------------------------- build
     def build(self) -> Model:
@@ -258,8 +372,56 @@ class CsiImporter:
         self._report_unused()
         self._report_losses()
         self._report_numbers()
+        self._summarise()
         self.model.convert_area_loads()  # CSI area loads -> area-load panels
         return self.model
+
+    _OBJECT_TABLES = (
+        ("Joints", "points", ("joint coordinates", "point object connectivity", "obj geom - point coordinates",
+                              "object geometry - point coordinates", "point coordinates", "joint object connectivity")),
+        ("Frames", "frames", ("connectivity - frame", "beam object connectivity", "column object connectivity",
+                              "brace object connectivity", "frame object connectivity", "connectivity - beam",
+                              "connectivity - column", "connectivity - brace", "null line object connectivity")),
+        ("Areas", "areas", ("connectivity - area", "connectivity area", "floor object connectivity",
+                            "wall object connectivity", "null area object connectivity", "area object connectivity",
+                            "ramp object connectivity", "obj geom - areas", "object geometry - areas")),
+        ("Materials", "materials", ("material properties 01 - general", "material properties - general",
+                                    "material properties - summary")),
+        ("Load patterns", "load_patterns", ("load pattern definitions", "load patterns", "load cases")),
+    )
+
+    def _summarise(self):
+        """The count of what was brought in against what the file lists (``counts``), and what
+        is lost (``losses``) given to the model: it is not analysed until the list is accepted."""
+        m = self.model
+        for cat, attr, names in self._OBJECT_TABLES:
+            keys = set()
+            for t in self.tables.matching(*names):
+                for row in t.rows:
+                    k = gets(row, "Joint", "Point", "Frame", "Line", "Area", "Material", "LoadPat", "LoadPattern",
+                             "UniqueName", "Name", "Label")
+                    if k:
+                        keys.add((gets(row, "Story") or "", k) if attr in ("points", "frames", "areas") else k)
+            if not keys:
+                continue
+            table = getattr(m, attr)
+            got = len([1 for o in table.values() if not getattr(o, "is_auto", False)])
+            c = self.counts.setdefault(cat, Counter())
+            c["source"], c["read"] = len(keys), min(got, len(keys))
+            c["skipped"] = max(len(keys) - got, 0)
+        if self.losses:
+            m.import_issues = list(self.losses)
+            self._warn(f"{len(self.losses)} item(s) of the file are not in the model - listed under \"Not "
+                       "imported\"; the model is not analysed until the list is accepted")
+
+    def summary_lines(self) -> List[str]:
+        """What was read: per kind - in the file, read, skipped, rejected."""
+        out = []
+        for cat, c in self.counts.items():
+            if c.get("source"):
+                out.append(f"{cat}: {c.get('source', 0)} in the file, {c.get('read', 0)} read, "
+                           f"{c.get('skipped', 0)} skipped, {c.get('rejected', 0)} rejected")
+        return out
 
     def _report_numbers(self):
         """Numbers that could not be read (malformed, ambiguous): named with their table and
@@ -288,6 +450,14 @@ class CsiImporter:
             if not t.units:
                 continue
             for fld, label in t.units.items():
+                want, got = _COLUMN_KIND.get(fld), unit_parts(label)
+                if want is not None and got is not None and (got[1], got[2]) != want \
+                        and not (got[1] == got[2] == 0 and got[3] == 0):
+                    from .csi_tables import ImportRefused
+                    kind = _KINDS.get((got[1], got[2]), "a unit of another kind")
+                    raise ImportRefused(
+                        f"Unit of another kind: sheet {t.name!r}, column {fld.upper()} is {_KINDS[want]} but its "
+                        f"unit is {label!r} ({kind}). Correct the unit in the file - nothing was imported")
                 conv = column_unit_factor(label, U)
                 if conv is None:
                     self._warn(f"Unit not understood: sheet {t.name!r}, column {fld!r}, unit {label!r} - its values "
@@ -1521,9 +1691,8 @@ class CsiImporter:
         for t in self._tables("joint loads - force", "joint loads assignments - force", "joint loads - force",
                               "load assignments - point loads", "point loads", "point object loads"):
             for row in t.rows:
-                p = m.points.get(gets(row, "Joint", "Point", "UniqueName", "Name") or "")
-                pat = self._pattern(row) if p is not None else None
-                if p is None or pat is None:
+                p, pat = self._target(row, t, "Joint", m.points, ("Joint", "Point", "UniqueName", "Name"))
+                if p is None:
                     continue
                 fgrav = getf(row, "Fgrav", "FGravity")
                 F = [getf(row, a, b, default=0.0) or 0.0 for a, b in (("F1", "FX"), ("F2", "FY"), ("F3", "FZ"))]
@@ -1531,11 +1700,16 @@ class CsiImporter:
                 if fgrav:
                     F[2] -= fgrav
                 cs = (gets(row, "CoordSys", default="GLOBAL") or "GLOBAL").upper()
-                if cs not in ("GLOBAL", "LOCAL"):  # a named coordinate system: not converted
-                    self.skipped[f"joint loads in coordinate system {cs}"] += 1
-                    self._warn(f"Joint {p.name}: load in coordinate system {cs} not imported (only GLOBAL and the "
-                               "joint LOCAL axes are converted)")
-                    continue
+                if cs not in ("GLOBAL", "LOCAL"):  # a named coordinate system: turned about Z - converted
+                    axes = self._system_axes(cs)
+                    if axes is None:
+                        self.skipped[f"joint loads in coordinate system {cs}"] += 1
+                        self._reject("Joint loads", t, f"Joint {p.name}: load in coordinate system {cs} is not "
+                                     "converted (only systems turned about Z are): its load is lost", pat)
+                        continue
+                    (xx, xy), (yx, yy) = axes
+                    F = [xx * F[0] + yx * F[1], xy * F[0] + yy * F[1], F[2]]
+                    M = [xx * M[0] + yx * M[1], xy * M[0] + yy * M[1], M[2]]
                 if cs == "LOCAL" and p.local_axes:  # F1 F2 F3 / M1 M2 M3 along the joint local axes
                     from ..mesh.geometry import joint_axes
                     R = joint_axes(*p.local_axes)  # rows = local 1, 2, 3 in global
@@ -1545,9 +1719,8 @@ class CsiImporter:
         for t in self._tables("joint loads - ground displacement", "joint loads assignments - ground displacement",
                               "joint loads - displacement"):
             for row in t.rows:
-                p = m.points.get(gets(row, "Joint", "Point", "UniqueName", "Name") or "")
-                pat = self._pattern(row) if p is not None else None
-                if p is None or pat is None:
+                p, pat = self._target(row, t, "Joint", m.points, ("Joint", "Point", "UniqueName", "Name"))
+                if p is None:
                     continue
                 tr = tuple(getf(row, a, b, default=0.0) or 0.0 for a, b in (("U1", "UX"), ("U2", "UY"), ("U3", "UZ")))
                 rot = tuple(getf(row, a, b, default=0.0) or 0.0 for a, b in (("R1", "RX"), ("R2", "RY"), ("R3", "RZ")))
@@ -1559,9 +1732,8 @@ class CsiImporter:
                 p.ground_displacements.append(GroundDisplacement(pat, tr, rot, "Local" if cs == "LOCAL" else "Global"))
         for t in self._tables("frame loads - gravity", "frame loads assignments - gravity"):
             for row in t.rows:
-                f = m.frames.get(gets(row, "Frame", "Line", "UniqueName", "Name") or "")
-                pat = self._pattern(row) if f is not None else None
-                if f is None or pat is None:
+                f, pat = self._target(row, t, "Frame", m.frames, ("Frame", "Line", "UniqueName", "Name"))
+                if f is None:
                     continue
                 for ax in "XYZ":
                     mult = getf(row, f"Multiplier{ax}", f"Mult{ax}", default=0.0) or 0.0
@@ -1571,9 +1743,8 @@ class CsiImporter:
                               "load assignments - line loads - distributed", "line loads - distributed",
                               "load assignments - line loads"):
             for row in t.rows:
-                f = m.frames.get(gets(row, "Frame", "Line", "UniqueName", "Name") or "")
-                pat = self._pattern(row) if f is not None else None
-                if f is None or pat is None:
+                f, pat = self._target(row, t, "Frame", m.frames, ("Frame", "Line", "UniqueName", "Name"))
+                if f is None:
                     continue
                 ltype = "Moment" if "moment" in (gets(row, "Type", "LoadType", default="Force") or "").lower() else "Force"
                 absolute = (gets(row, "DistType", "DistanceType", default="RelDist") or "").lower().startswith("abs")
@@ -1591,34 +1762,43 @@ class CsiImporter:
                     if va is None:
                         va = vb = getf(row, "FOverL", "Force", "Load", default=0.0)
                     vb = va if vb is None else vb
-                f.loads.append(FrameLoad(pat, "distributed", _direction(gets(row, "Dir", "Direction")), ltype,
-                                         a or 0.0, 1.0 if b is None else b, absolute, va or 0.0, vb or 0.0))
+                for d, k in self._frame_directions(row, t, f.name, pat):
+                    f.loads.append(FrameLoad(pat, "distributed", d, ltype, a or 0.0, 1.0 if b is None else b,
+                                             absolute, k * (va or 0.0), k * (vb or 0.0)))
         for t in self._tables("frame loads - point", "frame loads assignments - point", "load assignments - line loads - point"):
             for row in t.rows:
-                f = m.frames.get(gets(row, "Frame", "Line", "UniqueName", "Name") or "")
-                pat = self._pattern(row) if f is not None else None
-                if f is None or pat is None:
+                f, pat = self._target(row, t, "Frame", m.frames, ("Frame", "Line", "UniqueName", "Name"))
+                if f is None:
                     continue
                 ltype = "Moment" if "moment" in (gets(row, "Type", "LoadType", default="Force") or "").lower() else "Force"
                 absolute = (gets(row, "DistType", "DistanceType", default="RelDist") or "").lower().startswith("abs")
                 pos = getf(row, *(("AbsDist", "AbsoluteDistance") if absolute else ("RelDist", "RelativeDistance")),
                            default=0.5)
                 val = getf(row, "Moment" if ltype == "Moment" else "Force", "Value", default=0.0)
-                f.loads.append(FrameLoad(pat, "point", _direction(gets(row, "Dir", "Direction")), ltype,
-                                         pos, pos, absolute, val, val))
+                for d, k in self._frame_directions(row, t, f.name, pat):
+                    f.loads.append(FrameLoad(pat, "point", d, ltype, pos, pos, absolute, k * (val or 0.0),
+                                             k * (val or 0.0)))
         for t in self._tables("area loads - uniform", "area load assignments - uniform", "area loads assignments - uniform",
                               "load assignments - surface loads", "surface loads", "shell loads - uniform",
                               "area loads - uniform to frame", "area load assignments - uniform to frame"):
             to_frame = "to frame" in t.name.lower()
             for row in t.rows:
-                a = m.areas.get(_area_name(row) or "")
-                pat = self._pattern(row) if a is not None else None
-                if a is None or pat is None:
-                    continue
                 if "set" in t.name.lower():
                     continue
+                a, pat = self._target(row, t, "Area", m.areas, name=_area_name(row) or "")
+                if a is None:
+                    continue
                 val = getf(row, "UnifLoad", "Load", "Value", "Pressure", default=0.0) or 0.0
-                a.loads.append(AreaLoad(pat, val, _direction(gets(row, "Dir", "Direction"))))
+                dtext = gets(row, "Dir", "Direction")
+                d = _direction(dtext, None) if dtext not in (None, "") else "Gravity"
+                cs = (gets(row, "CoordSys", default="GLOBAL") or "GLOBAL").upper()
+                if d is None or (cs not in ("GLOBAL", "LOCAL") and d in ("X", "Y", "XProjected", "YProjected")
+                                 and self._system_axes(cs) != ((1.0, 0.0), (0.0, 1.0))):
+                    self._reject("Area loads", t, f"Area {a.name}: direction {dtext!r}"
+                                 f"{' of coordinate system ' + cs if d is not None else ''} is not converted: its "
+                                 "load is lost", pat)
+                    continue
+                a.loads.append(AreaLoad(pat, val, d))
                 if to_frame or a.section is None:
                     self._warn("Area loads on null / load-transfer areas ('uniform to frame') are applied to the "
                                "area itself; areas without a section carry no load in this version")
@@ -1630,9 +1810,8 @@ class CsiImporter:
                     jpat[(pn, jn)] = getf(row, "Value", default=0.0) or 0.0
         for t in self._tables("frame loads - temperature", "frame loads assignments - temperature"):
             for row in t.rows:
-                f = m.frames.get(gets(row, "Frame", "Line", "UniqueName", "Name") or "")
-                pat = self._pattern(row) if f is not None else None
-                if f is None or pat is None:
+                f, pat = self._target(row, t, "Frame", m.frames, ("Frame", "Line", "UniqueName", "Name"))
+                if f is None:
                     continue
                 typ = norm(gets(row, "Type", default="Temperature") or "Temperature")
                 if "grad" in typ and "3" in typ:
@@ -2061,6 +2240,15 @@ class CsiImporter:
     def report(self) -> str:
         p = f"{self.program} {self.version}".strip()
         lines = [f"Imported {self.model!r} from {p} tables ({self.tables.container})"]
+        summary = self.summary_lines()
+        if summary:
+            lines.append("Read:")
+            lines += [f"  - {x}" for x in summary]
+        if self.losses:
+            lines.append("Not imported:")
+            lines += [f"  - {x}" for x in self.losses[:200]]
+            if len(self.losses) > 200:
+                lines.append(f"  ... and {len(self.losses) - 200} more")
         if self.warnings:
             lines.append("Warnings:")
             lines += [f"  - {w}" for w in self.warnings]

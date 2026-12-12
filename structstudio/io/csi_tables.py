@@ -443,11 +443,90 @@ def _cell_str(v) -> str:
     return str(v).strip()
 
 
+class ImportRefused(ValueError):
+    """The file cannot be imported as it is: what is wrong and where (sheet, cell, column) -
+    nothing was brought in.  (A file read with a value silently missing or in a unit of
+    another kind gives results that look right.)"""
+
+
+_EXCEL_ERRORS = ("#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#N/A", "#NUM!", "#NULL!")
+# what a units row may hold beside units, and the columns that are names (never a unit)
+_UNIT_WORDS = {"text", "unitless", "yes/no", "enum", "boolean", "integer", "none", "-"}
+_NAME_FIELDS = {"joint", "jointi", "jointj", "point", "frame", "line", "name", "uniquename", "label",
+                "material", "sectionname", "section", "analsect", "loadpat", "loadpattern", "loadcase", "story",
+                "coordsys", "type", "shape", "designtype", "group", "case", "combo"}
+
+
+def _units_row(fields, first, rest) -> bool:
+    """Is ``first`` (the row after the field names) the row of units?  It holds no number,
+    and nothing but "Text" under the columns that are names - the first column and the known
+    name fields: a record always names its joint / frame / pattern there.  A row of a joint
+    name and Yes / No is a record - the first support of a table (CI02, 2026-12-12: it was
+    taken for units whenever it held no number, and the support was lost)."""
+    if not rest:
+        return False
+    some = False
+    for j, (f, c) in enumerate(zip(fields, first)):
+        if c in (None, ""):
+            continue
+        if not isinstance(c, str) or to_float(c) is not None:
+            return False
+        if (j == 0 or norm(f) in _NAME_FIELDS) and c.strip().lower() not in _UNIT_WORDS:
+            return False
+        some = True
+    return some
+
+
+def _formula_problems(path: str) -> List[str]:
+    """Cells of an Excel workbook that hold a formula without a usable stored result: the
+    file was written by a program that does not calculate (or the formula is in error).
+    Their value cannot be known without running the formula - which is not done; they are
+    named (sheet, cell, formula) and the import stops (CI01, 2026-12-12: such a cell was read
+    as empty and a load of 1.5 kip became zero without a word)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            has = any(b"<f" in z.read(n) for n in z.namelist() if n.startswith("xl/worksheets/") and n.endswith(".xml"))
+    except (zipfile.BadZipFile, KeyError, OSError):
+        return []
+    if not has:
+        return []
+    import openpyxl
+    from openpyxl.utils import get_column_letter
+    out: List[str] = []
+    values = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    formulas = openpyxl.load_workbook(path, read_only=True, data_only=False)
+    try:
+        for wv, wf in zip(values.worksheets, formulas.worksheets):
+            title = None
+            for i, (rv, rf) in enumerate(zip(wv.iter_rows(values_only=True), wf.iter_rows(values_only=True)), 1):
+                if i == 1 and rv and _cell_str(rv[0]).upper().startswith("TABLE:"):
+                    title = _cell_str(rv[0])[6:].strip().strip('"')
+                for j, f in enumerate(rf, 1):
+                    if not (isinstance(f, str) and f.startswith("=")):
+                        continue
+                    v = rv[j - 1] if j - 1 < len(rv) else None
+                    if v is None or (isinstance(v, str) and v.strip() in _EXCEL_ERRORS):
+                        why = "no stored result" if v is None else f"the error {v.strip()}"
+                        where = f"sheet {wv.title!r}" + (f" ({title})" if title else "")
+                        out.append(f"{where}, cell {get_column_letter(j)}{i}: {f[:40]} has {why}")
+    finally:
+        values.close()
+        formulas.close()
+    return out
+
+
 def read_xlsx_tables(path: str) -> TableSet:
     try:
         import openpyxl
     except ImportError as exc:  # pragma: no cover - optional dependency
         raise ImportError("Reading Excel tables needs openpyxl (pip install openpyxl)") from exc
+    bad = _formula_problems(path)
+    if bad:
+        raise ImportRefused(
+            f"{len(bad)} cell(s) hold a formula whose value is not in the file: " + "; ".join(bad[:8])
+            + (" ..." if len(bad) > 8 else "") + ". Open the workbook in Excel and save it, or type the values - "
+            "nothing was imported")
     ts = TableSet(source=path, container="xlsx")
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
@@ -470,13 +549,12 @@ def read_xlsx_tables(path: str) -> TableSet:
                 continue
             t = Table(name=name, fields=[f for f in fields if f])
             data = list(rows)
-            # units row: strings only, at least one unit-like label, before the records
-            if data:
+            # units row: unit labels only, before the records (see _units_row)
+            if data and _units_row(fields, data[0], [r for r in data[1:6] if r is not None]):
                 u = [_cell_str(c) for c in data[0]]
-                numeric = [to_float(c) is not None for c in data[0] if c not in (None, "")]
-                if not any(numeric) and len(data) > 1 and any(u):
-                    t.units = {norm(f): unit for f, unit in zip(fields, u) if f and unit}
-                    data = data[1:]
+                t.units = {norm(f): unit for f, unit in zip(fields, u)
+                           if f and unit and unit.strip().lower() not in _UNIT_WORDS}
+                data = data[1:]
             for rec in data:
                 if rec is None or all(c is None or c == "" for c in rec):
                     continue
@@ -543,18 +621,22 @@ def read_access_tables(path: str) -> TableSet:
 
 
 # ----------------------------------------------------------------------------
-def read_tables(path: str, field_keys: Optional[FieldKeys] = None) -> TableSet:
-    """Read any table container by extension / content."""
+def read_tables(path: str, field_keys: Optional[FieldKeys] = None, encoding: Optional[str] = None) -> TableSet:
+    """Read any table container by extension / content.  ``encoding``: the code page of a text
+    file that does not say its own (chosen by the user; else this computer's is taken)."""
     ext = os.path.splitext(path)[1].lower()
     if ext in (".xlsx", ".xlsm"):
         ts = read_xlsx_tables(path)
     elif ext in (".mdb", ".accdb"):
         ts = read_access_tables(path)
     else:
-        from .text_decode import read_text
-        text, _enc, note = read_text(path)
+        from .text_decode import needs_choice, read_text
+        with open(path, "rb") as fh:
+            ask = needs_choice(fh.read())
+        text, enc, note = read_text(path, encoding if ask else None)
         ts = read_text_tables(text, source=path)
-        ts.encoding_note = note  # (said in the import report: a file that does not say its encoding)
+        # (said in the import report: a file that does not say its encoding)
+        ts.encoding_note = f"Read as {enc} (the code page chosen for this file)" if ask and encoding else note
     keys = field_keys if field_keys is not None else FieldKeys.installed()
     if keys is not None:
         ts.apply_field_keys(keys)

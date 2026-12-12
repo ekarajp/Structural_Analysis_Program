@@ -182,14 +182,16 @@ class ImportWorker(QtCore.QThread):
     finished_ok = QtCore.Signal(object)
     failed = QtCore.Signal(str)
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, encoding: Optional[str] = None):
         super().__init__()
         self.path = path
+        self.encoding = encoding  # (the code page chosen for a file that does not say its own)
 
     def run(self):
         from ..io.importers import import_model
         try:
-            self.finished_ok.emit(import_model(self.path))
+            self.finished_ok.emit(import_model(self.path, encoding=self.encoding) if self.encoding
+                                  else import_model(self.path))
         except Exception as exc:
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
@@ -911,6 +913,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.lock_label.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
         self.lock_label.setAutoRaise(True)
         self.lock_label.setVisible(False)
+        # the state of the results against the model, always in sight: a message of a
+        # selection or a command (shown at the left) never covers it (P-D)
+        self.results_label = QtWidgets.QLabel("")
+        self.results_label.setObjectName("results_state")
+        self.statusBar().addPermanentWidget(self.results_label)
         self.statusBar().addPermanentWidget(self.lock_label)
         self.statusBar().addPermanentWidget(self.coord_label)
         # the units of the model, lower right corner (as ETABS / SAP2000): click to change
@@ -2811,10 +2818,29 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                 "Continue?")
             if ok != QtWidgets.QMessageBox.Yes:
                 return
-        self._import_async(path)
+        encoding = self._ask_encoding(path)
+        if encoding is False:
+            return
+        self._import_async(path, encoding)
 
-    def _import_async(self, path: str):
-        worker = ImportWorker(path)
+    def _ask_encoding(self, path: str):
+        """A text file that does not say its encoding: the code page is chosen by eye, from
+        the names of the file as each code page reads them (I02).  None: nothing to choose;
+        False: cancelled."""
+        from ..io.importers import encoding_choices
+        try:
+            got = encoding_choices(path)
+        except Exception:
+            return None
+        if not got or not got[1]:
+            return None
+        from .encoding_dialog import EncodingDialog
+        d = EncodingDialog(os.path.basename(path), got[0], got[1], self)
+        self._encoding_dialog = d
+        return d.encoding() if d.exec() else False
+
+    def _import_async(self, path: str, encoding: Optional[str] = None):
+        worker = ImportWorker(path, encoding)
         dlg = QtWidgets.QProgressDialog(f"Importing {os.path.basename(path)} ...", None, 0, 0, self)
         dlg.setWindowTitle("Import")
         dlg.setWindowModality(QtCore.Qt.WindowModal)
@@ -2980,8 +3006,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         try:
             self.doc.save()
         except ModelError as exc:
-            if exc.code != "FILE_CHANGED":
-                raise
+            if exc.code != "FILE_CHANGED":  # (a value no file can hold ...: said; the model stays, unsaved)
+                B.warning(self, "Save", exc.message)
+                return False
             # someone else saved the file since it was opened here: their work or ours - asked
             box = B(B.Warning, "Save", f"{exc.message}.", B.NoButton, self)
             box.setInformativeText("Overwrite: their changes are lost.  Save As: this model goes to another file "
@@ -3025,6 +3052,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             try:
                 # (a file chosen in the form is overwritten knowingly: the form asked)
                 return self._save_to(path, force=True)
+            except ModelError as exc:
+                B.warning(self, "Save As", exc.message)
+                return False
             except OSError as exc:
                 if B.warning(self, "Save As", f"The model could not be saved to\n{path}\n\n{exc.strerror or exc}"
                              "\n\nChoose another place?  (The model is still here, unsaved.)",
@@ -3127,8 +3157,32 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self.statusBar().showMessage("Check Model: no problems found", 5000)
         return issues
 
+    def _accept_import_issues(self) -> bool:
+        """What the import left out is shown before the first analysis: the user goes on
+        without it (the list is cleared - one undo step) or stops and corrects the file."""
+        lost = list(getattr(self.doc.model, "import_issues", None) or [])
+        if not lost:
+            return True
+        B = QtWidgets.QMessageBox
+        box = B(B.Warning, "Import", f"{len(lost)} item(s) of the imported file are not in the model.",
+                B.NoButton, self)
+        box.setInformativeText("\n".join(lost[:6]) + (f"\n... and {len(lost) - 6} more" if len(lost) > 6 else "")
+                               + "\n\nThe results will be without them.")
+        box.setDetailedText("\n".join(lost))
+        go = box.addButton("Analyse Without Them", B.AcceptRole)
+        box.addButton(B.Cancel)
+        box.setDefaultButton(B.Cancel)
+        box.exec()
+        if box.clickedButton() is not go:
+            return False
+        self.doc.edit(lambda m: m.accept_import_issues())
+        self.logger.log(f"Import: {len(lost)} item(s) not in the model accepted: " + "; ".join(lost[:20]))
+        return True
+
     def run_analysis(self):
         if self._worker is not None and self._worker.isRunning():
+            return
+        if not self._accept_import_issues():
             return
         issues = self.model_check_issues()
         if any(i.severity == "error" for i in issues):
@@ -3154,6 +3208,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         dlg.show_issues.connect(self.show_analysis_issues)
         self._set_issues([])
         self.doc.busy = True  # no edits while the analysis runs (the dialog is modal too)
+        self._sync_results_state()
         self._worker = AnalysisWorker(self.doc.model)
         self._worker.progress.connect(self._analysis_progress)
         self._worker.finished_ok.connect(self._analysis_done)
@@ -3296,7 +3351,22 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self.doc.lock()
         self._sync_lock()
 
+    def _sync_results_state(self):
+        lbl = getattr(self, "results_label", None)
+        if lbl is None:
+            return
+        code, text = self.doc.results_status()
+        lbl.setText(text)
+        lbl.setProperty("state", code)
+        lbl.setStyleSheet("color: #c0392b; font-weight: 600" if code in ("changed", "partial") else "")
+        lbl.setToolTip({"changed": "The model changed after the analysis: its results were dropped. Run the "
+                                   "analysis again.",
+                        "partial": "Some load cases of the model have no results.",
+                        "current": "The results are of the model as it is now.",
+                        "none": "The model has not been analysed.", "running": ""}.get(code, ""))
+
     def _sync_lock(self):
+        self._sync_results_state()
         act = getattr(self, "act_lock", None)
         if act is not None:
             act.blockSignals(True)
