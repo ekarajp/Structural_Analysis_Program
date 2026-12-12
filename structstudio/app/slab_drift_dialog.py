@@ -47,7 +47,7 @@ class DriftPlot(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.report: Optional[SlabColumnReport] = None
-        self.setMinimumSize(420, 300)
+        self.setMinimumSize(320, 200)  # (small enough for a 1024 x 560 screen with the buttons below)
         self.highlight: Optional[int] = None
 
     def set_report(self, rep: Optional[SlabColumnReport]):
@@ -134,8 +134,11 @@ class SlabColumnDriftDialog(QtWidgets.QDialog):
         lay.addWidget(note)
         self.tabs = QtWidgets.QTabWidget()
         lay.addWidget(self.tabs, 1)
-        self.tabs.addTab(self._prefs_tab(), "Preferences")
-        self.tabs.addTab(self._slabs_tab(), "Slab data")
+        # (each page scrolls when the screen is small: the buttons below stay on it - U07,
+        # 2026-12-12: at 1024 x 560 the form was 1244 wide and Close was off the screen)
+        from .fit import install, scroll_page
+        self.tabs.addTab(scroll_page(self._prefs_tab()), "Preferences")
+        self.tabs.addTab(scroll_page(self._slabs_tab()), "Slab data")
         self.table = QtWidgets.QTableWidget()
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -165,6 +168,7 @@ class SlabColumnDriftDialog(QtWidgets.QDialog):
         if self.doc.results is None:
             self.msg.setPlainText("Run the analysis first (the check uses its results; the settings can be "
                                   "entered now).")
+        install(self, grow=False)
 
     # ------------------------------------------------------------ preferences
     def _prefs_tab(self) -> QtWidgets.QWidget:

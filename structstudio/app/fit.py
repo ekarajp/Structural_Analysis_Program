@@ -66,10 +66,12 @@ def available_rect(widget: QtWidgets.QWidget) -> QtCore.QRect:
     return r.adjusted(MARGIN, MARGIN, -MARGIN, -MARGIN)
 
 
-def fit_to_screen(dialog: QtWidgets.QWidget, grow: bool = False) -> None:
+def fit_to_screen(dialog: QtWidgets.QWidget, grow: bool = False, move: bool = True) -> None:
     """No larger than the screen's free area, and fully on it.  ``grow`` (first show): as large
     as its content wants, within that area (Qt opens a window at most 2/3 of the screen,
-    which would make it scroll with room to spare)."""
+    which would make it scroll with room to spare).  ``move`` False: only its size (a dialog
+    not yet placed: Qt centres it on its parent when it is shown - moved here first, it would
+    stay in the screen's corner)."""
     avail = available_rect(dialog)
     # the native window frame (title bar, borders) around the client area: known once the
     # window has been shown (the deferred second fit); the frame, not only the client
@@ -89,6 +91,8 @@ def fit_to_screen(dialog: QtWidgets.QWidget, grow: bool = False) -> None:
     fw = max(dialog.width(), w) + extra_w
     fh = max(dialog.height(), h) + extra_h
     gx, gy = fg.x(), fg.y()
+    if not move:
+        return
     x = min(max(gx, avail.left()), avail.right() - fw + 1)
     y = min(max(gy, avail.top()), avail.bottom() - fh + 1)
     if (x, y) != (gx, gy):
@@ -98,9 +102,10 @@ def fit_to_screen(dialog: QtWidgets.QWidget, grow: bool = False) -> None:
 class FitToScreen(QtCore.QObject):
     """Event filter: fit ``dialog`` to its screen when it is shown or moved to another screen."""
 
-    def __init__(self, dialog: QtWidgets.QWidget):
+    def __init__(self, dialog: QtWidgets.QWidget, grow: bool = True):
         super().__init__(dialog)
         self.dialog = dialog
+        self.grow = grow  # (False: a window that sets its own size keeps it, only made to fit)
         # keep the Python object alive with the dialog: dropped, Qt would call eventFilter on
         # a bare wrapper without these attributes ("'FitToScreen' object has no attribute 'dialog'")
         dialog._fit_to_screen = self
@@ -114,7 +119,9 @@ class FitToScreen(QtCore.QObject):
         if obj is self.dialog:
             t = ev.type()
             if t == QtCore.QEvent.Show:
-                self._fit()  # before it is drawn ...
+                # before it is drawn: its size - and its place only where it was given one (a
+                # dialog shown for the first time is centred on its parent by Qt after this)
+                self._fit(move=self.dialog.testAttribute(QtCore.Qt.WA_Moved))
                 QtCore.QTimer.singleShot(0, self._fit)  # ... and again once the frame is known
             elif t == QtCore.QEvent.Move:
                 s = screen_of(self.dialog)
@@ -122,14 +129,14 @@ class FitToScreen(QtCore.QObject):
                     QtCore.QTimer.singleShot(0, self._fit)
         return False
 
-    def _fit(self):
+    def _fit(self, move: bool = True):
         try:
             self._screen = screen_of(self.dialog)
-            fit_to_screen(self.dialog, grow=not self._shown)
+            fit_to_screen(self.dialog, grow=self.grow and not self._shown, move=move)
             self._shown = True
         except RuntimeError:  # the dialog was deleted meanwhile
             pass
 
 
-def install(dialog: QtWidgets.QWidget) -> FitToScreen:
-    return FitToScreen(dialog)
+def install(dialog: QtWidgets.QWidget, grow: bool = True) -> FitToScreen:
+    return FitToScreen(dialog, grow)

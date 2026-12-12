@@ -26,6 +26,7 @@ from ..model.project_settings import (CODES, DEFAULT_MATERIALS, DETAIL_CODES, DE
                                       own_lengths, project_units, settings)
 from ..model.rebar_defaults import default_cover, follow_project_cover
 from ..model.seismic import FRAMES, frame_kind, seismic_on
+from .fit import install, scroll_page
 from .reinforcement_dialogs import LengthBox
 
 PAGES = ("Project", "Units", "Standards", "Materials", "Rebar", "Seismic")
@@ -77,7 +78,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         self.info_btn.clicked.connect(self._edit_info)
         f.addRow(self.info_btn)
         self._show_info()
-        self.stack.addWidget(w)
+        self.stack.addWidget(scroll_page(w))  # (a small screen: the page scrolls, OK / Cancel stay)
 
         # -- Units (the project's default)
         from .units_ui import UnitsEditor
@@ -102,7 +103,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         row.addWidget(use)
         v.addLayout(row)
         v.addWidget(_grey("The units button (lower right) switches back to these."))
-        self.stack.addWidget(w)
+        self.stack.addWidget(scroll_page(w))  # (a small screen: the page scrolls, OK / Cancel stay)
 
         # -- Standards
         w = QtWidgets.QWidget()
@@ -158,7 +159,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         self.law_list.itemDoubleClicked.connect(lambda *_a: self._view_law(0))
         self.law_table.cellDoubleClicked.connect(lambda r, _c: self._view_law(r))
         f.addRow(law)
-        self.stack.addWidget(w)
+        self.stack.addWidget(scroll_page(w))  # (a small screen: the page scrolls, OK / Cancel stay)
 
         # -- Materials (the form, and beside it the way to Define > Material Properties)
         w = QtWidgets.QWidget()
@@ -185,7 +186,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         self._define_cb = define_materials
         side.addWidget(self.define_mats)
         side.addStretch(1)
-        self.stack.addWidget(w)
+        self.stack.addWidget(scroll_page(w))  # (a small screen: the page scrolls, OK / Cancel stay)
 
         # -- Rebar
         w = QtWidgets.QWidget()
@@ -245,8 +246,14 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         self.detail_error.setWordWrap(True)
         self.detail_error.hide()
         bv.addWidget(self.detail_error)
+        # a lap typed by hand for a bar that may not be lapped: said here, before OK (P-I)
+        self.lap_warn = QtWidgets.QLabel("")
+        self.lap_warn.setStyleSheet("color: #c0392b")
+        self.lap_warn.setWordWrap(True)
+        self.lap_warn.hide()
+        bv.addWidget(self.lap_warn)
         v.addWidget(box, 1)
-        self.stack.addWidget(w)
+        self.stack.addWidget(scroll_page(w))  # (a small screen: the page scrolls, OK / Cancel stay)
         self.own = {k: dict(vv) for k, vv in own_lengths(m).items()}
         self._rows = []
         self.detail_code.currentTextChanged.connect(self._fill_detail)
@@ -272,7 +279,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         f.addRow("Frame", self.frame)
         self.seismic.toggled.connect(self.frame.setEnabled)
         self.frame.setEnabled(self.seismic.isChecked())
-        self.stack.addWidget(w)
+        self.stack.addWidget(scroll_page(w))  # (a small screen: the page scrolls, OK / Cancel stay)
 
         self.pages.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.open_page(page)
@@ -281,6 +288,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self.resize(1000, 560)
+        install(self, grow=False)  # (never larger than the screen it is on - U07, 2026-12-12)
 
     # ------------------------------------------------------------------ pages
     def open_page(self, page: str):
@@ -432,6 +440,17 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
                 self.detail.setItem(i, j, it)
         self.detail.blockSignals(False)
         self.reset_own.setEnabled(bool(self.own))
+        from ..model.reinforcement import LAP_MAX_DB
+        barred = [r["size"] for r in rows if r["db"] > LAP_MAX_DB + 1e-9 and ({"lap", "lap_top"} & set(r["own"]))]
+        self.lap_warn.setText("Lap by hand: " + ", ".join(barred) + " - no lap above No. 36 "
+                              "(ACI 318-19 25.5.1.1). Use a mechanical or welded splice." if barred else "")
+        self.lap_warn.setVisible(bool(barred))
+        for i, r in enumerate(rows):
+            if r["size"] in barred:
+                for j, (key, _t) in enumerate(DETAIL_KEYS, start=2):
+                    if key in ("lap", "lap_top") and key in r["own"] and self.detail.item(i, j) is not None:
+                        self.detail.item(i, j).setToolTip(self.detail.item(i, j).toolTip() +
+                                                          "\nNo lap above No. 36 (ACI 318-19 25.5.1.1)")
         self._picture(max(0, self.detail.currentRow()), max(2, self.detail.currentColumn()))
 
     def _picture(self, row: int, col: int):

@@ -687,6 +687,37 @@ def test_an_imported_text_model_keeps_the_kind_of_its_combinations(tmp_path):
     assert res.joint_displacements("COMB2") and res.two_valued("COMB2") is False
 
 
+@pytest.mark.parametrize("name", CASES + tuple(COMBOS))
+def test_the_trace_of_a_picture_s_value_is_of_that_value(built, name):
+    """displacement_trace (2026-12-12): for every case and every kind of combination, the
+    value it traces is the one the picture shows at that joint (shown_displacements), with the
+    same "bound"; an Envelope is traced to the one item that gives the joint that value -
+    that item's own value times its factor, worked out here from the item alone."""
+    m, res = built
+    shown, bound = res.shown_displacements(name)
+    size = np.linalg.norm(np.asarray(shown, float)[:, :3], axis=1)
+    t = res.displacement_trace(name)
+    nid = t["node"]
+    assert nid == int(np.argmax(size)) and t["value"] == pytest.approx(float(size[nid]), rel=1e-12)
+    assert np.allclose(t["components"], np.asarray(shown, float)[nid, :3], rtol=0, atol=1e-15) and t["bound"] is bool(bound)
+    p = next(iter(m.points))
+    at = res.displacement_trace(name, point=p)
+    assert at["point"] == p and at["value"] == pytest.approx(float(size[res.am.point_to_node[p]]), rel=1e-12)
+    combo = m.load_combinations.get(name)
+    if combo is not None and name.startswith("Envelope_"):
+        items = dict(SETS[name.split("_", 1)[1]])
+        assert t["chain"][0] == name and len(t["chain"]) >= 2 and t["chain"][1] in items
+        item = t["chain"][1]
+        own, _b = res.shown_displacements(item)
+        assert t["value"] == pytest.approx(abs(items[item]) * float(np.linalg.norm(np.asarray(own, float)[nid, :3])),
+                                           rel=1e-12)
+        others = [abs(f) * float(np.linalg.norm(np.asarray(res.shown_displacements(i)[0], float)[nid, :3]))
+                  for i, f in items.items()]
+        assert t["value"] == pytest.approx(max(others), rel=1e-12)  # (no item moves the joint more)
+    else:
+        assert t["chain"] == [name]
+
+
 # ------------------------------------------------------------------ 6. nothing left out
 # the result functions that take a case: where each is checked above (or why it is not a
 # combination result).  A new one must be named here.
@@ -694,7 +725,7 @@ COVERED = {
     "table", "two_valued", "joint_displacements", "joint_reactions", "base_reaction_rows", "story_shears",
     "story_drifts", "shell_forces", "shell_forces_table", "frame_forces", "frame_forces_at",
     "displacement_envelope", "reaction_envelope", "base_reaction_envelope", "shell_node_values",
-    "point_displacement_at", "diaphragm_displacement", "shown_displacements",
+    "point_displacement_at", "diaphragm_displacement", "shown_displacements", "displacement_trace",
 }
 EXEMPT = {
     "joint_displacement": "the maximum of displacement_envelope at a point",

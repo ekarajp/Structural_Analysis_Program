@@ -199,7 +199,7 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set], cols_at: Option
     """``cols_at``: the columns at each joint (their bars: the beams' end hooks go inside them)."""
     from ..model.beam_rebar import FREE, Span, bottom_layout, end_info, read_span, stirrup_layout, zone_layout
     from ..model.column_rebar import own_bars
-    from ..model.reinforcement import layer_xs, leg_bars, spread_legs
+    from ..model.reinforcement import cage_width, layer_xs, leg_bars, spread_legs
     from .beam_elevation import _layers_offsets
     from .reinforcement_dialogs import support_geometry
     m = model
@@ -218,8 +218,8 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set], cols_at: Option
 
     widths = {}
     for f_, (pl_, _fwd, _s0, _s1) in places.items():
-        sec_ = m.frame_sections.get(m.frames[f_].section)
-        widths[id(pl_)] = ((sec_.t2 or 0.0) * L if sec_ is not None else 0.0) or 0.3
+        # (the web of a T, not its flange: the cage and every bar in it lie in the web)
+        widths[id(pl_)] = cage_width(m, m.frames[f_].section)
 
     def where(st: float):
         """(place, t) of station ``st`` (beyond the line's ends: its first / last frame, on)."""
@@ -424,6 +424,86 @@ def zone_tie_R(model, z, diam) -> float:
 
 
 # ------------------------------------------------------------------------------- columns
+def column_bar_xy(model, r, sec) -> List[tuple]:
+    """Where the longitudinal bars of a column lie in its section: [(y2, y3)] in metres from
+    the section's centre - around a circle, or along the faces of a rectangle with the corner
+    bars resting in the bends of the ties.  One list for the 3-D bars and for the pairing of
+    the bars of two storeys at a floor (:func:`column_joint`)."""
+    L = model.units.factor("length")
+    diam = _sizes(model)
+    db = diam.get(r.bar_size, 0.0)
+    td = diam.get(r.tie_size, 0.0)
+    cover = (r.cover or 0.0) * L
+    circular = (sec.shape or "").lower().startswith("circ")
+    d2, d3 = sec.t3 * L, (sec.t2 or sec.t3) * L  # (along local 2, local 3; m)
+    if circular:
+        rc = d2 / 2 - cover - td - db / 2
+        n = max(r.bars_total, 0)
+        return [(rc * math.cos(2 * math.pi * i / n), rc * math.sin(2 * math.pi * i / n)) for i in range(n)]
+    e2, e3 = d2 / 2 - cover - td - db / 2, d3 / 2 - cover - td - db / 2
+    xy = []
+    n2, n3 = max(r.bars_2, 2), max(r.bars_3, 2)
+    k = hug(_col_tie_R(model, r, td, db), td, db) if td > 0 else 0.0  # (corner bars rest in the ties' bends)
+    for i in range(n2):  # (the faces parallel to local 2, corners included)
+        y = -e2 + 2 * e2 * i / (n2 - 1)
+        if i in (0, n2 - 1):
+            y_c = y - math.copysign(k, y)
+            xy += [(y_c, -e3 + k), (y_c, e3 - k)]
+        else:
+            xy += [(y, -e3), (y, e3)]
+    for j in range(1, n3 - 1):  # (the faces parallel to local 3, between the corners)
+        x = -e3 + 2 * e3 * j / (n3 - 1)
+        xy += [(-e2, x), (e2, x)]
+    return xy
+
+
+# how far apart the axes of a bar below and a bar above may be and still be one line through
+# a mechanical splice: a drawing tolerance of this program (not a value of a standard)
+JOINT_TOL = 0.005  # m
+
+
+def column_joint(model, lower: str, upper: str, r_lower=None, r_upper=None) -> Optional[dict]:
+    """The bars of column ``lower`` against those of ``upper`` at the floor between them, by
+    where they really lie (section, cover, ties, angle, cardinal point and offsets of each):
+    {"pairs": [(i, j)] - bar i below and bar j above on one line (within JOINT_TOL),
+     "lower_only": [i] - bars below with no bar above in line, "upper_only": [j],
+     "lower": (n, 3) points of the bars below at the floor, "upper": (m, 3), "gap": [m] - how
+     far each bar below is from the nearest bar above}.  None when either has no bars or no
+    place (CD02, 2026-12-12: 8 bars below and 4 above were drawn with 8 sleeves, 4 of them
+    254.5 mm from any bar above).  ``r_lower`` / ``r_upper``: bars other than the columns' own."""
+    from ..model.column_rebar import own_bars
+    m = model
+    ends = []
+    for n, given in ((lower, r_lower), (upper, r_upper)):
+        f = m.frames.get(n)
+        r = given if given is not None else (own_bars(f) if f is not None else None)
+        sec = m.frame_sections.get(f.section) if f is not None else None
+        if r is None or sec is None or not sec.t3:
+            return None
+        try:
+            pl = _Place(m, n)
+        except (ValueError, KeyError):
+            return None
+        ends.append((pl, column_bar_xy(m, r, sec)))
+    L = m.units.factor("length")
+    (pl_lo, xy_lo), (pl_up, xy_up) = ends
+    t_top = 1.0 if pl_lo.b[2] >= pl_lo.a[2] else 0.0
+    t_bot = 0.0 if pl_up.b[2] >= pl_up.a[2] else 1.0
+    lo = np.array([pl_lo.at(t_top, y2 / L, y3 / L) for y2, y3 in xy_lo]).reshape(-1, 3) * L
+    up = np.array([pl_up.at(t_bot, y2 / L, y3 / L) for y2, y3 in xy_up]).reshape(-1, 3) * L
+    pairs, taken = [], set()
+    dist = np.linalg.norm(lo[:, None, :2] - up[None, :, :2], axis=2) if len(lo) and len(up) else np.zeros((len(lo), 0))
+    for i in range(len(lo)):
+        js = [j for j in np.argsort(dist[i]) if j not in taken and dist[i, j] <= JOINT_TOL] if dist.shape[1] else []
+        if js:
+            pairs.append((i, int(js[0])))
+            taken.add(int(js[0]))
+    paired = {i for i, _j in pairs}
+    return {"pairs": pairs, "lower_only": [i for i in range(len(lo)) if i not in paired],
+            "upper_only": [j for j in range(len(up)) if j not in taken], "lower": lo, "upper": up,
+            "gap": [float(dist[i].min()) if dist.shape[1] else float("inf") for i in range(len(lo))]}
+
+
 def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optional[str] = None, level: int = 0):
     """A column's bars and ties; ``above`` / ``below``: the columns on it and under it in its
     stack (:func:`structstudio.model.column_rebar.column_splice` says how the bars go on: a
@@ -458,34 +538,19 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     axis = _unit(pl.b - pl.a) * up  # (upwards)
     circular = (sec.shape or "").lower().startswith("circ")
     d2, d3 = sec.t3 * L, (sec.t2 or sec.t3) * L  # (along local 2, local 3; m)
-    if circular:
-        rc = d2 / 2 - cover - td - db / 2
-        n = max(r.bars_total, 0)
-        xy = [(rc * math.cos(2 * math.pi * i / n), rc * math.sin(2 * math.pi * i / n)) for i in range(n)]
-    else:
-        e2, e3 = d2 / 2 - cover - td - db / 2, d3 / 2 - cover - td - db / 2
-        xy = []
-        n2, n3 = max(r.bars_2, 2), max(r.bars_3, 2)
-        k = hug(_col_tie_R(m, r, td, db), td, db) if td > 0 else 0.0  # (corner bars rest in the ties' bends)
-        for i in range(n2):  # (the faces parallel to local 2, corners included)
-            y = -e2 + 2 * e2 * i / (n2 - 1)
-            if i in (0, n2 - 1):
-                y_c = y - math.copysign(k, y)
-                xy += [(y_c, -e3 + k), (y_c, e3 - k)]
-            else:
-                xy += [(y, -e3), (y, e3)]
-        for j in range(1, n3 - 1):  # (the faces parallel to local 3, between the corners)
-            x = -e3 + 2 * e3 * j / (n3 - 1)
-            xy += [(-e2, x), (e2, x)]
+    xy = column_bar_xy(m, r, sec)
     up_sp = column_splice(m, name, above)
     dn_sp = column_splice(m, below, name) if below is not None else None
     # a lap in the storey (special frames: about its middle): these bars start where it starts
     lap_lo = dn_sp["start"] / L if dn_sp is not None and dn_sp["kind"] == "lap" else 0.0
     lap_hi = lap_lo + (dn_sp["length"] / L if dn_sp is not None and dn_sp["kind"] == "lap" else 0.0)
+    # a mechanical splice: a sleeve only where a bar above is on the line of the bar below
+    joint = column_joint(m, name, above) if (above is not None and up_sp["kind"] == "mechanical") else None
+    sleeved = {i for i, _j in joint["pairs"]} if joint is not None else None
     if db > 0:
         hk = hooks_of(m, r.bar_size, db)
         R = (hk["bend"] + db) / 2 / L
-        for y2, y3 in xy:
+        for i_bar, (y2, y3) in enumerate(xy):
             p0 = pl.at(t_bot, y2 / L, y3 / L) + axis * min(lap_lo, length)
             p1 = pl.at(t_top, y2 / L, y3 / L)
             if up_sp["kind"] == "lap":  # (lapped into the column above)
@@ -494,7 +559,7 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
                 # (no lap permitted - a mechanical / welded splice at the floor, a sleeve on
                 # each bar; or lengths not known: the bars to the floor)
                 pts = np.array([p0, p1])
-                if up_sp["kind"] == "mechanical":
+                if up_sp["kind"] == "mechanical" and (sleeved is None or i_bar in sleeved):
                     half = axis * (2.5 * db / L)
                     out.splice.append((np.array([p1 - half, p1 + half]), 1.6 * db, name, r.bar_size))
             else:  # (nothing to go on with: up to under the floor's top bars, turned inwards)

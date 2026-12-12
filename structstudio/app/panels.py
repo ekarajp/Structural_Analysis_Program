@@ -1038,12 +1038,22 @@ class ResultsPanel(QtWidgets.QWidget):
         if file_guard.refuse(self, path, "Export Table"):  # (never over the open project)
             return
         try:
+            info = self.export_info()
             if isinstance(self._rows, UnitsTable):  # every row, written as it is made
-                export_rows(self._rows.iter_rows(), path, cols=self._rows.columns())
+                export_rows(self._rows.iter_rows(), path, cols=self._rows.columns(), info=info)
             else:
-                export_rows(self._rows, path)
+                export_rows(self._rows, path, info=info)
         except Exception as exc:
             QtWidgets.QMessageBox.warning(self, "Export", str(exc))
+
+    def export_info(self) -> dict:
+        """What an exported table is traced back by: the build, the model, the table and its
+        case, the units, the signs and what the results are of (P-N)."""
+        from ..provenance import provenance
+        status = self.doc.results_status()[0] if hasattr(self.doc, "results_status") else ""
+        return provenance(self.doc.model, self.doc.results, path=getattr(self.doc, "path", None),
+                          table=self.table_box.currentText().split(" (")[0], case=self.case_box.currentText(),
+                          status=status)
 
 
 class UnitsTable:
@@ -1232,20 +1242,42 @@ def table_in_display_units(model, kind: str, rows: List[dict]) -> List[dict]:
     return out
 
 
-def export_rows(rows, path: str, cols: Optional[List[str]] = None):
+def export_rows(rows, path: str, cols: Optional[List[str]] = None, info: Optional[dict] = None):
     """Write table rows (dicts; a list or an iterator, written as they come) to
     .csv or .xlsx (openpyxl when available).  ``cols``: the columns (default:
-    every column of the rows, in the order they first come)."""
+    every column of the rows, in the order they first come).  A row without a column or
+    with None in it (a joint with no story): an empty cell; a number that could not be
+    evaluated (NaN): "n/a" - neither is a zero.
+    ``info`` (structstudio.provenance): what the table is traced back by - a sheet "About" of
+    the workbook, a file ``<path>.meta.json`` beside the CSV (which stays a plain table)."""
+    from ..provenance import NOT_EVALUATED, provenance_rows, write_sidecar
     if cols is None:
         rows = list(rows)
         cols = _all_columns(rows)
+
+    def cell(r, c):
+        v = r.get(c)
+        if v is None:
+            return ""
+        if isinstance(v, float) and v != v:
+            return NOT_EVALUATED
+        return v
+    if info is not None:
+        info = dict(info, columns=list(cols))
     if path.lower().endswith(".xlsx"):
         from openpyxl import Workbook
         wb = Workbook()
         ws = wb.active
         ws.append(cols)
         for r in rows:
-            ws.append([r.get(c, "") for c in cols])
+            ws.append([cell(r, c) for c in cols])
+        if info is not None:
+            about = wb.create_sheet("About")
+            about.append(["Key", "Value"])
+            for k, v in provenance_rows(info):
+                about.append([k, v])
+            about.column_dimensions["A"].width = 24
+            about.column_dimensions["B"].width = 90
         wb.save(path)
     else:
         import csv
@@ -1253,7 +1285,9 @@ def export_rows(rows, path: str, cols: Optional[List[str]] = None):
             w = csv.DictWriter(fh, fieldnames=cols)
             w.writeheader()
             for r in rows:
-                w.writerow({c: r.get(c, "") for c in cols})
+                w.writerow({c: cell(r, c) for c in cols})
+        if info is not None:
+            write_sidecar(path, info)
 
 
 class LogPanel(QtWidgets.QPlainTextEdit):

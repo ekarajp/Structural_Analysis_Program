@@ -136,6 +136,12 @@ def offset_notes(model, below: str, above: str, below_sec: str, above_sec: str, 
     bars.  ``k``: model length -> ``unit``."""
     L = model.units.factor("length")
     out = []
+    fa = model.frames.get(above)
+    if fa is not None and (own_bars(fa) is None or not is_concrete_frame(model, above)):
+        # (a steel column or one without bars above: there are no bars to bend over to or to
+        # give dowels for - the bars below end in the floor and the splice says so; RD04,
+        # 2026-12-12: both lines were shown for a steel column above)
+        return out
     d2, d3 = face_setbacks(model, below_sec, above_sec)
     pairs = [("both sides", d2)] if abs(d2 - d3) < 1e-9 else [("local 2", d2), ("local 3", d3)]
     for axis, d in pairs:
@@ -211,10 +217,17 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
         out["rule"] = (f"mechanical or welded splice, no lap above No. 36 ({size}: ACI 318-19 25.5.1.1)"
                        if "25.5.1.1" in (d["lap_note"] or "") else f"{size}: {d['lap_note'] or 'no lap'}")
         out["notes"].append(out["rule"])
+        _match_bars(model, lower, upper, lo, up, out)
         return out
     out["kind"] = "lap"
+    out["own"] = (a["lap"], b["lap"])  # (the lap of each column's bars in its own concrete, m)
     if abs(da - db) < 1e-9:
         out["length"] = max(a["lap"], b["lap"])
+        if abs(a["lap"] - b["lap"]) > 1e-6:
+            # (one size, two concretes or steels: the longer lap is the joint's - said, with
+            # whose it is, where the shorter one could be read alone - RD03, 2026-12-12)
+            out["governs"] = upper if b["lap"] > a["lap"] else lower
+            out["rule"] = f"lap of {out['governs']} governs"
     else:
         (s_small, small), (s_large, large) = ((lo.bar_size, a), (up.bar_size, b)) if da < db else \
             ((up.bar_size, b), (lo.bar_size, a))
@@ -231,12 +244,121 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
     return out
 
 
+def _match_bars(model, lower: str, upper: str, lo, up, out: dict) -> None:
+    """A mechanical splice: which bars below have a bar above on their line (where the bars
+    really lie - the 3-D bars' own places).  The counts into ``out`` and, where a bar has no
+    partner, a problem: its end is to be detailed (CD02, 2026-12-12)."""
+    try:
+        from ..app.rebar_3d import column_joint
+    except ImportError:  # (no 3-D geometry in this installation: nothing claimed)
+        return
+    j = column_joint(model, lower, upper, r_lower=lo, r_upper=up)
+    if j is None:
+        return
+    n_lo, n_up = len(j["lower"]), len(j["upper"])
+    out["matched"], out["lower_only"], out["upper_only"] = len(j["pairs"]), len(j["lower_only"]), len(j["upper_only"])
+    out["notes"].append(f"{len(j['pairs'])} of {n_lo} bars in line with a bar of {upper}")
+    if j["lower_only"]:
+        out["problems"].append(f"{len(j['lower_only'])} of {n_lo} bars of {lower} have no bar above in line: "
+                               "detail where they end")
+    if j["upper_only"]:
+        out["problems"].append(f"{len(j['upper_only'])} of {n_up} bars of {upper} have no bar below in line: "
+                               "detail where they start")
+
+
+def splice_details(model, lower: str, upper: str) -> Optional[dict]:
+    """Everything about the joint of column ``lower`` with ``upper`` on it that a reader of
+    the table or of the window would otherwise piece together from two rows (P-I,
+    2026-12-12): the splice of :func:`column_splice` and with it
+
+    "members": (lower, upper), "materials": for each the concrete of its section with f'c and
+    the steel of its bars with fy (MPa), "exact": the length before any rounding (m), "own":
+    each column's own lap, "room": the height the lap may take (m) with "room_rule" (special
+    frames: half the clear height of the column above, ACI 318-19 18.7.4.4; else None: no
+    limit of this kind), "in_line" / "lower_alone" / "upper_alone": the bars below with a bar
+    above on their line and those without one, each as (y2, y3) in metres in its own
+    column's section (where the bars really lie - the 3-D bars' places).  None: no joint."""
+    if lower not in model.frames or upper not in model.frames:
+        return None
+    lo, up = own_bars(model.frames[lower]), own_bars(model.frames[upper])
+    if lo is None:
+        return None
+    from .seismic import frame_kind, seismic_on
+    L = model.units.factor("length")
+    sp = column_splice(model, lower, upper)
+    out = dict(sp)
+    out["members"] = (lower, upper)
+    out["exact"] = sp["length"]
+
+    def mats(frame, r):
+        sec = model.frame_sections.get(model.frames[frame].section)
+        cm = model.materials.get(sec.material) if sec is not None else None
+        sm = model.materials.get(r.long_material) if r is not None else None
+        to_mpa = model.units.factor("stress") / 1e6
+        return {"concrete": getattr(cm, "name", ""), "fc": (cm.fc or 0.0) * to_mpa if cm is not None and cm.fc else 0.0,
+                "steel": getattr(sm, "name", ""), "fy": (sm.fy or 0.0) * to_mpa if sm is not None and sm.fy else 0.0,
+                "size": r.bar_size if r is not None else ""}
+    out["materials"] = (mats(lower, lo), mats(upper, up))
+    out["room"], out["room_rule"] = None, ""
+    if sp["kind"] == "lap" and seismic_on(model) and frame_kind(model) == "special":
+        out["room"] = clear_height(model, upper) * L / 2.0
+        out["room_rule"] = "half the clear height above (ACI 318-19 18.7.4.4)"
+    out["in_line"], out["lower_alone"], out["upper_alone"] = [], [], []
+    if up is not None and is_concrete_frame(model, upper):
+        try:
+            from ..app.rebar_3d import column_bar_xy, column_joint
+        except ImportError:
+            return out
+        j = column_joint(model, lower, upper)
+        if j is not None:
+            xy_lo = column_bar_xy(model, lo, model.frame_sections[model.frames[lower].section])
+            xy_up = column_bar_xy(model, up, model.frame_sections[model.frames[upper].section])
+            out["in_line"] = [(xy_lo[i], xy_up[k]) for i, k in j["pairs"]]
+            out["lower_alone"] = [xy_lo[i] for i in j["lower_only"]]
+            out["upper_alone"] = [xy_up[k] for k in j["upper_only"]]
+    return out
+
+
+def splice_detail_lines(d: dict, k: float = 1000.0, unit: str = "mm") -> List[str]:
+    """:func:`splice_details` in short lines (a tooltip, a table's cell)."""
+    lower, upper = d["members"]
+    (a, b) = d["materials"]
+    lines = [f"{lower}: {a['size']}, {a['steel'] or '-'} fy {a['fy']:.0f} MPa, {a['concrete'] or '-'} f'c {a['fc']:.0f} MPa"]
+    if b["size"]:
+        lines.append(f"{upper}: {b['size']}, {b['steel'] or '-'} fy {b['fy']:.0f} MPa, "
+                     f"{b['concrete'] or '-'} f'c {b['fc']:.0f} MPa")
+    if d["kind"] == "lap":
+        exact = d["exact"] * 1000.0
+        lines.append(f"lap {exact:.3f} mm before rounding" + (f" - {d['rule']}" if d["rule"] else ""))
+        own = d.get("own")
+        if own:
+            lines.append(f"alone: {lower} {own[0] * 1000:.0f} mm, {upper} {own[1] * 1000:.0f} mm")
+        if d["room"] is not None:
+            lines.append(f"room {d['room'] * 1000:.0f} mm: {d['room_rule']}")
+    elif d["kind"] == "mechanical":
+        lines.append(d["rule"])
+    lines += [n for n in d["notes"] if n not in lines and n != d["rule"]]
+    n_pairs = len(d["in_line"])
+    if n_pairs or d["lower_alone"] or d["upper_alone"]:
+        lines.append(f"bars in line {n_pairs}; alone below {len(d['lower_alone'])}, above {len(d['upper_alone'])}")
+    return lines
+
+
+def splice_length_text(v: float, k: float = 1000.0, unit: str = "mm") -> str:
+    return (f"{v * k:.0f}" if k >= 100 else f"{v * k:.3g}") + f" {unit}"
+
+
 def splice_text(sp: dict, k: float = 1000.0, unit: str = "mm") -> str:
     """A splice of :func:`column_splice` in a line ("" where there is nothing to say)."""
     if sp["kind"] == "lap":
-        f = (f"{sp['length'] * k:.0f}" if k >= 100 else f"{sp['length'] * k:.3g}")
-        return f"lap {f} {unit}" + (f", {sp['rule']}" if sp["rule"] else "")
+        text = f"lap {splice_length_text(sp['length'], k, unit)}" + (f", {sp['rule']}" if sp["rule"] else "")
+        own = sp.get("own")
+        if sp.get("governs") and own:  # (the other column's own, shorter lap: whose it is)
+            text += f" ({splice_length_text(min(own), k, unit)} in the other column alone)"
+        return text
     if sp["kind"] == "mechanical":
+        if "matched" in sp:
+            return f"{sp['rule']}; {sp['matched']} bars in line"
         return sp["rule"]
     return "; ".join(sp["notes"])
 
@@ -318,9 +440,10 @@ def _signature(r: ColumnReinforcement, circular: bool) -> tuple:
 
 # ------------------------------------------------------------------------- copying the bars
 def copy_to_columns(model, source: str, targets: Sequence[str]) -> dict:
-    """The bars of column ``source`` given to each of ``targets`` of the same section size;
-    {"done": [columns], "skipped": [(column, why)]}."""
+    """The bars of column ``source`` given to each of ``targets`` of the same section size and
+    of a concrete material; {"done": [columns], "skipped": [(column, why)]}."""
     from .beam_rebar import same_size
+    from .reinforcement import not_concrete_reason
     r = own_bars(model.frames[source])
     out = {"done": [], "skipped": []}
     if r is None:
@@ -331,6 +454,10 @@ def copy_to_columns(model, source: str, targets: Sequence[str]) -> dict:
             continue
         f = model.frames[t]
         if f.type != "Column":
+            continue
+        why = not_concrete_reason(model, t)
+        if why:  # (before anything is written: a steel or aluminium member never gets bars, CD07)
+            out["skipped"].append((t, why))
             continue
         if not same_size(model, sec, f.section):
             out["skipped"].append((t, f"another size ({f.section}; the bars are of {sec})"))
@@ -452,7 +579,7 @@ def column_rows(model) -> List[dict]:
         lap = lengths_text(set_lengths(model, "Column", r, [f.section]), 1000.0, "mm", "Column")
         if n in above:  # (how the bars go on into the column above, where that is not their own lap)
             sp = column_splice(model, n, above[n])
-            if sp["kind"] != "lap" or sp["sizes"][0] != sp["sizes"][1] or sp["problems"]:
+            if sp["kind"] != "lap" or sp["sizes"][0] != sp["sizes"][1] or sp["problems"] or sp.get("governs"):
                 said = "; ".join(x for x in [splice_text(sp)] + sp["problems"] if x)
                 if said:
                     lap += f" | to {above[n]} above: {said}"

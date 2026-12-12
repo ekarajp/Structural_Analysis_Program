@@ -1938,6 +1938,10 @@ class Model:
                 if not fin(v) or v <= 0:
                     err("REBAR_SIZE", f"Bar size {name!r}: its {what} must be a finite number > 0 (it is {v!r}) - "
                         "Define > Reinforcing Bar Sizes", f"rebar_sizes.{name}")
+            mass = getattr(rs, "mass", None)
+            if mass is not None and (not fin(mass) or mass <= 0):
+                err("REBAR_SIZE", f"Bar size {name!r}: its mass must be a finite number > 0 (it is {mass!r}) - "
+                    "Define > Reinforcing Bar Sizes", f"rebar_sizes.{name}")
         for name, m in self.materials.items():
             if fin(m.nu) and not (-1.0 < m.nu < 0.5):
                 err("INVALID_MATERIAL", f"Material {name!r}: Poisson's ratio {m.nu:g} must be in (-1, 0.5)",

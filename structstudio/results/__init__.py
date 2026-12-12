@@ -259,6 +259,86 @@ class Results:
             return best, bound
         return np.array(self.displacement_envelope(case).governing(), float), True
 
+    def displacement_trace(self, case: str, point: Optional[str] = None, node: Optional[int] = None,
+                           comps: Sequence[int] = (0, 1, 2)) -> dict:
+        """Where the displacement a picture of ``case`` gives a joint comes from (P-F,
+        2026-12-12) - at ``point`` / mesh ``node``, or (neither given) where the picture's
+        value is largest:
+
+        {"case", "node", "point" ("" for a node of the mesh), "xyz" (model units), "value":
+         the resultant shown, "components": (UX, UY, UZ) with their signs (model units),
+         "kind": what kind of result it is, "bound": True when the components do not occur
+         together (the value is then an upper bound of the resultant), "chain": the case and,
+         for an envelope, the item that gives this joint its value (down to a load case),
+         "scale": the product of the items' scale factors, "time": the time of the largest
+         resultant among the steps recorded (None: no history of this node), "at_time": the
+         resultant at that time, "steps": for a time history {"extremes": what the extremes
+         are of ("all" its steps), "recorded": the number of steps recorded}, "notes": [..]}."""
+        comps = list(comps)
+        D, bound = self.shown_displacements(case, comps)
+        D = np.asarray(D, float)
+        size = np.linalg.norm(D[:, comps], axis=1) if len(D) else np.zeros(0)
+        if point is not None:
+            nid = self._node_of_point(point)
+        elif node is not None:
+            nid = int(node)
+        else:
+            if not len(size):
+                raise ModelError("NO_RESULTS", f"Case {case!r} has no displacements")
+            nid = int(np.argmax(size))
+        nd = self.am.nodes[nid]
+        out = {"case": case, "node": nid, "point": nd.point or "",
+               "xyz": tuple(float(v) / self.U.factor("length") for v in nd.xyz[:3]),
+               "value": float(size[nid]), "components": tuple(float(v) for v in D[nid, :3]),
+               "bound": bool(bound), "kind": "load case", "chain": [case], "scale": 1.0,
+               "time": None, "at_time": None, "steps": None, "notes": []}
+        combos = self.model.load_combinations
+        if case in combos:
+            kind = combo_kind(combos[case].type)
+            if kind == "envelope":
+                best = None
+                for it in self._combo(case).items:
+                    Di, _b = self.shown_displacements(it.name, comps)
+                    n = float(np.linalg.norm(np.asarray(Di, float)[nid, comps] * float(it.scale)))
+                    if best is None or n > best[0]:
+                        best = (n, it)
+                if best is not None:
+                    sub = self.displacement_trace(best[1].name, node=nid, comps=comps)
+                    out["chain"] = [case] + sub["chain"]
+                    out["scale"] = float(best[1].scale) * sub["scale"]
+                    for key in ("time", "at_time", "steps"):
+                        out[key] = sub[key]
+                    out["notes"] = list(sub["notes"])
+                    out["kind"] = "envelope: the item that moves this joint most"
+                    if sub["at_time"] is not None:
+                        out["at_time"] = sub["at_time"] * abs(float(best[1].scale))
+            else:
+                out["kind"] = {"linearadd": "combination: sum of its items", "absolute": "combination: absolute sum",
+                               "srss": "combination: SRSS", "range": "combination: range"}.get(kind, f"combination ({kind})")
+                if bound:
+                    out["notes"].append("the items' extremes do not occur together")
+            return out
+        r = self._case(case)
+        th = self._th_env(r)
+        if th is not None and th.get("disp_max") is not None:
+            h = r.history
+            out["kind"] = "time history: the largest of each component over time"
+            out["steps"] = {"extremes": th.get("steps", "all"), "recorded": int(len(h["time"])) if "time" in h else 0}
+            out["notes"].append("the components' extremes do not occur at one time")
+            mon = list(h.get("monitor_nodes") or [])
+            if nid in mon and "displacements" in h and "time" in h and len(h["time"]):
+                U = np.asarray(h["displacements"])[:, mon.index(nid), :] / self.U.factor("length")
+                res = np.linalg.norm(U[:, comps], axis=1)
+                k = int(np.argmax(res))
+                out["time"], out["at_time"] = float(h["time"][k]), float(res[k])
+                out["notes"].append("time: of the steps recorded")
+            else:
+                out["notes"].append("no history recorded for this joint (monitor it for its time)")
+        elif r.is_envelope:
+            out["kind"] = "response spectrum: combined peaks"
+            out["notes"].append("peaks have no sign and do not occur together")
+        return out
+
     def joint_displacements(self, case: str, points: Optional[Iterable[str]] = None) -> List[dict]:
         env = self.displacement_envelope(case)
         rows = []

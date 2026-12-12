@@ -216,6 +216,7 @@ class MenuCommandsMixin:
             "options.units": self.options_units,
             "options.tolerances": self.options_tolerances,
             "options.number_format": self.options_number_format,
+            "options.autosave": self.options_autosave,
             "options.arrange": self.arrange_windows,
             "options.colors_display": lambda: self.edit_colors_tab(0),
             "options.colors_output": lambda: self.edit_colors_tab(1),
@@ -227,6 +228,7 @@ class MenuCommandsMixin:
             "help.help": self.show_help,
             "help.docs": self.show_help,
             "help.about": self.show_about,
+            "help.features": self.show_feature_status,
         }
         for mode in ("add", "remove"):
             for t in OBJECT_TYPES:
@@ -2343,6 +2345,30 @@ class MenuCommandsMixin:
             pass
         self.statusBar().showMessage(f"Number format: {labels[key]} (decimal sign '{N.decimal_sign()}')", 5000)
 
+    def options_autosave(self):
+        """Options > Auto Save Model: how often the unsaved work is kept as a recovery point
+        (minutes; 0 - never).  The project's own file is written by Save only (P-B)."""
+        now = self._recovery_minutes()
+        v = ask(self, "Auto Save", [("minutes", "Recovery point every [min]", float(now))],
+                note="Unsaved work is kept beside the program's settings and offered after a crash. "
+                     "0: none kept. The project file itself is written only by Save.")
+        if not v:
+            return
+        try:
+            minutes = float(v["minutes"])
+        except (TypeError, ValueError):
+            minutes = -1.0
+        import math
+        if not math.isfinite(minutes) or minutes < 0 or minutes > 1440:
+            QtWidgets.QMessageBox.warning(self, "Auto Save", "Type minutes from 0 to 1440 (0: none).")
+            return
+        try:
+            self.settings_store().setValue("recovery/minutes", minutes)
+        except Exception:
+            pass
+        self.statusBar().showMessage("Recovery points: off" if minutes == 0 else
+                                     f"Recovery point every {minutes:g} min of unsaved work", 5000)
+
     def edit_colors_tab(self, index: int):
         d = self.colors_dialog()
         tabs = d.findChild(QtWidgets.QTabWidget)
@@ -2393,9 +2419,23 @@ class MenuCommandsMixin:
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(readme))
 
     def show_about(self):
-        QtWidgets.QMessageBox.about(self, "About Structural Studio",
-                                    f"Structural Studio {__version__}\nObject-based building analysis program.\n"
-                                    f"Entries marked planned are not available yet.")
+        QtWidgets.QMessageBox.about(self, "About Structural Studio", self.about_text())
+
+    def show_feature_status(self):
+        """Help > Feature Status: every command of the menus as available / by context /
+        planned, the standards and analysis cases of this build (P-M)."""
+        from .feature_status import FeatureStatusDialog
+        FeatureStatusDialog(self).exec()
+
+    def about_text(self) -> str:
+        """The version and the build (a hash of the program's own files - the same in About, in
+        the exported files and in the launcher's check), where the program runs from."""
+        from ..provenance import build_id
+        b = build_id()
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        return (f"Structural Studio {b['version']}\nBuild {b['build']}" + (f" [{b['tag']}]" if b["tag"] else "") +
+                f"\n{root}\n\nObject-based building analysis program.\n"
+                "Entries marked planned are not available yet.")
 
 
 def pick_mode(parent, n_modes: dict, case: str, mode: int):

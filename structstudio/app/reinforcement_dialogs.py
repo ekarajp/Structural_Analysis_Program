@@ -1108,7 +1108,8 @@ def support_geometry(model, line) -> dict:
                         gx, gy = pb.x - pa.x, pb.y - pa.y
                         gn = math.hypot(gx, gy) or 1.0
                         sn = max(abs(ux * gy / gn - uy * gx / gn), 0.2)
-                    w, gd = (sec.t2 or 0.3) * L / sn, sec.t3 * L
+                    from ..model.reinforcement import cage_width  # (a T girder: its web)
+                    w, gd = cage_width(m, fr.section) / sn, sec.t3 * L
                     break
         elif sp.kind == "column":
             w = 0.40
@@ -2496,8 +2497,10 @@ def rebar_table_rows(model, frames_out: Optional[list] = None) -> List[List[str]
     return out
 
 
-def export_rebar_table(model, path: str) -> int:
-    """The rebar sets table to ``path``: .xlsx (when openpyxl is there) or .csv; rows written."""
+def export_rebar_table(model, path: str, info: Optional[dict] = None) -> int:
+    """The rebar sets table to ``path``: .xlsx (when openpyxl is there) or .csv; rows written.
+    ``info`` (structstudio.provenance): a sheet "About" of the workbook / ``<path>.meta.json``
+    beside the CSV - the build, the model, the units (P-N)."""
     rows = rebar_table_rows(model)
     head = [t for _k, t in TABLE_COLUMNS]
     if path.lower().endswith(".xlsx"):
@@ -2525,6 +2528,12 @@ def export_rebar_table(model, path: str) -> int:
             letter = ws.cell(row=1, column=i + 1).column_letter
             ws.column_dimensions[letter].width = min(60, max(10, max(len(str(r[i])) for r in [head] + rows) + 2))
         ws.freeze_panes = "C2"
+        if info is not None:
+            from ..provenance import provenance_rows
+            about = wb.create_sheet("About")
+            about.append(["Key", "Value"])
+            for k, v in provenance_rows(dict(info, columns=head)):
+                about.append([k, v])
         wb.save(path)
     else:
         import csv
@@ -2532,6 +2541,9 @@ def export_rebar_table(model, path: str) -> int:
             w = csv.writer(fh)
             w.writerow(head)
             w.writerows(rows)
+        if info is not None:
+            from ..provenance import write_sidecar
+            write_sidecar(path, dict(info, columns=head))
     return len(rows)
 
 
@@ -2612,7 +2624,10 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         if not os.path.splitext(path)[1]:
             path += ".xlsx" if "xlsx" in chosen else ".csv"
         try:
-            n = export_rebar_table(self.model, path)
+            from ..provenance import provenance
+            doc = self.window_.doc
+            n = export_rebar_table(self.model, path, provenance(self.model, path=getattr(doc, "path", None),
+                                                               table="Rebar sets"))
         except Exception as exc:  # (a file open elsewhere ...)
             QtWidgets.QMessageBox.warning(self, "Export", f"Could not write {path}: {exc}")
             return

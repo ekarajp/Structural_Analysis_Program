@@ -41,6 +41,7 @@ class ChecksPanel(QtWidgets.QWidget):
     Where | Problem | Standard.  ``picked`` gives a row's target."""
 
     picked = QtCore.Signal(object)
+    picked_item = QtCore.Signal(object)  # (the whole row: what it carries beside its target)
     toggled = QtCore.Signal(bool)
     height_changed = QtCore.Signal()
 
@@ -117,7 +118,7 @@ class ChecksPanel(QtWidgets.QWidget):
         for it in self.items:
             row = QtWidgets.QTreeWidgetItem([it["where"], it["text"], it["clause"] or "-"])
             row.setIcon(0, icons.get(it["severity"], icons[WARNING]))
-            row.setToolTip(1, it["text"])
+            row.setToolTip(1, "\n".join([it["text"]] + list(it.get("detail") or [])))
             row.setData(0, QtCore.Qt.UserRole, it["target"])
             self.table.addTopLevelItem(row)
         warn = [it for it in self.items if it["severity"] == WARNING]
@@ -156,8 +157,12 @@ class ChecksPanel(QtWidgets.QWidget):
 
     def _clicked(self, row: QtWidgets.QTreeWidgetItem, _col: int):
         target = row.data(0, QtCore.Qt.UserRole)
+        i = self.table.indexOfTopLevelItem(row)  # (before ``picked``: what it shows may refill the table)
+        it = self.items[i] if 0 <= i < len(self.items) else None
         if target is not None:
             self.picked.emit(target)
+        if it is not None:
+            self.picked_item.emit(it)
 
     def texts(self) -> List[str]:
         """Each row as one line (the clause after it) - for the tests and a copy."""

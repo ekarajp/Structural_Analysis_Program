@@ -2486,6 +2486,23 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
         vmax = max(vmax, float(FV.max()))
     lut, (vmin, vmax), step = result_lut(0.0, vmax or 1e-12)
     actors: List[vtk.vtkProp] = []
+    if mode is None and len(used):
+        # where the largest value of what this window shows is, and what it comes from: a label
+        # on it (P-F - the colour alone names neither the place, the event nor the sign)
+        try:
+            top = int(used[int(np.argmax(mag[used]))])
+            tr = results.displacement_trace(case, node=top)
+            said = f"max {tr['value'] * fac:.4g} {unit}" + (f" - {tr['chain'][-1]}" if len(tr["chain"]) > 1 else "") + \
+                (" - upper bound" if tr["bound"] else "")
+            mp, mt = vtk.vtkPoints(), vtk.vtkStringArray()
+            mp.InsertNextPoint(*[float(v) for v in X[top]])
+            mt.InsertNextValue(said)
+            marker = _text_labels(mp, mt, COLORS["text"], _text_pt(0), background=True)
+            marker.trace_text = said  # (for the tests and whoever asks what the label says)
+        except Exception:  # (a label must never take the picture away)
+            marker = None
+    else:
+        marker = None
     line_off = np.concatenate([[0], np.cumsum(plan.n + 1)]).astype(np.int64)
     if extruded:  # real sections bending with the joints, shells with their thickness
         from .result_view import ScalarMesh, frame_rings, mapped_actor, thick_shell, thick_shells, tube_rings
@@ -2550,6 +2567,8 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
         actors.append(actor)
     if len(ring_pts):
         actors.append(_release_rings(list(ring_pts)))
+    if marker is not None:  # (after the shape, before the scale: the scale stays the last)
+        actors.append(marker)
     actors.append(legend_bar(lut, title, vmin, vmax, step))
     return actors, scale
 
@@ -2729,6 +2748,31 @@ def _shown_displacements(results, case: str) -> np.ndarray:
         return results.shown_displacements(case)[0]
     env = results.displacement_envelope(case)
     return env.governing() if hasattr(env, "governing") else env.max
+
+
+def trace_lines(model: Model, trace: dict, scale: Optional[float] = None) -> List[str]:
+    """A :meth:`Results.displacement_trace` as the short lines the reader of a coloured
+    picture needs to check it (P-F): the value with its unit and where, the components with
+    their signs (a sign is never told by colour alone), the case and - an envelope - the item
+    it comes from, its time when there is one, what kind of value it is, and how many times
+    the shape is magnified."""
+    k, unit = display_length(model)
+    cu = model.units.length
+    where = trace["point"] or "mesh node at (" + ", ".join(f"{v:.4g}" for v in trace["xyz"]) + f") {cu}"
+    ux, uy, uz = (v * k for v in trace["components"])
+    lines = [f"{trace['value'] * k:.4g} {unit} at {where}" + (" - upper bound" if trace["bound"] else ""),
+             f"UX {ux:+.4g}, UY {uy:+.4g}, UZ {uz:+.4g} {unit}",
+             " > ".join(trace["chain"]) + (f" (x {trace['scale']:g})" if abs(trace["scale"] - 1.0) > 1e-12 else ""),
+             trace["kind"]]
+    st = trace.get("steps")
+    if st:
+        lines.append(f"extremes of {st['extremes']} steps; {st['recorded']} recorded")
+    if trace.get("time") is not None:
+        lines.append(f"t = {trace['time']:.4g} s: {trace['at_time'] * k:.4g} {unit} together (recorded steps)")
+    lines += list(trace.get("notes") or [])
+    if scale is not None:
+        lines.append(f"shape x {scale:.4g}")
+    return lines
 
 
 def displacement_is_bound(results, case: str) -> bool:

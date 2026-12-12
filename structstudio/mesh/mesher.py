@@ -30,7 +30,7 @@ from . import tendons as TD
 from .panel_loads import membrane_floors, panel_loads_to_members
 from .analysis_model import (AnalysisModel, Body, Constraint, RigidLink, ElementLoad, FrameElement, Node, ShellElement,
                              ShellLoad, Tie)
-from .geometry import (beam_axis_shift, column_containing, cross3, member_through, frame_axes, joint_axes, point_on_segment, polygon_centroid, polygon_normal, polygon_polar_inertia,
+from .geometry import (divisions, restore_coordinate_noise, set_coordinate_noise, beam_axis_shift, column_containing, cross3, member_through, frame_axes, joint_axes, point_on_segment, polygon_centroid, polygon_normal, polygon_polar_inertia,
                        quad_tributary_areas, segment_intersection, shell_axes, transformed_axes, unit)
 
 G_SI = 9.80665
@@ -1785,7 +1785,7 @@ class Mesher:
                         xyz = ga + t * (gb - ga)
                         self._cut_frames_at_node(xyz)
                         take(xyz)
-            n = int(math.ceil(L / h - 1e-9))
+            n = divisions(L, h, least=0)
             if n < 2:
                 continue
             for k in range(1, n):
@@ -2718,7 +2718,7 @@ class Mesher:
         if size is None or size <= 0:
             n = self.opts.default_divisions
             return n, n
-        return max(1, int(math.ceil(l1 / size - 1e-9))), max(1, int(math.ceil(l2 / size - 1e-9)))
+        return divisions(l1, size), divisions(l2, size)
 
     @staticmethod
     def _grid_patches(pts: np.ndarray, tol: float):
@@ -3018,4 +3018,12 @@ def build_analysis_model(model: Model, options: Optional[MeshOptions] = None, pr
     """Mesh the model; ``progress(fraction 0..1, message)`` reports the steps."""
     ms = Mesher(model, options)
     ms.progress = progress
-    return ms.build()
+    # what the coordinates can tell of a length: at survey coordinates (millions of metres)
+    # coarser than near the origin - the counts of elements must not depend on it (P-H)
+    L = model.units.factor("length")
+    largest = max((abs(v) for p in model.points.values() for v in (p.x, p.y, p.z)), default=0.0) * L
+    before = set_coordinate_noise(largest)
+    try:
+        return ms.build()
+    finally:
+        restore_coordinate_noise(before)

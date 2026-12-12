@@ -269,6 +269,14 @@ class ColumnSectionView(_View):
         self.k, self.unit = 1000.0, "mm"
         self.problem = ""
         self.agg = 0.0  # nominal maximum aggregate (m; 0: 20 mm assumed)
+        # the bars of a joint picked in the checks: [(y2, y3, "paired" | "alone")] in metres
+        # from the section's centre - a ring on each, a cross too on one with no partner
+        self.marks: List[tuple] = []
+        self.marks_note = ""
+
+    def set_marks(self, marks, note: str = ""):
+        self.marks, self.marks_note = list(marks or []), note
+        self.update()
 
     def set_data(self, shape, n2, n3, n_round, db, tie_d, cover, legs2, legs3, k, unit):
         self.shape, self.n2, self.n3, self.n_round = shape, n2, n3, n_round
@@ -368,10 +376,19 @@ class ColumnSectionView(_View):
         for x, y in bars:
             p.drawEllipse(QtCore.QPointF(x, y), rad, rad)
         p.setBrush(QtCore.Qt.NoBrush)
+        for y2, y3, kind in self.marks:  # (local 3 across, local 2 up)
+            mx, my, mr = cx + y3 * s, cy - y2 * s, rad + 4.0
+            p.setPen(_pen("#1e8449" if kind == "paired" else "#c0392b", 2.0))
+            p.drawEllipse(QtCore.QPointF(mx, my), mr, mr)
+            if kind != "paired":  # (not by colour alone: a cross on a bar with no partner)
+                p.drawLine(QtCore.QPointF(mx - mr, my - mr), QtCore.QPointF(mx + mr, my + mr))
+                p.drawLine(QtCore.QPointF(mx - mr, my + mr), QtCore.QPointF(mx + mr, my - mr))
         p.setPen(fg)
         f = p.font()
         f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
         p.setFont(f)
+        if self.marks_note:
+            p.drawText(QtCore.QRectF(r.left(), r.top() + 2, r.width(), 16), QtCore.Qt.AlignCenter, self.marks_note)
         bottom = cy + H * s / 2
         if circle:
             txt = f"D {length_text(W * self.k, self.unit, True)} {self.unit},  {self.n_round} bars"

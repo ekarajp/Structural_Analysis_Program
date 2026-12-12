@@ -1251,6 +1251,25 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                                load_pattern=None if lp in ("", "(none)") or multi else lp,
                                load_factors=self.state.load_factors if multi else None,
                                load_title=self.state.load_title if multi else "")
+        self._say_trace()
+
+    def displacement_trace_text(self) -> str:
+        """What the coloured deformed shape on screen shows at its largest value: the value and
+        unit, where, the signed components, the case / item, the time when there is one and
+        what kind of value it is ("" when no deformed shape of a case is shown) - P-F."""
+        res, case = self.doc.results, self.case_box.currentText()
+        if res is None or not case or not self.act_deformed.isChecked() or self.mode_box.value() > 0:
+            return ""
+        try:
+            from . import scene
+            return " | ".join(scene.trace_lines(self.doc.model, res.displacement_trace(case)))
+        except Exception:
+            return ""
+
+    def _say_trace(self):
+        text = self.displacement_trace_text()
+        if text:
+            self.state.status.emit("Max displacement: " + text)
 
     LOAD_SELECTION = "__show_loads__"
 
@@ -3088,6 +3107,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             tmp = f"{path}.{os.getpid()}.tmp"
             try:
                 data = self.doc.results.to_dict(combinations=v["combos"], shells=v["shells"])
+                from ..provenance import provenance  # (what the file is traced back by - P-N)
+                data = {"provenance": provenance(self.doc.model, self.doc.results, path=self.doc.path,
+                                                 status=self.doc.results_status()[0]), **data}
                 try:  # (complete, then in place: a failure part way leaves the file that was there)
                     with open(tmp, "w", encoding="utf-8") as fh:
                         json.dump(data, fh, indent=1)

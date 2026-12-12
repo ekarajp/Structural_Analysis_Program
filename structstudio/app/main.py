@@ -142,7 +142,19 @@ def _warm_new_model(settings) -> None:
     threading.Thread(target=work, name="new-model-warm-up", daemon=True).start()
 
 
+def version_line() -> str:
+    """"Structural Studio 0.1.0 build <hash> [tag] - <the folder it runs from>": the same build
+    as Help > About and the exported files give (P-K: which program an entry point starts)."""
+    from ..provenance import build_text
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return f"Structural Studio {build_text()} - {root}"
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv if argv is None else argv)
+    if "--version" in argv[1:]:  # (no window: what a launcher or a check asks first)
+        print(version_line())
+        return 0
     _install_excepthook()
     _vtk_messages_to_file()
     from PySide6 import QtCore, QtWidgets
@@ -160,6 +172,7 @@ def main(argv=None) -> int:
     app.setApplicationName("Structural Studio")
     app.setStyle("Fusion")
     _log(f"start {' '.join(argv)}")
+    _log(version_line())
     _start_hang_watchdog(app)
     doc = Document()
     settings = QtCore.QSettings("StructuralStudio", "StructuralStudio")

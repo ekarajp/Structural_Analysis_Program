@@ -545,6 +545,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("News", "help.news"),
         ("Watch and Learn", "help.learn"),
         "-",
+        ("Feature Status...", "help.features"),
         ("About Structural Studio", "help.about"),
         ("Change Language", "help.language", "Ctrl+L"),
     ]),
@@ -568,6 +569,7 @@ def iter_commands(entries: Sequence[Entry] = None, path: Tuple[str, ...] = ()):
 
 
 PLANNED_TIP = "Planned - not available in this version yet"
+PLANNED_MARK = " (planned)"  # after the name of a menu entry that is not in this build
 
 
 def command_title(text: Optional[str]) -> Optional[str]:
@@ -650,6 +652,7 @@ class MenuBuilder:
                 if not any(a.isEnabled() for a in sub.actions() if not a.isSeparator()):
                     sub.menuAction().setToolTip(PLANNED_TIP)
                     sub.menuAction().setEnabled(False)
+                    sub.menuAction().setText(label + PLANNED_MARK)
                 continue
             if target in self.menus:
                 sub = menu.addMenu(label)
@@ -681,7 +684,9 @@ class MenuBuilder:
             self.actions[cid] = a
             self.implemented.append(cid)
             return a
-        a = QtGui.QAction(label, self.window)
+        # (told in its text, not only by its grey: a command that is off for now - no model, no
+        # selection - is grey too, and is not the same thing - P-M)
+        a = QtGui.QAction(label + PLANNED_MARK, self.window)
         a.setEnabled(False)
         a.setToolTip(PLANNED_TIP)
         a.setStatusTip(PLANNED_TIP)

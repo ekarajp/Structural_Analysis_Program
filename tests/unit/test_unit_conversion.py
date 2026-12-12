@@ -67,6 +67,7 @@ DIMENSIONLESS = {
     "ResponseSpectrumFunction": {"periods", "accelerations", "damping"},  # x the load's scale (an acceleration)
     "GroundDisplacement": {"rotations"},
     "FrameSection": {"rebar"},  # design data, not used by the analysis yet
+    "RebarSize": {"mass"},  # the nominal kg/m of its standard: kept as given in every unit system (CD05)
 }
 NUMERIC = ("float", "int", "Tuple", "List", "Dict", "list", "dict", "tuple", "Vec3")
 

@@ -661,6 +661,7 @@ def copy_to_spans(model, source: Span, targets: Sequence[Span]) -> dict:
     """The bars of ``source`` given to each of ``targets`` of the same section size - mirrored
     when its ends match the target's better that way (a continuous end to a continuous end);
     {"done": [(span, mirrored, [ends that differ])], "skipped": [(span, why)]}."""
+    from .reinforcement import not_concrete_reason
     r = read_span(model, source)
     out = {"done": [], "skipped": []}
     if r is None:
@@ -671,6 +672,10 @@ def copy_to_spans(model, source: Span, targets: Sequence[Span]) -> dict:
         if t.key() == source.key():
             continue
         secs = {model.frames[f].section for f in t.frames}
+        why = next((w for w in (not_concrete_reason(model, f) for f in t.frames) if w), "")
+        if why:  # (before anything is written: a steel or aluminium member never gets bars, CD07)
+            out["skipped"].append((t, why))
+            continue
         if not all(same_size(model, src_sec, s) for s in secs):
             out["skipped"].append((t, f"another size ({', '.join(sorted(secs))}; the bars are of {src_sec})"))
             continue

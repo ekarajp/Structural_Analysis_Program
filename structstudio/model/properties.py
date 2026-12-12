@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Tuple
 
 from .base import q
 
@@ -131,6 +131,23 @@ class RebarSize:
     area: float = q("area", 0.0)
     standard: str = ""  # catalog it came from (TIS 24, ASTM A615 ...) or "" for a user size
     notes: str = ""
+    # nominal mass per metre as its source gives it, always kg/m (a number of the standard,
+    # not a quantity of the project: no change of units touches it); None: there is none,
+    # what is shown is area x 7850 kg/m3 and says so (CD05, 2026-12-12: ASTM #4 of the
+    # catalog 0.994 kg/m went out as 1.013)
+    mass: Optional[float] = None
+
+
+REBAR_DENSITY = 7850.0  # kg/m3: the mass of a size that has no nominal one
+
+
+def rebar_mass(size: "RebarSize", units) -> Tuple[float, bool]:
+    """(mass per metre in kg/m, nominal?) of a bar size: the nominal mass of its source when
+    it has one, else its area x 7850 kg/m3 (and False, so that what shows it can say which)."""
+    m = getattr(size, "mass", None)
+    if isinstance(m, (int, float)) and math.isfinite(m) and m > 0:
+        return float(m), True
+    return size.area * units.factor("area") * REBAR_DENSITY, False
 
 
 @dataclass

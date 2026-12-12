@@ -29,7 +29,16 @@ def _fmt(v: float, digits: int = 4) -> str:
 
 
 def _mass_kg_m(size: RebarSize, units) -> float:
-    return size.area * units.factor("area") * 7850.0
+    from ..model.properties import rebar_mass
+    return rebar_mass(size, units)[0]
+
+
+def _mass_text(size: RebarSize, units) -> str:
+    """The mass cell: the nominal mass of the size, or the one worked out from its area with
+    a * (the note under the table says what the * is)."""
+    from ..model.properties import rebar_mass
+    mass, nominal = rebar_mass(size, units)
+    return _fmt(mass, 3) + ("" if nominal else " *")
 
 
 class RebarSizesDialog(QtWidgets.QDialog):
@@ -53,6 +62,9 @@ class RebarSizesDialog(QtWidgets.QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.itemChanged.connect(self._edited)
         left.addWidget(self.table, 1)
+        self.mass_note = QtWidgets.QLabel("* mass = area × 7850 kg/m³ (no nominal mass)")
+        self.mass_note.setStyleSheet("color: #666")
+        left.addWidget(self.mass_note)
         self.error = QtWidgets.QLabel("")
         self.error.setStyleSheet("color: #c0392b")
         self.error.setWordWrap(True)
@@ -65,7 +77,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
         self.btn_add.setToolTip("A size of your own (type its name and diameter; area = pi d^2 / 4)")
         self.btn_delete = QtWidgets.QPushButton("Delete")
         self.btn_import = QtWidgets.QPushButton("Import...")
-        self.btn_import.setToolTip("CSV: name, diameter (mm) [, area (mm2), standard]")
+        self.btn_import.setToolTip("CSV: name, diameter (mm) [, area (mm2), mass (kg/m), standard]")
         self.btn_export = QtWidgets.QPushButton("Export...")
         for b, f in ((self.btn_catalog, self.catalog), (self.btn_add, self.add), (self.btn_delete, self.delete),
                      (self.btn_import, self.import_file), (self.btn_export, self.export_file)):
@@ -86,7 +98,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
         t.setRowCount(len(self.sizes))
         for i, s in enumerate(self.sizes.values()):
             vals = (s.name, s.standard or "(user)", _fmt(s.diameter * self.du.factor("section_dim")),
-                    _fmt(s.area * self.du.factor("section_area")), _fmt(_mass_kg_m(s, self.model.units), 3))
+                    _fmt(s.area * self.du.factor("section_area")), _mass_text(s, self.model.units))
             for j, v in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(v)
                 it.setData(QtCore.Qt.UserRole, s.name)
@@ -104,6 +116,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
                     t.selectRow(i)
         self.btn_delete.setEnabled(bool(self.sizes))
         self.btn_export.setEnabled(bool(self.sizes))
+        self.mass_note.setVisible(any(" *" in (t.item(i, 4).text() if t.item(i, 4) else "") for i in range(t.rowCount())))
 
     def _edited(self, item):
         old = item.data(QtCore.Qt.UserRole)
@@ -130,12 +143,14 @@ class RebarSizesDialog(QtWidgets.QDialog):
                 s.diameter = d
                 s.area = math.pi * d * d / 4.0  # a new diameter: nominal area of a round bar
                 s.standard = ""
+                s.mass = None  # (no longer the size of the standard: its mass is worked out)
             elif item.column() == 3:
                 a = _positive(txt, "area") / self.du.factor("section_area")
                 if not (math.isfinite(a) and a > 0):
                     raise ValueError("area must be a finite number > 0")
                 s.area = a
                 s.standard = ""
+                s.mass = None
         except ValueError as exc:
             self.error.setText(str(exc))
             col = item.column()

@@ -25,7 +25,8 @@ DATA = os.path.join(os.path.dirname(__file__), "data")
 STEEL_FILES = ("steel_tis.csv", "steel_gb.csv", "steel_aisc.csv", "steel_en.csv")
 STEEL_COLUMNS = ("standard", "series", "name", "shape", "t3", "t2", "tf", "tw", "r", "r2", "lip", "t2b",
                  "A", "I33", "I22", "J", "mass", "slope")
-REBAR_COLUMNS = ("standard", "name", "diameter", "area", "mass")
+REBAR_COLUMNS = ("standard", "name", "diameter", "area", "mass", "mass_source")
+MASS_NOMINAL, MASS_COMPUTED = "nominal", "area x 7850 kg/m3"
 DIMS = ("t3", "t2", "tf", "tw", "r", "r2", "lip", "t2b")
 _MM = UnitSystem("N", "mm")
 
@@ -76,7 +77,8 @@ class RebarEntry:
     def rebar_size(self, units: UnitSystem):
         from ..model.properties import RebarSize
         k = _MM.factor("length") / units.factor("length")
-        return RebarSize(name=self.name, diameter=self.diameter * k, area=self.area * k * k, standard=self.standard)
+        return RebarSize(name=self.name, diameter=self.diameter * k, area=self.area * k * k, standard=self.standard,
+                         mass=self.mass)  # (the nominal mass of the source stays with the size, CD05)
 
 
 def _f(v) -> Optional[float]:
@@ -158,6 +160,8 @@ def read_rebar(text: str, default_standard: str = "Imported") -> List[RebarEntry
         d = number(r, "diameter", n, required=True)
         a = number(r, "area", n)
         mass = number(r, "mass", n)
+        if (r.get("mass_source") or "").strip().lower().startswith("area"):
+            mass = None  # (a mass this program worked out and said so: not a nominal one)
         if len(bad) > before or not name:
             continue
         out.append(RebarEntry(r.get("standard") or default_standard, name, d, a or math.pi * d * d / 4.0, mass))
@@ -216,11 +220,16 @@ def steel_csv(entries: List[SteelEntry]) -> str:
 
 
 def rebar_csv(sizes, units: UnitSystem) -> str:
-    """CSV text of rebar sizes (model RebarSize objects) in the import format."""
+    """CSV text of rebar sizes (model RebarSize objects) in the import format.  The mass is
+    the nominal one of the size when it has one, else its area x 7850 kg/m3 - the last column
+    says which (CD05, 2026-12-12: 0.994 kg/m of the catalog went out as 1.013)."""
+    from ..model.properties import rebar_mass
     k = units.factor("length") / _MM.factor("length")
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(REBAR_COLUMNS)
     for s in sizes:
-        w.writerow([s.standard, s.name, f"{s.diameter * k:g}", f"{s.area * k * k:g}", f"{s.area * k * k * 7.85e-3:.4g}"])
+        mass, nominal = rebar_mass(s, units)
+        w.writerow([s.standard, s.name, f"{s.diameter * k:g}", f"{s.area * k * k:g}", f"{mass:.4g}",
+                    MASS_NOMINAL if nominal else MASS_COMPUTED])
     return buf.getvalue()

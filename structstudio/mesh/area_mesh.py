@@ -27,6 +27,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 
 from . import polygon2d as pg
+from .geometry import divisions
 
 
 @dataclass
@@ -93,7 +94,7 @@ def graded_split(x0: float, x1: float, size: float, h0: Optional[float], h1: Opt
     if L <= 0:
         return [x1]
     if h0 is None and h1 is None:
-        n = max(1, int(math.ceil(L / size - 1e-9)))
+        n = divisions(L, size)
         return [x0 + L * k / n for k in range(1, n + 1)]
     g = growth - 1.0
     xs = np.linspace(0.0, L, 401)
@@ -208,7 +209,7 @@ def tensor_mesh(Q: np.ndarray, holes: Sequence[np.ndarray], feats: Features, siz
             elif size is None:
                 n = default_div
             else:
-                n = max(1, int(math.ceil((x1 - x0) / size - 1e-9)))
+                n = divisions(x1 - x0, size)
             out += [x0 + (x1 - x0) * k / n for k in range(1, n + 1)]
         return out
     us = subdivide(U, fixed_div[0] if fixed_div else None)
@@ -251,7 +252,7 @@ def _with_zones(xs: List[float], base: Sequence[float], grade: Dict[float, float
     for a, b, h in spans:
         if b < lo - tol or a > hi + tol:
             continue
-        n = max(1, int(math.ceil((b - a) / h - 1e-9)))
+        n = divisions(b - a, h)
         added += [a + (b - a) * k / n for k in range(n + 1)]
         clear.append((a, b))
     for z, h in grade.items():
@@ -409,7 +410,7 @@ def relocate(P: np.ndarray, cells: np.ndarray, feats: Features, h: float, tol: f
         for s0, s1 in zip(stations[:-1], stations[1:]):
             gap = s1 - s0
             if gap > 1.5 * h:
-                n = int(math.ceil(gap / h))
+                n = divisions(gap, h)
                 targets += [s0 + gap * k / n for k in range(1, n)]
         for s in targets:
             q = a + s * e
@@ -496,7 +497,7 @@ def _sample_chain(pts: Sequence[np.ndarray], spacing: float, keep: Sequence[np.n
         ts = sorted(set(ts)) + [1.0]
         seg = []
         for t0, t1 in zip(ts[:-1], ts[1:]):
-            k = max(1, int(math.ceil((t1 - t0) * L / spacing - 1e-9)))
+            k = divisions((t1 - t0) * L, spacing)
             seg += [t0 + (t1 - t0) * j / k for j in range(k)]
         out += [a + t * d for t in seg]
     return out
@@ -541,7 +542,7 @@ def freeform_mesh(Q: np.ndarray, holes: Sequence[np.ndarray], feats: Features, s
             za, zb = Z[i], Z[(i + 1) % len(Z)]
             zlines.append((za, zb))
             fpts += [p for p in _sample_chain([za, zb], 2.0 * hz, [], tol)[:1]]
-            k = max(1, int(math.ceil(np.linalg.norm(zb - za) / (2.0 * hz) - 1e-9)))
+            k = divisions(float(np.linalg.norm(zb - za)), 2.0 * hz)
             fpts += [za + (zb - za) * j / k for j in range(1, k)]
             for la, lb in feats.lines:
                 x = _cross(za, zb, np.asarray(la, float), np.asarray(lb, float), tol)

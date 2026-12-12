@@ -10,13 +10,13 @@ A column without bars starts from the bars of the column below it."""
 from __future__ import annotations
 
 import copy
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from PySide6 import QtCore, QtWidgets
 
 from ..display_units import DisplayUnits
 from ..model.column_rebar import (ColumnRebar, column_splice, end_length_lo, offset_notes, own_bars, pick_columns,
-                                   splice_text, whole_stack)
+                                   splice_detail_lines, splice_details, splice_text, whole_stack)
 from ..model.rebar_defaults import default_cover
 from .checks_panel import INFO, WARNING, ChecksPanel, item as check_item
 from ..model.seismic import column_end_ties, column_limits, column_seismic_problems, round_down, seismic_on
@@ -134,6 +134,15 @@ class _ColumnTab(QtWidgets.QWidget):
         self.laps = QtWidgets.QLabel("")  # (the problems: the window's Checks panel)
         self.laps.setWordWrap(True)
         left.addWidget(self.laps)
+        # the joint with the column below: its splice in a line; pressed, the bars on one line
+        # below and above are ringed in both sections, those with no partner crossed (P-I)
+        self.joint = QtWidgets.QPushButton("")
+        self.joint.setCheckable(True)
+        self.joint.setFlat(True)
+        self.joint.setStyleSheet("text-align: left;")
+        self.joint.setVisible(False)
+        self.joint.clicked.connect(lambda on: dialog._joint_pressed(self, on))
+        left.addWidget(self.joint)
         left.addStretch(1)
         lay.addLayout(left, 3)
         self.view = ColumnSectionView()
@@ -152,11 +161,11 @@ class _ColumnTab(QtWidgets.QWidget):
         self.same_below.clicked.connect(lambda: dialog._same_below(self))
 
     def _lo(self):
-        self.end_length.set_model_value(end_length_lo(self.dialog.model, self.frame))
+        self.end_length.set_model_value(end_length_lo(self.dialog.section_model(), self.frame))
 
     def _std(self, on: bool):
         """Standard: both ends over lo (shown, not edited); else each end's own length."""
-        lo = end_length_lo(self.dialog.model, self.frame)
+        lo = end_length_lo(self.dialog.section_model(), self.frame)
         if on:
             for w in (self.end_length, self.end_length_top):
                 w.blockSignals(True)
@@ -182,7 +191,7 @@ class _ColumnTab(QtWidgets.QWidget):
         self.tie_spacing.set_model_value(r.tie_spacing or 0.15 / L)
         # (closer ties at the ends: the project's seismic detailing - on, at its spacing over lo
         # where not given; off, none - Design > Concrete Frame Design > Preferences)
-        m = self.dialog.model
+        m = self.dialog.section_model()  # (lo is of the section chosen here)
         on = seismic_on(m)
         se, lb, lt = column_end_ties(m, self.frame, r)
         lo = end_length_lo(m, self.frame)
@@ -383,11 +392,13 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             in ("1", "true")
         self.checks = ChecksPanel(open_=open_)
         self.checks.picked.connect(lambda n: self.tabs.setCurrentWidget(self.tab_of[n]) if n in self.tab_of else None)
+        self.checks.picked_item.connect(self._mark_joint)
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         body_w = QtWidgets.QWidget()
         body_w.setLayout(body)
         body.setContentsMargins(0, 0, 0, 0)
-        split.addWidget(body_w)
+        from .fit import install, scroll_page
+        split.addWidget(scroll_page(body_w))  # (a small screen: the body scrolls, OK / Cancel stay - U07)
         split.addWidget(self.checks)
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 0)
@@ -423,6 +434,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         # (the storeys only shown, as they are: written on OK only if changed here)
         self._as_was = {n: self.column_value(n) for n in self.columns if n in self.had and n not in self.picked}
         _fit_to_screen(self, 1300, 760)
+        install(self, grow=False)
         self.redraw()
 
     # ------------------------------------------------------------------- values
@@ -511,6 +523,38 @@ class ColumnRebarDialog(QtWidgets.QDialog):
     def _section_of(self, frame: str) -> str:
         return self.section_changes.get(frame, self.model.frames[frame].section)
 
+    def section_model(self):
+        """The model with the sections chosen in this window on the columns of the stack (their
+        bars as saved): what lo, the clear height and the ties' limits are worked out on."""
+        changes = getattr(self, "section_changes", None)
+        if not changes:
+            return self.model
+        m = copy.copy(self.model)
+        m.frames = dict(self.model.frames)
+        for n, sec in changes.items():
+            if n in m.frames:
+                f = copy.copy(m.frames[n])
+                f.section = sec
+                m.frames[n] = f
+        return m
+
+    def preview_model(self):
+        """The model as OK would leave it, for everything this window works out before OK: the
+        columns of the stack with the section chosen here and the bars as edited (a copy of
+        those members only - the rest is the model's own, nothing is written).  One state for
+        the lengths, the splices, the checks and the notes (RD02, 2026-12-12: the section of
+        the column above changed to one of C14 and the checks still said the lap of C28)."""
+        m = copy.copy(self.model)
+        m.frames = dict(self.model.frames)
+        for n in self.stack:
+            f = copy.copy(self.model.frames[n])
+            f.section = self._section_of(n)
+            if n in self.tab_of and self.gets_bars(n):
+                f.rebar = self.column_value(n)
+                f.reinforcement = None
+            m.frames[n] = f
+        return m
+
     def column_value(self, n: str) -> ColumnRebar:
         """The bars of column ``n`` as edited here: what the columns share - from the fields above
         where they were changed (or one column shown), else its own -, then its tab."""
@@ -550,6 +594,9 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         else:
             self.section_changes[t.frame] = sec
         self._fill_section(t)
+        t._setting = True  # (lo of the new section into the ends' lengths, where they are the standard's)
+        t._std(t.end_std.isChecked())
+        t._setting = False
         self.redraw()
 
     def _section_chosen(self, t: _ColumnTab):
@@ -589,6 +636,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         if self._loading:
             return
         m = self.model
+        pm = self.section_model()  # (the sections chosen here: lo and the ties follow them)
         L = m.units.factor("length")
         sizes = m.rebar_sizes
         kk = self.k / L
@@ -611,7 +659,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 bars = f"{nb}-{r.bar_size}" + ("" if r.locked else "  (unlocked)")
                 db = sizes[r.bar_size].diameter * L if r.bar_size in sizes else 0.02
                 td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
-                se_, lb_, lt_ = column_end_ties(m, n, r)  # (the closer ties at the ends: seismic detailing)
+                se_, lb_, lt_ = column_end_ties(pm, n, r)  # (the closer ties at the ends: seismic detailing)
                 sp, se, le, le_top = r.tie_spacing * L, se_ * L, lb_ * L, lt_ * L
                 ties = f"ties {r.tie_size} @ {_num(sp * kk)}" + (f", ends @ {_num(se * kk)}" if se else "") + \
                     f" {self.ulen}"
@@ -653,6 +701,32 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                            lengths_text(set_lengths(m, "Column", r, [secname]), kk, self.ulen, "Column"))
 
         self._show_problems(self._check_items())
+        self._fill_joints()
+
+    def _fill_joints(self):
+        """Each tab's line of its joint with the column below (as the window has it now), and
+        the rings of the joint shown redrawn from it."""
+        pm = self.preview_model()
+        kk = self.k / pm.units.factor("length")
+        marked = getattr(self, "_marked", None)
+        again = None
+        for n, t in self.tab_of.items():
+            i = self.stack.index(n)
+            b_ = self.stack[i - 1] if i > 0 else None
+            d = splice_details(pm, b_, n) if (b_ is not None and self.gets_bars(n)
+                                              and own_bars(pm.frames[b_]) is not None) else None
+            t.joint_item = None
+            if d is None or d["kind"] not in ("lap", "mechanical"):
+                t.joint.setVisible(False)
+                continue
+            t.joint_item = {"joint": (b_, n), "data": d, "detail": splice_detail_lines(d, kk, self.ulen)}
+            t.joint.setText(f"Joint with {b_}: {splice_text(d, kk, self.ulen)}")
+            t.joint.setToolTip("\n".join(t.joint_item["detail"] + ["Click: show its bars in both sections"]))
+            t.joint.setVisible(True)
+            if marked == (b_, n):
+                again = t.joint_item
+        if marked is not None:
+            self._mark_joint(again)
 
     @staticmethod
     def problem_spots(text: str) -> list:
@@ -683,41 +757,73 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         self._feed_overview(self.stack.index(cur_tab.frame) if cur_tab is not None else -1, spots)
 
     def _check_items(self) -> list:
-        """The columns' problems (warnings) and the detailing notes at their floors (notes)."""
-        m = self.model
+        """The columns' problems (warnings) and the detailing notes at their floors (notes) -
+        all of them worked out on :meth:`preview_model`: the sections and bars as they are in
+        this window, not as they were saved."""
+        m = self.preview_model()
         kk = self.k / m.units.factor("length")  # (m -> the unit shown)
         out = []
         for n in reversed(self.columns):  # (the top storey first, as the tabs read)
             if n not in self.tab_of or not self.gets_bars(n):
                 continue
-            r = self.column_value(n)
+            r = own_bars(m.frames[n])
             where = self.title(n)
-            for p in fit_problems(m, r, [self._section_of(n)]):
+            for p in fit_problems(m, r, [m.frames[n].section]):
                 out.append(check_item(where, f"do not fit - {p}", n))
             for p in column_seismic_problems(m, n, r):  # (seismic detailing: the spacing, lo)
                 out.append(check_item(where, p, n))
             i = self.stack.index(n)
             if i > 0:  # (the bars of the column below: how they go on into these)
                 b_ = self.stack[i - 1]
-                below = self.column_value(b_) if b_ in self.tab_of and self.gets_bars(b_) else own_bars(m.frames[b_])
+                below = own_bars(m.frames[b_])
                 if below is not None:
-                    sp = column_splice(m, b_, n, r_lower=below, r_upper=r)
+                    sp = splice_details(m, b_, n)
+                    joint = {"joint": (b_, n), "detail": splice_detail_lines(sp, kk, self.ulen), "data": sp}
                     for p in sp["problems"]:
-                        out.append(check_item(where, f"splice with {b_} below: {p}", n))
-                    if sp["kind"] == "mechanical" or (sp["kind"] == "lap" and below.bar_size != r.bar_size):
-                        out.append(check_item(where, f"{below.bar_size} below, {r.bar_size} here: "
-                                                     f"{splice_text(sp, kk, self.ulen)}", n, INFO))
-            if i + 1 < len(self.stack) and not (self.stack[i + 1] in self.tab_of and self.gets_bars(self.stack[i + 1])):
-                # (nothing above to go on with - a steel column, one without bars: said)
+                        out.append(dict(check_item(where, f"splice with {b_} below: {p}", n), **joint))
+                    if sp["kind"] == "mechanical" or (sp["kind"] == "lap" and (below.bar_size != r.bar_size
+                                                                            or sp.get("governs"))):
+                        out.append(dict(check_item(where, f"{below.bar_size} below, {r.bar_size} here: "
+                                                          f"{splice_text(sp, kk, self.ulen)}", n, INFO), **joint))
+            if i + 1 < len(self.stack):
                 up_ = self.stack[i + 1]
                 if own_bars(m.frames[up_]) is None or not is_concrete_frame(m, up_):
-                    for line in column_splice(m, n, up_, r_lower=r)["notes"]:
+                    # (nothing above to go on with - a steel column, one without bars: said)
+                    for line in column_splice(m, n, up_)["notes"]:
                         out.append(check_item(where, line, n, INFO))
-            if i + 1 < len(self.stack):  # (the column above smaller: ACI 318-19 10.7.4)
-                for line in offset_notes(m, n, self.stack[i + 1], self._section_of(n),
-                                         self._section_of(self.stack[i + 1]), self.k, self.ulen):
+                # (the column above another size: ACI 318-19 10.7.4 - a concrete one with bars)
+                for line in offset_notes(m, n, up_, m.frames[n].section, m.frames[up_].section, self.k, self.ulen):
                     out.append(check_item(where, line, n, INFO))
         return out
+
+    def _joint_pressed(self, t, on: bool):
+        for other in self.tab_of.values():
+            if other is not t:
+                other.joint.setChecked(False)
+        self._mark_joint(getattr(t, "joint_item", None) if on else None)
+
+    def _mark_joint(self, item: Optional[dict]):
+        """A row of a joint clicked: the bars below and above that are on one line ringed in
+        the sections of both storeys, a cross on each bar that has no partner (P-I)."""
+        joint = (item or {}).get("joint")
+        self._marked = joint
+        for t in self.tab_of.values():
+            t.view.set_marks([])
+        if not joint:
+            return
+        d = item["data"]
+        lower, upper = joint
+        marks = {lower: [(a[0], a[1], "paired") for a, _b in d["in_line"]] + [(y2, y3, "alone") for y2, y3 in d["lower_alone"]],
+                 upper: [(b[0], b[1], "paired") for _a, b in d["in_line"]] + [(y2, y3, "alone") for y2, y3 in d["upper_alone"]]}
+        for n, other in ((lower, upper), (upper, lower)):
+            if n in self.tab_of:
+                alone = sum(1 for _y2, _y3, k in marks[n] if k == "alone")
+                self.tab_of[n].view.set_marks(marks[n], f"joint with {other}: {len(d['in_line'])} in line" +
+                                              (f", {alone} alone (x)" if alone else ""))
+
+    def joint_items(self) -> list:
+        """The rows of the checks that are about a joint (each with its lower and upper column)."""
+        return [it for it in self.checks.items if it.get("joint")]
 
     def done(self, r):
         if self._store is not None:

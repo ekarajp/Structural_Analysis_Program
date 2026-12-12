@@ -617,6 +617,16 @@ def section_shape(model, section: str):
     return {"b": (s.t2 or 0.0) * L, "h": s.t3 * L}
 
 
+def cage_width(model, section: str, default: float = 0.3) -> float:
+    """The width (m) of the concrete a beam's cage lies in: the web of a T, the width of a
+    rectangle - one rule for the fit of the bars, the form's section, the 3D bars, the
+    stirrups' length and the width a beam framing in sees (CD01, 2026-12-12: the 3D took the
+    flange of a T 1200 / web 300 and drew the bottom bars 400 mm outside the web)."""
+    shape = section_shape(model, section)
+    b = (shape or {}).get("b") or 0.0
+    return b if b > 0 else default
+
+
 def _mm(v: float) -> str:
     return f"{float(f'{v * 1000:.3g}'):g}"
 
@@ -1660,6 +1670,20 @@ def is_concrete_frame(model, name: str) -> bool:
     sec = model.frame_sections.get(f.section)
     mat = model.materials.get(sec.material) if sec is not None else None
     return (getattr(mat, "type", "") or "").startswith("Concrete")
+
+
+def not_concrete_reason(model, name: str) -> str:
+    """Why a member takes no reinforcing bars ("" when it does): the type and name of the
+    material of its section - what Copy Beam / Column Rebar tells for a member it skips
+    (CD07, 2026-12-12: the bars of a concrete column were copied onto a steel one)."""
+    if is_concrete_frame(model, name):
+        return ""
+    f = model.frames.get(name)
+    sec = model.frame_sections.get(f.section) if f is not None else None
+    mat = model.materials.get(sec.material) if sec is not None else None
+    if mat is None:
+        return "not concrete (no material)"
+    return f"not concrete ({mat.type or 'Other'} {mat.name})"
 
 
 TAG_RULE = "letters of any script (Thai too), digits and . _ - (no spaces)"

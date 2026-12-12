@@ -337,3 +337,39 @@ def member_through(model, point: str, xyz, tol: float, exclude=(), geom=None, sc
         if t is not None:
             return g.name
     return None
+
+
+# ------------------------------------------------------------------ divisions of a length
+# How much a length taken from two coordinates can be off: a few steps of the floating-point
+# grid at the largest coordinate of the model being meshed (set by the mesher for its run;
+# 0: near the origin, where it does not matter).  At survey coordinates of millions of metres
+# a span of 6.25 m is stored as 6.250000001: with a fixed margin of 1e-9 it was divided into
+# one element more than the same building near the origin - 1,332 shells for 1,188 (P-H,
+# 2026-12-12).
+_NOISE = [0.0]
+
+
+def set_coordinate_noise(largest_coordinate: float) -> float:
+    """The uncertainty (m) of a length between two coordinates no larger than
+    ``largest_coordinate`` (m): 8 steps of the floating-point grid there.  Returns the value
+    before (to put back when the run ends)."""
+    before = _NOISE[0]
+    _NOISE[0] = 8.0 * float(np.spacing(abs(float(largest_coordinate)))) if largest_coordinate else 0.0
+    return before
+
+
+def restore_coordinate_noise(value: float) -> None:
+    _NOISE[0] = float(value)
+
+
+def coordinate_noise() -> float:
+    return _NOISE[0]
+
+
+def divisions(length: float, size: float, least: int = 1) -> int:
+    """The number of pieces no longer than ``size`` a ``length`` is cut into: a length that is
+    a whole number of sizes within what the coordinates can tell is that number - near the
+    origin (margin 1e-9 of a piece) and at survey coordinates (the coordinates' own
+    uncertainty) alike."""
+    margin = max(1e-9, _NOISE[0] / size) if size > 0 else 1e-9
+    return max(least, int(math.ceil(length / size - margin)))
