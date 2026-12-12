@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from ..station_envelope import StationEnvelope
+from ..drift_pairs import DriftEnvelope
 import numpy as np
 from scipy import sparse
 
@@ -464,6 +465,7 @@ class NonlinearRunner:
         rmax: Dict[int, np.ndarray] = {}
         rmin: Dict[int, np.ndarray] = {}
         sta = StationEnvelope(self.asm, self.am)  # section forces at every step
+        drifts = DriftEnvelope(self.model, self.am)  # story drifts at every step (not only the saved ones)
         bpk = {}  # base resultant at every step (not only the saved ones)
         dt = float(case.dt)
         every = max(int(case.save_every), 1)
@@ -475,6 +477,7 @@ class NonlinearRunner:
             nonlocal fmax, fmin
             np.maximum(dmax, u6, out=dmax)
             np.minimum(dmin, u6, out=dmin)
+            drifts.update(u6)
             ef = dom.frame_end_forces(uf)
             fmax = ef.copy() if fmax is None else np.maximum(fmax, ef)
             fmin = ef.copy() if fmin is None else np.minimum(fmin, ef)
@@ -506,7 +509,8 @@ class NonlinearRunner:
                 "ground_acceleration": np.array(AG), "base_reaction": np.array(BR),
                 "envelope": {"disp_max": dmax, "disp_min": dmin, "frame_max": fmax, "frame_min": fmin,
                              "react_max": rmax, "react_min": rmin, "stations": sta.as_dict(),
-                             "base_max": bpk.get("max"), "base_min": bpk.get("min"), "steps": "all"},
+                             "base_max": bpk.get("max"), "base_min": bpk.get("min"), "steps": "all",
+                             **drifts.as_dict()},
                 "hinges": dom.hinge_results(), "failed": failed, "log": ta.log[-20:],
                 "iterations": ta.iterations,
                 "damping": {"alpha_m": damp.alpha_m, "beta_k": damp.beta_k, "stiffness": damp.stiffness,
@@ -717,6 +721,7 @@ class NonlinearRunner:
         rmax: Dict[int, np.ndarray] = {}
         rmin: Dict[int, np.ndarray] = {}
         sta = StationEnvelope(self.asm, self.am)
+        drifts = DriftEnvelope(self.model, self.am)
         bpk = {}
         every = max(int(case.save_every), 1)
         iters = []
@@ -727,6 +732,7 @@ class NonlinearRunner:
             u6 = uf.reshape(-1, 6)
             np.maximum(dmax, u6, out=dmax)
             np.minimum(dmin, u6, out=dmin)
+            drifts.update(u6)
             ef = dom.frame_end_forces(uf)
             env["frame_max"] = ef.copy() if env["frame_max"] is None else np.maximum(env["frame_max"], ef)
             env["frame_min"] = ef.copy() if env["frame_min"] is None else np.minimum(env["frame_min"], ef)
@@ -792,7 +798,7 @@ class NonlinearRunner:
                 "envelope": {"disp_max": dmax, "disp_min": dmin, "frame_max": env["frame_max"],
                              "frame_min": env["frame_min"], "react_max": rmax, "react_min": rmin,
                              "stations": sta.as_dict(), "base_max": bpk.get("max"), "base_min": bpk.get("min"),
-                             "steps": "all"},
+                             "steps": "all", **drifts.as_dict()},
                 "hinges": [], "failed": failed, "log": [], "iterations": iters,
                 "fna": {"n_vectors": m, "n_eigen": n_eig, "periods": [float(2 * np.pi / x) if x > 1e-9 else None
                                                                        for x in om], "damping_ratios": z.tolist()},
@@ -831,7 +837,7 @@ class NonlinearRunner:
         P = np.zeros((n + 1, m))
         for g in ground:
             r = asm.influence_vector_full(g.direction)
-            r[asm.dofs.restrained_full] = 0.0
+            r = asm.without_restrained(r)
             gam = phi.T @ (M * r)
             ag = np.array([g(tt) for tt in t])
             P -= np.outer(ag, gam)
@@ -924,6 +930,8 @@ class NonlinearRunner:
                     RE[nid] = RE.get(nid, np.zeros((n + 1, 6))) + np.outer(fac, rv)
             U6 = U.reshape(n + 1, n_nodes, 6)
         sta = StationEnvelope(asm, self.am)  # section forces at every step
+        drifts = DriftEnvelope(self.model, self.am)
+        drifts.update_many(U6.reshape(len(U6), -1))
         for k in range(EF.shape[0]):
             lk = {}
             for fac, el_p in pattern_loads:
@@ -944,7 +952,7 @@ class NonlinearRunner:
                 "envelope": {"disp_max": U6.max(0), "disp_min": U6.min(0), "frame_max": EF.max(0),
                              "frame_min": EF.min(0), "react_max": {k: v.max(0) for k, v in RE.items()},
                              "react_min": {k: v.min(0) for k, v in RE.items()}, "stations": sta.as_dict(),
-                             "base_max": BR.max(0), "base_min": BR.min(0), "steps": "all"},
+                             "base_max": BR.max(0), "base_min": BR.min(0), "steps": "all", **drifts.as_dict()},
                 "modal_damping": z}
         react_end = {nid: r[-1] for nid, r in RE.items()}
         res = CaseResult(case.name, "LinearModalTimeHistory", U6[-1], react_end, EF[-1], final_loads, {})

@@ -427,7 +427,7 @@ class Engine:
                 loads = loads + [ElementLoad("__slack", "temperature", "Strain", 0.0, fe.kin.L, e, e.copy())]
             end_forces[fe.el.id] = fe.end_forces_local(u_full[d], loads)
             elem_loads[fe.el.id] = loads
-            fr = fe.foundation_reaction_global(u_full[d])
+            fr = fe.foundation_reaction_global(u_full[d], loads)
             if fr is not None:
                 dist = np.zeros(6) if dist is None else dist
                 dist += fr
@@ -773,8 +773,7 @@ class Engine:
         for k, d in enumerate(("UX", "UY", "UZ", "RX", "RY", "RZ")):
             r = self.asm.influence_vector_full(d, com)
             # only unrestrained & active mass participates
-            r_act = r.copy()
-            r_act[dofs.restrained_full] = 0.0
+            r_act = self.asm.without_restrained(r)
             inactive = ~np.tile(self.am.active_dofs, self.am.n_nodes)
             r_act[inactive] = 0.0
             Mr = M_full * r_act
@@ -935,7 +934,7 @@ class Engine:
                                 f"{case.damping}; no damping scaling applied")
             v = dir_vectors[ld.direction]
             r = v[0] * unit_r["UX"] + v[1] * unit_r["UY"] + v[2] * unit_r["UZ"]
-            r[dofs.restrained_full] = 0.0
+            r = self.asm.without_restrained(r)
             gamma = phi.T @ (M_full * r)  # (n_modes,)
             tot = float(r @ (M_full * r))
             target = float(getattr(self.model.load_cases.get(case.modal_case), "mass_target", 0.9))

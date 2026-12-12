@@ -519,7 +519,7 @@ class FrameFormulation:
         kf = getattr(self.el, "foundation", None)
         found = kf is not None and np.any(kf)
         if found:
-            u_end = self.kin.R12 @ self.kin.T_off @ u_global
+            u_end = self.element_end_displacements(u_global, loads)
         for n, xs in enumerate(x):
             Fsum = fI[:3].copy()
             Msum = fI[3:6].copy() + cross3((-xs, 0.0, 0.0), fI[:3])
@@ -543,13 +543,35 @@ class FrameFormulation:
         A = self.kin.R12 @ self.kin.T_off
         return A[6] - A[0]
 
-    def foundation_reaction_global(self, u_global: np.ndarray) -> Optional[np.ndarray]:
+    def element_end_displacements(self, u_global: np.ndarray, loads: Optional[List[ElementLoad]] = None) -> np.ndarray:
+        """Local displacements (12,) of the ELEMENT at its ends: those of the joints, but
+        at a released DOF the element's own value (the internal DOF of the condensation).
+        The deflected shape between the ends - the soil pressure of an elastic foundation -
+        follows these: a member pinned at its ends rotates there though its joints do not."""
+        k = self.kin
+        u_end = k.R12 @ k.T_off @ u_global
+        if self._releases()[0].size == 0:
+            return u_end
+        f_local = self.fixed_end_load_vector(list(loads or []))
+        _, _, rec = self.condense(self.local_stiffness_unreleased(), f_local)
+        if rec is None:
+            return u_end
+        Kii_inv, Kni, f_int, _emap, rel = rec
+        at_faces = bool(self.el.rigid_i or self.el.rigid_j)  # (condensed in the DOFs of the faces)
+        u_c = k.T_rigid @ u_end if at_faces else u_end.copy()
+        u_c = np.array(u_c, float)
+        u_c[rel] = Kii_inv @ (f_int - Kni.T @ u_c)
+        return np.linalg.solve(k.T_rigid, u_c) if at_faces else u_c
+
+    def foundation_reaction_global(self, u_global: np.ndarray,
+                                   loads: Optional[List[ElementLoad]] = None) -> Optional[np.ndarray]:
         """Resultant (global) the elastic foundation applies to the element: force and
-        moment about the global origin (6,)."""
+        moment about the global origin (6,).  ``loads``: the element's loads (they set
+        the rotation of a released end)."""
         kf = getattr(self.el, "foundation", None)
         if kf is None or not np.any(kf):
             return None
-        u_end = self.kin.R12 @ self.kin.T_off @ u_global
+        u_end = self.element_end_displacements(u_global, loads)
         F, M = self._foundation_resultant_left(u_end, self.kin.L)  # about the end J station
         Fg = self.kin.axes.T @ F
         pb = self.xj + self.el.offset_j
@@ -594,7 +616,15 @@ class FrameFormulation:
         Kg[np.ix_(_PLANE13, _PLANE13)] += S @ G4 @ S
         if self.el.rigid_i or self.el.rigid_j:
             Kg = k.T_rigid.T @ Kg @ k.T_rigid
-        Kc, _, _ = self.condense(Kg)
+        if self._releases()[0].size:
+            # a released end: the member's own end rotation is eliminated from the WHOLE
+            # stiffness (elastic + geometric), never from the geometric part alone - a
+            # member pinned at its end then answers as the same member on a joint free to
+            # turn.  What is added to the condensed elastic stiffness is the difference.
+            Ke = self.local_stiffness_unreleased()
+            Kc = self.condense(Ke + Kg)[0] - self.condense(Ke)[0]
+        else:
+            Kc = Kg
         return k.T_off.T @ k.R12.T @ Kc @ k.R12 @ k.T_off
 
 
@@ -626,17 +656,13 @@ def _load_resultant_left(ld: ElementLoad, x: float, L: Optional[float] = None) -
     qb = ld.value_a + (ld.value_b - ld.value_a) * tb
     seg = hi - lo
     total = 0.5 * (qa + qb) * seg
-    # centroid of trapezoid measured from lo
-    denom = qa + qb
-    with np.errstate(invalid="ignore", divide="ignore"):
-        xc = np.where(np.abs(denom) > 1e-300, seg * (qa + 2 * qb) / (3.0 * denom), seg / 2.0)
+    # first moment of the loaded part about lo: integral of q(s) s ds (never "total x
+    # centroid": a load that changes sign has a moment where its total is zero)
+    first = seg * seg * (qa + 2.0 * qb) / 6.0
     if ld.load_type == "Force":
         F += total
-        # moment of each component about x: r x q with r = (lo + xc - x) e1
-        for comp in range(3):
-            fc = [0.0, 0.0, 0.0]
-            fc[comp] = total[comp]
-            M += cross3((lo + float(xc[comp]) - x, 0.0, 0.0), fc)
+        # moment about the station x: r x q with r = (lo + s - x) e1
+        M += cross3((lo - x, 0.0, 0.0), total) + cross3((1.0, 0.0, 0.0), first)
     else:
         M += total
     return F, M

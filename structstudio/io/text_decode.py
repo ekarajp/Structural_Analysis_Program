@@ -51,3 +51,18 @@ def read_text(path: str, encoding: Optional[str] = None) -> Tuple[str, str, str]
     """:func:`decode_bytes` of a file."""
     with open(path, "rb") as fh:
         return decode_bytes(fh.read(), encoding)
+
+
+def decode_start(raw: bytes) -> str:
+    """The text of the START of a file (a piece read to recognise it): decoded as
+    :func:`decode_bytes` reads the whole file, but a character cut by the end of the piece
+    (a Thai letter of three bytes across the 64 KiB mark, half a UTF-16 pair) is simply
+    left out - never a failure of a sound file."""
+    import codecs
+    for bom, enc in ((codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16")):
+        if raw.startswith(bom):
+            return codecs.getincrementaldecoder(enc)(errors="strict").decode(raw, final=False)
+    try:
+        return codecs.getincrementaldecoder("utf-8")(errors="strict").decode(raw, final=False)
+    except UnicodeDecodeError:
+        return decode_bytes(raw)[0]  # (a legacy code page: one byte a character, nothing to cut)

@@ -123,6 +123,12 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.info = QtWidgets.QLabel()
         self.info.setEnabled(False)
         lay.addWidget(self.info)
+        # the picture is of an older model (it waits for Refresh): said on its own line,
+        # which the text of a picked bar never replaces - and no bar is read from it
+        self.stale_label = QtWidgets.QLabel("Old picture: the model changed. Refresh to read its bars.")
+        self.stale_label.setStyleSheet("color: #c0392b; font-weight: bold;")
+        self.stale_label.hide()
+        lay.addWidget(self.stale_label)
         self.ren = vtk.vtkRenderer()
         self.ren.SetBackground(0.97, 0.97, 0.96)
         self.ren.SetUseDepthPeeling(1)  # (see-through concrete drawn right over the bars)
@@ -183,6 +189,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
             if len(self.bars.frames) > AUTO_REFRESH_FRAMES:
                 self.refresh_btn.show()
                 self.info.setText("The model changed - Refresh draws its bars as they are now.")
+                self._show_stale()
             else:
                 QtCore.QTimer.singleShot(0, self, self._refresh_if_stale)
         except RuntimeError:  # (the window is gone)
@@ -197,8 +204,12 @@ class Rebar3DWindow(QtWidgets.QDialog):
         m = self.doc.model
         self._stale = False
         self.refresh_btn.hide()
+        self.stale_label.hide()
         frames = None if self._frames is None else [n for n in self._frames if n in m.frames]
+        old_L = getattr(self, "_L", None)
         self._L = m.units.factor("length")
+        if old_L and abs(old_L - self._L) > 1e-12 * max(old_L, self._L):
+            self._rescale_camera(old_L / self._L)  # (the units changed: the same view of the same bars)
         self.bars = model_bars(m, frames) if frames is None or frames else Bars()
         if hasattr(self, "_solids"):
             del self._solids
@@ -361,8 +372,14 @@ class Rebar3DWindow(QtWidgets.QDialog):
             return False
         return True
 
+    def _show_stale(self) -> None:
+        self.stale_label.show()
+
     def pick_at(self, x: int, y: int) -> str:
-        """The bar under the pointer, named in the line below the picture ("" none)."""
+        """The bar under the pointer, named in the line below the picture ("" none; none
+        either while the picture is older than the model - a bar of a deleted member)."""
+        if getattr(self, "_stale", False):
+            return ""
         from vtkmodules.vtkRenderingCore import vtkCellPicker
         pk = vtkCellPicker()
         pk.SetTolerance(0.002)
@@ -410,6 +427,18 @@ class Rebar3DWindow(QtWidgets.QDialog):
             if a is not None:
                 a.SetVisibility(cb.isChecked())
         self._render()
+
+    def _rescale_camera(self, k: float) -> None:
+        """The camera after the coordinates were multiplied by ``k`` (m -> mm: 1000): its
+        place, the point it looks at and its scale move with them - what was in view stays."""
+        try:
+            cam = self.ren.GetActiveCamera()
+            cam.SetPosition(*[k * v for v in cam.GetPosition()])
+            cam.SetFocalPoint(*[k * v for v in cam.GetFocalPoint()])
+            cam.SetParallelScale(k * cam.GetParallelScale())
+            self.ren.ResetCameraClippingRange()
+        except Exception:  # (no camera yet)
+            pass
 
     def set_view(self, name: str):
         """The model windows' views: 3D (perspective, from -X -Y above), Plan, X / Y elevations

@@ -52,15 +52,10 @@ class ImportResult:
 def _head(path: str, size: int = 65536) -> str:
     """The start of the file as text - decoded as the import itself will read it
     (:mod:`structstudio.io.text_decode`)."""
-    from .text_decode import decode_bytes
+    from .text_decode import decode_start
     with open(path, "rb") as fh:
         raw = fh.read(size)
-    if len(raw) == size and raw.startswith((b"\xff\xfe", b"\xfe\xff")) and len(raw) % 2:
-        raw = raw[:-1]  # (UTF-16: no half character at the cut)
-    try:
-        return decode_bytes(raw)[0]
-    except UnicodeDecodeError:  # (a multi-byte character cut at the end of the piece read)
-        return decode_bytes(raw[:-3])[0] if len(raw) > 3 else raw.decode("latin-1")
+    return decode_start(raw)
 
 
 def detect(path: str) -> str:

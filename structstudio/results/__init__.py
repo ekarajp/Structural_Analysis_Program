@@ -231,6 +231,34 @@ class Results:
         d = r.displacements * self._disp_factor()
         return Envelope.symmetric(d) if r.is_envelope else Envelope.single(d)
 
+    def shown_displacements(self, case: str, comps: Sequence[int] = (0, 1, 2)):
+        """(D (n_nodes, 6) in SI, bound): the joint displacements a picture or a one-line
+        summary of a case shows.  One value: the case's.  An Envelope of cases: at every
+        joint the displacement of the item that moves it most (the resultant of ``comps``)
+        - components that occur together, never the largest of each component from
+        different events.  Any other two-valued case (a spectrum, a time history, a sum
+        holding one): the larger of the maximum and minimum of each component, which do
+        not occur together - ``bound`` is then True: the resultant is an upper bound."""
+        comps = list(comps)
+        if not self.two_valued(case):
+            return np.array(self.displacement_envelope(case).max, float), False
+        combos = self.model.load_combinations
+        if case in combos and combo_kind(combos[case].type) == "envelope":
+            best, size, bound = None, None, False
+            for it in self._combo(case).items:
+                D, b = self.shown_displacements(it.name, comps)
+                D = D * float(it.scale)
+                bound = bound or b
+                n = np.linalg.norm(D[:, comps], axis=1)
+                if best is None:
+                    best, size = D.copy(), n
+                else:
+                    take = n > size
+                    best[take] = D[take]
+                    size = np.maximum(size, n)
+            return best, bound
+        return np.array(self.displacement_envelope(case).governing(), float), True
+
     def joint_displacements(self, case: str, points: Optional[Iterable[str]] = None) -> List[dict]:
         env = self.displacement_envelope(case)
         rows = []
@@ -751,12 +779,15 @@ class Results:
         return np.array([d[0] - d[2] * dy, d[1] + d[2] * dx])
 
     # ---------------------------------------------------------- stories
-    def _signed_envelope(self, case: str, value_of_u, value_of_case=None) -> Envelope:
+    def _signed_envelope(self, case: str, value_of_u, value_of_case=None, of_history=None) -> Envelope:
         """Envelope of a quantity formed from the signed response of each case (and of each
         mode of a spectrum case, where it must be linear in the displacements) BEFORE any
-        combination.  ``value_of_case(r)``: the value of a single case (with its loads)."""
+        combination.  ``value_of_case(r)``: the value of a single case (with its loads).
+        ``of_history(r)``: the envelope the analysis itself kept for a time history at every
+        step (or None)."""
         if case in self.model.load_combinations:
-            return self._combine(self._combo(case), lambda n: self._signed_envelope(n, value_of_u, value_of_case))
+            return self._combine(self._combo(case),
+                                 lambda n: self._signed_envelope(n, value_of_u, value_of_case, of_history))
         r = self._case(case)
         if r.is_envelope and r.modal_displacements is not None:
             self._asm_case = case  # (the modes: the stiffness set of that case)
@@ -766,11 +797,15 @@ class Results:
                 self._asm_case = None
         if r.is_envelope:
             raise ModelError("NOT_AVAILABLE", f"Case {case!r}: the signed response is not available")
-        if self._th_env(r) is not None:  # time history: over its recorded steps
-            env = self._th_history_envelope(r, value_of_u)
+        if self._th_env(r) is not None:  # time history
+            env = of_history(r) if of_history is not None else None
+            if env is None:  # over its saved steps - only where every step was saved
+                env = self._th_history_envelope(r, value_of_u)
             if env is None:
-                raise ModelError("NOT_AVAILABLE", f"Case {case!r}: this result needs every joint recorded at every "
-                                                  "saved step of the time history (monitor all joints)")
+                why = ("it is saved every few steps only: the extremes between them are not known (Save every 1)"
+                       if self._th_sampled(r) else
+                       "this result needs the joints it reads recorded (monitor all joints)")
+                raise ModelError("NOT_AVAILABLE", f"Case {case!r}: {why}")
             return env
         if value_of_case is not None:
             return Envelope.single(np.asarray(value_of_case(r), float))
@@ -783,8 +818,8 @@ class Results:
         h = r.history
         mon = list(h.get("monitor_nodes", []))
         disp = h.get("displacements")
-        if disp is None or not mon:
-            return None
+        if disp is None or not mon or self._th_sampled(r):
+            return None  # (steps left out: the extremes between the saved ones are not known)
         D = np.asarray(disp)
         vals = []
         with np.errstate(invalid="ignore"):
@@ -812,57 +847,50 @@ class Results:
         """Maximum drift ratio per story in X and Y (point-based, like CSI): the drift of
         every pair of points above each other is formed from the signed displacements of
         each case / mode first, then combined (never the difference of two envelopes)."""
+        from ..engine.drift_pairs import drift_matrix, drift_pairs
         steps = self._story_steps()  # (story, story below) in each tower
-        pairs = []  # (story index, point, node above, node below, height SI)
-        L = self.U.factor("length")
-        for k, (s, below) in enumerate(steps):
-            h = s.elevation - below.elevation
-            if h <= 0:
-                continue
-            for p in self.model.points.values():
-                if p.story != s.name:
-                    continue
-                q = self.model.find_point(p.x, p.y, below.elevation)
-                if q is None:
-                    continue
-                pairs.append((k, p.name, self._node_of_point(p.name), self._node_of_point(q.name), h * L))
-        n_full = 6 * self.am.n_nodes
-        rows_i, cols_i, vals_i = [], [], []
-        for m, (_, _, na, nb, hh) in enumerate(pairs):
-            for j in (0, 1):
-                rows_i += [2 * m + j, 2 * m + j]
-                cols_i += [6 * na + j, 6 * nb + j]
-                vals_i += [1.0 / hh, -1.0 / hh]
-        from scipy import sparse
-        C = sparse.csr_matrix((vals_i, (rows_i, cols_i)), shape=(2 * len(pairs), n_full))
+        # (story index, point, node above, node below, height SI); the joints of each story
+        pairs, on_story = drift_pairs(self.model, self.am.point_to_node)
+        C = drift_matrix(pairs, self.am.n_nodes)
         bound = False
         r = self.cases.get(case)
         h = r.history if (r is not None and isinstance(r.history, dict)) else None
         if case not in self.model.load_combinations and h is not None and "envelope" in h:
-            env_d = self._th_drift(C, h)
+            env_d = self._th_drift_kept(r, C)
+            if env_d is None and not self._th_sampled(r):
+                env_d = self._th_drift(C, h)  # (results of an older run: every step was saved)
             bound = env_d is None
-            if bound:  # not every point was recorded: a safe bound from the joint envelopes
+            if bound:  # no drifts kept, and steps left out or a point not recorded: a safe bound
                 dmax = np.asarray(h["envelope"]["disp_max"]).reshape(-1)
                 dmin = np.asarray(h["envelope"]["disp_min"]).reshape(-1)
                 Cp, Cn = C.maximum(0), C.minimum(0)
                 env_d = Envelope(Cp @ dmax + Cn @ dmin, Cp @ dmin + Cn @ dmax)
         else:
-            env_d = self._signed_envelope(case, lambda u: C @ u)
+            env_d = self._signed_envelope(case, lambda u: C @ u, of_history=lambda rr: self._th_drift_kept(rr, C))
         mag = np.maximum(np.abs(env_d.max), np.abs(env_d.min))
         rows = []
         multi = self.model.multi_tower
         for k, (s, below) in enumerate(steps):
             if s.elevation - below.elevation <= 0:
                 continue
+            n_pairs = sum(1 for pr in pairs if pr[0] == k)
+            n_joints = on_story.get(k, 0)
             for j, lab in ((0, "X"), (1, "Y")):
                 best = (0.0, None)
                 for m, pr in enumerate(pairs):
                     if pr[0] == k and mag[2 * m + j] > best[0]:
                         best = (float(mag[2 * m + j]), pr[1])
+                # a story with no joint above a joint of the story below has NO drift to
+                # show (an inclined column): said, never a zero that reads as "no drift"
+                note = "" if n_pairs == n_joints and n_pairs else (
+                    f"measured at {n_pairs} of {n_joints} joints" if n_pairs else
+                    "not measured: no joint above a joint of the story below")
                 row = {"Story": s.name, **({"Tower": self.model.tower_of_story(s.name)} if multi else {}),
-                       "OutputCase": case, "Direction": lab, "Drift": best[0], "Label": best[1]}
+                       "OutputCase": case, "Direction": lab, "Drift": best[0] if n_pairs else None,
+                       "Label": best[1], "Pairs": n_pairs, "Note": note}
                 if bound:
                     row["Bound"] = True  # from the joint envelopes: an upper bound
+                    row["Note"] = (note + "; " if note else "") + "upper bound (from the joint extremes)"
                 rows.append(row)
         return rows
 
@@ -898,6 +926,25 @@ class Results:
             sm = {se.el.id: tw("area", se.el.object) == tower for se in asm.shells}
             cache[tower] = (fm, sm)
         return cache[tower]
+
+    def _th_sampled(self, r) -> bool:
+        """True when a time history saved only some of its steps (Save every N > 1): what is
+        formed from the saved steps then misses the extremes between them."""
+        case = self.model.load_cases.get(r.case)
+        if int(getattr(case, "save_every", 1) or 1) > 1:
+            return True
+        t = np.asarray(r.history.get("time", []), float) if isinstance(r.history, dict) else np.zeros(0)
+        n = int(getattr(case, "n_steps", 0) or 0)
+        return bool(n and len(t) and len(t) < n + 1 and not r.history.get("failed"))
+
+    def _th_drift_kept(self, r, C) -> Optional[Envelope]:
+        """The story drifts of a time history kept by the analysis at EVERY step (for the
+        pairs of ``C``), or None (an older run, or other pairs)."""
+        h = r.history if isinstance(r.history, dict) else {}
+        e = h.get("envelope") or {}
+        if e.get("drift_max") is None or int(e.get("drift_pairs", -1)) * 2 != C.shape[0]:
+            return None
+        return Envelope(np.asarray(e["drift_max"], float), np.asarray(e["drift_min"], float))
 
     def _th_drift(self, C, h) -> Optional[Envelope]:
         """Drifts over a time history from the recorded joints, None when a point is not recorded."""
@@ -967,14 +1014,19 @@ class Results:
         ZLO, ZHI = np.minimum(ZA, ZB), np.maximum(ZA, ZB)
         fmask, smask = self._elements_of_tower(tower)  # several towers: the tower's own elements
         out = np.zeros((len(z_cuts), 3))
+        # the section taken is the one just BELOW the plane of the cut: a member (or a wall
+        # element) that ends exactly on the plane from below is counted, at that end; the
+        # one that starts there is not.  A joint on the plane (a column divided there) then
+        # passes its force once - with strict limits on both sides it passed none.
+        tol = 1e-6
         for k, z_cut in enumerate(z_cuts):
-            cross = (ZLO < z_cut) & (z_cut < ZHI)
+            cross = (ZLO < z_cut - tol) & (z_cut <= ZHI + tol)
             if fmask is not None:
                 cross &= fmask
             for i in np.flatnonzero(cross):
                 fe = frames[int(i)]
                 za, zb = float(ZA[i]), float(ZB[i])
-                x = np.array([(z_cut - za) / (zb - za) * fe.kin.L])
+                x = np.array([min(max((z_cut - za) / (zb - za), 0.0), 1.0) * fe.kin.L])
                 d = asm._element_dofs(fe.el.nodes)
                 eid = fe.el.id
                 if r is None:
@@ -999,7 +1051,7 @@ class Results:
                 if smask is not None and not smask.get(se.el.id, False):
                     continue
                 zs = nz[list(se.el.nodes)]
-                hit = [k for k, z_cut in enumerate(z_cuts) if zs.min() < z_cut < zs.max()]
+                hit = [k for k, z_cut in enumerate(z_cuts) if zs.min() < z_cut - tol and z_cut <= zs.max() + tol]
                 if not hit:
                     continue
                 d = asm._element_dofs(se.el.nodes)
@@ -1008,7 +1060,7 @@ class Results:
                     fn = fn - sf * se.load_vector_global(pat, self.am.self_weight.get(pat, 0.0))
                 for k in hit:
                     for a, nid in enumerate(se.el.nodes):
-                        if nz[nid] > z_cuts[k]:
+                        if nz[nid] >= z_cuts[k] - tol:  # (a node on the plane is above the section)
                             out[k] += fn[6 * a:6 * a + 3]
         return out
 
@@ -1183,7 +1235,9 @@ class Results:
         env = self._th_history_envelope(r, lambda u: self._stacked(asm.shell_resultants(u, shells), shells))
         if env is None:
             raise ModelError("NOT_AVAILABLE", f"Shell forces of {case!r} are not available: a time history keeps "
-                                              "those of its last step only")
+                                              "those of its last step only" + (
+                                                  " (saved every few steps: Save every 1 and record every joint "
+                                                  "for their extremes)" if self._th_sampled(r) else ""))
         env = Envelope(env.max * fac, env.min * fac)
         for arr in (env.max, env.min):
             arr.setflags(write=False)

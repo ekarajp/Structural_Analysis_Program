@@ -1145,6 +1145,8 @@ class _RowsModel(QtCore.QAbstractTableModel):
             if n is not None:
                 from ..display_units import decimals_text
                 return decimals_text(v, n)
+        if v is None:
+            return "n/a"  # (a value the results do not have - never shown as a zero)
         return f"{v:.6g}" if isinstance(v, float) else str(v)
 
     def headerData(self, section, orientation, role=QtCore.Qt.DisplayRole):

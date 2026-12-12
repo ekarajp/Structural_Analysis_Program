@@ -397,7 +397,7 @@ def test_the_results_panel_shows_the_rows_of_the_results(built):
             two = expect_two(name) and not spec.get("steps")
             assert all((any(c.split(" [")[0] == v + "Min" for c in mr.cols)) is two for v in spec["values"])
             for c in range(mr.columnCount()):  # every cell of the first row is drawn
-                assert mr.index(0, c).data() not in (None, "")
+                assert mr.index(0, c).data() not in ((None,) if mr.cols[c] == "Note" else (None, ""))
     p.close()
 
 
@@ -445,7 +445,12 @@ def test_one_line_summaries_and_pictures_show_the_larger_of_max_and_min(built):
     assert rows["Largest vertical deflection"].startswith(dq.text(env.min[k, 2] * fac, "displacement") + f" {unit}")
     assert "Base reaction FX / FY / FZ, max" in rows and "Base reaction FX / FY / FZ, min" in rows
     assert "Base reaction FX / FY / FZ" in dict(results_summary(m, res, "LinearAdd_pos"))  # one value: one row
-    assert np.array_equal(scene._shown_displacements(res, name), gov)
+    # (12 Dec: an Envelope is shown joint by joint by the item that moves it most - one
+    # event's vector, tests/unit/test_fix60_20261212.py R01 - here the larger sag at k)
+    shown = scene._shown_displacements(res, name)
+    assert shown[k, 2] == env.min[k, 2] and scene.displacement_is_bound(res, name) is False
+    assert scene.displacement_is_bound(res, "LinearAdd_rs") is True  # (a spectrum: an upper bound, named so)
+    assert np.array_equal(scene._shown_displacements(res, "LinearAdd_rs"), res.displacement_envelope("LinearAdd_rs").governing())
     # a support whose minimum is the larger reaction: that one is drawn and labelled
     rs = res.joint_reactions("LinearAdd_rsneg")  # 0.5 L - 0.7 RSX
     r = max(rs, key=lambda q: abs(q["FXMin"]))
@@ -689,7 +694,7 @@ COVERED = {
     "table", "two_valued", "joint_displacements", "joint_reactions", "base_reaction_rows", "story_shears",
     "story_drifts", "shell_forces", "shell_forces_table", "frame_forces", "frame_forces_at",
     "displacement_envelope", "reaction_envelope", "base_reaction_envelope", "shell_node_values",
-    "point_displacement_at", "diaphragm_displacement",
+    "point_displacement_at", "diaphragm_displacement", "shown_displacements",
 }
 EXEMPT = {
     "joint_displacement": "the maximum of displacement_envelope at a point",

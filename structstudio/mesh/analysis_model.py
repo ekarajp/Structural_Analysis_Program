@@ -100,6 +100,9 @@ class FrameElement:
     compression_limit: Optional[float] = None
     foundation: np.ndarray = field(default_factory=lambda: np.zeros(3))  # N/m per m, local 1 2 3
     alpha: float = 0.0  # coefficient of thermal expansion (1/deg)
+    # the share of mass_per_length that is ADDITIONAL mass (assigned to the object or its
+    # section), the rest being the member's own: the two switches of the mass source
+    mass_added_share: float = 0.0
     # nonprismatic members: moments (int 1/EI, int x/EI, int x^2/EI over the element,
     # x from end I) for bending about 3 ("33") and 2 ("22"); the bending stiffness then
     # follows exactly from the flexibility (Euler-Bernoulli, as SAP2000)
@@ -137,6 +140,7 @@ class ShellElement:
     loads: List[ShellLoad] = field(default_factory=list)
     # the modifiers of the lateral load cases (stiffness set "lateral"); None = modifiers
     modifiers_lateral: Optional[np.ndarray] = None
+    mass_added_share: float = 0.0  # the share of mass_per_area that is additional mass
 
 
 @dataclass
@@ -186,6 +190,7 @@ class Constraint:
     # exact-minus-discrete rotational inertia corrections (kg·m²) about the master
     # normal axis, so that lumped area masses reproduce the analytical inertia
     inertia_correction_self: float = 0.0
+    inertia_correction_added: float = 0.0  # (the part of the additional mass of the areas)
     inertia_correction_loads: Dict[str, float] = field(default_factory=dict)  # pattern -> kg·m² per unit multiplier
 
 
@@ -213,6 +218,8 @@ class AnalysisModel:
     # mass of areas that are no elements (membrane floors in a rigid diaphragm), lumped at
     # the joints under them: node -> mass (kg); element mass (Mass Source "element")
     area_node_mass: Dict[int, float] = field(default_factory=dict)
+    # the part of it that is additional mass (assigned to the area or its section)
+    area_node_mass_added: Dict[int, float] = field(default_factory=dict)
     # joints of such floors that no element uses (a free corner): held without a warning
     quiet_nodes: List[int] = field(default_factory=list)
     point_to_node: Dict[str, int] = field(default_factory=dict)

@@ -438,6 +438,8 @@ class _Checker:
             f = self.m.frames[fn]
             if f.type in ("Null", "Rigid") or self.vertical(f) or not self.in_floor_plane(f):
                 continue
+            if f.type == "Brace":  # (a brace lying in the floor - a tie, a strut - is no beam of the slab)
+                continue
             v = self.xyz(f.point_j) - self.xyz(f.point_i)
             if np.linalg.norm(v[:2]) < 1e-9:
                 continue
@@ -445,11 +447,12 @@ class _Checker:
         return out
 
     def inclined_members(self, pt: str) -> List[str]:
-        """The members at pt that are neither vertical nor in the floor plane (braces,
-        raking columns): their force is not the slab's."""
+        """The members at pt whose force is not the slab's: those neither vertical nor in
+        the floor plane (braces, raking columns), and the braces that lie in the floor
+        (frame type Brace: ties and struts - not beams of the slab, whatever they carry)."""
         return [fn for fn in self.adj.get(pt, [])
                 if self.m.frames[fn].type not in ("Null", "Rigid") and not self.vertical(self.m.frames[fn])
-                and not self.in_floor_plane(self.m.frames[fn])]
+                and (not self.in_floor_plane(self.m.frames[fn]) or self.m.frames[fn].type == "Brace")]
 
     def column_plan(self, f) -> Tuple[float, float, np.ndarray, np.ndarray, List[str]]:
         """c1 (along local 2), c2 (along local 3), the plan directions of 2 and 3 (m)."""
@@ -509,16 +512,17 @@ class _Checker:
         """function u -> the upward (global Z) force the member applies to the joint
         at_point (model units), from its section forces at that end.  The section forces
         [P, V2, V3] are those the part beyond the cut applies to the part before it: the
-        member pushes the joint with them at end I and with their opposite at end J."""
+        member pushes the joint with them at end I and with their opposite at end J.
+        Taken AT THE JOINT (the end of the element), not at the face of an end offset:
+        the load the member carries over its rigid end length comes to the joint too."""
         f = self.m.frames[frame]
         elems = self.res.am.object_to_frames.get(frame, [])
         if not elems:
             raise ModelError("NO_ELEMENTS", f"Frame {frame} is not in the analysis model")
         at_i = f.point_i == at_point
         eid = elems[0] if at_i else elems[-1]
-        el = self.res.am.frames[eid]
         fe = self.res.engine.asm.frames[eid]
-        x = np.array([el.end_offset_i if at_i else fe.kin.L - el.end_offset_j])
+        x = np.array([0.0 if at_i else fe.kin.L])
         d = self.res.engine.asm._element_dofs(fe.el.nodes)
         ez = np.asarray(fe.kin.axes, float)[:, 2] * (1.0 if at_i else -1.0) / self.Ff  # local 1, 2, 3 -> global Z
 
@@ -532,13 +536,17 @@ class _Checker:
         elems = self.res.am.object_to_frames.get(frame, [])
         if not elems:
             raise ModelError("NO_ELEMENTS", f"Frame {frame} is not in the analysis model")
+        from ..results import _exact_end
         at_i = f.point_i == at_point
-        fe = self.res.engine.asm.frames[elems[0] if at_i else elems[-1]]
-        ez = np.asarray(fe.kin.axes, float)[:, 2] * (1.0 if at_i else -1.0)
-        idx = 0 if at_i else -1
+        eid = elems[0] if at_i else elems[-1]
+        fe = self.res.engine.asm.frames[eid]
+        ez = np.asarray(fe.kin.axes, float)[:, 2] * (1.0 if at_i else -1.0) / self.Ff
+        x = np.array([0.0 if at_i else fe.kin.L])  # (the joint, as _end_up_u)
+        d = self.res.engine.asm._element_dofs(fe.el.nodes)
 
         def val(r):
-            return float(ez @ np.asarray(self.res.frame_forces(frame, r.case).forces[idx][:3], float))
+            u = np.asarray(r.displacements, float).reshape(-1)[d]
+            return float(ez @ fe.internal_forces(u, r.frame_loads.get(eid, []), x, _exact_end(r, eid))[0][:3])
 
         return val
 
@@ -703,23 +711,37 @@ class _Checker:
             c.notes.append("a beam frames in along one direction (edge beam)")
         inclined = self.inclined_members(pt)
         if inclined:
-            c.notes.append(f"inclined member{'s' if len(inclined) > 1 else ''} {', '.join(sorted(inclined))}: "
-                           "force not in Vu (slab shear only)")
+            flat = [n for n in inclined if self.in_floor_plane(self.m.frames[n])]
+            kind = "brace" if len(flat) == len(inclined) else "inclined member"
+            c.notes.append(f"{kind}{'s' if len(inclined) > 1 else ''} {', '.join(sorted(inclined))}: "
+                           "force not in Vu (slab shear only)"
+                           + ("; a brace in the floor is not a beam of the slab" if flat else ""))
         # slabs of several thicknesses at the column: the smallest d (every side is at least that deep)
-        cands = sorted(((self._slab_d(fl), fl) for fl in fls), key=lambda t: (t[0][0], t[0][1], t[1][2], t[1][3]))
+        # ... and of several concretes: the smallest f'c (every side is at least that strong).
+        # The slab named is the one of smallest d, then of smallest f'c - never the first by name.
+        def fc_of(section):
+            mt = self.dm.materials.get(section.material) or self.m.materials.get(section.material)
+            return float(mt.fc) if (mt is not None and mt.fc) else None
+        cands = sorted(((self._slab_d(fl), fl) for fl in fls),
+                       key=lambda t: (t[0][0], t[0][1], fc_of(t[0][2]) if fc_of(t[0][2]) is not None else -1.0,
+                                      t[1][2], t[1][3]))
         (d, h, sec, pt_slab, fpc1, fpc2), fl = cands[0]
         sec_name = fl[2]
+        fcs = [fc_of(t[0][2]) for t in cands]
         if len({round(t[0][0] * 1e6) for t in cands}) > 1:
             c.notes.append("slabs of d = " + " / ".join(f"{v / 1e3:.0f}" for v in sorted({round(t[0][0] * 1e6) for t in cands}))
                            + " mm meet at the column: the smallest used")
         c.slab, c.h = sec_name, h
-        mat = self.dm.materials.get(sec.material) or self.m.materials.get(sec.material)
-        if mat is None or not mat.fc:
+        if any(v is None for v in fcs):
+            bad = next(t for t, v in zip(cands, fcs) if v is None)
             c.status = "Not checked"
-            c.notes.append(f"material {sec.material!r} of slab {sec_name} has no f'c")
+            c.notes.append(f"material {bad[0][2].material!r} of slab {bad[1][2]} has no f'c")
             return c
         Sf = self.Sf
-        c.fc = mat.fc * Sf / 1e6
+        c.fc = min(fcs) * Sf / 1e6
+        if len({round(v * Sf / 1e3) for v in fcs}) > 1:
+            c.notes.append("slabs of f'c = " + " / ".join(f"{v / 1e3:g}" for v in sorted({round(v * Sf / 1e3) for v in fcs}))
+                           + " MPa meet at the column: the smallest used")
         if d <= 0:
             c.status = "Not checked"
             c.notes.append(f"d = h - cover = {d * 1e3:.0f} mm")

@@ -322,7 +322,10 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set], cols_at: Option
                     a_, hook_a = end_of(a, -1, top_side)
                     b_, hook_b = end_of(b, 1, top_side)
                     names = layer.diameters(lambda sz: sz)
-                    xs = layer_xs(width_over(a_, b_), cover, dt, dias)
+                    # the span's least width for every piece of its bars: a bar that runs on
+                    # from one zone into the next keeps its line where the beam changes width
+                    # (the stirrups follow each frame's own width; the bars do not jump)
+                    xs = layer_xs(width, cover, dt, dias)
                     for j, (x, db, size) in enumerate(zip(xs, dias, names)):
                         k = hug(Rt, dt, db) if (li == 0 and z.stirrup_size and j in (0, len(xs) - 1)
                                                 and len(xs) > 1) else 0.0

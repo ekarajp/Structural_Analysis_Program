@@ -2456,7 +2456,8 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
     else:
         D = np.asarray(_shown_displacements(results, case), float)
         fac, unit = display_length(model)
-        title = f"Displacement\n[{unit}]"
+        # (a spectrum, a time history: the resultant of extremes that do not occur together)
+        title = f"Displacement{', upper bound' if displacement_is_bound(results, case) else ''}\n[{unit}]"
     if not len(D):
         return [], 1.0
     plan = _deformed_plan(model, results, frames, areas, shells, releases)
@@ -2721,11 +2722,22 @@ def _displacement_field(model: Model, results, case: str, mode: Optional[int]) -
 
 
 def _shown_displacements(results, case: str) -> np.ndarray:
-    """The joint displacements a picture of a case shows: its values - of a two-valued case
-    (an envelope, a spectrum, a time history) the larger of the maximum and the minimum of
-    each component, with its sign (the maximum alone would hide a larger sag)."""
+    """The joint displacements a picture of a case shows (Results.shown_displacements): an
+    Envelope shows at each joint the item that moves it most - components that occur
+    together; a spectrum or a time history the larger of max and min of each component."""
+    if hasattr(results, "shown_displacements"):
+        return results.shown_displacements(case)[0]
     env = results.displacement_envelope(case)
     return env.governing() if hasattr(env, "governing") else env.max
+
+
+def displacement_is_bound(results, case: str) -> bool:
+    """True when the displacement shown for a case is an upper bound of its resultant
+    (components that do not occur together): the picture says so."""
+    try:
+        return bool(results.shown_displacements(case)[1])
+    except Exception:
+        return False
 
 
 def _plan_side(nv, v1) -> np.ndarray:

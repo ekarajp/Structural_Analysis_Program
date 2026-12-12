@@ -817,6 +817,8 @@ class Mesher:
         out["I22"] = harmonic(at("I22", n22))
         for key in ("mass_per_length", "weight_per_length"):
             out[key] = float(np.sum(w * at(key)))
+        if out["mass_per_length"]:  # (the additional part of the mass, averaged the same way)
+            out["mass_added_share"] = float(np.sum(w * at("mass_per_length") * at("mass_added_share"))) / out["mass_per_length"]
         # SAP2000 neglects shear deformation in nonprismatic members (verified with
         # SAP2000 example 1-006: the tip deflections match only without it)
         out["As2"] = out["As3"] = 0.0
@@ -870,14 +872,16 @@ class Mesher:
                 md += (mk.mass_density * U.factor("mass_per_volume") if mk.mass_density is not None
                        else g / self.am.gravity) * a * area_f
             weight_density, mass_density = wd / A if A else 0.0, md / A if A else 0.0
-        mass_pl = (mass_density * A + sec.mass_per_length * U.factor("mass_per_length")) * mods.mass \
-            + f.mass_per_length * U.factor("mass_per_length")
+        added_pl = sec.mass_per_length * U.factor("mass_per_length") * mods.mass \
+            + f.mass_per_length * U.factor("mass_per_length")  # (additional: of the section, of the object)
+        mass_pl = mass_density * A * mods.mass + added_pl
         weight_pl = (weight_density * A + sec.weight_per_length * U.factor("force_per_length")) * mods.weight
         sA, sAs2, sAs3, sJ, sI22, sI33 = props
         return dict(
             E=E, G=G, A=A * mods.A, As2=sAs2 * area_f * mods.As2, As3=sAs3 * area_f * mods.As3,
             J=sJ * inertia_f * mods.J, I22=sI22 * inertia_f * mods.I22, I33=sI33 * inertia_f * mods.I33,
             mass_per_length=mass_pl, weight_per_length=weight_pl,
+            mass_added_share=(added_pl / mass_pl if mass_pl else 0.0),
             t3=(sec.t3 or 0.0) * U.factor("length"), t2=(sec.t2 or 0.0) * U.factor("length"),
             alpha=mat.alpha,
         )
@@ -1081,6 +1085,7 @@ class Mesher:
                 id=len(am.frames), object=f.name, node_i=node_ids[k], node_j=node_ids[k + 1],
                 E=props["E"], G=props["G"], A=props["A"], As2=props["As2"], As3=props["As3"], J=props["J"],
                 I22=props["I22"], I33=props["I33"], mass_per_length=props["mass_per_length"],
+                mass_added_share=props.get("mass_added_share", 0.0),
                 weight_per_length=props["weight_per_length"], axes=axes,
                 releases_i=np.array(f.releases_i, bool) if first else np.zeros(6, bool),
                 releases_j=np.array(f.releases_j, bool) if last else np.zeros(6, bool),
@@ -1456,7 +1461,9 @@ class Mesher:
         tb = sec.bending_thickness_value * U.factor("length")
         wd = mat.weight_density * U.factor("weight_per_volume")
         md = mat.mass_density * U.factor("mass_per_volume") if mat.mass_density is not None else wd / self.am.gravity
-        mass_pa = (md * t + sec.mass_per_area * U.factor("mass_per_area")) * mods.mass + a.mass_per_area * U.factor("mass_per_area")
+        added_pa = sec.mass_per_area * U.factor("mass_per_area") * mods.mass + a.mass_per_area * U.factor("mass_per_area")
+        mass_pa = md * t * mods.mass + added_pa
+        self._added_share = added_pa / mass_pa if mass_pa else 0.0  # (of the area being meshed)
         weight_pa = (wd * t + sec.weight_per_area * U.factor("force_per_area")) * mods.weight
         membrane_floor = a.name in getattr(self, "_membrane_floors", ())
         if membrane_floor:  # carried to the frames as loads (panel_loads.membrane_floors)
@@ -1652,6 +1659,7 @@ class Mesher:
             el = ShellElement(
                 id=len(self.am.shells), object=a.name, nodes=n_ids, E=E, nu=mat.nu, G=G,
                 thickness=t, bending_thickness=tb, model_type=sec.model_type, mass_per_area=mass_pa,
+                mass_added_share=self._added_share,
                 weight_per_area=weight_pa, modifiers=modarr, axes=axes, modifiers_lateral=modarr_lat,
             )
             for ld in own_loads + self._panel_area_loads.get(a.name, []):
@@ -1727,7 +1735,8 @@ class Mesher:
                     pf *= float(getattr(ld, "fraction", 1.0))
                     gravity_loads[ld.pattern] = gravity_loads.get(ld.pattern, 0.0) - float(direction[2]) * ld.value * pf * U.factor("force_per_area")
             for key, trib in trib_nodes.items():
-                self._diaphragm_areas.setdefault(key, []).append((exact_pieces, mass_pa, weight_pa, gravity_loads, trib))
+                self._diaphragm_areas.setdefault(key, []).append((exact_pieces, mass_pa, weight_pa, gravity_loads, trib,
+                                                                  self._added_share))
         self.am.object_to_shells[a.name] = elem_ids
 
     def _membrane_without_elements(self, a: Area, pts: np.ndarray, fr, Q2: np.ndarray, holes, mass_pa: float) -> bool:
@@ -1847,13 +1856,16 @@ class Mesher:
         trib = {int(n): float(wi) for n, wi in zip(ids, w)}
         for n, wi in trib.items():
             self.am.area_node_mass[n] = self.am.area_node_mass.get(n, 0.0) + mass_pa * wi
+            if self._added_share:
+                self.am.area_node_mass_added[n] = (self.am.area_node_mass_added.get(n, 0.0)
+                                                   + mass_pa * wi * self._added_share)
         z = float(np.mean(pts[:, 2]))
         key = (a.diaphragm, a.story, round(z / self.tol))
         self._diaphragm_nodes.setdefault(key, set()).update(trib)
         hole_pieces = [pg.to_3d(H, fr) for _, H in holes]
-        self._diaphragm_areas.setdefault(key, []).append(([pts], mass_pa, 0.0, {}, trib))
+        self._diaphragm_areas.setdefault(key, []).append(([pts], mass_pa, 0.0, {}, trib, self._added_share))
         if hole_pieces:
-            self._diaphragm_areas[key].append((hole_pieces, -mass_pa, 0.0, {}, {}))
+            self._diaphragm_areas[key].append((hole_pieces, -mass_pa, 0.0, {}, {}, self._added_share))
         self._area_order[a.name] = len(self._area_order)
         self.am.object_to_shells[a.name] = []
         self._unmeshed_membranes.add(a.name)
@@ -2785,10 +2797,13 @@ class Mesher:
             for n in loose:
                 nodes.discard(n)
                 mass = am.area_node_mass.pop(n, 0.0)
+                added = am.area_node_mass_added.pop(n, 0.0)
                 if mass and keep:
                     d = [float(np.linalg.norm(am.nodes[k].xyz - am.nodes[n].xyz)) for k in keep]
                     tgt = keep[int(np.argmin(d))]
                     am.area_node_mass[tgt] = am.area_node_mass.get(tgt, 0.0) + mass
+                    if added:
+                        am.area_node_mass_added[tgt] = am.area_node_mass_added.get(tgt, 0.0) + added
                     for entry in self._diaphragm_areas.get(key, []):
                         trib = entry[4]
                         if n in trib:
@@ -2816,11 +2831,13 @@ class Mesher:
                 am.nodes[n].diaphragm = name
             con = Constraint(name=name, story=story, nodes=node_list, master=mid, normal=2, rigid=True)
             # analytical rotational inertia of area objects vs. lumped mesh masses
-            for pieces, mass_pa, weight_pa, gravity_loads, trib in self._diaphragm_areas.get((name, story, _zkey), []):
+            for pieces, mass_pa, weight_pa, gravity_loads, trib, added_share in self._diaphragm_areas.get(
+                    (name, story, _zkey), []):
                 j_exact = sum(polygon_polar_inertia(p, center) for p in pieces)
                 j_disc = sum(ta * float(np.sum((am.nodes[n].xyz[:2] - center[:2]) ** 2)) for n, ta in trib.items())
                 diff = j_exact - j_disc
-                con.inertia_correction_self += mass_pa * diff
+                con.inertia_correction_self += mass_pa * (1.0 - added_share) * diff
+                con.inertia_correction_added += mass_pa * added_share * diff
                 for pat, p in gravity_loads.items():
                     con.inertia_correction_loads[pat] = con.inertia_correction_loads.get(pat, 0.0) + p / am.gravity * diff
                 # self weight pattern mass (pattern multiplier applied in the assembler)

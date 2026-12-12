@@ -120,16 +120,20 @@ class Assembler:
     def _node_lateral_mass(self) -> np.ndarray:
         am = self.am
         M = np.zeros(am.n_nodes)
-        if am.mass_include_elements:
-            for fe in self.frames:
+        for fe in self.frames:
+            k = self._mass_taken(fe.el)
+            if k:
                 mi, mj = fe.lumped_mass()
-                M[fe.el.node_i] += mi
-                M[fe.el.node_j] += mj
-            for se in self.shells:
+                M[fe.el.node_i] += k * mi
+                M[fe.el.node_j] += k * mj
+        for se in self.shells:
+            k = self._mass_taken(se.el)
+            if k:
                 for nid, m in zip(se.el.nodes, se.lumped_mass()):
-                    M[nid] += m
-            for nid, m in getattr(am, "area_node_mass", {}).items():
-                M[nid] += m
+                    M[nid] += k * m
+        for nid, m in self._area_node_mass_taken().items():
+            M[nid] += m
+        if am.mass_include_elements:
             for lk in self.links:
                 for nid in lk.nodes:
                     M[nid] += getattr(lk, "mass", 0.0) / len(lk.nodes)
@@ -610,23 +614,47 @@ class Assembler:
         dofs.free_of_reduced[:] = -1
         dofs.free_of_reduced[dofs.free] = np.arange(len(dofs.free))
 
+    def _mass_taken(self, el) -> float:
+        """The share of an element's mass the mass source takes: its own mass with
+        "element self mass", the additional mass assigned to it (or its section) with
+        "additional mass" - each switch its own part, like the masses of the joints."""
+        a = float(getattr(el, "mass_added_share", 0.0))
+        am = self.am
+        return (1.0 - a) * bool(am.mass_include_elements) + a * bool(am.mass_include_added)
+
+    def _area_node_mass_taken(self) -> Dict[int, float]:
+        """Mass of the areas that are no elements, by the two switches of the mass source."""
+        am = self.am
+        added = getattr(am, "area_node_mass_added", {})
+        out = {}
+        for nid, m in getattr(am, "area_node_mass", {}).items():
+            a = added.get(nid, 0.0)
+            v = (m - a) * bool(am.mass_include_elements) + a * bool(am.mass_include_added)
+            if v:
+                out[nid] = v
+        return out
+
     def mass_full(self) -> np.ndarray:
         """Diagonal lumped mass over the full DOF set (kg, kg·m²)."""
         if self._M_full is not None:
             return self._M_full
         am = self.am
         M = np.zeros(self.dofs.n_full)
-        if am.mass_include_elements:
-            for fe in self.frames:
+        for fe in self.frames:
+            k = self._mass_taken(fe.el)
+            if k:
                 mi, mj = fe.lumped_mass()
                 for nid, m in ((fe.el.node_i, mi), (fe.el.node_j, mj)):
-                    M[6 * nid:6 * nid + 3] += m
-            for se in self.shells:
+                    M[6 * nid:6 * nid + 3] += k * m
+        for se in self.shells:
+            k = self._mass_taken(se.el)
+            if k:
                 ms = se.lumped_mass()
                 for nid, m in zip(se.el.nodes, ms):
-                    M[6 * nid:6 * nid + 3] += m
-            for nid, m in getattr(am, "area_node_mass", {}).items():
-                M[6 * nid:6 * nid + 3] += m
+                    M[6 * nid:6 * nid + 3] += k * m
+        for nid, m in self._area_node_mass_taken().items():
+            M[6 * nid:6 * nid + 3] += m
+        if am.mass_include_elements:
             for lk in self.links:  # link mass: equal shares at its joints (CSI)
                 for nid in lk.nodes:
                     M[6 * nid:6 * nid + 3] += getattr(lk, "mass", 0.0) / len(lk.nodes)
@@ -650,7 +678,8 @@ class Assembler:
                 continue
             if lumped and c.nodes and all(n in lumped for n in c.nodes):
                 continue
-            extra = c.inertia_correction_self if am.mass_include_elements else 0.0
+            extra = (c.inertia_correction_self if am.mass_include_elements else 0.0) \
+                + (getattr(c, "inertia_correction_added", 0.0) if am.mass_include_added else 0.0)
             for pattern, mult in am.mass_from_loads.items():
                 extra += mult * c.inertia_correction_loads.get(pattern, 0.0)
                 sw = am.self_weight.get(pattern, 0.0)
@@ -748,7 +777,33 @@ class Assembler:
 
     def influence_vector_reduced(self, direction: str, center: Optional[np.ndarray] = None) -> np.ndarray:
         """Influence vector expressed in reduced coordinates (slaves follow
-        masters automatically)."""
+        masters automatically; a joint with local axes: its local components)."""
         r_full = self.influence_vector_full(direction, center)
+        for node in self.am.nodes:
+            if node.local_axes is not None:
+                b = 6 * node.id
+                r_full[b:b + 6] = node_transform(node) @ r_full[b:b + 6]
         keep = np.where(self.dofs.reduced_of_full >= 0)[0]
         return r_full[keep]
+
+    def without_restrained(self, r_full: np.ndarray) -> np.ndarray:
+        """``r_full`` (global components at every node) without its part along the
+        restrained directions - the mass that can move.  A joint with local axes is
+        restrained along ITS axes: the part along those is taken out, never the global
+        component of the same number (a roller on a turned track kept no mass)."""
+        r = np.array(r_full, float)
+        mask = np.zeros(len(r), bool)
+        mask[self.dofs.restrained_full] = True
+        for node in self.am.nodes:
+            if node.local_axes is None:
+                continue
+            b = 6 * node.id
+            held = mask[b:b + 6].copy()
+            if held.any():
+                T = node_transform(node)
+                loc = T @ r[b:b + 6]
+                loc[held] = 0.0
+                r[b:b + 6] = T.T @ loc
+            mask[b:b + 6] = False
+        r[mask] = 0.0
+        return r

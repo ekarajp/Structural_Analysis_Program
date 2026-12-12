@@ -999,11 +999,16 @@ def results_summary(model, results, case=None) -> List[tuple]:
         x, y, z = (np.asarray(am.nodes[k].xyz, float) / Lf)
         where = am.nodes[k].point or f"({x:.2f}, {y:.2f}, {z:.2f})"
         rows.append(("Largest vertical deflection", f"{_dq.text(D[k, 2] * fac, 'displacement')} {unit} at {where}"))
+        try:  # (the horizontal resultant: components that occur together where that is known)
+            Dh, h_bound = results.shown_displacements(case, comps=(0, 1))
+            D = np.asarray(Dh, float)
+        except Exception:
+            h_bound = False
         k2 = int(np.argmax(np.linalg.norm(D[:, :2], axis=1)))
         if np.linalg.norm(D[k2, :2]) > 1e-12:
             x, y, z = (np.asarray(am.nodes[k2].xyz, float) / Lf)
             where = am.nodes[k2].point or f"({x:.2f}, {y:.2f}, {z:.2f})"
-            rows.append(("Largest horizontal displacement",
+            rows.append(("Largest horizontal displacement" + (", upper bound" if h_bound else ""),
                          f"{_dq.text(float(np.linalg.norm(D[k2, :2])) * fac, 'displacement')} {unit} at {where}"))
     try:
         from ..display_units import DisplayUnits
