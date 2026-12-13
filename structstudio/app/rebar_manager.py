@@ -227,6 +227,11 @@ class RebarSizesDialog(QtWidgets.QDialog):
         from ..catalog import rebar_csv
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(rebar_csv(list(self.sizes.values()), self.model.units))
+        try:  # (what the file is traced back by, beside it: the CSV itself stays importable - P-N)
+            from ..provenance import provenance, write_sidecar
+            write_sidecar(path, provenance(self.model, table="Rebar sizes"))
+        except OSError:
+            pass
 
     def _ok(self):
         sizes = copy.deepcopy(self.sizes)

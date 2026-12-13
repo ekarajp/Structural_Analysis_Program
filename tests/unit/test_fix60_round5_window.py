@@ -294,15 +294,17 @@ def test_pn_a_table_exported_from_the_results_panel_is_traced(app, window, tmp_p
 # ------------------------------------------------------------------ P-M
 @gui
 def test_pm_every_command_is_available_by_context_or_planned_and_says_so(app, window):
-    """The reviewer counted 227 planned places in the menus.  Now 226: Options > Auto Save
-    Model was built in this round (P-B); each of the others has "(planned)" in its own text (a
-    command that is only off for now is grey too, and is not marked); 559 places in all, the
-    list of recent files left out - Equilibrium Check (round 2) and Feature Status among them."""
+    """The reviewer counted 227 planned places in the menus.  226 after round 5 (Options >
+    Auto Save Model built, P-B), 225 after round 7 (Define > Functions > Time History built,
+    P-G); each of the others has "(planned)" in its own text (a command that is only off for
+    now is grey too, and is not marked); 561 places in all (559 + Help > Installation Check
+    and Support Bundle of round 7), the list of recent files left out - Equilibrium Check
+    (round 2) and Feature Status among them."""
     import re
     from structstudio.app import feature_status as fs
     rows = fs.inventory(window.menuBar())
     s = fs.summary(rows)
-    assert s[fs.PLANNED] == 226 and s["commands"] == 559
+    assert s[fs.PLANNED] == 225 and s["commands"] == 561
     assert s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == s["commands"]
     paths = [r["path"] for r in rows]
     assert "Analyze > Equilibrium Check..." in paths and "Help > Feature Status..." in paths
@@ -322,14 +324,14 @@ def test_pm_every_command_is_available_by_context_or_planned_and_says_so(app, wi
                 assert "(planned)" not in a.text(), a.text()
     for a in window.menuBar().actions():
         walk(a.menu())
-    assert marked == 226
+    assert marked == 225
     assert "Options > Auto Save Model..." in [r["path"] for r in rows if r["status"] == fs.AVAILABLE]
     off = [r["path"] for r in rows if r["status"] == fs.CONTEXT]
     assert "Edit > Undo" in off and all("(planned)" not in p for p in off)
     d = fs.FeatureStatusDialog(window)
-    assert f"{s['commands']} commands: {s[fs.AVAILABLE]} available, {s[fs.CONTEXT]} by context, 226 planned" in d.head.text()
+    assert f"{s['commands']} commands: {s[fs.AVAILABLE]} available, {s[fs.CONTEXT]} by context, 225 planned" in d.head.text()
     d.show_box.setCurrentText(fs.PLANNED)
-    assert d.table.rowCount() == 226
+    assert d.table.rowCount() == 225
     d.find.setText("equilibrium")
     d.show_box.setCurrentText("All")
     assert d.table.rowCount() == 1 and d.table.item(0, 1).text() == fs.AVAILABLE

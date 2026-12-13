@@ -275,7 +275,8 @@ def splice_details(model, lower: str, upper: str) -> Optional[dict]:
     the steel of its bars with fy (MPa), "exact": the length before any rounding (m), "own":
     each column's own lap, "room": the height the lap may take (m) with "room_rule" (special
     frames: half the clear height of the column above, ACI 318-19 18.7.4.4; else None: no
-    limit of this kind), "in_line" / "lower_alone" / "upper_alone": the bars below with a bar
+    limit of this kind; other frames: the clear height above - the storey itself, said as
+    such), "in_line" / "lower_alone" / "upper_alone": the bars below with a bar
     above on their line and those without one, each as (y2, y3) in metres in its own
     column's section (where the bars really lie - the 3-D bars' places).  None: no joint."""
     if lower not in model.frames or upper not in model.frames:
@@ -303,6 +304,10 @@ def splice_details(model, lower: str, upper: str) -> Optional[dict]:
     if sp["kind"] == "lap" and seismic_on(model) and frame_kind(model) == "special":
         out["room"] = clear_height(model, upper) * L / 2.0
         out["room_rule"] = "half the clear height above (ACI 318-19 18.7.4.4)"
+    elif sp["kind"] == "lap":
+        # other frames: no rule of that kind - what there is, is the storey itself
+        out["room"] = clear_height(model, upper) * L
+        out["room_rule"] = "the clear height above (the storey itself; no code limit of this kind for this frame)"
     out["in_line"], out["lower_alone"], out["upper_alone"] = [], [], []
     if up is not None and is_concrete_frame(model, upper):
         try:

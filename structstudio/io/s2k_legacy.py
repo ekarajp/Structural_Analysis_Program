@@ -34,6 +34,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from .import_summary import Summary
 from ..model import Frame, FrameSection, LoadPattern, Material, Model, Point, ShellSection, Area
 from ..model.loads import ComboItem, LinearStaticCase, LoadCombination, ModalCase
 from ..model.objects import FrameLoad, PointLoad
@@ -91,10 +92,13 @@ def _cyclic(a, b, c, d) -> bool:
 
 
 @dataclass
-class LegacyS2KImporter:
+class LegacyS2KImporter(Summary):
     model: Model = field(default_factory=lambda: Model("imported"))
     skipped: Counter = field(default_factory=Counter)
     warnings: List[str] = field(default_factory=list)
+    # what was read against what the file lists, and every item that is not in the model (P-C)
+    counts: Dict[str, Counter] = field(default_factory=dict)
+    losses: List[str] = field(default_factory=list)
 
     @classmethod
     def read(cls, path: str, encoding: Optional[str] = None) -> "LegacyS2KImporter":
@@ -142,15 +146,21 @@ class LegacyS2KImporter:
                     self._system(kv)
                 elif b == "JOINT" and label:
                     m.points[label] = Point(name=label, x=_f(kv.get("X")), y=_f(kv.get("Y")), z=_f(kv.get("Z")))
+                    self._tally("Joints", "source")
+                    self._tally("Joints", "read")
                 elif b == "RESTRAINT":
                     self._restraint(kv)
                 elif b == "SPRING":
                     self._spring(kv)
                 elif b in ("MASS", "MASSE"):
                     self._mass(kv)
+                    self._tally("Joint masses", "source")
+                    self._tally("Joint masses", "read")
                 elif b == "MATERIAL":
                     if "NAME" in kv:
                         current = {"name": kv["NAME"]}
+                        self._tally("Materials", "source")
+                        self._tally("Materials", "read")
                         m.materials[kv["NAME"]] = Material(name=kv["NAME"], type="Steel" if kv.get("IDES", "").upper() == "S"
                                                            else "Concrete" if kv.get("IDES", "").upper() == "C" else "Other")
                     self._material(current.get("name"), kv)
@@ -159,12 +169,27 @@ class LegacyS2KImporter:
                 elif b == "SHELL SECTION":
                     self._shell_section(kv)
                 elif b == "FRAME" and label:
+                    self._tally("Frames", "source")
                     self._frame(label, kv)
+                    if label in m.frames:
+                        self._tally("Frames", "read")
+                    else:
+                        self._lost("Frames", f"Frame {label}: a joint or its section {kv.get('SEC')!r} is not "
+                                             "defined (FRAME)")
                 elif b == "SHELL" and label:
+                    self._tally("Areas", "source")
                     self._shell(label, kv)
+                    if label in m.areas:
+                        self._tally("Areas", "read")
+                    else:
+                        self._lost("Areas", f"Shell {label}: a joint or its section {kv.get('SEC')!r} is not "
+                                            "defined (SHELL)")
                 elif b == "LOAD":
                     if "NAME" in kv:
                         pattern = kv["NAME"]
+                        if pattern not in m.load_patterns:
+                            self._tally("Load patterns", "source")
+                            self._tally("Load patterns", "read")
                         m.load_patterns.setdefault(pattern, LoadPattern(pattern))
                         m.load_cases.setdefault(pattern, LinearStaticCase(name=pattern, loads={pattern: 1.0}))
                     if "TYPE" in kv:
@@ -183,6 +208,7 @@ class LegacyS2KImporter:
                 self.skipped[f"{block}: {exc}"] += 1
         self._finish()
         self.model.convert_area_loads()  # area loads -> area-load panels
+        self._give_issues()
 
     # ------------------------------------------------------------ blocks
     def _system(self, kv):
@@ -317,8 +343,12 @@ class LegacyS2KImporter:
             F = tuple(_f(kv.get(k, kv.get(a))) for k, a in (("UX", "U1"), ("UY", "U2"), ("UZ", "U3")))
             M = tuple(_f(kv.get(k, kv.get(a))) for k, a in (("RX", "R1"), ("RY", "R2"), ("RZ", "R3")))
             for j in targets:
+                self._tally("Joint loads", "source")
                 if j in m.points:
                     m.points[j].loads.append(PointLoad(pattern, F, M))
+                    self._tally("Joint loads", "read")
+                else:  # (a load on a joint the file does not define: told, never dropped in silence)
+                    self._lost("Joint loads", f"Joint {j} is not in the model: its load is lost (LOAD, pattern {pattern})")
         elif "DISTRIBUTED" in load_type or "SPAN" in load_type or "UNIFORM" in load_type:
             rd = [_f(x) for x in _list(kv.get("RD", "0,1"))] + [1.0]
             for k, direction in (("UX", "X"), ("UY", "Y"), ("UZ", "Z")):
@@ -326,9 +356,14 @@ class LegacyS2KImporter:
                     vals = [_f(x) for x in _list(kv[k])] or [0.0]
                     va, vb = vals[0], vals[1] if len(vals) > 1 else vals[0]
                     for f in targets:
+                        self._tally("Frame loads", "source")
                         if f in m.frames:
                             m.frames[f].loads.append(FrameLoad(pattern, "distributed", direction, "Force", rd[0], rd[1],
                                                                False, va, vb))
+                            self._tally("Frame loads", "read")
+                        else:
+                            self._lost("Frame loads", f"Frame {f} is not in the model: its load is lost (LOAD, "
+                                                      f"pattern {pattern})")
         elif "GRAVITY" in load_type:
             uz = _f(kv.get("UZ"), 0.0)
             if uz:
@@ -337,6 +372,9 @@ class LegacyS2KImporter:
                     self.warnings.append(f"Load {pattern}: gravity load on selected elements applied to all elements")
         else:
             self.skipped[f"LOAD TYPE={load_type}"] += 1
+            self._tally("Other loads", "source")
+            self._lost("Other loads", f"Load of type {load_type or '(none)'} on {kv.get('ADD')} is not read (LOAD, "
+                                      f"pattern {pattern})")
 
     def _combo(self, kv, current):
         m = self.model
@@ -364,7 +402,7 @@ class LegacyS2KImporter:
         self.warnings.append("Legacy SAP2000 v6/v7 file: imported with the beta reader - please check the model")
 
     def report(self) -> str:
-        lines = [f"Imported {self.model!r} (SAP2000 v6/v7 keyword file, beta)"]
+        lines = [f"Imported {self.model!r} (SAP2000 v6/v7 keyword file, beta)"] + self._summary_report()
         if self.warnings:
             lines.append("Warnings:")
             lines += [f"  - {w}" for w in self.warnings]

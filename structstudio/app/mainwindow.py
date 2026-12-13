@@ -1266,10 +1266,49 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         except Exception:
             return ""
 
+    def joint_trace_text(self, point: str) -> str:
+        """The displacement the deformed shape on screen gives joint ``point`` - value, unit,
+        signed components, case / item, time, kind ("" when no deformed shape is shown or the
+        joint has no result) - P-F: any joint, not only the largest."""
+        res, case = self.doc.results, self.case_box.currentText()
+        if res is None or not case or not self.act_deformed.isChecked() or self.mode_box.value() > 0:
+            return ""
+        try:
+            from . import scene
+            return " | ".join(scene.trace_lines(self.doc.model, res.displacement_trace(case, point=point)))
+        except Exception:
+            return ""
+
+    def diagram_trace_text(self) -> str:
+        """Where the diagram or contour on screen is largest: the value with its sign and
+        unit, the member or area and the place, the case / item and the kind of value ("" when
+        none is shown) - P-F.  Of the frames / areas selected when there are some."""
+        res, case = self.doc.results, self.case_box.currentText()
+        d = self.diagram_box.currentText()
+        if res is None or not case or d in ("", "None") or self.mode_box.value() > 0:
+            return ""
+        try:
+            from . import scene
+            from ..results import FORCE_LABELS
+            st = self.state
+            if d in FORCE_LABELS:
+                tr = res.frame_trace(case, d, [f for f in st.frames if f in self.doc.model.frames] or None)
+            else:
+                tr = res.shell_trace(case, d, [a for a in st.areas if a in self.doc.model.areas] or None)
+            return " | ".join(scene.value_trace_lines(self.doc.model, tr))
+        except Exception:
+            return ""
+
     def _say_trace(self):
+        parts = []
         text = self.displacement_trace_text()
         if text:
-            self.state.status.emit("Max displacement: " + text)
+            parts.append("Max displacement: " + text)
+        text = self.diagram_trace_text()
+        if text:
+            parts.append("Largest: " + text)
+        if parts:
+            self.state.status.emit("  ||  ".join(parts))
 
     LOAD_SELECTION = "__show_loads__"
 
@@ -1776,6 +1815,12 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         st = self.state
         if len(st.frames) == 1 and not st.areas and not st.points:
             self.results.set_frame(next(iter(st.frames)))
+        # one joint picked with the deformed shape on: what the picture shows there (P-F)
+        if len(st.points) == 1 and not st.frames and not st.areas:
+            point = next(iter(st.points))
+            text = self.joint_trace_text(point)
+            if text:
+                st.status.emit(f"Displacement: {text}")
 
     def _status(self, text: str):
         """A passing message; the guidance of the command comes back after it."""

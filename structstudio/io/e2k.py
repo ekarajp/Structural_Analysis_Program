@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from .import_summary import Summary
 from ..model import (FIXED, FREE, Area, Diaphragm, Frame, FrameModifiers, FrameSection, LoadPattern, MassSource,
                      Material, Model, ModelError, Point, ShellModifiers, ShellSection, Story)
 from ..model.objects import Tower
@@ -90,10 +91,13 @@ def _kv(tokens: List[Tuple[str, bool]], start: int) -> Dict[str, object]:
 
 
 @dataclass
-class E2KImporter:
+class E2KImporter(Summary):
     model: Model = field(default_factory=lambda: Model("imported"))
     skipped: Counter = field(default_factory=Counter)
     warnings: List[str] = field(default_factory=list)
+    # what was read against what the file lists, and every item that is not in the model (P-C)
+    counts: Dict[str, Counter] = field(default_factory=dict)
+    losses: List[str] = field(default_factory=list)
     # ETABS story-based points: label -> (x, y) and generated point names
     _plan_points: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     _story_order: List[Tuple[str, Optional[float], Optional[float]]] = field(default_factory=list)
@@ -187,12 +191,70 @@ class E2KImporter:
         for sec, toks in records:
             h = handlers_pass3.get(sec)
             if h:
+                kind = self._COUNTED.get(sec)
+                if kind is None:
+                    h(toks)
+                    continue
+                before = dict(self.skipped)
                 h(toks)
+                self._tally(kind, "source")
+                why = [k for k, v in self.skipped.items() if v != before.get(k, 0)]
+                if why:  # (the handler left the record out: named, with the reason it gave)
+                    what = " ".join(str(t[0]) for t in toks[1:3])
+                    reason = why[0]
+                    if reason.endswith("section NONE"):  # (a line with no section: it has no stiffness)
+                        reason = "a line with no section (NONE) is not a member of the model"
+                    self._lost(kind, f"{kind[:-1]} {what}: {reason} ({sec.lower()})")
+                else:
+                    self._tally(kind, "read")
             elif sec not in handled:
                 self.skipped[sec] += 1
         self._finish_cases()
         self._finish_combos()
+        self._count_definitions(records)
         self.model.convert_area_loads()  # ETABS area loads -> area-load panels
+        self._give_issues()
+
+    # the records that are one object or one load each: section -> the kind they are counted as
+    _COUNTED = {"LINE ASSIGNS": "Frames", "AREA ASSIGNS": "Areas", "POINT OBJECT LOADS": "Joint loads",
+                "FRAME OBJECT LOADS": "Frame loads", "AREA OBJECT LOADS": "Area loads"}
+
+    def _count_definitions(self, records) -> None:
+        """Materials, load patterns, plan joints and joint masses: the names the file gives
+        against those the model has now."""
+        m = self.model
+        names = {"Materials": set(), "Load patterns": set(), "Plan joints": set()}
+        masses = 0
+        for sec, toks in records:
+            if not toks or len(toks) < 2:
+                continue
+            head = str(toks[0][0]).upper()
+            if sec == "MATERIAL PROPERTIES" and head == "MATERIAL":
+                names["Materials"].add(str(toks[1][0]))
+            elif sec == "LOAD PATTERNS" and head == "LOADPATTERN":
+                names["Load patterns"].add(str(toks[1][0]))
+            elif sec == "STATIC LOADS" and head == "LOADCASE":
+                names["Load patterns"].add(str(toks[1][0]))
+            elif sec == "POINT COORDINATES" and head == "POINT":
+                names["Plan joints"].add(str(toks[1][0]))
+            elif sec == "POINT ASSIGNS" and any(str(t[0]).upper().startswith(("MASS", "USERJOINTMASS")) for t in toks[3:]):
+                masses += 1
+        have = {"Materials": set(m.materials), "Load patterns": set(m.load_patterns),
+                "Plan joints": set(self._plan_points)}
+        for kind, listed in names.items():
+            if not listed:
+                continue
+            self._tally(kind, "source", len(listed))
+            self._tally(kind, "read", len(listed & have[kind]))
+            for n in sorted(listed - have[kind]):
+                self._lost(kind, f"{kind[:-1]} {n} is not in the model")
+        if masses:  # (a joint mass is always taken: the joint is made for it)
+            self._tally("Joint masses", "source", masses)
+            self._tally("Joint masses", "read", masses)
+        ms = [t for sec, t in records if sec == "MASS SOURCE"]
+        if ms:
+            self._tally("Mass sources", "source", 1)
+            self._tally("Mass sources", "read", 1 if m.mass_sources else 0)
 
     # ---------------------------------------------------------------- pass 1
     def _controls(self, toks):
@@ -899,7 +961,7 @@ class E2KImporter:
 
     # -------------------------------------------------------------- report
     def report(self) -> str:
-        lines = [f"Imported {self.model!r}"]
+        lines = [f"Imported {self.model!r}"] + self._summary_report()
         if self.warnings:
             lines.append("Warnings:")
             lines += [f"  - {w}" for w in self.warnings]

@@ -155,6 +155,9 @@ def main(argv=None) -> int:
     if "--version" in argv[1:]:  # (no window: what a launcher or a check asks first)
         print(version_line())
         return 0
+    if "--check" in argv[1:]:  # (no window: is this copy whole on this machine? - P-L)
+        from .. import selfcheck
+        return selfcheck.main()
     _install_excepthook()
     _vtk_messages_to_file()
     from PySide6 import QtCore, QtWidgets

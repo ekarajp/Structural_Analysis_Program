@@ -123,6 +123,30 @@ class RegionPicker(QtWidgets.QDialog):
         return self.picture.copy(self._to_picture(self.rect_logical))
 
 
+def picture_sidecar(parent, path: str, title: str) -> Optional[str]:
+    """``<picture>.meta.json`` beside a saved picture: the build, the model, the units and -
+    when the window says them - what is drawn (case, kind of result) and what the results are
+    of (P-N).  None when the window has no document (nothing to say)."""
+    doc = getattr(parent, "doc", None)
+    if doc is None:
+        return None
+    try:
+        from ..provenance import provenance, write_sidecar
+        status = doc.results_status()[0] if doc.results is not None and hasattr(doc, "results_status") else ""
+        info = provenance(doc.model, doc.results, path=getattr(doc, "path", None), table=title, status=status)
+        shown = getattr(parent, "displacement_trace_text", None)
+        if callable(shown):
+            try:
+                text = shown()
+                if text:
+                    info["shown"] = text
+            except Exception:
+                pass
+        return write_sidecar(path, info)
+    except OSError:
+        return None
+
+
 def save_picture(parent, pm: QtGui.QPixmap, title: str, name: str) -> Optional[str]:
     """Ask where, write the picture and say so only when it was written; a place it cannot be
     written to (folder gone, drive away, no permission) is said, and another one asked for."""
@@ -137,6 +161,7 @@ def save_picture(parent, pm: QtGui.QPixmap, title: str, name: str) -> Optional[s
             return None
         ok = bool(pm.save(path)) and os.path.isfile(path)
         if ok:
+            picture_sidecar(parent, path, title)
             if hasattr(parent, "statusBar"):
                 parent.statusBar().showMessage(f"Picture saved: {path}", 6000)
             return path

@@ -339,6 +339,137 @@ class Results:
             out["notes"].append("peaks have no sign and do not occur together")
         return out
 
+    def _trace_kind(self, case: str, out: dict, what: str) -> None:
+        """What kind of value a picture of ``case`` gives, with its notes (P-F): the words of
+        :meth:`displacement_trace` for a quantity that has one value per place (``what``)."""
+        combos = self.model.load_combinations
+        if case in combos:
+            kind = combo_kind(combos[case].type)
+            out["kind"] = {"envelope": "envelope: the item that gives this place its value",
+                           "linearadd": "combination: sum of its items", "absolute": "combination: absolute sum",
+                           "srss": "combination: SRSS", "range": "combination: range"}.get(kind, f"combination ({kind})")
+            return
+        r = self._case(case)
+        th = self._th_env(r)
+        if th is not None:
+            every = "shell_max" in th if what == "shell" else True
+            out["kind"] = "time history: the largest over time" if every else "time history: its last step only"
+            out["steps"] = {"extremes": th.get("steps", "all") if every else "the last",
+                            "recorded": int(len(r.history["time"])) if "time" in r.history else 0}
+        elif r.is_envelope:
+            out["kind"] = "response spectrum: combined peak"
+            out["notes"].append("a peak has no sign")
+
+    def _trace_chain(self, case: str, value_of, out: dict) -> None:
+        """For an envelope combination: down to the item that gives the place its value
+        (``value_of(case name)`` -> the signed value there)."""
+        combos = self.model.load_combinations
+        name, scale, chain = case, 1.0, [case]
+        while name in combos and combo_kind(combos[name].type) == "envelope":
+            best = None
+            for it in self._combo(name).items:
+                try:
+                    v = abs(float(value_of(it.name)) * float(it.scale))
+                except (ModelError, KeyError, IndexError, ValueError):
+                    continue
+                if best is None or v > best[0]:
+                    best = (v, it)
+            if best is None:
+                break
+            name, scale = best[1].name, scale * float(best[1].scale)
+            chain.append(name)
+        out["chain"], out["scale"] = chain, scale
+        if len(chain) > 1:
+            sub = {"notes": []}
+            self._trace_kind(name, sub, out.get("what", ""))
+            if sub.get("steps"):
+                out["steps"] = sub["steps"]
+            out["notes"] += [f"{name}: {sub['kind']}"] if "kind" in sub and name not in combos else []
+
+    def shell_trace(self, case: str, component: str, areas: Optional[Iterable[str]] = None,
+                    average: bool = True) -> dict:
+        """Where the contour of shell ``component`` of ``case`` has its largest value, and
+        what that value is of (P-F) - the same values the contour is coloured by
+        (:meth:`shell_node_values`):
+
+        {"case", "component", "value": with its sign (model units), "quantity": "force" |
+         "moment" (per length), "area": the area object, "element", "node", "xyz" (model
+         units), "two": the case has a maximum and a minimum (the one of larger size is
+         shown), "kind", "chain", "scale", "steps", "notes"}.  ModelError NOT_AVAILABLE when
+        the case keeps no shell results."""
+        vals, nodes = self.shell_node_values(case, component, average)
+        ids, _env = self._shell_stack(case)
+        have = set(ids.tolist())
+        shells = [se for se in self.am.shells if se.id in have]
+        if not len(vals):
+            raise ModelError("NOT_AVAILABLE", f"Shell forces of {case!r} are not available: the case keeps none")
+        mask = np.ones(len(shells), bool)
+        if areas is not None:
+            wanted = set(areas)
+            mask = np.array([se.object in wanted for se in shells])
+            if not mask.any():
+                raise ModelError("NOT_AVAILABLE", "None of these areas has shell results")
+        size = np.where(mask[:, None], np.abs(vals), -1.0)
+        e, k = np.unravel_index(int(np.argmax(size)), size.shape)
+        se, nid = shells[int(e)], int(nodes[e, k])
+        out = {"what": "shell", "case": case, "component": component, "value": float(vals[e, k]),
+               "quantity": "moment" if component.startswith("M") else "force", "area": se.object, "element": int(se.id),
+               "node": nid, "xyz": tuple(float(v) / self.U.factor("length") for v in self.am.nodes[nid].xyz[:3]),
+               "two": bool(self.two_valued(case)), "kind": "load case", "chain": [case], "scale": 1.0,
+               "steps": None, "notes": []}
+        self._trace_kind(case, out, "shell")
+        if out["two"]:
+            out["notes"].append("of its maximum and minimum, the one of larger size")
+
+        def value_of(name):
+            v, _n = self.shell_node_values(name, component, average)
+            i2, _e2 = self._shell_stack(name)
+            kept = set(i2.tolist())
+            row = [s2.id for s2 in self.am.shells if s2.id in kept].index(se.id)  # (rows: the mesh's order)
+            return v[row, k]
+        self._trace_chain(case, value_of, out)
+        return out
+
+    def frame_trace(self, case: str, component: str, frames: Optional[Iterable[str]] = None) -> dict:
+        """Where the diagram of frame force ``component`` (P V2 V3 T M2 M3) of ``case`` is
+        largest among ``frames`` (None: every frame), and what the value is of (P-F):
+
+        {"case", "component", "value": with its sign (model units), "quantity": "force" |
+         "moment", "frame", "station" (from end I, model units), "length" of the frame's
+         stations, "two", "kind", "chain", "scale", "steps", "notes"}."""
+        j = FORCE_LABELS.index(component)
+        best = None
+        for name in (list(frames) if frames is not None else list(self.model.frames)):
+            try:
+                ff = self.frame_forces(name, case)
+            except (ModelError, KeyError):
+                continue
+            if not len(ff.station):
+                continue
+            cols = [ff.forces[:, j]] + ([ff.forces_min[:, j]] if ff.forces_min is not None else [])
+            for col in cols:
+                i = int(np.argmax(np.abs(col)))
+                if best is None or abs(col[i]) > abs(best[0]):
+                    best = (float(col[i]), name, float(ff.station[i]), float(ff.station[-1] - ff.station[0]))
+        if best is None:
+            raise ModelError("NOT_AVAILABLE", f"Frame forces of {case!r} are not available")
+        value, name, station, length = best
+        out = {"what": "frame", "case": case, "component": component, "value": value,
+               "quantity": "moment" if component in ("T", "M2", "M3") else "force", "frame": name,
+               "station": station, "length": length, "two": bool(self.two_valued(case)), "kind": "load case",
+               "chain": [case], "scale": 1.0, "steps": None, "notes": []}
+        self._trace_kind(case, out, "frame")
+        if out["two"]:
+            out["notes"].append("of its maximum and minimum, the one of larger size")
+
+        def value_of(item):
+            ff = self.frame_forces(name, item)
+            i = int(np.argmin(np.abs(ff.station - station)))
+            cols = [ff.forces[i, j]] + ([ff.forces_min[i, j]] if ff.forces_min is not None else [])
+            return max(cols, key=abs)
+        self._trace_chain(case, value_of, out)
+        return out
+
     def joint_displacements(self, case: str, points: Optional[Iterable[str]] = None) -> List[dict]:
         env = self.displacement_envelope(case)
         rows = []
@@ -1274,12 +1405,8 @@ class Results:
     @staticmethod
     def _stacked(sr, shells) -> np.ndarray:
         """(n, 4, 8) nodal resultants F11 F22 F12 M11 M22 M12 V13 V23 (SI) in the order of ``shells``."""
-        if isinstance(sr, ShellResultants):
-            pos = sr.position([se.el.id for se in shells])
-            return np.concatenate([sr.Fn[pos], sr.Mn[pos], sr.Vn[pos]], axis=2)
-        return np.concatenate([np.stack([sr[se.el.id]["F_nodes"] for se in shells]),
-                               np.stack([sr[se.el.id]["M_nodes"] for se in shells]),
-                               np.stack([sr[se.el.id]["V_nodes"] for se in shells])], axis=2)
+        from ..engine.results import stack_shell_resultants
+        return stack_shell_resultants(sr, shells)
 
     def _shell_asm(self, case: str):
         """The assembly whose shells carry the stiffness set of ``case`` (as the story shears)."""
@@ -1310,12 +1437,19 @@ class Results:
         """Shell resultants of a time history: their extremes over its saved steps where every
         joint of the mesh was recorded; else said - the forces of the last step alone are
         not the result of the history."""
+        kept = self._th_env(r) or {}
+        if kept.get("shell_max") is not None:
+            # (the extremes of every step, kept by the analysis: whatever steps were saved - R02)
+            env = Envelope(np.asarray(kept["shell_max"]) * fac, np.asarray(kept["shell_min"]) * fac)
+            for arr in (env.max, env.min):
+                arr.setflags(write=False)
+            return np.asarray(kept["shell_ids"], dtype=int), env
         asm = self._shell_asm(case)
         shells = sorted(asm.shells, key=lambda se: se.el.id)
         env = self._th_history_envelope(r, lambda u: self._stacked(asm.shell_resultants(u, shells), shells))
         if env is None:
-            raise ModelError("NOT_AVAILABLE", f"Shell forces of {case!r} are not available: a time history keeps "
-                                              "those of its last step only" + (
+            raise ModelError("NOT_AVAILABLE", f"Shell forces of {case!r} are not available: a time history of this "
+                                              "size keeps those of its last step only" + (
                                                   " (saved every few steps: Save every 1 and record every joint "
                                                   "for their extremes)" if self._th_sampled(r) else ""))
         env = Envelope(env.max * fac, env.min * fac)

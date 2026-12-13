@@ -22,17 +22,21 @@ Every way in must start the same build, and say which:
 The build is the first 12 hex digits of a SHA-256 over the names and contents of the program's
 `.py` files (line ends ignored). Two installations that show the same build run the same code.
 
-State of the installation on the development PC (read 2026-12-12, not changed by this work):
+State of the installation on the development PC (2026-12-13):
 
 | File in `G:\Structural Analysis Program` | Starts |
 |---|---|
 | `Start Structural Studio.cmd` | `studio\scripts\Start-StructuralStudio.ps1` - this program (`studio`) |
 | Start-menu entries made by `launchers\Install-StartMenu-Shortcuts.cmd` | `launchers\structstudio_launch.pyw` - this program, or a candidate folder |
-| `Launch Structural Studio.cmd` | `scripts\Start-Studio.ps1` - the earlier desktop program under `source\StructuralStudio`, **another program** |
+| `Archive\Launch Structural Studio (old version).cmd` | `scripts\Start-Studio.ps1` - the earlier desktop program under `source\StructuralStudio`, **another program** |
+| `Launch Structural Studio.cmd` | nothing: it says that it was archived and names the two files above |
 
-Open (owner's decision, **Pending**): which of these a distribution keeps. Two files with nearly
-the same name start two different programs. Nothing was renamed or removed: the earlier program
-and its files are the owner's.
+Owner's decision of 2026-12-13: the launcher of the earlier program is kept under a name that says
+so, in `Archive`. Its content is the original with the path one folder up; the original, byte for
+byte, is in `backups\launcher-20261213`. The file of the old name could not be removed from the
+development session (files can be written there, not deleted or renamed): it was replaced by a
+few lines that start nothing and can be deleted by hand. The earlier program itself and its files
+were not touched.
 
 To check on the installed machine (**Pending** - cannot be run from the development session):
 
@@ -62,12 +66,23 @@ machine. To be done on one:
 What the program already does for this: a missing `pypdf` is reported with its name
 (`structstudio/io/pdf_read.py`); the optional solver is optional in `pyproject.toml`.
 
+Since 2026-12-13 the points above that a program can check about its own installation are one
+command - `python -m structstudio.app --check` (exit code 0 when nothing failed), the same rows
+under Help > Installation Check: Python and library versions against `pyproject.toml`, the program
+files and that all of it is read from its own folder, the folders it writes to, the main solver
+and the fallback on a cantilever with a known answer, a control PDF of one page (and
+`runtime/control-1page.pdf` beside the program when the installation has one), with the command
+that repairs a missing library. It is run on the machine it is run on: the clean-machine test
+itself stays **Pending**.
+
 ## 3. Features: ready, by context, planned (P-M)
 
 `docs/FEATURE-STATUS.md` (written by `scripts/feature_status.py` from the menus themselves) and
-Help > Feature Status in the program. Planned commands say "(planned)" in their menu text. A class
-"experimental" exists in the list as a heading only: no command has been put in it - **Pending**,
-the publisher decides.
+Help > Feature Status in the program. Planned commands say "(planned)" in their menu text.
+"Experimental" (owner's decision of 2026-12-13: only what the code itself calls beta): the
+reader of keyword text files of versions 6-7, listed with its reason and noted on the import
+command it is reached by (`structstudio/io/importers.py`, `BETA`). Nothing is classed
+experimental by judgement.
 
 ## 4. Acceptance per build (P-O)
 
@@ -77,6 +92,10 @@ Run from one build, on the machine named in the record:
 python -m pytest -q tests/unit tests/verification tests/xcheck
 python -m structstudio.app --version
 ```
+
+`python scripts/acceptance_record.py --junit run.xml` writes `docs/ACCEPTANCE-RECORD.md` from a
+run (`pytest ... --junit-xml=run.xml`): build, machine, libraries, solver, installation check,
+counts by folder and by verification file, the reasons for skipping, the failures.
 
 Record with each run: the build line, the operating system, Python and library versions
 (`docs/THIRD-PARTY.md`, `scripts/list_licenses.py`), the solver used, the counts passed / skipped /
@@ -89,11 +108,11 @@ failed and the names of the skipped tests.
 | Equilibrium of every case (applied = reactions, three directions and three moments) | Verified | Analyze > Equilibrium Check, `tests/unit/test_fix60_round2.py` | statics only |
 | Mesh and results independent of the place of the model (survey coordinates) | Verified | `tests/unit/test_fix60_round5.py::test_ph_*`: 72 cases | mesh-size convergence is not a part of this check |
 | Rebar detailing geometry (bars inside the concrete, laps, mechanical splices) | Limited | `tests/unit/test_fix60_round5.py` (CD01, CD02, RD02-RD04), earlier rounds | detailing checks of ACI 318-19 named in the program; no strength design, no bar schedule for fabrication |
-| Imports of text and table model files | Limited | `tests/unit/test_fix60_round3.py` | what a file holds and the program does not take is listed and blocks the analysis until accepted |
-| Nonlinear static, time history, IDA functions | Limited | `tests/unit/test_fix60_round4.py`, `tests/xcheck` | API only for record reading; no screen for it |
+| Imports of text and table model files | Limited | `tests/unit/test_fix60_round3.py`, `test_fix60_round7.py` (every importer counts and lists) | what a file holds and the program does not take is listed and blocks the analysis until accepted |
+| Nonlinear static, time history, IDA functions | Limited | `tests/unit/test_fix60_round4.py`, `tests/unit/test_fix60_round7.py` (record screen), `tests/xcheck` | records are checked on screen before they are taken; IDA itself is API only |
 | Windows behaviour: file locking on a shared folder, crash recovery, display scaling on real monitors | Pending | - | tested on Linux and virtual screens only |
 | Steel, cold-formed, wind and seismic load generation by code | Unsupported | `docs/FEATURE-STATUS.md` ("not used yet") | - |
-| The 226 planned commands | Unsupported | `docs/FEATURE-STATUS.md` | - |
+| The 225 planned commands | Unsupported | `docs/FEATURE-STATUS.md` | - |
 
 Independent review - **Pending**: no engineer outside the project has reviewed the method, the
 verification set or the results. Until one has, and has signed for what was reviewed, no statement

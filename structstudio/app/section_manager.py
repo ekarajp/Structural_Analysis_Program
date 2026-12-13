@@ -1544,6 +1544,7 @@ class FrameSectionsDialog(QtWidgets.QDialog):
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
         hh = self.table.horizontalHeader()
         hh.setStretchLastSection(False)
         for j in range(len(self.COLUMNS)):

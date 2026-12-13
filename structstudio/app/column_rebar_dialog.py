@@ -809,6 +809,12 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         self._marked = joint
         for t in self.tab_of.values():
             t.view.set_marks([])
+        w3 = getattr(self.parent(), "_rebar_3d", None) if self.parent() is not None else None
+        try:  # (an open Rebar 3D window shows the same joint - of the model as it is saved)
+            if w3 is not None:
+                w3.mark_joint(*(joint or (None, None)))
+        except RuntimeError:  # (the window was closed)
+            pass
         if not joint:
             return
         d = item["data"]

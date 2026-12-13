@@ -1,0 +1,281 @@
+"""Define > Functions > Time History: the ground-motion records of the model, and the screen
+on which a record file is checked before it is taken (P-G).
+
+What the file holds is shown before anything is done to it - how it was read (time and
+acceleration, or accelerations alone), points, time step, duration, peak - with its graph;
+where the file could be read in two ways, or its time step is not constant, the way is chosen
+here and the numbers after the choice are shown beside those before.  Nothing is added to the
+model until Add Function."""
+from __future__ import annotations
+
+import os
+from typing import Optional
+
+import numpy as np
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from ..seismic.records import RecordError, inspect_record, read_peer_at2
+from . import fit
+
+UNITS = ("g", "m/s2", "cm/s2", "gal")
+COLUMNS = (("Auto", None), ("Time, acceleration", "time-acceleration"), ("Acceleration only", "acceleration"))
+WAYS = (("Finest step", "finest"), ("Median step", "median"))
+
+
+def _line(s: dict) -> str:
+    step = f"{s['dt_min']:.6g} s" if abs(s["dt_max"] - s["dt_min"]) <= 1e-6 * max(s["dt_max"], 1e-30) \
+        else f"{s['dt_min']:.6g} to {s['dt_max']:.6g} s"
+    return f"{s['npts']} points, step {step}, {s['duration']:.6g} s, peak {s['pga']:.6g} g"
+
+
+def record_view(path: str, units: str = "g", columns: Optional[str] = None, dt: Optional[float] = None,
+                skip: int = 0, resample: str = "finest") -> dict:
+    """What the screen shows for a record file read in this way: ``error`` (the reason, when
+    it cannot be read so), else ``format``, ``regular``, ``before`` / ``after`` (npts, dt_min,
+    dt_max, duration, pga [g]), ``change`` of the peak (a fraction), ``text`` (the lines
+    shown), ``raw`` and ``used`` = (times, acc_g): the file's own points and those that go
+    into the model."""
+    try:
+        if path.lower().endswith(".at2"):
+            rec = read_peer_at2(path)
+            t, a = np.asarray(rec.times, float), np.asarray(rec.acc_g, float)
+            s = {"npts": len(a), "dt_min": rec.dt, "dt_max": rec.dt, "duration": float(t[-1] - t[0]) if len(t) else 0.0,
+                 "pga": float(np.abs(a).max()) if len(a) else 0.0}
+            out = {"format": "PEER AT2", "regular": True, "before": s, "after": s, "raw": (t, a), "used": (t, a)}
+        else:
+            info = inspect_record(path, dt, units, skip, columns)
+            raw = (info["times"], info["acc_g"])
+            out = {"format": {"time-acceleration": "time, acceleration", "acceleration": "acceleration only"}[info["format"]],
+                   "regular": info["regular"], "before": info["before"], "raw": raw}
+            if info["regular"]:
+                out["after"], out["used"] = info["before"], raw
+            else:
+                out["after"], out["used"] = info["after"][resample], info["resampled"][resample]
+    except (RecordError, OSError, ValueError) as e:
+        return {"error": str(e)}
+    b, a = out["before"], out["after"]
+    out["change"] = (a["pga"] - b["pga"]) / b["pga"] if b["pga"] > 0 else 0.0
+    lines = [f"Read as: {out['format']}", f"In the file: {_line(b)}"]
+    if out["regular"]:
+        lines.append("Time step constant: used as it is")
+    else:
+        lines.append(f"Resampled ({resample} step): {_line(a)}")
+        lines.append(f"Peak change: {round(100 * out['change'], 2) + 0.0:+.2f} %")  # (never "-0.00")
+    out["text"] = lines
+    return out
+
+
+class RecordPlot(QtWidgets.QWidget):
+    """Acceleration [g] against time [s]: the file's points (grey) and those used (blue)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.raw = self.used = None
+        self.setMinimumSize(300, 130)
+
+    def set_series(self, raw, used):
+        self.raw, self.used = raw, used
+        self.update()
+
+    def paintEvent(self, _ev):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        fg = self.palette().color(QtGui.QPalette.WindowText)
+        W, H = self.width(), self.height()
+        L, R, T, B = 52, 10, 8, 22
+        p.setPen(QtGui.QPen(fg, 1))
+        p.drawLine(L, T, L, H - B)
+        if self.raw is None or len(self.raw[0]) < 2:
+            p.drawText(self.rect(), QtCore.Qt.AlignCenter, "No record")
+            return
+        t0, t1 = float(self.raw[0][0]), float(self.raw[0][-1])
+        peak = max(float(np.abs(self.raw[1]).max()), float(np.abs(self.used[1]).max()), 1e-12)
+        mid = T + (H - T - B) / 2
+
+        def pts(series):
+            t, a = np.asarray(series[0], float), np.asarray(series[1], float)
+            if len(t) > 4 * max(W, 1):  # (more points than pixels: the envelope of each column is kept)
+                n = len(t) // (2 * max(W - L - R, 1)) + 1
+                k = (len(t) // n) * n
+                tt = t[:k].reshape(-1, n)
+                aa = a[:k].reshape(-1, n)
+                t = np.column_stack([tt[:, 0], tt[:, -1]]).ravel()
+                a = np.column_stack([aa.max(axis=1), aa.min(axis=1)]).ravel()
+            x = L + (W - L - R) * (t - t0) / max(t1 - t0, 1e-30)
+            y = mid - (H - T - B) / 2 * a / peak
+            return QtGui.QPolygonF([QtCore.QPointF(float(u), float(v)) for u, v in zip(x, y)])
+        p.drawLine(L, int(mid), W - R, int(mid))
+        f = p.font()
+        f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
+        p.setFont(f)
+        p.drawText(2, T + 10, f"{peak:.3g} g")
+        p.drawText(2, H - B, f"-{peak:.3g}")
+        p.drawText(L, H - 6, f"{t0:.3g}")
+        p.drawText(W - R - 60, H - 6, f"{t1:.4g} s")
+        p.setPen(QtGui.QPen(QtGui.QColor("#9a9a9a"), 1))
+        p.drawPolyline(pts(self.raw))
+        if self.used is not self.raw:
+            p.setPen(QtGui.QPen(QtGui.QColor("#1f6fb2"), 1))
+            p.drawPolyline(pts(self.used))
+
+
+class RecordDialog(QtWidgets.QDialog):
+    def __init__(self, doc, parent=None):
+        super().__init__(parent)
+        self.doc = doc
+        self.path = ""
+        self.view: Optional[dict] = None
+        self.setWindowTitle("Time History Functions")
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        self.table = QtWidgets.QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Function", "Points", "Duration [s]", "Peak [g]"])
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setMaximumHeight(120)
+        lay.addWidget(self.table)
+        row = QtWidgets.QHBoxLayout()
+        self.read_btn = QtWidgets.QPushButton("Read File...")
+        self.delete_btn = QtWidgets.QPushButton("Delete")
+        self.file_label = QtWidgets.QLabel("No file")
+        self.file_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        row.addWidget(self.read_btn)
+        row.addWidget(self.delete_btn)
+        row.addWidget(self.file_label, 1)
+        lay.addLayout(row)
+        form = QtWidgets.QFormLayout()
+        self.units = QtWidgets.QComboBox()
+        self.units.addItems(UNITS)
+        self.columns = QtWidgets.QComboBox()
+        self.columns.addItems([c[0] for c in COLUMNS])
+        self.dt = QtWidgets.QLineEdit()
+        self.dt.setPlaceholderText("from the file")
+        self.skip = QtWidgets.QSpinBox()
+        self.skip.setRange(0, 100000)
+        self.way = QtWidgets.QComboBox()
+        self.way.addItems([w[0] for w in WAYS])
+        self.name = QtWidgets.QLineEdit()
+        for label, w in (("Units", self.units), ("Columns", self.columns), ("Time step [s]", self.dt),
+                         ("Header lines", self.skip), ("Uneven step", self.way), ("Name", self.name)):
+            form.addRow(label, w)
+        lay.addLayout(form)
+        self.info = QtWidgets.QLabel("")
+        self.info.setWordWrap(True)
+        self.info.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        lay.addWidget(self.info)
+        self.plot = RecordPlot()
+        lay.addWidget(self.plot, 1)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.addWidget(fit.scroll_page(page), 1)
+        row = QtWidgets.QHBoxLayout()
+        self.add_btn = QtWidgets.QPushButton("Add Function")
+        self.add_btn.setEnabled(False)
+        close = QtWidgets.QPushButton("Close")
+        row.addStretch(1)
+        row.addWidget(self.add_btn)
+        row.addWidget(close)
+        outer.addLayout(row)
+        close.clicked.connect(self.reject)
+        self.read_btn.clicked.connect(self._choose)
+        self.delete_btn.clicked.connect(self._delete)
+        self.add_btn.clicked.connect(self._add)
+        for w in (self.units, self.columns, self.way):
+            w.currentIndexChanged.connect(self.refresh)
+        self.dt.editingFinished.connect(self.refresh)
+        self.skip.valueChanged.connect(self.refresh)
+        self._fill()
+        fit.install(self, grow=False)
+
+    # ------------------------------------------------------------ the model's functions
+    def functions(self):
+        return {n: f for n, f in self.doc.model.functions.items() if hasattr(f, "times")}
+
+    def _fill(self):
+        fns = self.functions()
+        self.table.setRowCount(len(fns))
+        for r, (n, f) in enumerate(fns.items()):
+            v = np.asarray(f.values, float)
+            cells = (n, str(len(f.values)), f"{(f.times[-1] - f.times[0]) if f.times else 0.0:.6g}",
+                     f"{float(np.abs(v).max()) if len(v) else 0.0:.6g}")
+            for c, text in enumerate(cells):
+                self.table.setItem(r, c, QtWidgets.QTableWidgetItem(text))
+
+    def _delete(self):
+        row = self.table.currentRow()
+        if row < 0:
+            return
+        name = self.table.item(row, 0).text()
+        used = [c.name for c in self.doc.model.load_cases.values()
+                if any(getattr(ld, "function", None) == name for ld in getattr(c, "loads", []) or []
+                       if not isinstance(ld, str))]
+        if used:
+            QtWidgets.QMessageBox.warning(self, "Time History Functions",
+                                          f"{name} is used by {', '.join(used)}: not deleted.")
+            return
+        self.doc.edit(lambda m: m.functions.pop(name, None), "Delete Function")
+        self._fill()
+
+    # ------------------------------------------------------------ a record file
+    def _choose(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Record File", "",
+                                                        "Records (*.txt *.csv *.dat *.acc *.at2);;All files (*)")
+        if path:
+            self.set_file(path)
+
+    def set_file(self, path: str):
+        self.path = path
+        self.file_label.setText(path)
+        self.file_label.setToolTip(path)
+        self.name.setText(self._free_name(os.path.splitext(os.path.basename(path))[0]))
+        self.refresh()
+
+    def _free_name(self, base: str) -> str:
+        name, k = base or "Record", 1
+        while name in self.doc.model.functions:
+            k += 1
+            name = f"{base}-{k}"
+        return name
+
+    def step(self) -> Optional[float]:
+        text = self.dt.text().strip()
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            return float("nan")
+
+    def refresh(self):
+        if not self.path:
+            return
+        peer = self.path.lower().endswith(".at2")
+        for w in (self.units, self.columns, self.dt, self.skip):
+            w.setEnabled(not peer)
+        self.view = v = record_view(self.path, self.units.currentText(), COLUMNS[self.columns.currentIndex()][1],
+                                    self.step(), self.skip.value(), WAYS[self.way.currentIndex()][1])
+        ok = "error" not in v
+        self.way.setEnabled(ok and not v["regular"])
+        self.add_btn.setEnabled(ok)
+        if ok:
+            self.info.setText("\n".join(v["text"]))
+            self.plot.set_series(v["raw"], v["used"])
+        else:
+            self.info.setText(v["error"])
+            self.plot.set_series(None, None)
+
+    def _add(self):
+        v, name = self.view, self.name.text().strip()
+        if not v or "error" in v:
+            return
+        if not name or name in self.doc.model.functions:
+            QtWidgets.QMessageBox.warning(self, "Time History Functions",
+                                          "Give a name that is not in use." if name else "Give a name.")
+            return
+        t, a = v["used"]
+        t0 = float(t[0]) if len(t) else 0.0
+        self.doc.edit(lambda m: m.add_time_history_function(name, [float(x) - t0 for x in t], [float(x) for x in a]),
+                      "Add Function")
+        self._fill()
+        self.name.setText(self._free_name(name))

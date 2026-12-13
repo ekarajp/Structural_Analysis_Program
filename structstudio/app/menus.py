@@ -546,6 +546,8 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Watch and Learn", "help.learn"),
         "-",
         ("Feature Status...", "help.features"),
+        ("Installation Check...", "help.check"),
+        ("Support Bundle...", "help.support"),
         ("About Structural Studio", "help.about"),
         ("Change Language", "help.language", "Ctrl+L"),
     ]),

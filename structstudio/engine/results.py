@@ -121,3 +121,47 @@ class CaseResult:
         if self.distributed_reaction is not None:
             tot[:3] += self.distributed_reaction[:3]
         return tot
+
+
+def stack_shell_resultants(sr, shells) -> np.ndarray:
+    """(n, 4, 8) nodal resultants F11 F22 F12 M11 M22 M12 V13 V23 (SI) in the order of ``shells``."""
+    if isinstance(sr, ShellResultants):
+        pos = sr.position([se.el.id for se in shells])
+        return np.concatenate([sr.Fn[pos], sr.Mn[pos], sr.Vn[pos]], axis=2)
+    return np.concatenate([np.stack([sr[se.el.id]["F_nodes"] for se in shells]),
+                           np.stack([sr[se.el.id]["M_nodes"] for se in shells]),
+                           np.stack([sr[se.el.id]["V_nodes"] for se in shells])], axis=2)
+
+
+class ShellEnvelope:
+    """The extremes of the shells' nodal resultants over EVERY step of a time history - not
+    only the steps that are saved (R02, 2026-12-12: a history saved every 20 steps showed the
+    largest of three steps as the slab's peak moment, or no shell forces at all).
+
+    Kept while ``shells x steps`` stays within :attr:`BUDGET` (the resultants of every shell
+    are formed at every step); a larger case keeps none and says so - its shell forces are
+    then those of the saved steps where every joint was recorded, as before."""
+
+    BUDGET = 6_000_000  # shell-steps: 3 000 shells over 2 000 steps
+
+    def __init__(self, asm, n_steps: int):
+        self.asm = asm
+        self.shells = sorted(asm.shells, key=lambda se: se.el.id)
+        self.on = bool(self.shells) and len(self.shells) * (int(n_steps) + 1) <= self.BUDGET
+        self.max = self.min = None
+
+    def update(self, u_full) -> None:
+        if not self.on:
+            return
+        v = stack_shell_resultants(self.asm.shell_resultants(np.asarray(u_full).reshape(-1), self.shells), self.shells)
+        if self.max is None:
+            self.max, self.min = v.copy(), v.copy()
+        else:
+            np.maximum(self.max, v, out=self.max)
+            np.minimum(self.min, v, out=self.min)
+
+    def as_dict(self) -> dict:
+        if not self.on or self.max is None:
+            return {}
+        return {"shell_ids": np.array([se.el.id for se in self.shells], dtype=np.int64),
+                "shell_max": self.max, "shell_min": self.min}

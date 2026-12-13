@@ -58,6 +58,7 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
         lay.addWidget(self.table, 1)
         # the section picker of the Assign Frame Section command (built per refresh)

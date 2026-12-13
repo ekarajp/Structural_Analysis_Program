@@ -597,6 +597,7 @@ class NewModelWizard(QtWidgets.QDialog):
         self.mat_table.setHorizontalHeaderLabels(["Name", "Type", "Strength", "E"])
         self.mat_table.verticalHeader().setVisible(False)
         self.mat_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.mat_table.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
         self.mat_table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
         self.mat_table.horizontalHeader().setStretchLastSection(True)
         self.mat_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)

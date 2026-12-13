@@ -549,6 +549,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
             self.rows_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
             self.rows_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
             self.rows_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+            self.rows_table.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
             self.rows_table.horizontalHeader().setStretchLastSection(True)
             self.rows_table.setMinimumHeight(150)
             self.rows_table.setToolTip("The story (grid line) of each file - matched by the names of the files; "
@@ -1217,6 +1218,7 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemSelectionChanged.connect(self._show)

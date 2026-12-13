@@ -1262,9 +1262,13 @@ class CsiImporter:
         for t in self._tables("joint added mass assignments", "joint assignments - additional mass",
                               "jt assigns - additional mass", "point mass assignments", "joint masses"):
             for row in t.rows:
-                p = m.points.get(gets(row, "Joint", "Point", "UniqueName", "Name") or "")
-                if p is None:
+                jn = gets(row, "Joint", "Point", "UniqueName", "Name") or ""
+                p = m.points.get(jn)
+                self._count("Joint masses", "source")
+                if p is None:  # (a mass on a joint that is not in the model: told - P-C)
+                    self._loss("Joint masses", t, f"Joint {jn or '(no name)'} is not in the model: its mass is lost")
                     continue
+                self._count("Joint masses", "read")
                 mxy = getf(row, "MassXY")
                 if mxy is not None:
                     tr = (mxy, mxy, getf(row, "MassZ", default=0.0) or 0.0)
@@ -1363,8 +1367,16 @@ class CsiImporter:
             mn = getf(row, "MinStations", "MinNumSta")
             if mn:
                 f.min_stations = int(mn)
-        for f, row, t in self._frame_rows("frame added mass assignments", "frame assignments - additional mass"):
-            f.mass_per_length = getf(row, "MassPerLen", "AddedMass", "Mass", default=0.0) or 0.0
+        for t in self._tables("frame added mass assignments", "frame assignments - additional mass"):
+            for row in t.rows:
+                fn = gets(row, "Frame", "Line", "UniqueName", "Name") or ""
+                f = self.model.frames.get(fn)
+                self._count("Frame masses", "source")
+                if f is None:
+                    self._loss("Frame masses", t, f"Frame {fn or '(no name)'} is not in the model: its mass is lost")
+                    continue
+                self._count("Frame masses", "read")
+                f.mass_per_length = getf(row, "MassPerLen", "AddedMass", "Mass", default=0.0) or 0.0
         for f, row, t in self._frame_rows("frame tension and compression limits", "frame assignments - tension/compression"):
             if to_bool(get(row, "TensLimit", "TensionLimit")):
                 f.tension_limit = abs(getf(row, "Tension", "TensionValue", default=0.0) or 0.0)
@@ -1475,8 +1487,16 @@ class CsiImporter:
                     a.auto_mesh = a.type != "Wall" or opt == "autorectangular"
                 else:
                     a.auto_mesh = True
-        for a, row, t in self._area_rows("area added mass assignments", "area assignments - additional mass"):
-            a.mass_per_area = getf(row, "MassPerArea", "Mass", default=0.0) or 0.0
+        for t in self._tables("area added mass assignments", "area assignments - additional mass"):
+            for row in t.rows:
+                an = _area_name(row) or ""
+                a = self.model.areas.get(an)
+                self._count("Area masses", "source")
+                if a is None:
+                    self._loss("Area masses", t, f"Area {an or '(no name)'} is not in the model: its mass is lost")
+                    continue
+                self._count("Area masses", "read")
+                a.mass_per_area = getf(row, "MassPerArea", "Mass", default=0.0) or 0.0
         # area springs: SAP2000 values, ETABS / SAFE spring properties, SAFE soil properties
         props: Dict[str, float] = {}
         for t in self._tables("spring property definitions - area", "spring props - area", "soil properties",

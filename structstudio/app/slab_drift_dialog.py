@@ -141,6 +141,7 @@ class SlabColumnDriftDialog(QtWidgets.QDialog):
         self.tabs.addTab(scroll_page(self._slabs_tab()), "Slab data")
         self.table = QtWidgets.QTableWidget()
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.itemSelectionChanged.connect(self._row_changed)
         self.tabs.addTab(self.table, "Results")

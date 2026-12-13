@@ -15,6 +15,7 @@ def _table(headers, rows, bold_last: int = 0) -> QtWidgets.QTableWidget:
     t.setHorizontalHeaderLabels(list(headers))
     t.verticalHeader().hide()
     t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+    t.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
     for i, row in enumerate(rows):
         for j, v in enumerate(row):
             it = QtWidgets.QTableWidgetItem(v if isinstance(v, str) else _num(float(v)))

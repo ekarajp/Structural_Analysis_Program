@@ -701,3 +701,25 @@ def model_bars(model, frames: Optional[Sequence[str]] = None) -> Bars:
         for n in cols:
             _column_bars(m, n, out, above.get(n), below.get(n), level.get(n, 0))
     return out
+
+
+def joint_marks(model, lower: str, upper: str) -> Optional[dict]:
+    """The joint of column ``lower`` with ``upper`` for the 3-D picture (P-I): where its bars
+    are at the floor, in the model's length units - "in_line" (n, 3): a bar below with a bar
+    above on its line; "lower_alone" / "upper_alone": bars with no partner; "size": the bar
+    diameter below (m); "text": the joint in a line.  None when there is no joint to show."""
+    from ..model.column_rebar import own_bars
+    j = column_joint(model, lower, upper)
+    if j is None:
+        return None
+    L = model.units.factor("length")
+    lo, up = j["lower"] / L, j["upper"] / L
+    pairs = [i for i, _k in j["pairs"]]
+    r = own_bars(model.frames[lower])
+    db = _sizes(model).get(r.bar_size, 0.0) if r is not None else 0.0
+    n, a, b = len(pairs), len(j["lower_only"]), len(j["upper_only"])
+    text = f"Joint {lower} / {upper}: {n} bars in line"
+    if a or b:
+        text += f"; alone below {a}, above {b} (red)"
+    return {"in_line": lo[pairs].reshape(-1, 3), "lower_alone": lo[j["lower_only"]].reshape(-1, 3),
+            "upper_alone": up[j["upper_only"]].reshape(-1, 3), "size": db, "text": text}

@@ -2775,6 +2775,28 @@ def trace_lines(model: Model, trace: dict, scale: Optional[float] = None) -> Lis
     return lines
 
 
+def value_trace_lines(model: Model, trace: dict) -> List[str]:
+    """A :meth:`Results.shell_trace` / :meth:`Results.frame_trace` as short lines (P-F): the
+    value with its sign and unit (the sign in figures, never by colour alone), where, the
+    case and - an envelope - the item it comes from, what kind of value it is."""
+    from ..display_units import DisplayUnits
+    du = DisplayUnits.of(model)
+    cu = model.units.length
+    if trace["what"] == "shell":
+        unit, k = du.per_length(trace["quantity"])
+        where = (f"{trace['area']}, mesh node at (" + ", ".join(f"{v:.4g}" for v in trace["xyz"]) + f") {cu}")
+    else:
+        unit, k = du.label(trace["quantity"]), du.factor(trace["quantity"])
+        where = f"{trace['frame']} at {trace['station']:.4g} {cu} from end I"
+    lines = [f"{trace['component']} {trace['value'] * k + 0.0:+.4g} {unit} at {where}",  # (never "-0")
+             " > ".join(trace["chain"]) + (f" (x {trace['scale']:g})" if abs(trace["scale"] - 1.0) > 1e-12 else ""),
+             trace["kind"]]
+    st = trace.get("steps")
+    if st:
+        lines.append(f"extremes of {st['extremes']} steps; {st['recorded']} recorded")
+    return lines + list(trace.get("notes") or [])
+
+
 def displacement_is_bound(results, case: str) -> bool:
     """True when the displacement shown for a case is an upper bound of its resultant
     (components that do not occur together): the picture says so."""

@@ -16,6 +16,7 @@ import inspect
 
 import numpy as np
 import pytest
+from unittest.mock import patch
 
 from structstudio import analyze
 from structstudio.model import FIXED, FrameSection, Model, ModelError, ShellSection
@@ -193,7 +194,10 @@ def close(a, b, rel=1e-9):
 
 
 LINEAR_TABLES = [k for k, spec in Results.TABLES.items() if spec["values"]]
-NOT_FROM_HISTORY = ("Story shears", "Shell forces")  # a time history keeps neither: said, never a wrong table
+# a time history keeps no story shears: said, never a wrong table.  (Shell forces were here too
+# until 2026-12-13: a history now keeps the shells' extremes of every step - R02 - and they are
+# combined, and checked by hand below, like every other table.)
+NOT_FROM_HISTORY = ("Story shears",)
 
 
 def frames_of(m):
@@ -481,9 +485,10 @@ def test_pictures_of_combinations_are_drawn(built):
         arrows = scene.build_reaction_actors(m, res, name)
         assert diagrams and contour and shape and arrows and scale > 0, name
         assert max(abs(lo), abs(hi)) > 0.0
-    with pytest.raises(ModelError) as exc:
-        scene.build_contour_actors(m, res, "LinearAdd_th", "M11")
-    assert exc.value.code == "NOT_AVAILABLE"
+    # (2026-12-13, R02: a combination with a time history has its contour too - the shells'
+    # extremes of every step are kept; before, "not available")
+    contour, (lo, hi) = scene.build_contour_actors(m, res, "LinearAdd_th", "M11")
+    assert contour and max(abs(lo), abs(hi)) > 0.0
     assert scene.build_diagram_actors(m, res, "LinearAdd_th", "M3")[0]  # (its frame forces are there)
 
 
@@ -592,18 +597,32 @@ def test_resultants_of_many_displacement_sets_are_those_of_each(model_type):
 
 
 def test_a_table_a_case_does_not_have_is_said(built):
-    """Shell forces of a time history (it keeps none), of areas without shells: a reason or
-    no rows - never a failure of the table, and the export of everything still written."""
+    """Shell forces of a modal case (it keeps none), of areas without shells: a reason or no
+    rows - never a failure of the table, and the export of everything still written.  A time
+    history keeps the shells' extremes of every step since 2026-12-13 (R02): its table and
+    those of its combinations are there - and "not available" with the reason when the
+    history is too large to keep them (the budget) and steps were left out."""
+    from structstudio.engine.results import ShellEnvelope
     m, res = built
-    for name in ("TH", "LinearAdd_th", "Modal"):
-        with pytest.raises(ModelError) as exc:
-            res.table("Shell forces", name)
-        assert exc.value.code == "NOT_AVAILABLE" and "keeps" in str(exc.value)
+    with pytest.raises(ModelError) as exc:
+        res.table("Shell forces", "Modal")
+    assert exc.value.code == "NOT_AVAILABLE" and "keeps" in str(exc.value)
+    for name in ("TH", "LinearAdd_th"):
+        assert len(res.table("Shell forces", name)) > 0
     assert res.shell_forces("DL", areas=[]) == [] and res.shell_forces("DL", areas=["no such area"]) == []
     d = res.to_dict(shells=True)
-    assert "shell_forces" in d["cases"]["TH"]["not_available"] and d["cases"]["DL"]["shell_forces"]
+    assert d["cases"]["TH"]["shell_forces"] and d["cases"]["DL"]["shell_forces"]
+    assert d["combinations"]["Envelope_th"]["shell_forces"] and d["combinations"]["Envelope_th"]["frame_forces"]
+    with patch.object(ShellEnvelope, "BUDGET", 0):  # (too large to keep: as before - said, with the rest written)
+        old = analyze(m)
+    for name in ("TH", "LinearAdd_th"):
+        with pytest.raises(ModelError) as exc:
+            old.table("Shell forces", name)
+        assert exc.value.code == "NOT_AVAILABLE"
+    d = old.to_dict(shells=True)
+    assert "shell_forces" in d["cases"]["TH"]["not_available"]
     assert "shell_forces" in d["combinations"]["Envelope_th"]["not_available"]
-    assert d["combinations"]["Envelope_th"]["frame_forces"]  # (the rest of it is there)
+    assert d["combinations"]["Envelope_th"]["frame_forces"]
 
 
 # ------------------------------------------------------------------ 5. what cannot be combined
@@ -718,6 +737,52 @@ def test_the_trace_of_a_picture_s_value_is_of_that_value(built, name):
         assert t["chain"] == [name]
 
 
+@pytest.mark.parametrize("name", CASES + tuple(COMBOS))
+def test_the_trace_of_a_diagram_or_contour_is_of_the_value_drawn(built, name):
+    """frame_trace / shell_trace (2026-12-13): for every case and every kind of combination
+    the value traced is the largest of what is drawn - the frame forces of the frames
+    (frame_forces, both extremes) and the contour's own values (shell_node_values) - with its
+    sign; an Envelope is traced to the item that gives the place that value, worked out here
+    from the items alone."""
+    m, res = built
+    best = 0.0
+    for f in frames_of(m):
+        ff = res.frame_forces(f, name)
+        cols = [ff.forces[:, 5]] + ([ff.forces_min[:, 5]] if ff.forces_min is not None else [])
+        best = max(best, max(float(np.max(np.abs(c))) for c in cols))
+    t = res.frame_trace(name, "M3")
+    assert abs(t["value"]) == pytest.approx(best, rel=1e-12) and t["frame"] in m.frames
+    ff = res.frame_forces(t["frame"], name)
+    k = int(np.argmin(np.abs(ff.station - t["station"])))
+    here = [ff.forces[k, 5]] + ([ff.forces_min[k, 5]] if ff.forces_min is not None else [])
+    assert any(v == pytest.approx(t["value"], rel=1e-12, abs=1e-12) for v in here)  # (with its sign, at its place)
+    assert t["two"] is bool(res.two_valued(name))
+    combo = m.load_combinations.get(name)
+    envelope = combo is not None and name.startswith("Envelope_")
+    if envelope:
+        items = dict(SETS[name.split("_", 1)[1]])
+        assert t["chain"][0] == name and t["chain"][1] in items
+
+        def at(item):
+            f2 = res.frame_forces(t["frame"], item)
+            c = [f2.forces[k, 5]] + ([f2.forces_min[k, 5]] if f2.forces_min is not None else [])
+            return max(abs(float(v)) for v in c) * abs(items[item])
+        assert abs(t["value"]) == pytest.approx(max(at(i) for i in items), rel=1e-9)  # (no item gives more)
+        assert at(t["chain"][1]) == pytest.approx(abs(t["value"]), rel=1e-9)
+    else:
+        assert t["chain"] == [name]
+    if name == "Modal":
+        return
+    vals, _nodes = res.shell_node_values(name, "M11")
+    s = res.shell_trace(name, "M11")
+    assert abs(s["value"]) == pytest.approx(float(np.max(np.abs(vals))), rel=1e-12) and s["area"] in m.areas
+    assert s["value"] in vals  # (the contour's own value there, with its sign)
+    if envelope:
+        assert s["chain"][0] == name and s["chain"][1] in items
+    else:
+        assert s["chain"] == [name]
+
+
 # ------------------------------------------------------------------ 6. nothing left out
 # the result functions that take a case: where each is checked above (or why it is not a
 # combination result).  A new one must be named here.
@@ -726,6 +791,7 @@ COVERED = {
     "story_drifts", "shell_forces", "shell_forces_table", "frame_forces", "frame_forces_at",
     "displacement_envelope", "reaction_envelope", "base_reaction_envelope", "shell_node_values",
     "point_displacement_at", "diaphragm_displacement", "shown_displacements", "displacement_trace",
+    "frame_trace", "shell_trace",
 }
 EXEMPT = {
     "joint_displacement": "the maximum of displacement_envelope at a point",

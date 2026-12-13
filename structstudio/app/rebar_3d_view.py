@@ -284,6 +284,8 @@ class Rebar3DWindow(QtWidgets.QDialog):
             self.bar_actors[kind] = a
             self.ren.AddActor(a)
         self._style()
+        marked = getattr(self, "joint", None)
+        self.joint_actors = []  # (taken away with everything else above)
         n_long = len([p for p in b.long if self._in(p, frames)])
         n_tie = len([p for p in b.tie if self._in(p, frames)])
         n_sp = len([p for p in b.splice if self._in(p, frames)])
@@ -291,6 +293,8 @@ class Rebar3DWindow(QtWidgets.QDialog):
                           + (f" · {n_sp} mechanical splices" if n_sp else "") + " - right drag "
                           f"to turn, middle drag to pan, wheel to zoom, click a bar to name it" if frames else
                           "No members with bars: give them bars in Add/Edit Beam / Column Rebar.")
+        if marked:  # (a joint was shown: shown again in the new picture)
+            self.mark_joint(marked[0], marked[1])
 
     # ------------------------------------------------------------------ naming a bar
     # ------------------------------------------------------------------ navigation
@@ -398,6 +402,46 @@ class Rebar3DWindow(QtWidgets.QDialog):
         text = self.bar_text(kind, int(arr.GetValue(cid)))
         self.info.setText(text)
         return text
+
+    # ------------------------------------------------------------------ a joint (P-I)
+    def mark_joint(self, lower: Optional[str] = None, upper: Optional[str] = None) -> str:
+        """Show the joint of column ``lower`` with ``upper``: a ball on every bar at the floor -
+        green where a bar above is on the line of the bar below, red (and larger) on a bar
+        with no partner - and the joint in the line below the picture.  No names: the marks
+        are taken away.  Returns the line ("" when there is nothing to show)."""
+        for a in getattr(self, "joint_actors", []):
+            self.ren.RemoveActor(a)
+        self.joint_actors, self.joint = [], None
+        if not lower or not upper or getattr(self, "_stale", False):
+            self._render()
+            return ""
+        from .rebar_3d import joint_marks
+        d = joint_marks(self.doc.model, lower, upper)
+        if d is None:
+            self._render()
+            return ""
+        k = self.doc.model.units.factor("length") / self._L  # (the picture's units may be older than the model's)
+        r = max(d["size"], 0.012) / self._L
+        for pts, color, scale in ((d["in_line"], (0.10, 0.70, 0.25), 1.1),
+                                  (np.vstack([d["lower_alone"], d["upper_alone"]]), (0.90, 0.10, 0.10), 1.6)):
+            for x, y, z in np.asarray(pts, float).reshape(-1, 3) * k:
+                src = vtk.vtkSphereSource()
+                src.SetCenter(float(x), float(y), float(z))
+                src.SetRadius(r * scale)
+                src.SetThetaResolution(12)
+                src.SetPhiResolution(8)
+                mp = vtk.vtkPolyDataMapper()
+                mp.SetInputConnection(src.GetOutputPort())
+                a = vtk.vtkActor()
+                a.SetMapper(mp)
+                a.GetProperty().SetColor(*color)
+                a.SetPickable(0)
+                self.ren.AddActor(a)
+                self.joint_actors.append(a)
+        self.joint = (lower, upper, len(d["in_line"]), len(d["lower_alone"]) + len(d["upper_alone"]))
+        self.info.setText(d["text"])
+        self._render()
+        return d["text"]
 
     def bar_text(self, kind: str, i: int) -> str:
         pts, db, owner, size = self._shown.get(kind, getattr(self.bars, kind, self.bars.long))[i]

@@ -146,6 +146,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         self.law_table.verticalHeader().setVisible(False)
         self.law_table.verticalHeader().setDefaultSectionSize(self.fontMetrics().height() + 6)
         self.law_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.law_table.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
         self.law_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         self.law_table.horizontalHeader().setStretchLastSection(True)
         self.law_table.setFixedHeight(self.law_table.horizontalHeader().sizeHint().height()

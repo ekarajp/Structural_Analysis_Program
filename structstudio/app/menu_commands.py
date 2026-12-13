@@ -94,6 +94,7 @@ class MenuCommandsMixin:
             "define.load_patterns": lambda: self._define("load_patterns", "Load Patterns",
                                                          dialogs.load_pattern_factory),
             "define.load_cases": lambda: self._define("load_cases", "Load Cases", dialogs.static_case_factory),
+            "define.th_functions": self.define_th_functions,
             "define.combos": lambda: self._define("load_combinations", "Load Combinations", dialogs.combo_factory),
             # Draw
             "draw.snap_options": self.draw_snap_options,
@@ -229,6 +230,8 @@ class MenuCommandsMixin:
             "help.docs": self.show_help,
             "help.about": self.show_about,
             "help.features": self.show_feature_status,
+            "help.check": self.show_installation_check,
+            "help.support": self.save_support_bundle,
         }
         for mode in ("add", "remove"):
             for t in OBJECT_TYPES:
@@ -2345,6 +2348,12 @@ class MenuCommandsMixin:
             pass
         self.statusBar().showMessage(f"Number format: {labels[key]} (decimal sign '{N.decimal_sign()}')", 5000)
 
+    def define_th_functions(self):
+        """Define > Functions > Time History: the records of the model, and a record file
+        checked on screen before it is taken (P-G)."""
+        from .record_dialog import RecordDialog
+        RecordDialog(self.doc, self).exec()
+
     def options_autosave(self):
         """Options > Auto Save Model: how often the unsaved work is kept as a recovery point
         (minutes; 0 - never).  The project's own file is written by Save only (P-B)."""
@@ -2426,6 +2435,62 @@ class MenuCommandsMixin:
         planned, the standards and analysis cases of this build (P-M)."""
         from .feature_status import FeatureStatusDialog
         FeatureStatusDialog(self).exec()
+
+    def show_installation_check(self):
+        """Help > Installation Check: libraries, program files, folders, solver and PDF reader
+        of this copy on this machine (P-L) - the rows of ``python -m structstudio.app --check``."""
+        from .. import selfcheck
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            rows = selfcheck.run_checks(selfcheck.default_control_pdf())
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        d = QtWidgets.QDialog(self)
+        d.setWindowTitle("Installation Check")
+        lay = QtWidgets.QVBoxLayout(d)
+        text = QtWidgets.QPlainTextEdit(selfcheck.as_text(rows))
+        text.setReadOnly(True)
+        text.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+        text.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        lay.addWidget(text)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        copy = bb.addButton("Copy", QtWidgets.QDialogButtonBox.ActionRole)
+        copy.clicked.connect(lambda: QtWidgets.QApplication.clipboard().setText(text.toPlainText()))
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        d.resize(760, 420)
+        from .fit import install
+        install(d, grow=False)
+        d.check_rows = rows
+        d.exec()
+
+    def save_support_bundle(self):
+        """Help > Support Bundle: a zip with the build, the model, what the results are of and
+        the installation check - customer data left out unless the box is cleared (P-N).
+        It is saved where chosen; nothing is sent."""
+        from .. import support
+        from . import file_guard
+        from .main import log_path
+        B = QtWidgets.QMessageBox
+        box = B(B.Question, "Support Bundle", "Save a support bundle (.zip)?", B.Save | B.Cancel, self)
+        box.setInformativeText("Build, model, result status and installation check. Nothing is sent.")
+        hide = QtWidgets.QCheckBox("Hide project information and file names")
+        hide.setChecked(True)
+        box.setCheckBox(hide)
+        if box.exec() != B.Save:
+            return None
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Support Bundle", "support-bundle.zip", "Zip (*.zip)")
+        if not path or file_guard.refuse(self, path, "Support Bundle"):
+            return None
+        try:
+            status = self.doc.results_status()[0] if self.doc.results is not None else ""
+            out = support.write_bundle(path, self.doc.model, self.doc.results, project_path=self.doc.path,
+                                       status=status, hide_customer=hide.isChecked(), log_path=log_path())
+        except Exception as exc:
+            B.warning(self, "Support Bundle", f"Not saved:\n{path}\n\n{exc}")
+            return None
+        self.statusBar().showMessage(f"Support bundle saved: {path}", 8000)
+        return out
 
     def about_text(self) -> str:
         """The version and the build (a hash of the program's own files - the same in About, in

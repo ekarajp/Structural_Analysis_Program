@@ -30,9 +30,15 @@ def main() -> int:
              "- **By context**: there, but off until there is something for it (counted with an empty "
              "model open: Undo and Redo).",
              "- **Planned**: not in this build; its menu entry ends with \"(planned)\".",
-             "- **Experimental**: no command is classed so yet - that is the publisher's decision, not made here.",
+             "- **Experimental**: a part of an available command that the program's own code calls beta "
+             "(nothing is classed so by judgement); the command carries a note.",
              "", "## This build", ""]
     lines += [f"- {t}" for t in fs.limits()]
+    parts = fs.experimental()
+    lines += ["", f"## Experimental ({len(parts)})", ""]
+    for e in parts:
+        where = [r["path"] for r in rows if r.get("note")]
+        lines.append(f"- {e['what']} - {e['reason']}. Reached by: {'; '.join(where)}")
     for status in (fs.PLANNED, fs.CONTEXT, fs.AVAILABLE):
         part = [r for r in rows if r["status"] == status]
         lines += ["", f"## {status} ({len(part)})", ""]

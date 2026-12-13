@@ -429,6 +429,27 @@ def test_extremes_of_a_time_history_do_not_follow_the_saving_interval(every):
     m.add_combination("D+TH", {"TH": 1.0}) if "D+TH" not in m.load_combinations else None
     r2 = r.in_units(m)
     assert r2.story_drifts("D+TH")[0]["Drift"] == pytest.approx(0.001889717, abs=1e-9)  # (in a combination too)
+    # (2026-12-13: the shells' extremes are kept at every step too - 14.891959 kN-m/m whatever is
+    # saved; before, "not available" with a reason when steps were left out)
+    _ids, s = r._shell_stack("TH")
+    assert float(np.abs(np.concatenate([s.max[:, :, 3], s.min[:, :, 3]])).max()) == pytest.approx(14.891959, abs=1e-6)
+    assert len(r.table("Shell forces", "TH")) > 0
+    base = r.base_reaction_envelope("TH")
+    assert base.max[0] == pytest.approx(419.84860, abs=1e-5)  # (the reviewer's FX at the base)
+    assert r._th_sampled(r.cases["TH"]) is (every > 1)
+
+
+@pytest.mark.parametrize("every", [1, 20])
+def test_a_time_history_too_large_to_keep_its_shells_at_every_step_says_so(every, monkeypatch):
+    """R02.  Beyond the budget (shells x steps) the shells' extremes are not kept at every
+    step: with every step saved they are formed from the saved steps as before (14.891959);
+    with steps left out they are "not available" with the reason - never the largest of
+    the few steps kept."""
+    from structstudio.engine.results import ShellEnvelope
+    monkeypatch.setattr(ShellEnvelope, "BUDGET", 0)
+    m = Model.from_json(str(DATA / "outputs" / f"history-every-{every}.ssj.json"))
+    r = analyze(m)
+    assert "shell_max" not in r.cases["TH"].history["envelope"]
     if every == 1:
         _ids, s = r._shell_stack("TH")
         assert float(np.abs(np.concatenate([s.max[:, :, 3], s.min[:, :, 3]])).max()) == pytest.approx(14.891959, abs=1e-6)
@@ -436,7 +457,6 @@ def test_extremes_of_a_time_history_do_not_follow_the_saving_interval(every):
         with pytest.raises(ModelError) as exc:
             r.table("Shell forces", "TH")
         assert exc.value.code == "NOT_AVAILABLE" and "Save every 1" in str(exc.value)
-        assert r._th_sampled(r.cases["TH"]) is True
 
 
 # ------------------------------------------------------------------ RD01

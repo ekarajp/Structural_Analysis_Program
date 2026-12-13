@@ -62,6 +62,16 @@ def _head(path: str, size: int = 65536) -> str:
     return decode_start(raw)
 
 
+# Readers the program itself marks "beta" (the word is in the reader and in the warning it
+# gives with every model): kind -> (what it reads, the reason).  Help > Feature Status lists
+# them as experimental (P-M) - nothing is put here by judgement, only what the code says.
+BETA = {
+    "s2k_legacy": ("Keyword text files of versions 6-7 (.s2k)",
+                   "read by the beta reader: every model it gives carries the warning \"imported with the beta "
+                   "reader - please check the model\""),
+}
+
+
 def detect(path: str) -> str:
     """``native`` | ``tables`` | ``e2k`` | ``s2k_legacy`` | ``unknown``."""
     ext = os.path.splitext(path)[1].lower()
@@ -148,7 +158,8 @@ def import_model(path: str, convert_native: bool = True, out_dir: Optional[str] 
 
         imp = E2KImporter.read(path, encoding)
         prog = "ETABS"
-        return ImportResult(imp.model, "e2k", prog, "", path, None, list(imp.warnings), dict(imp.skipped), imp.report())
+        return ImportResult(imp.model, "e2k", prog, "", path, None, list(imp.warnings), dict(imp.skipped), imp.report(),
+                            list(imp.losses), {k: dict(v) for k, v in imp.counts.items()})
     if kind == "tables":
         from .csi_import import CsiImporter
 
@@ -164,7 +175,8 @@ def import_model(path: str, convert_native: bool = True, out_dir: Optional[str] 
 
         imp = LegacyS2KImporter.read(path, encoding)
         return ImportResult(imp.model, "s2k_legacy", "SAP2000", "v6-v7", path, None, list(imp.warnings),
-                            dict(imp.skipped), imp.report())
+                            dict(imp.skipped), imp.report(), list(imp.losses),
+                            {k: dict(v) for k, v in imp.counts.items()})
     raise ValueError(f"{os.path.basename(path)}: not a recognised ETABS / SAP2000 / SAFE model file")
 
 

@@ -53,6 +53,7 @@ class _Grid(QtWidgets.QTableWidget):
         self.verticalHeader().setVisible(False)
         self.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
         self.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
         self.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         for r, (k, v) in enumerate(rows):
             self.setItem(r, 0, QtWidgets.QTableWidgetItem(pretty(k)))  # m², I₃₃, f′c, φ ...
