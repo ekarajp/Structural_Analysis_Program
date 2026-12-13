@@ -183,3 +183,17 @@ def test_rb07_inactive_pattern_cannot_shorten_a_mixed_hand_cage_lap(unit, revers
         assert d["sizes"] == ("DB32", "DB16")
         assert "DB32" in d["rule"] and "1850 mm" in schedule(z)
         assert not model_bars(z, ["C0", "U0"]).splice
+
+
+@pytest.mark.parametrize("angle", [180., 270.])
+def test_rb07_a_rotated_transition_does_not_add_a_false_offset(angle):
+    m = manual()
+    m.frames["U0"].angle = angle
+    bars = m.frames["U0"].rebar.free_bars
+    bars[0].y2 += .001
+    bars[1].size = "DB20"
+    sp = column_splice(m, "C0", "U0")
+    assert sp["matched"] == 2 and len(sp["size_conflicts"]) == 1
+    assert len(model_bars(m, ["C0", "U0"]).splice) == 2
+    assert "Bar end offset 1 mm." in schedule(m)
+    assert all("Bar end offset 1 mm." in p for p in sp["problems"] if "Bar end offset" in p)

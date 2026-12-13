@@ -102,7 +102,7 @@ counts by folder and by verification file, the reasons for skipping, the failure
 For an internal inventory run
 `python scripts/review_evidence.py --junit run.xml --out review.json` with a new output name.
 It checks suite counts, records the report hash, direct dependency metadata and catalog hashes.
-A skip, failure or error makes its exit status nonzero. Compare the tested snapshot with the
+A failure, error or absence of passing tests makes its exit status nonzero. Check all skips. Compare the tested snapshot with the
 build at collection and review the pending items separately.
 
 Record with each run: the build line, the operating system, Python and library versions

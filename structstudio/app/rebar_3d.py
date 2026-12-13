@@ -556,9 +556,12 @@ def column_joint(model, lower: str, upper: str, r_lower=None, r_upper=None, *,
     # Nearest gaps of the unpaired ends in either direction, in metres. Zero
     # may indicate a duplicate or a change of direction. It is never a match
     # by itself, and an empty cage has no nearest distance.
+    # Reuse the same coordinate test for labels. Roundoff of an aligned
+    # diameter transition is not a second offset of another unpaired bar.
+    display_dist = np.where(dist <= eps * scale, 0., dist)
     gaps = []
     if len(lo) and len(up):
-        gaps = dist[lower_only, :].min(axis=1).tolist() + dist[:, upper_only].min(axis=0).tolist()
+        gaps = display_dist[lower_only, :].min(axis=1).tolist() + display_dist[:, upper_only].min(axis=0).tolist()
     return {"pairs": pairs, "size_conflicts": size_conflicts,
             "lower_only": lower_only, "upper_only": upper_only,
             "lower": lo, "upper": up, "parallel": parallel, "unpaired_gaps": gaps,
