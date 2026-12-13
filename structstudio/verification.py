@@ -47,9 +47,18 @@ class Comparison:
 
     @property
     def rel(self) -> float:
+        """The largest difference over the largest reference value.  Both below the numerical
+        zero: 0.  A difference against a reference that is zero, or a value that is not a
+        number: infinity - never "0 %" for a difference that has nothing to be measured
+        against (QA01, Recheck-1853: a base reaction of 1.5 kip against zeros read 0 %)."""
+        import math
+        if not (math.isfinite(self.max_err) and math.isfinite(self.max_abs_ref)):
+            return math.inf
         if self.max_err <= self.NUMERICAL_ZERO and self.max_abs_ref <= 1e3 * self.NUMERICAL_ZERO:
             return 0.0
-        return self.max_err / self.max_abs_ref if self.max_abs_ref > 0 else 0.0
+        if self.max_abs_ref <= 0:
+            return math.inf
+        return self.max_err / self.max_abs_ref
 
 
 def _step_ok(row: dict, envelope: bool) -> bool:
@@ -155,6 +164,10 @@ def compare_example(name: str, e2k_path: str, results_dir: str, analyze_kw: Opti
                 continue
             ours = [row["Period"] for row in res.modal_periods(case)]
             cmp_ = Comparison(name, "period", case)
+            # periods: relative to each period, not to the largest one - the largest of the
+            # modes' own relative differences, whatever order the rows come in (QA02: it was
+            # scaled by the largest period met so far, and changed with the order of the rows)
+            worst_rel = 0.0
             for r in rr:
                 k = int(round(_f(r["Mode"]))) - 1
                 if k < 0 or k >= len(ours):
@@ -162,12 +175,16 @@ def compare_example(name: str, e2k_path: str, results_dir: str, analyze_kw: Opti
                 ref = _f(r["Period"])
                 cmp_.n += 1
                 cmp_.max_abs_ref = max(cmp_.max_abs_ref, abs(ref))
-                rel = abs(ours[k] - ref)
-                # periods: relative to each period, not to the largest one
-                rel_k = rel / abs(ref) * cmp_.max_abs_ref if ref else 0.0
-                if rel_k > cmp_.max_err:
-                    cmp_.max_err = rel_k
+                diff = abs(ours[k] - ref)
+                if abs(ref) > 0:
+                    rel_k = diff / abs(ref)
+                else:  # (a period of zero in the reference: equal only to a zero)
+                    rel_k = 0.0 if diff <= Comparison.NUMERICAL_ZERO else float("inf")
+                if not rel_k <= worst_rel:  # (larger, or not a number)
+                    worst_rel = rel_k if rel_k == rel_k else float("inf")
                     cmp_.worst = f"mode {k + 1}: ours {ours[k]:.6g} vs ETABS {ref:.6g}"
+            cmp_.max_err = worst_rel * cmp_.max_abs_ref if cmp_.max_abs_ref > 0 else (
+                float("inf") if worst_rel > 0 else 0.0)
             if cmp_.n:
                 out.append(cmp_)
 
@@ -315,9 +332,53 @@ def format_table(rows: List[Comparison]) -> str:
     return "\n".join(lines)
 
 
+RESULT_FILES = {"joint_displacements": "joint displacement", "modal_periods": "period",
+                "frame_forces": "frame forces", "base_reactions": "base reaction"}
+
+
+def expected_quantities(results_dir: str, name: str) -> set:
+    """The quantities a reference file of ``name`` is there for (what must be compared)."""
+    return {q for suffix, q in RESULT_FILES.items() if os.path.exists(os.path.join(results_dir, f"{name}.{suffix}.csv"))}
+
+
+def evidence_problems(rows: List[Comparison], data_dir: str, examples: Optional[List[str]] = None,
+                      results_dir: Optional[str] = None) -> List[str]:
+    """Why a run of comparisons is no evidence (QA03 / QA04): an example asked for that has no
+    model, an example without any reference file, a reference file from which nothing was
+    compared, a comparison that failed to run, a difference that is not a finite number."""
+    import math
+    results_dir = results_dir or os.path.join(data_dir, "results")
+    models = _models(data_dir) if os.path.isdir(data_dir) else {}
+    out = []
+    for n in (examples or sorted(models)):
+        if n not in models:
+            out.append(f"{n}: no model file in {data_dir}")
+            continue
+        want = expected_quantities(results_dir, n)
+        if not want:
+            out.append(f"{n}: no reference results in {results_dir}")
+            continue
+        mine = [r for r in rows if r.example == n]
+        got = {r.quantity for r in mine if r.n > 0}
+        for q in sorted(want - got):
+            out.append(f"{n}: a reference file for {q} but nothing was compared")
+        for r in mine:
+            if r.quantity == "ERROR":
+                out.append(f"{n}: not compared - {'; '.join(r.notes)[:200]}")
+            elif not math.isfinite(r.rel):
+                out.append(f"{n} {r.quantity} {r.case}: the difference cannot be measured ({r.worst})")
+    return out
+
+
 def main(argv=None) -> int:
+    """``python -m structstudio.verification [--strict] [--results DIR] [data dir] [examples...]``.
+    With ``--strict`` the exit code is 1 when the run is no evidence (:func:`evidence_problems`);
+    the reasons are printed."""
     argv = list(sys.argv[1:] if argv is None else argv)
     results = None
+    strict = "--strict" in argv
+    if strict:
+        argv.remove("--strict")
     if "--results" in argv:
         k = argv.index("--results")
         results = argv[k + 1]
@@ -325,6 +386,11 @@ def main(argv=None) -> int:
     data_dir = argv[0] if argv else os.path.join("tests", "verification", "data", "etabs")
     rows = run(data_dir, argv[1:] or None, results)
     print(format_table(rows))
+    if strict:
+        bad = evidence_problems(rows, data_dir, argv[1:] or None, results)
+        for line in bad:
+            print("NOT EVIDENCE:", line)
+        return 1 if bad else 0
     return 0
 
 
