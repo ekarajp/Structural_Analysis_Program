@@ -3110,6 +3110,11 @@ class ModelViewport(QtWidgets.QWidget):
     def _screen_dashes(self):
         """Before every frame: the dashed lines' dashes at their pixel size for this zoom (and
         the texts of the references at the sizes that can be read)."""
+        for actor in getattr(self, "_overlay_actors", ()):
+            if isinstance(actor, vtk.vtkScalarBarActor):
+                win = self.renderer.GetRenderWindow()
+                if win:
+                    scene.fit_legend_width(actor, self.renderer.GetSize()[0], win.GetDPI())
         wpp = self._world_per_px()
         self._text_sizes(wpp)
         acts = self.renderer.GetActors()

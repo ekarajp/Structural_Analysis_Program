@@ -3342,11 +3342,30 @@ def display_length(model: Model) -> Tuple[float, str]:
             "ft": (12.0, "in"), "in": (1.0, "in")}.get(u, (1.0, u))
 
 
+_BAR_X = 0.875
+
+
+def fit_legend_width(bar, width: int, dpi: int) -> None:
+    """Leave room for the fixed-size title in a narrow split view, also after resize."""
+    title = bar.GetTitle()
+    if width <= 0 or not title:
+        return
+    box = [0] * 4
+    text = vtk.vtkTextRenderer.GetInstance()
+    if not text or not text.GetBoundingBox(bar.GetTitleTextProperty(), title, box, dpi or 72):
+        return
+    # Titles are centred over the scalar bar. A small allowance covers the text pad.
+    need = (box[1] - box[0] + 1) / 2 + bar.GetTextPad() + 4
+    x = max((1 - bar.GetWidth()) / 2, min(_BAR_X, 1 - need / width - bar.GetWidth() / 2))
+    if abs(x - bar.GetPosition()[0]) > 1.e-9:
+        bar.SetPosition(x, bar.GetPosition()[1])
+
+
 def _place_bar(bar) -> None:
     """Colour scale at the right, below the ViewCube, title clear of the labels."""
     bar.SetWidth(0.08)
     bar.SetHeight(0.55)
-    bar.SetPosition(0.875, 0.1)  # room for the title ("Displacement", "M11 [kN-m/m]")
+    bar.SetPosition(_BAR_X, 0.1)  # room for the title ("Displacement", "M11 [kN-m/m]")
     bar.SetVerticalTitleSeparation(6)
     bar.SetTextPad(4)
     tp = bar.GetTitleTextProperty()

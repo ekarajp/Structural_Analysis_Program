@@ -80,3 +80,20 @@ def test_pf_labels_still_omit_zero_and_use_geometry_for_merging(cantilevers):
     _, texts, _, tolerance = merge.call_args.args
     assert sorted(float(t.replace(",", ".")) for t in texts) == [-30., -15.]
     assert tolerance == pytest.approx(scene.model_extent(m) * 1e-6)
+
+
+@pytest.mark.parametrize("width,dpi", [(498, 72), (335, 96), (800, 144), (1450, 72)])
+def test_pj_legend_title_has_room_in_a_split_view_and_restores_position(width, dpi):
+    bar = scene.legend_bar(vtk.vtkLookupTable(), "Displacement\n(mm)", 0., 2.4, .4)
+    initial = bar.GetPosition()
+    box = [0] * 4
+    assert vtk.vtkTextRenderer.GetInstance().GetBoundingBox(
+        bar.GetTitleTextProperty(), bar.GetTitle(), box, dpi)
+    size = box[1] - box[0] + 1
+    scene.fit_legend_width(bar, width, dpi)
+    x = (bar.GetPosition()[0] + bar.GetWidth() / 2) * width
+    assert size / 2 + 4 <= x <= width - size / 2 - 4
+    if width == 1450:
+        assert bar.GetPosition() == initial
+    scene.fit_legend_width(bar, 1450, 72)
+    assert bar.GetPosition() == initial and bar.GetTitle() == "Displacement\n(mm)"
