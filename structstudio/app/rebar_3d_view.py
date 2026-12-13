@@ -121,6 +121,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.vtk = QVTKRenderWindowInteractor(self)
         lay.addWidget(self.vtk, 1)
         self.info = QtWidgets.QLabel()
+        self.info.setToolTip("Right drag: turn. Middle drag: pan. Wheel: zoom. Click a bar: its name.")
         self.info.setEnabled(False)
         lay.addWidget(self.info)
         # the picture is of an older model (it waits for Refresh): said on its own line,
@@ -290,8 +291,8 @@ class Rebar3DWindow(QtWidgets.QDialog):
         n_tie = len([p for p in b.tie if self._in(p, frames)])
         n_sp = len([p for p in b.splice if self._in(p, frames)])
         self.info.setText(f"{len(frames)} members with bars · {n_long} bars · {n_tie} stirrups / ties"
-                          + (f" · {n_sp} mechanical splices" if n_sp else "") + " - right drag "
-                          f"to turn, middle drag to pan, wheel to zoom, click a bar to name it" if frames else
+                          + (f" · {n_sp} mechanical splices" if n_sp else "") + " · click a bar to name it"
+                          if frames else
                           "No members with bars: give them bars in Add/Edit Beam / Column Rebar.")
         if marked:  # (a joint was shown: shown again in the new picture)
             self.mark_joint(marked[0], marked[1])

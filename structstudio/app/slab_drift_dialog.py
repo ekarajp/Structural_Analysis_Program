@@ -191,8 +191,9 @@ class SlabColumnDriftDialog(QtWidgets.QDialog):
         form.addRow("λ (lightweight concrete)", self.lam)
         g.addLayout(form, 0, 0, 1, 2)
         # combinations
-        g.addWidget(QtWidgets.QLabel("<b>Combinations for vu</b> (none ticked = the default: 318-19 every "
-                                     "combination with E; 318-14 their gravity part)"), 1, 0)
+        lab = QtWidgets.QLabel("<b>Combinations for vu</b> (none ticked: default)")
+        lab.setToolTip("Default: ACI 318-19 - every combination with E; 318-14 - their gravity part")
+        g.addWidget(lab, 1, 0)
         self.combos = QtWidgets.QListWidget()
         with_e = set(combinations_with_e(m))
         for n in m.load_combinations:
@@ -203,8 +204,7 @@ class SlabColumnDriftDialog(QtWidgets.QDialog):
             self.combos.addItem(it)
         g.addWidget(self.combos, 2, 0)
         # earthquake cases
-        g.addWidget(QtWidgets.QLabel("<b>Earthquake cases for the design drift</b> (none ticked = all); "
-                                     "Cd and Ie of each case"), 1, 1)
+        g.addWidget(QtWidgets.QLabel("<b>Earthquake cases for the drift</b> (none ticked: all)"), 1, 1)
         self.cases = QtWidgets.QTableWidget(0, 4)
         self.cases.setHorizontalHeaderLabels(["Use", "Case", "Cd", "Ie"])
         self.cases.horizontalHeader().setStretchLastSection(True)

@@ -996,25 +996,30 @@ def test_a_code_page_file_reads_right_in_its_code_page():
 # ------------------------------------------------------------------------ the rest
 def test_mass_source_ok_with_nothing_changed_leaves_the_model(app, monkeypatch):
     """Define > Mass Source, OK as it is: no edit (multipliers written 1 stay 1 - the file is
-    not marked changed, the results stay)."""
-    from structstudio.app import menu_commands as MC
+    not marked changed, the results stay).  (13 Dec 2026: the patterns are rows of a table -
+    pattern chosen from the model's, multiplier - no longer a line "P=1" to type.)"""
+    from structstudio.app.dialogs import MassSourceDialog
     m = _tip_model()
     ms = next(iter(m.mass_sources.values()))
     ms.load_patterns = {"P": 1}
     w = _window(app, m)
     try:
         before = w.doc.model.to_json()
-        asked = {}
+        seen = {}
 
-        def ask(_parent, _title, fields):
-            asked.update({f[0]: f[2] for f in fields if f[0] != "-"})
-            return dict(asked)
-        monkeypatch.setattr(MC, "ask", ask)
+        def run(d):
+            t = d.patterns.table
+            seen["rows"] = [(t.cellWidget(r, 0).currentText(), t.item(r, 1).text()) for r in range(t.rowCount())]
+            seen["choices"] = [t.cellWidget(0, 0).itemText(k) for k in range(t.cellWidget(0, 0).count())]
+            if "set" in seen:
+                t.item(0, 1).setText(seen["set"])
+            return 1
+        monkeypatch.setattr(MassSourceDialog, "exec", run)
         w.doc.dirty = False
         w.define_mass_source()
-        assert asked["patterns"] == "P=1" and w.doc.model.to_json() == before and not w.doc.dirty
-        asked["patterns"] = "P=0.5"  # (a real change is still made)
-        monkeypatch.setattr(MC, "ask", lambda *_a: dict(asked))
+        assert seen["rows"] == [("P", "1")] and seen["choices"] == list(m.load_patterns)
+        assert w.doc.model.to_json() == before and not w.doc.dirty
+        seen["set"] = "0.5"  # (a real change is still made)
         w.define_mass_source()
         assert next(iter(w.doc.model.mass_sources.values())).load_patterns == {"P": 0.5}
     finally:

@@ -26,7 +26,9 @@ class LoadPattern:
     name: str
     type: str = field(default="Other", metadata={"choices": PATTERN_TYPES, "label": "Type"})
     self_weight_multiplier: float = field(default=0.0, metadata={"label": "Self weight multiplier"})
-    auto_load: Optional[dict] = None  # code-generated lateral load definition (later phases)
+    # code-generated lateral load definition read from another program's file: kept with the
+    # model, never typed (this program generates no automatic loads - Check Model says so)
+    auto_load: Optional[dict] = field(default=None, metadata={"form": False})
 
 
 @dataclass
@@ -92,9 +94,15 @@ class TimeHistoryFunction:
 class LinearStaticCase:
     name: str
     loads: Dict[str, float] = field(default_factory=dict)  # pattern -> scale factor
-    acceleration_loads: Dict[str, float] = field(default_factory=dict)  # "UX"/"UY"/"UZ" -> factor of g
-    stiffness_from: Optional[str] = None  # name of nonlinear case providing stiffness (P-Delta)
-    design_type: Optional[str] = None
+    # "UX"/"UY"/"UZ" -> factor of g
+    acceleration_loads: Dict[str, float] = field(default_factory=dict, metadata={
+        "label": "Acceleration loads (UX, UY, UZ: factor of g)"})
+    # name of the P-Delta case whose stiffness this case is solved with (none: its own)
+    stiffness_from: Optional[str] = field(default=None, metadata={
+        "label": "Stiffness of P-Delta case", "choices_from": "load_cases", "choices_types": ("PDelta",),
+        "optional": True})
+    # a tag read from other programs' files (Dead, Live ...): kept, not used and not typed here
+    design_type: Optional[str] = field(default=None, metadata={"form": False})
     type: str = field(default="LinearStatic", metadata={"form": False})  # (the kind of case: not typed)
     # stiffness set: auto | gravity | lateral (see stiffness_set_of)
     stiffness: str = field(default="auto", metadata={"choices": ("auto", "gravity", "lateral"),

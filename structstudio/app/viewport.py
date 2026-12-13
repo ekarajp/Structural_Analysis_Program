@@ -904,7 +904,8 @@ class ModelViewport(QtWidgets.QWidget):
         return DisplayOptions.from_dict(self.config.display)
 
     # options whose change only touches the text labels / also the results drawn
-    LABEL_OPTIONS = frozenset({"frame_labels", "joint_labels", "area_labels", "section_names", "rebar_sets"})
+    LABEL_OPTIONS = frozenset({"frame_labels", "joint_labels", "area_labels", "section_names", "rebar_sets",
+                               "rebar_none"})
     OVERLAY_OPTIONS = frozenset({"extrude", "releases", "analysis_mesh"})
 
     def set_display_options(self, options: DisplayOptions):

@@ -215,7 +215,8 @@ def test_decimals_in_the_units_form_and_where_they_show():
     tm = _RowsModel()
     tm.places = table_places(m, "Joint displacements")
     tm.set_rows(rows)
-    assert [tm.data(tm.index(0, c)) for c in range(3)] == ["P1", "-2.51", "0.001"]
+    # (13 Dec 2026: rotations are shown with six decimals - "0.001" before, and 8.37e-05 for small ones)
+    assert [tm.data(tm.index(0, c)) for c in range(3)] == ["P1", "-2.51", "0.001000"]
     forms.DISPLAY["units"] = DisplayUnits.of(m)
     try:
         assert length_text(6.0, "m") == "6.00" and length_text(0.125, "m", typed=True) == "0.125"

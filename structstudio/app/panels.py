@@ -491,6 +491,8 @@ def scale_choices(model, obj, field_name: str, extra_tables=None):
     if field_name in ("loads",):
         pats = list(model.load_patterns) if "load_patterns" not in tables else list(tables["load_patterns"])
         return pats, ()
+    if field_name == "acceleration_loads":
+        return ["UX", "UY", "UZ"], ()  # (the three directions: chosen, not typed)
     return None
 
 
@@ -500,7 +502,7 @@ def is_scale_field(obj, field_name: str, value) -> bool:
         return True
     return (isinstance(value, dict) and value and all(isinstance(v, (int, float)) and not isinstance(v, bool)
                                                        for v in value.values())) or \
-        (isinstance(value, dict) and not value and field_name == "loads") or \
+        (isinstance(value, dict) and not value and field_name in ("loads", "acceleration_loads")) or \
         (isinstance(value, list) and value and all(isinstance(v, ComboItem) for v in value))
 
 
@@ -512,7 +514,12 @@ def make_scale_editor(model, obj, field_name: str, value, extra_tables=None) -> 
         pairs = list(value.items())
     else:
         pairs = [(i.name, i.scale, bool(i.is_combo)) for i in value if isinstance(i, ComboItem)]
-    return ScaleTable(pairs, choices, combos)
+    t = ScaleTable(pairs, choices, combos)
+    if field_name == "acceleration_loads":  # (three directions at most: a short table)
+        t.table.setHorizontalHeaderLabels(["Direction", "Factor of g"])
+        t.table.setMinimumHeight(64)
+        t.table.setMaximumHeight(104)
+    return t
 
 
 class PropertyPanel(QtWidgets.QWidget):
@@ -789,6 +796,9 @@ def field_label(f, unit: Optional[str]) -> str:
     return f"{text} [{unit}]" if unit else text
 
 
+NO_CHOICE = "\x00none"  # the data of "(none)" in a list of names that may be left unset
+
+
 def field_editor(obj, f, value, k: float, model=None, tables=None):
     """The editor of one dataclass field: a colour picker (``color``), a list of the allowed
     values (``choices`` / ``offer``), a list of the model's names (``choices_from``, e.g. the
@@ -809,10 +819,21 @@ def field_editor(obj, f, value, k: float, model=None, tables=None):
             offer.append(value)  # (a supported type no longer offered, from an older file: kept as is)
         return choice_editor(value, offer)
     src = f.metadata.get("choices_from")
-    if src and model is not None and isinstance(value, str):
+    optional = bool(f.metadata.get("optional"))
+    if src and model is not None and (isinstance(value, str) or (value is None and optional)):
         table = (tables or {}).get(src) or getattr(model, src, {}) or {}
         kinds = f.metadata.get("choices_types")
-        names = [n for n, d in table.items() if not kinds or getattr(d, "type", None) in kinds or n == value]
+        names = [n for n, d in table.items() if (not kinds or getattr(d, "type", None) in kinds or n == value)
+                 and n != getattr(obj, "name", None)]
+        if optional:  # (a name of the model or none: chosen from a list, not typed - 13 Dec 2026)
+            cb = QtWidgets.QComboBox()
+            cb.addItem("(none)", NO_CHOICE)
+            for n in names:
+                cb.addItem(n, n)
+            if value and value not in names:
+                cb.addItem(f"{value} (not defined)", value)
+            cb.setCurrentIndex(max(0, cb.findData(value)) if value else 0)
+            return cb
         if names:
             return choice_editor(value, names, missing="not defined")
     return PropertyPanel._make_editor(None, scaled(value, k))
@@ -879,6 +900,8 @@ def _parse(editor, old):
         return editor.isChecked()
     if isinstance(editor, QtWidgets.QComboBox):
         data = editor.currentData()
+        if data == NO_CHOICE:
+            return None
         return data if data is not None else editor.currentText()  # (kept as read: Check Model names it)
     if isinstance(editor, ScaleTable):
         rows = editor.rows()
@@ -1185,6 +1208,12 @@ _COLUMN_ITEMS = {
 }
 
 
+# columns that have no display item: rotations in radians, to six decimals (0.000084 - they
+# came out as 8.37002e-05, 13 Dec 2026); a rotation too small for them still shows its digits
+ROTATION_PLACES = 6
+_PLAIN_PLACES = {"Joint displacements": {"Rx": ROTATION_PLACES, "Ry": ROTATION_PLACES, "Rz": ROTATION_PLACES}}
+
+
 def table_places(model, kind: str) -> Dict[str, int]:
     """(2026-12-11) The decimals of a result table's columns: those of each column's display
     item (Options > Display Units)."""
@@ -1193,7 +1222,9 @@ def table_places(model, kind: str) -> Dict[str, int]:
     if key is None:
         return {}
     du = DisplayUnits.of(model)
-    return {col: du.decimals(item[:-4] if item.endswith("/len") else item) for col, item in _COLUMN_ITEMS[key].items()}
+    out = {col: du.decimals(item[:-4] if item.endswith("/len") else item) for col, item in _COLUMN_ITEMS[key].items()}
+    out.update(_PLAIN_PLACES.get(key, {}))
+    return out
 
 
 def _all_columns(rows) -> List[str]:

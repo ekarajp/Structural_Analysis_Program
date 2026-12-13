@@ -144,6 +144,10 @@ class ShowLoadsDialog(QtWidgets.QDialog):
         self.patterns = QtWidgets.QListWidget()
         self.patterns.setMaximumHeight(160)
         sel = dict(factors or {})
+        if not sel and model.load_patterns:
+            # nothing shown yet: the first pattern is ticked, so that OK as the form opens
+            # shows something (it warned "Tick at least one load pattern" - 13 Dec 2026)
+            sel = {next(iter(model.load_patterns)): 1.0}
         for name, lp in model.load_patterns.items():
             it = QtWidgets.QListWidgetItem(f"{name}   ({lp.type})")
             it.setData(QtCore.Qt.UserRole, name)

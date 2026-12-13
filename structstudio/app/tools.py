@@ -874,9 +874,8 @@ class SelectTool(Tool):
             return next_step("Select", f"choose a command (Assign / Edit / Load) for the {n} selected object(s)",
                              "Ctrl + click = add / remove", "right-click = object info", "Delete = delete",
                              "Esc = clear the selection")
-        return next_step("Select", "click an object or drag a window to select",
-                         "Tab = the next object under the cursor (overlapping beams / strips)",
-                         "drag right-to-left = crossing", "or choose a command first")
+        return next_step("Select", "click an object or drag a window",
+                         "Tab = next object under the cursor", "right-to-left = crossing")
 
 
 class SelectLineTool(Tool):

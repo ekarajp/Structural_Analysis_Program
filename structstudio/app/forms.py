@@ -38,6 +38,28 @@ def display_units():
     return DISPLAY.get("units")
 
 
+class UnitSpin(QtWidgets.QDoubleSpinBox):
+    """A number box that shows a value with the decimals of its unit (Options > Display
+    Units: m 2, mm 0, kN 2 ...) and more only when the value needs them (0.075): what is
+    typed is kept, never rounded to the decimals shown.  (The boxes of the load tools showed
+    four decimals whatever the unit - "0.0000" - and the strips form "0.300 m".)"""
+
+    TYPED = 6  # decimals that can be typed
+
+    def __init__(self, places: int = 2, parent=None):
+        super().__init__(parent)
+        self.places = max(0, int(places))
+        self.setDecimals(max(self.TYPED, self.places))
+
+    def textFromValue(self, v: float) -> str:
+        n = self.places
+        while n < self.decimals() and abs(round(v, n) - v) > 1e-9 * max(1.0, abs(v)):
+            n += 1
+        loc = QtCore.QLocale(self.locale())
+        loc.setNumberOptions(loc.numberOptions() | QtCore.QLocale.OmitGroupSeparator)
+        return loc.toString(float(v), "f", n)
+
+
 class FormDialog(QtWidgets.QDialog):
     def __init__(self, title: str, fields: Sequence[tuple], parent=None, note: Optional[str] = None,
                  apply_button: bool = False):

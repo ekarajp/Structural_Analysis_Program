@@ -392,7 +392,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         if not v:
             return
         try:
-            self.doc.edit_design(lambda m: [setattr(m.info, key, val) for key, val in v.items()])
+            with self.doc.named("Project Information"):
+                self.doc.edit_design(lambda m: [setattr(m.info, key, val) for key, val in v.items()])
         except Exception as exc:  # (a locked reference, the analysis running ...)
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
             return
@@ -552,7 +553,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             model.design.project = new
             changed.extend(follow_project_cover(model))
         try:
-            self.doc.edit_design(change, "design")
+            with self.doc.named("Project Settings"):
+                self.doc.edit_design(change, "design")
         except Exception as exc:  # (a locked reference, the analysis running ...)
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
             return

@@ -1148,7 +1148,18 @@ class ColumnStackView(_View):
                      ((f"{s['set']}" + (f"  ·  {s['label']}" if s["label"] else "")) if s["set"]
                       else "N.A (to be designed)", False),
                      (s["bars"], False), (s["ties"], False)]
-            y = yb_ + (ya - yb_) / 2 - 2 * (fm.height() + 1) + fm.ascent()
+            # a line too long for its room goes on at its commas ("ties RB9 @ 0.10 m" / "ends @
+            # 0.075 m") rather than being cut with "..." (13 Dec 2026)
+            room = int(r.right() - x0 - 4)
+            fitted = []
+            for t, bold in lines:
+                if t and not bold and ", " in t and fm.horizontalAdvance(t) > room:
+                    fitted += [(part, False) for part in t.split(", ")]
+                else:
+                    fitted.append((t, bold))
+            lines = fitted
+            n_lines = sum(1 for t, _b in lines if t)
+            y = yb_ + (ya - yb_) / 2 - (n_lines / 2.0) * (fm.height() + 1) + fm.ascent()
             for t, bold in lines:
                 if not t:
                     continue

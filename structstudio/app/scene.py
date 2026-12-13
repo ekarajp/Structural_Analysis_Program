@@ -948,7 +948,8 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
         out.actors["labels"] = build_label_actor(model, {f.name for f in vis_frames}, opts.frame_labels,
                                                  opts.section_names, clip=clip)
     if labels_on and getattr(opts, "rebar_sets", False):
-        out.actors.update(build_rebar_set_labels(model, {f.name for f in vis_frames}, clip=clip))
+        out.actors.update(build_rebar_set_labels(model, {f.name for f in vis_frames}, clip=clip,
+                                                 none=bool(getattr(opts, "rebar_none", True))))
     if labels_on and opts.joint_labels and shown_pts:
         out.actors["joint_labels"] = _text_labels(_points_of([p.xyz for p in shown_pts]),
                                                   _strings([p.label or p.name for p in shown_pts]),
@@ -2170,11 +2171,30 @@ REBAR_NONE_COLOR = (0.50, 0.50, 0.50)  # a concrete member with no rebar set
 NO_REBAR_SET = "N.A"
 
 
-def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None) -> Dict[str, vtk.vtkProp]:
+def untagged_text(model: Model, frame, r) -> str:
+    """What a member with bars but no tag yet is labelled with: its bars - a column "8-DB20",
+    a beam its midspan top / bottom bars "T 2-DB16, B 3-DB20" (it read just "rebar", which
+    said nothing - 13 Dec 2026).  "no tag" when the bars cannot be put in a few words."""
+    try:
+        if frame.type == "Column":
+            sec = model.frame_sections.get(frame.section)
+            circ = (getattr(sec, "shape", "") or "").lower().startswith("circ")
+            n = r.bars_total if circ else r.bar_count()
+            return f"{n}-{r.bar_size}" if n and r.bar_size else "no tag"
+        z = r.zones.get("mid") or next(iter(r.zones.values()))
+        top, bot = z.top_text(), z.bottom_text()
+        return ", ".join(t for t in (f"T {top}" if top else "", f"B {bot}" if bot else "") if t) or "no tag"
+    except Exception:
+        return "no tag"
+
+
+def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None,
+                           none: bool = True) -> Dict[str, vtk.vtkProp]:
     """The rebar set of each concrete beam / column (its tag after it; a beam with its own bars:
-    its tag, or "rebar" without one), at a third of the member
+    its tag, or its bars without one), at a third of the member
     (clear of the frame labels at the middle): locked sets blue, unlocked ones (bars kept aside,
-    to be designed) orange, a concrete member with no set "N.A" in grey.  {"rebar_locked":
+    to be designed) orange, a concrete member with no set "N.A" in grey (``none`` False: not
+    labelled).  {"rebar_locked":
     actor, "rebar_unlocked": actor, "rebar_none": actor} - those with labels."""
     from ..model.reinforcement import is_concrete_frame
     design = model.design
@@ -2196,11 +2216,13 @@ def build_rebar_set_labels(model: Model, frames: Optional[set] = None, clip=None
                 continue
             a, b = seen
         k = None if r is None else bool(r.locked)
+        if r is None and not none:
+            continue  # (View > Set Display Options: "N.A where no rebar" off)
         pos[k].append(tuple(a[i] + (b[i] - a[i]) / 3.0 for i in range(3)))
         if r is None:
             txt[k].append(NO_REBAR_SET)
-        elif own is not None:  # (a beam's own bars: its tag, or that it has bars)
-            txt[k].append((r.label or "rebar") + ("" if r.locked else " [u]"))
+        elif own is not None:  # (a member's own bars: its tag - or, with no tag yet, its bars)
+            txt[k].append((r.label or untagged_text(model, f, r)) + ("" if r.locked else " [u]"))
         else:
             txt[k].append(f.reinforcement + (f" ({r.label})" if r.label else "") + ("" if r.locked else " [u]"))
     for k, key, col in ((True, "rebar_locked", REBAR_LOCKED_COLOR), (False, "rebar_unlocked", REBAR_UNLOCKED_COLOR),
@@ -2829,6 +2851,23 @@ def _plan_side(nv, v1) -> np.ndarray:
     return side if goption("plan_positive_below") else -side
 
 
+def merge_same_labels(points, texts, priorities, tol: float):
+    """Labels of the same text at the same place are one label (two members that meet with
+    the same value there were both labelled, one number printed on the other - 13 Dec 2026):
+    [(point, text, priority)] - the first of each kept, with the largest priority of its
+    like.  Labels of other texts at that place stay (the placing drops what does not fit)."""
+    out, seen = [], {}
+    for p, t, w in zip(points, texts, priorities):
+        key = (t,) + tuple(int(round(float(c) / tol)) for c in p)
+        k = seen.get(key)
+        if k is None:
+            seen[key] = len(out)
+            out.append([p, t, float(w)])
+        else:
+            out[k][2] = max(out[k][2], float(w))
+    return [tuple(o) for o in out]
+
+
 def build_diagram_actors(model: Model, results, case: str, component: str = "M3",
                          scale: Optional[float] = None, frames: Optional[set] = None,
                          view_normal=None, labels: bool = True) -> Tuple[List[vtk.vtkActor], float]:
@@ -2977,7 +3016,7 @@ def build_diagram_actors(model: Model, results, case: str, component: str = "M3"
         texts.SetName("labels")
         pri = vtk.vtkFloatArray()
         pri.SetName("priority")
-        for p, t, w in zip(lab_pts, lab_txt, lab_pri):
+        for p, t, w in merge_same_labels(lab_pts, lab_txt, lab_pri, 1e-6 * max(ext, 1e-12)):
             pts.InsertNextPoint(*map(float, p))
             texts.InsertNextValue(t)
             pri.InsertNextValue(float(w))

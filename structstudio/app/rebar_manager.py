@@ -244,7 +244,8 @@ class RebarSizesDialog(QtWidgets.QDialog):
                 # reference by the name it had: DB20 > TEMP, DB16 > DB20, TEMP > DB16 is a
                 # swap, not "everything DB20", CD03)
                 rename_rebar_sizes(m.design, renames, m.frames)
-            self.doc.edit(change)
+            with self.doc.named("Rebar Sizes"):
+                self.doc.edit(change)
         self.accept()
 
 

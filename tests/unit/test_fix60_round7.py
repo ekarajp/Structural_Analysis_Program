@@ -449,7 +449,7 @@ def test_pm_experimental_is_what_the_code_calls_beta_and_nothing_else():
     assert res.kind in importers.BETA and any("beta reader" in w for w in res.warnings)
     # only the command it is reached by carries the note
     assert fs._note("File > Import > X Model (.e2k .s2k)...") and not fs._note("File > Export > Y (.s2k)...")
-    assert not fs._note("File > Import > DXF/DWG Floor Plan...")
+    assert not fs._note("File > Import > AutoCAD Floor Plan (.dxf .dwg)...")
     doc = (ROOT / "docs" / "FEATURE-STATUS.md").read_text(encoding="utf-8")
     assert "## Experimental (1)" in doc and parts[0]["what"] in doc and "no command is classed so yet" not in doc
 

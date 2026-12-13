@@ -2081,9 +2081,17 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             a.setChecked(bool(v))
             a.blockSignals(False)
         if hasattr(self, "act_rebar_labels"):  # (on in any window: shown pressed)
-            self.act_rebar_labels.blockSignals(True)
-            self.act_rebar_labels.setChecked(any(v.display_options.rebar_sets for v in self.views.viewports))
-            self.act_rebar_labels.blockSignals(False)
+            on = any(v.display_options.rebar_sets for v in self.views.viewports)
+            # the menu entry too (Design > Concrete Frame Design > Show Rebar Labels): its tick
+            # says what the toolbar button says (it had none - 13 Dec 2026)
+            for a in (self.act_rebar_labels, getattr(self, "menu_actions", {}).get("design.concrete.sets_show")):
+                if a is None:
+                    continue
+                if not a.isCheckable():
+                    a.setCheckable(True)
+                a.blockSignals(True)
+                a.setChecked(on)
+                a.blockSignals(False)
 
     # ------------------------------------------------------- grid system
     # ------------------------------------------------------------ theme

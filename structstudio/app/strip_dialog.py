@@ -80,9 +80,10 @@ class AutoStripsDialog(QtWidgets.QDialog):
         self._k = k
         lay = QtWidgets.QVBoxLayout(self)
         note = QtWidgets.QLabel(
-            "Column strips along the lines of supports (columns, piles, walls, beams stiff enough to support "
-            "the slab), widths 0.25 min(l1, l2) each side (ACI 318 8.4.1.5), middle strips between them.  "
-            "Strips are design data: the analysis results are kept.")
+            "Column strips on the lines of supports, 0.25 min(l1, l2) each side (ACI 318 8.4.1.5); middle "
+            "strips between. Results are kept.")
+        note.setToolTip("Supports: columns, piles, walls, and beams stiff enough to support the slab. "
+                        "Strips are design data.")
         note.setWordWrap(True)
         lay.addWidget(note)
         stories = slab_stories(model)
@@ -128,9 +129,10 @@ class AutoStripsDialog(QtWidgets.QDialog):
         self.angle.setToolTip("Columns a strip joins may be offset: the strip turns at most this much "
                               "between one support and the next")
         form.addRow("Column strip turns at most", self.angle)
-        self.tol = QtWidgets.QDoubleSpinBox()
+        from ..display_units import DisplayUnits
+        from .forms import UnitSpin
+        self.tol = UnitSpin(DisplayUnits.of(model).decimals("coordinates"))  # (m: 0.30, not 0.300)
         self.tol.setRange(0.0, 1e6)
-        self.tol.setDecimals(3)
         if unit:
             self.tol.setSuffix(f" {unit}")
         self._m_per_unit = model.units.factor("length")

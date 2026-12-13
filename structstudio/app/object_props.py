@@ -385,9 +385,11 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         from .forms import FormDialog
         self._set_title(f"Assign - {tool.title.replace('Assign ', '')}")
         n = len(tool.picked(self.state))
-        self.hint.setText((f"Showing the values of the {n} picked {tool.plural(n)}. " if n else "") +
-                          f"Pick {tool.plural()} in the model (click / window). Apply = assign and pick the "
-                          "next set, OK / Enter = assign and close, Cancel / Esc = close.")
+        # (13 Dec 2026: one short line - what Apply / OK / Cancel do is on the buttons)
+        self.hint.setText(f"Values of the {n} picked {tool.plural(n)}." if n else
+                          f"Pick {tool.plural()}: click / window.")
+        self.hint.setToolTip("Apply: assign and pick the next set. OK / Enter: assign and close. "
+                             "Cancel / Esc: close.")
         self.table.setVisible(False)
         if spec.widget is not None:
             w, values = spec.widget(tool.first)
@@ -459,7 +461,7 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
             self.apply_button.setVisible(spec is None or spec.apply is not None)
             last = self.state.last_applied_set() if spec is not None and not n else []
             self.apply_button.setEnabled(n > 0 or bool(last))
-            what = f"{n} {tool.plural(n)} picked" if n else f"Pick {tool.plural()} in the model (click / window)"
+            what = f"{n} {tool.plural(n)} picked" if n else f"Pick {tool.plural()}: click / window"
             if last:
                 shown = ", ".join(last[:3]) + (" ..." if len(last) > 3 else "")
                 what += f" - or Apply again to the {len(last)} {tool.plural(len(last))} just assigned ({shown})"
@@ -663,12 +665,12 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
             sp.setValue(int(val or 1))
             sp.valueChanged.connect(lambda v, k=key: setattr(s, k, int(v)))
             return sp
-        sp = QtWidgets.QDoubleSpinBox()
-        sp.setRange(-1e9, 1e9)
-        sp.setDecimals(4)
         item = self._setting_item(key)
         du = display_units()
         f = du.factor(item) if (item and du is not None) else 1.0  # shown in the display unit
+        from .forms import UnitSpin  # (the decimals of the unit; it was four whatever the unit)
+        sp = UnitSpin(du.decimals(item) if (item and du is not None) else 2)
+        sp.setRange(-1e9, 1e9)
         sp.setValue(float(val or 0.0) * f)
         sp.valueChanged.connect(lambda v, k=key, ff=f: setattr(s, k, float(v) / ff))
         if key in ("offset_x", "offset_y", "offset_z"):  # a non-zero offset moves what is drawn: show it

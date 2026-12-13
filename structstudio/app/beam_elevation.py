@@ -588,7 +588,7 @@ class SpanElevationView(QtWidgets.QWidget):
                 continue
             a, b = max(sp["a"], lo), min(sp["b"], hi)
             w = X(b) - X(a)
-            t = sp["label"] if sp["label"] else ("rebar (no tag)" if sp["label"] == "" else "N.A")
+            t = sp["label"] if sp["label"] else ("no tag" if sp["label"] == "" else "N.A")
             bw = min(w - 4, fm.horizontalAdvance(t) + 12)
             if bw > 10:
                 rc = QtCore.QRectF(X((a + b) / 2) - bw / 2, y_mark - 8, bw, 16)

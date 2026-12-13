@@ -165,8 +165,9 @@ class AreaMeshDialog(QtWidgets.QDialog):
         self.tol.setSingleStep(0.5)
         self.tol.setSuffix(" %")
         self.tol.setValue(100.0 * float(getattr(model.options, "mesh_refine_tolerance", 0.02) or 0.02))
-        self.tol.setToolTip("Find Fine Mesh refines until the estimated error of the largest slab / wall "
-                            "deflection is below this")
+        self.tol.setToolTip("An error limit, not a size: Find Fine Mesh refines until the estimated error of "
+                            "the largest slab / wall deflection is below this. The size it finds is shown "
+                            f"above in {u}")
         row.addWidget(self.tol)
         row.addStretch(1)
         gl.addLayout(row, 4, 0, 1, 4)
@@ -187,11 +188,18 @@ class AreaMeshDialog(QtWidgets.QDialog):
         self.find.setEnabled(False)
         self._find_fn()
 
+    # set by the command that shows the form: writes the allowed error as one undo step that
+    # keeps the analysis results (they do not depend on it: it is the limit of Find Fine Mesh)
+    set_tolerance = None
+
     def apply_tolerance(self):
         o = self.model.options
         t = round(self.tol.value() / 100.0, 6)
         if abs(float(getattr(o, "mesh_refine_tolerance", 0.02) or 0.02) - t) > 1e-9:
-            o.mesh_refine_tolerance = t
+            if callable(self.set_tolerance):
+                self.set_tolerance(t)
+            else:
+                o.mesh_refine_tolerance = t
             return True
         return False
 

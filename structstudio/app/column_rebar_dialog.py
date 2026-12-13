@@ -663,7 +663,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 sp, se, le, le_top = r.tie_spacing * L, se_ * L, lb_ * L, lt_ * L
                 ties = f"ties {r.tie_size} @ {_num(sp * kk)}" + (f", ends @ {_num(se * kk)}" if se else "") + \
                     f" {self.ulen}"
-                name = r.label or "rebar (no tag)"
+                name = r.label or "no tag"
             key = (name, bars)
             if r is not None and key not in colors:
                 colors[key] = STACK_COLORS[len(colors) % len(STACK_COLORS)]
@@ -859,9 +859,11 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                     model.frames[n].section = sec
         try:
             if sections:
-                self.doc.edit(change, "model")
+                with self.doc.named("Column Rebar"):
+                    self.doc.edit(change, "model")
             else:
-                self.doc.edit_design(change, "design")
+                with self.doc.named("Column Rebar"):
+                    self.doc.edit_design(change, "design")
         except Exception as exc:  # (a locked reference, the analysis running ...)
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
             return

@@ -91,10 +91,21 @@ class DockTitleBar(QtWidgets.QWidget):
     def paintEvent(self, ev):
         p = QtGui.QPainter(self)
         active = self.area.active is self.vp
-        pal = self.palette()
-        p.fillRect(self.rect(), pal.color(QtGui.QPalette.Highlight).lighter(170) if active
-                   else pal.color(QtGui.QPalette.Window).darker(106))
+        # the application's palette of now (light / dark): the bar's own stayed that of the
+        # theme it was made in - light bars with dark text after a switch to dark (13 Dec 2026)
+        pal = QtWidgets.QApplication.palette()
+        win = pal.color(QtGui.QPalette.Window)
+        dark = win.lightness() < 128
+        hi = pal.color(QtGui.QPalette.Highlight)
+        back = (hi.darker(150) if dark else hi.lighter(170)) if active else \
+            (win.lighter(125) if dark else win.darker(106))
+        p.fillRect(self.rect(), back)
         p.end()
+        text = pal.color(QtGui.QPalette.WindowText)
+        if self.label.palette().color(QtGui.QPalette.WindowText) != text:
+            lp = self.label.palette()
+            lp.setColor(QtGui.QPalette.WindowText, text)
+            self.label.setPalette(lp)
 
     def mousePressEvent(self, ev):
         if ev.button() == QtCore.Qt.LeftButton:

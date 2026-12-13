@@ -1035,9 +1035,11 @@ class _ScheduleDialog(QtWidgets.QDialog):
                 keep_sets_apart(model, before)
         try:
             if sections:  # (a column of another size: the model changes - the analysis is run again)
-                self.doc.edit(change, "model")
+                with self.doc.named("Rebar Set"):
+                    self.doc.edit(change, "model")
             else:
-                self.doc.edit_design(change, "design")
+                with self.doc.named("Rebar Set"):
+                    self.doc.edit_design(change, "design")
         except Exception as exc:  # (a locked reference, the analysis running ...)
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
             return

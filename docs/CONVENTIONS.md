@@ -384,3 +384,7 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   - Installation (P-L): `python -m structstudio.app --check` / Help > Installation Check (`structstudio/selfcheck.py`): libraries, program files, folders, both solvers on a cantilever (PL/EA, PL^3/3EI), a control PDF of one page. A check of this machine, not of a clean installation.
   - Experimental (P-M): only what the code itself calls beta (`io.importers.BETA`: the keyword-file reader of versions 6-7), noted on the command it is reached by.
   - Acceptance (P-O): `scripts/acceptance_record.py --junit run.xml` writes `docs/ACCEPTANCE-RECORD.md`; review, clean installation and rights stay "Pending" until a person fills them in.
+  - Names of other programs (owner, 13 Dec 2026): only in File > Import and File > Export, where the entry must say which program the file is of; each entry also gives its file type, e.g. "ETABS Model Text File (.e2k)...". Nowhere else in the menus (`tests/unit/test_ui_batch7.py`).
+  - Mesh form: sizes are lengths in the model's unit ("Default = max 0.5 m", manual size, the fine size found); the one "%" is the allowed deflection error of Find Fine Mesh, not a size. Changing it is an undo step that keeps the results.
+  - Undo names: an edit made from a form is named by the form (`Document.named("Column Rebar")`); a command that names itself keeps its name.
+  - Rotations in the results table: six decimals (`panels.ROTATION_PLACES`).

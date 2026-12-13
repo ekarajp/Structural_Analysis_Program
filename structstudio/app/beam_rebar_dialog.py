@@ -1209,9 +1209,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
             followed[:] = follow_masters(model, line)  # (spans not shown the same as a master here)
         try:
             if sections:
-                self.doc.edit(change, "model")
+                with self.doc.named("Beam Rebar"):
+                    self.doc.edit(change, "model")
             else:
-                self.doc.edit_design(change, "design")
+                with self.doc.named("Beam Rebar"):
+                    self.doc.edit_design(change, "design")
         except Exception as exc:  # (a locked reference, the analysis running ...)
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
             return

@@ -1527,3 +1527,58 @@ class MultiChoiceDialog(QtWidgets.QDialog):
 
     def values(self) -> List[str]:
         return [i.text() for i in self.list.selectedItems()]
+
+
+class MassSourceDialog(QtWidgets.QDialog):
+    """Define > Mass Source: what the mass of the dynamic cases is made of.  The load patterns
+    that give mass are chosen from the model's patterns in a table, each with its multiplier
+    (it was one line of text, "name=multiplier, ..." - 13 Dec 2026)."""
+
+    def __init__(self, model, source, parent=None):
+        super().__init__(parent)
+        from .panels import ScaleTable
+        self.setWindowTitle(f"Mass Source {source.name}")
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(QtWidgets.QLabel("<b>Mass source</b>"))
+        self.element = QtWidgets.QCheckBox("Element self mass")
+        self.added = QtWidgets.QCheckBox("Additional mass")
+        self.element.setChecked(bool(source.include_element_mass))
+        self.added.setChecked(bool(source.include_added_mass))
+        lay.addWidget(self.element)
+        lay.addWidget(self.added)
+        lay.addWidget(QtWidgets.QLabel("Load patterns (their gravity loads as mass):"))
+        self.patterns = ScaleTable(list(source.load_patterns.items()), list(model.load_patterns))
+        self.patterns.table.setHorizontalHeaderLabels(["Load pattern", "Multiplier"])
+        self.patterns.table.setMinimumHeight(80)
+        self.patterns.table.setMaximumHeight(150)
+        lay.addWidget(self.patterns)
+        lay.addWidget(QtWidgets.QLabel("<b>Mass options</b>"))
+        self.lateral = QtWidgets.QCheckBox("Include lateral mass")
+        self.vertical = QtWidgets.QCheckBox("Include vertical mass")
+        self.lump = QtWidgets.QCheckBox("Lump lateral mass at story levels")
+        for cb, on in ((self.lateral, source.include_lateral), (self.vertical, source.include_vertical),
+                       (self.lump, source.lump_at_stories)):
+            cb.setChecked(bool(on))
+            lay.addWidget(cb)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        from .fit import install
+        install(self, grow=False)
+
+    def values(self) -> dict:
+        """ValueError (its cell shown) for a pattern that is not defined, given twice, or a
+        multiplier that is not a number."""
+        return {"element": self.element.isChecked(), "added": self.added.isChecked(),
+                "patterns": {n: float(v) for n, v in self.patterns.pairs()},
+                "lateral": self.lateral.isChecked(), "vertical": self.vertical.isChecked(),
+                "lump": self.lump.isChecked()}
+
+    def accept(self):
+        try:
+            self.values()
+        except ValueError as exc:  # (the form stays open on the cell: nothing lost)
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
+            return
+        super().accept()

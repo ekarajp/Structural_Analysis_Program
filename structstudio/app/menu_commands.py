@@ -802,9 +802,10 @@ class MenuCommandsMixin:
             ("kinds", "Tag", "Beams and columns", {"choices": list(kinds)}),
             ("beam", "Beam tags start with", "B"),
             ("column", "Column tags start with", "C"),
-            ("floor", "Floor number in front (2B1, 2B2 ... 3B1)", False),
-            ("first", "Floor number of the base level", 1),
-        ], self, note="Same section and bars: same tag. Locked tags are kept.")
+            ("floor", "Beams: floor number in front (2B1, 2B2 ... 3B1)", False),
+            ("first", "Beams: floor number of the base level", 1),
+        ], self, note="Same section and bars: same tag. Locked tags are kept. A column has one tag for its "
+                      "whole stack.")
         if not f.exec():
             return
         v = f.values()
@@ -1175,7 +1176,8 @@ class MenuCommandsMixin:
     def edit_merge_joints(self):
         if not self._need("point"):
             return
-        v = ask(self, "Merge Selected Joints", [("tol", "Merge tolerance", 10 * self.doc.model.options.merge_tolerance)])
+        v = ask(self, "Merge Selected Joints", [("tol", "Merge tolerance", 10 * self.doc.model.options.merge_tolerance,
+                                                 {"item": "coordinates"})])
         if v:
             n = C.merge_joints(self.doc, list(self.state.points), v["tol"])
             self.state.clear_selection()
@@ -1492,30 +1494,14 @@ class MenuCommandsMixin:
             self._info(f"Group {name.strip()}: {sum(len(x) for x in self._sel())} object(s) added")
 
     def define_mass_source(self):
+        from .dialogs import MassSourceDialog
         m = self.doc.model
         ms = next(iter(m.mass_sources.values()))
-        pats = ", ".join(f"{k}={v:g}" for k, v in ms.load_patterns.items())
-        v = ask(self, f"Mass Source {ms.name}", [
-            ("-", "Mass source"),
-            ("element", "Element self mass", ms.include_element_mass),
-            ("added", "Additional mass", ms.include_added_mass),
-            ("patterns", "Specified load patterns (name=multiplier, ...)", pats),
-            ("-", "Mass options"),
-            ("lateral", "Include lateral mass", ms.include_lateral),
-            ("vertical", "Include vertical mass", ms.include_vertical),
-            ("lump", "Lump lateral mass at story levels", ms.lump_at_stories)])
-        if not v:
+        d = MassSourceDialog(m, ms, self)
+        if not d.exec():
             return
-        loads = {}
-        for item in v["patterns"].split(","):
-            if "=" in item:
-                k, val = item.split("=", 1)
-                if k.strip():
-                    try:
-                        loads[k.strip()] = float(val)
-                    except ValueError:
-                        QtWidgets.QMessageBox.warning(self, "Mass Source", f"{item.strip()}: not a number")
-                        return
+        v = d.values()
+        loads = v["patterns"]
         same = (v["element"], v["added"], v["lateral"], v["vertical"], v["lump"]) == \
             (ms.include_element_mass, ms.include_added_mass, ms.include_lateral, ms.include_vertical, ms.lump_at_stories)
         if same and loads == {k: float(x) for k, x in ms.load_patterns.items()}:
@@ -2091,11 +2077,16 @@ class MenuCommandsMixin:
             if bb is not None:
                 bb.hide()
             self._mesh_dialog = dlg  # Find Fine Mesh refreshes it when done
+            # the allowed error: one undo step, results kept (it is the limit of Find Fine Mesh,
+            # not an input of the analysis) - it was written past Undo before (13 Dec 2026)
+            def set_tolerance(t):
+                with self.doc.named("Fine Mesh Allowed Error"):
+                    self.doc.edit_design(lambda mm: setattr(mm.options, "mesh_refine_tolerance", float(t)))
+            dlg.set_tolerance = set_tolerance
 
             def values():
                 v = dlg.values()  # (ValueError: shown, nothing assigned)
-                if dlg.apply_tolerance():
-                    self.doc.changed_outside()
+                dlg.apply_tolerance()
                 return v
             return dlg, values
 
@@ -2321,7 +2312,7 @@ class MenuCommandsMixin:
 
     def options_tolerances(self):
         o = self.doc.model.options
-        v = ask(self, "Tolerances", [("tol", "Auto merge tolerance", float(o.merge_tolerance))])
+        v = ask(self, "Tolerances", [("tol", "Auto merge tolerance", float(o.merge_tolerance), {"item": "coordinates"})])
         if v and v["tol"] > 0:
             # (a tolerance larger than a member would make that member "zero length": refused)
             self._try("Tolerances", lambda: C.checked_edit(

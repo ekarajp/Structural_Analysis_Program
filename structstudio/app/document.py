@@ -433,6 +433,23 @@ class Document:
             self._names = {k: v for k, v in self._names.items() if k in live}
         self._names[id(snap)] = name or "Edit"
 
+    def named(self, name: str):
+        """``with doc.named("Column Rebar"): doc.edit(...)`` - the undo step of an edit made
+        from a form is called by the form's name (Undo Column Rebar) when no command names it
+        (such steps were all "Undo Edit" - 13 Dec 2026)."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def scope():
+            prev, hint = self.command_name, self.name_hint
+            if not prev:
+                self.command_name, self.name_hint = name, None
+            try:
+                yield
+            finally:
+                self.command_name, self.name_hint = prev, hint
+        return scope()
+
     def undo_name(self) -> Optional[str]:
         """What Undo takes back (None: nothing)."""
         if self.reference_lock or self._latest_is_placement():
