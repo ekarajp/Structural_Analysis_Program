@@ -11,13 +11,14 @@ more: the tag is the column's name in the drawings, shared by the columns with t
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from .base import q
+from .base import q, qlist
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .reinforcement import (ColumnReinforcement, column_stacks, fit_problems, is_concrete_frame, lengths_text,
-                            missing_data, set_lengths)
+from .reinforcement import (ColumnReinforcement, column_bars_text, column_layout_text, column_stacks,
+                            column_steel_area, fit_problems, is_concrete_frame, lengths_text, missing_data,
+                            set_lengths)
 
 # the length of the closer ties at a column's ends: lo of ACI 318-19 18.7.5.1 (special moment
 # frames) - the larger of the column's depth, 1/6 of its clear height and 450 mm
@@ -25,17 +26,52 @@ LO_MIN = 0.450  # m
 
 
 @dataclass
+class FreeBar:
+    """(2026-12-13) A longitudinal bar placed by hand: its centre from the centre of the section,
+    ``y2`` along local 2 and ``y3`` along local 3 (model length units), and its size ("" = the
+    column's bar size)."""
+
+    y2: float = q("length", 0.0)
+    y3: float = q("length", 0.0)
+    size: str = ""
+
+
+@dataclass
+class FreeTie:
+    """(2026-12-13) A tie drawn by hand round bars of the column: the centres of the bars it holds
+    (``y2``, ``y3`` from the centre of the section, model length units), in order; ``closed``: a
+    hoop round them (3 or more), else a cross tie from the first bar to the second.  Its size is
+    the column's tie size."""
+
+    y2: List[float] = qlist("length", list)
+    y3: List[float] = qlist("length", list)
+    closed: bool = False
+
+
+@dataclass
 class ColumnRebar(ColumnReinforcement):
-    """A column's own bars and ties (the fields of :class:`ColumnReinforcement`; no name)."""
+    """A column's own bars and ties (the fields of :class:`ColumnReinforcement`; no name).
+
+    (2026-12-13) The bars on the faces / around (``bars_2``, ``bars_3`` / ``bars_total`` of
+    ``bar_size``) are the *pattern*; ``free_bars`` are bars placed by hand, with it (the bars
+    round the faces and some in the middle) or without it (``pattern`` off: only the bars placed
+    by hand)."""
 
     name: str = ""
     cover_own: bool = False  # the cover overridden here (else the project's: rebar_defaults)
     # (2026-12-09) the closer ties' length at the top end (``end_length``: at the bottom); 0 at
     # either - lo, the standard (ACI 318-19 18.7.5.1 / 18.4.3.3)
     end_length_top: float = q("length", 0.0)
+    pattern: bool = True
+    free_bars: List[FreeBar] = field(default_factory=list)
+    free_ties: List[FreeTie] = field(default_factory=list)
+
+    def bar_count(self, circular: bool = False) -> int:
+        """All the longitudinal bars: the pattern's (when on) and those placed by hand."""
+        return (super().bar_count(circular) if self.pattern else 0) + len(self.free_bars)
 
 
-COLUMN_REBAR_TYPES = (ColumnRebar,)
+COLUMN_REBAR_TYPES = (FreeBar, FreeTie, ColumnRebar)
 
 
 def own_bars(frame) -> Optional[ColumnRebar]:
@@ -387,7 +423,7 @@ def column_problems(model) -> List[tuple]:
         lack = missing_data("Column", r, model.materials)
         if lack:
             out.append(("warning", "REBAR_SET_INCOMPLETE", f"Column {n}: no {', '.join(lack)}", [n]))
-        for sz in sorted({r.bar_size, r.tie_size} - {""}):
+        for sz in sorted(({r.bar_size, r.tie_size} | {b.size for b in getattr(r, "free_bars", [])}) - {""}):
             if sz not in model.rebar_sizes:
                 out.append(("warning", "REBAR_MARK_SIZE", f"Column {n}: bar size {sz} is not defined (Define > "
                                                           "Reinforcing Bar Sizes)", [n]))
@@ -437,6 +473,15 @@ def column_tag_conflicts(model) -> List[Tuple[str, List[str]]]:
 
 def _signature(r: ColumnReinforcement, circular: bool) -> tuple:
     bars = (r.bars_total,) if circular else (r.bars_2, r.bars_3)
+    if not getattr(r, "pattern", True):
+        bars = ("free",)
+    free = getattr(r, "free_bars", None) or []
+    if free:  # (2026-12-13: the bars placed by hand are details too - in any order)
+        bars += tuple(sorted((round(b.y2, 9), round(b.y3, 9), b.size or r.bar_size) for b in free))
+    ties = getattr(r, "free_ties", None) or []
+    if ties:
+        bars += tuple(sorted((t.closed,) + tuple(round(v, 9) for v in t.y2) + tuple(round(v, 9) for v in t.y3)
+                             for t in ties))
     return (r.long_material, r.tie_material, round(r.cover, 9), round(r.aggregate, 9), r.bar_size) + bars + \
         (r.tie_size, r.tie_legs_2, r.tie_legs_3, round(r.tie_spacing, 9), round(r.tie_spacing_end, 9),
          round(r.end_length, 9) if r.tie_spacing_end else 0.0,
@@ -513,8 +558,7 @@ def auto_tag_columns(model, prefix: str = "C", by_floor: bool = False, first_flo
         circ = getattr(sec, "shape", "") == "Circular"
         dims = (getattr(sec, "shape", ""), round(getattr(sec, "t3", 0) or 0, 9), round(getattr(sec, "t2", 0) or 0, 9))
         area = (math.pi * (sec.t3 or 0) ** 2 / 4 if circ else (sec.t2 or 0) * (sec.t3 or 0)) if sec is not None else 0.0
-        nb = r.bars_total if circ else r.bar_count()
-        steel = nb * (sizes[r.bar_size].area if r.bar_size in sizes else 0.0)
+        steel = column_steel_area(r, sizes, circ)
         return r, dims, area, steel, _signature(r, circ)
     info = []
     for run in stacks:
@@ -571,14 +615,13 @@ def column_rows(model) -> List[dict]:
         f = model.frames[n]
         r = own_bars(f)
         circ = _is_circular(model, n)
-        nb = r.bars_total if circ else r.bar_count()
         mm = L * 1000.0
-        lay = (f"{nb} around" if circ else f"{nb} = {r.bars_2} on each local-2 face x {r.bars_3} on each local-3 face")
+        lay = column_layout_text(r, circ, mm)
         legs = "" if circ else f" {r.tie_legs_2}x{r.tie_legs_3} legs (local 2 x 3)"
         from .seismic import column_end_ties
         se, lb, lt = column_end_ties(model, n, r)  # (the closer ties at the ends: seismic detailing)
         over = f"{lb * mm:.0f}" if abs(lb - lt) < 1e-9 else f"{lb * mm:.0f} bottom / {lt * mm:.0f} top"
-        bars = (f"{nb}-{r.bar_size} ({lay}); ties {r.tie_size}{legs} @{r.tie_spacing * mm:.0f}" +
+        bars = (f"{column_bars_text(r, circ)} ({lay}); ties {r.tie_size}{legs} @{r.tie_spacing * mm:.0f}" +
                 (f", ends @{se * mm:.0f} over {over}" if se else "") +
                 f"; cover {r.cover * mm:.0f}; {r.long_material or '-'} / {r.tie_material or '-'} [mm]")
         lap = lengths_text(set_lengths(model, "Column", r, [f.section]), 1000.0, "mm", "Column")

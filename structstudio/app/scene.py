@@ -2179,8 +2179,8 @@ def untagged_text(model: Model, frame, r) -> str:
         if frame.type == "Column":
             sec = model.frame_sections.get(frame.section)
             circ = (getattr(sec, "shape", "") or "").lower().startswith("circ")
-            n = r.bars_total if circ else r.bar_count()
-            return f"{n}-{r.bar_size}" if n and r.bar_size else "no tag"
+            from ..model.reinforcement import column_bar_counts, column_bars_text
+            return column_bars_text(r, circ) if r.bar_size and column_bar_counts(r, circ) else "no tag"
         z = r.zones.get("mid") or next(iter(r.zones.values()))
         top, bot = z.top_text(), z.bottom_text()
         return ", ".join(t for t in (f"T {top}" if top else "", f"B {bot}" if bot else "") if t) or "no tag"

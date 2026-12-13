@@ -273,6 +273,17 @@ class ColumnSectionView(_View):
         # from the section's centre - a ring on each, a cross too on one with no partner
         self.marks: List[tuple] = []
         self.marks_note = ""
+        # (2026-12-13) the pattern on / off and the bars placed by hand: [(y2, y3, db)] in m
+        self.pattern = True
+        self.free: List[tuple] = []
+        self.free_problem = ""
+        self.hand_ties: List[tuple] = []  # [(pts [(y2, y3)] m, closed, bar radii m)]
+
+    def set_free(self, pattern: bool, free, problem: str = "", ties=()):
+        self.pattern, self.free, self.free_problem = bool(pattern), list(free or []), problem
+        self.hand_ties = list(ties or [])
+        self.problem = self._check()
+        self.update()
 
     def set_marks(self, marks, note: str = ""):
         self.marks, self.marks_note = list(marks or []), note
@@ -287,6 +298,10 @@ class ColumnSectionView(_View):
 
     def _check(self) -> str:
         if not self.shape:
+            return ""
+        if getattr(self, "free_problem", ""):
+            return self.free_problem
+        if not getattr(self, "pattern", True):
             return ""
         rule = clear_rule("Column", self.agg)
         if "d" in self.shape:  # (the straight gap between neighbouring bars: as the model check)
@@ -333,7 +348,7 @@ class ColumnSectionView(_View):
             rt = (W / 2 - c - td / 2) * s
             p.drawEllipse(QtCore.QPointF(cx, cy), rt, rt)
             rb = W / 2 - c - td - db / 2
-            for i in range(self.n_round):
+            for i in range(self.n_round if self.pattern else 0):
                 a = 2 * math.pi * i / max(self.n_round, 1) - math.pi / 2
                 bars.append((cx + rb * s * math.cos(a), cy + rb * s * math.sin(a)))
         else:
@@ -354,13 +369,13 @@ class ColumnSectionView(_View):
                 pts |= {(round(x, 9), round(-y0, 9)), (round(x, 9), round(y0, 9))}
             for y in ys:
                 pts |= {(round(-x0, 9), round(y, 9)), (round(x0, 9), round(y, 9))}
-            bars = [(cx + x * s, cy + y * s) for x, y in sorted(pts)]
+            bars = [(cx + x * s, cy + y * s) for x, y in sorted(pts)] if self.pattern else []
             # inner tie legs: crossties hooked 135 degrees around a bar on each face, placed
-            # symmetrically (spread_legs)
-            for i in _inner(self.n3, self.legs2):  # legs across the depth, at bars along the width
+            # symmetrically (spread_legs) - on the pattern's bars only
+            for i in (_inner(self.n3, self.legs2) if self.pattern else []):  # legs across the depth, at bars along the width
                 x = cx + xs[i] * s
                 _crosstie(p, x, cy - y0 * s, x, cy + y0 * s, R, R, rcol, tail)
-            for i in _inner(self.n2, self.legs3):  # legs across the width, at bars up the depth
+            for i in (_inner(self.n2, self.legs3) if self.pattern else []):  # legs across the width
                 y = cy + ys[i] * s
                 _crosstie(p, cx - x0 * s, y, cx + x0 * s, y, R, R, rcol, tail)
         if not circle:  # the local axes: 2 up the depth, 3 across the width
@@ -375,6 +390,15 @@ class ColumnSectionView(_View):
         rad = max(2.0, db * s / 2)
         for x, y in bars:
             p.drawEllipse(QtCore.QPointF(x, y), rad, rad)
+        if self.hand_ties:  # (ties drawn by hand, under the bars)
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.setPen(tie_pen)
+            draw_hand_ties(p, self.hand_ties, s, cx, cy, td, _tail_px(td, s))
+            p.setPen(_pen(fg, 0.8))
+        p.setBrush(QtGui.QColor("#e67e22"))  # (bars placed by hand: local 3 across, local 2 up)
+        for y2, y3, d in self.free:
+            r_ = max(2.0, d * s / 2)
+            p.drawEllipse(QtCore.QPointF(cx + y3 * s, cy - y2 * s), r_, r_)
         p.setBrush(QtCore.Qt.NoBrush)
         for y2, y3, kind in self.marks:  # (local 3 across, local 2 up)
             mx, my, mr = cx + y3 * s, cy - y2 * s, rad + 4.0
@@ -391,11 +415,12 @@ class ColumnSectionView(_View):
             p.drawText(QtCore.QRectF(r.left(), r.top() + 2, r.width(), 16), QtCore.Qt.AlignCenter, self.marks_note)
         bottom = cy + H * s / 2
         if circle:
-            txt = f"D {length_text(W * self.k, self.unit, True)} {self.unit},  {self.n_round} bars"
+            n_all = (self.n_round if self.pattern else 0) + len(self.free)
+            txt = f"D {length_text(W * self.k, self.unit, True)} {self.unit},  {n_all} bars"
         else:
             txt = f"{length_text(W * self.k, self.unit, True)} (local 3) x " \
                   f"{length_text(H * self.k, self.unit, True)} (local 2) {self.unit},  " \
-                  f"{2 * self.n2 + 2 * self.n3 - 4} bars"
+                  f"{(2 * self.n2 + 2 * self.n3 - 4 if self.pattern else 0) + len(self.free)} bars"
         p.drawText(QtCore.QRectF(r.left(), bottom + 4, r.width(), 16), QtCore.Qt.AlignCenter, txt)
         if self.problem:
             p.setPen(QtGui.QColor("#c0392b"))
@@ -451,6 +476,54 @@ def _crosstie(p, ax, ay, bx, by, ra, rb, R, tail):
         ex, ey = R * k, yc - sgn * R * k
         p.drawLine(QtCore.QPointF(ex, ey), QtCore.QPointF(ex + tail * k, ey + sgn * tail * k))
     p.restore()
+
+
+def hoop_outline(pts, r: float, arc: int = 6) -> List[tuple]:
+    """(2026-12-13) A tie round bars drawn by hand: the centre line of a tie wrapped round the bars
+    at ``pts`` [(x, y)] (in order) at ``r`` (bar radius + half the tie's) - straight along the outer
+    sides, round each bar where it turns outwards, a mitre where it turns in.  Any unit."""
+    n = len(pts)
+    if n < 3:
+        return list(pts)
+    area = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
+    pts = list(pts) if area > 0 else list(reversed(pts))
+
+    def normal(a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        d = math.hypot(dx, dy) or 1.0
+        return dy / d, -dx / d  # (outward for a counter-clockwise outline)
+    out = []
+    for i, q in enumerate(pts):
+        n1, n2 = normal(pts[i - 1], q), normal(q, pts[(i + 1) % n])
+        a1, a2 = math.atan2(n1[1], n1[0]), math.atan2(n2[1], n2[0])
+        sweep = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+        if sweep >= 0:
+            for k in range(arc + 1):
+                a = a1 + sweep * k / arc
+                out.append((q[0] + r * math.cos(a), q[1] + r * math.sin(a)))
+        else:
+            mx, my = n1[0] + n2[0], n1[1] + n2[1]
+            dot = n1[0] * n2[0] + n1[1] * n2[1]
+            f = r / max(1.0 + dot, 1e-6)
+            out.append((q[0] + mx * f, q[1] + my * f))
+    out.append(out[0])
+    return out
+
+
+def draw_hand_ties(p, ties, s: float, cx: float, cy: float, td: float, tail: float):
+    """Ties drawn by hand on a section drawn at scale ``s`` (px/m) about (cx, cy): ``ties``
+    [(pts [(y2, y3)] m, closed, bar radii [m])], local 3 across, local 2 up (the pen as set)."""
+    for pts, closed, radii in ties:
+        if len(pts) < 2:
+            continue
+        px = [(cx + y3 * s, cy - y2 * s) for y2, y3 in pts]
+        rr = [(rb + td / 2) * s for rb in radii]
+        if closed and len(px) >= 3:
+            out = hoop_outline(px, max(rr))
+            p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in out]))
+        else:
+            R = max(max(rr), 2.5 * td * s)
+            _crosstie(p, px[0][0], px[0][1], px[1][0], px[1][1], rr[0], rr[1], R, tail)
 
 
 def _hoop_hook(p, x, y, R, tail):

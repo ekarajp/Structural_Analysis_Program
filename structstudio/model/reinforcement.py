@@ -300,6 +300,185 @@ class ColumnReinforcement:
 REINFORCEMENT_TYPES = (BarGroup, BarLayer, BeamZone, BeamReinforcement, ColumnReinforcement)
 
 
+# ------------------------------------------------------- a column's bars, pattern and by hand
+# (2026-12-13) A column's bars (ColumnRebar) are the pattern - on the faces / around, of
+# ``bar_size`` - when ``pattern`` is on, and the bars placed by hand (``free_bars``, each its own
+# size).  Old column sets (ColumnReinforcement) have the pattern only.
+def column_free_bars(r) -> list:
+    return list(getattr(r, "free_bars", None) or [])
+
+
+def column_free_ties(r) -> list:
+    return list(getattr(r, "free_ties", None) or [])
+
+
+TIE_ON_BAR = 0.002  # m: a hand-drawn tie's corner this near a bar's centre holds it (a drawing tolerance)
+
+
+def column_pattern_on(r) -> bool:
+    return bool(getattr(r, "pattern", True))
+
+
+def column_pattern_count(r, circular: bool) -> int:
+    if not column_pattern_on(r):
+        return 0
+    return ColumnReinforcement.bar_count(r, circular)
+
+
+def column_bar_counts(r, circular: bool) -> Dict[str, int]:
+    """{size: number of bars}, the pattern's size first."""
+    out: Dict[str, int] = {}
+    n = column_pattern_count(r, circular)
+    if n:
+        out[r.bar_size] = n
+    for b in column_free_bars(r):
+        sz = b.size or r.bar_size
+        out[sz] = out.get(sz, 0) + 1
+    return out
+
+
+def column_bars_text(r, circular: bool) -> str:
+    """ "8-DB20", "8-DB20 + 2-DB16" - every longitudinal bar, by size."""
+    return " + ".join(f"{n}-{sz}" for sz, n in column_bar_counts(r, circular).items() if n) or "no bars"
+
+
+def column_steel_area(r, sizes, circular: bool) -> float:
+    """The area of all the longitudinal bars of a column (model units)."""
+    return sum(n * (sizes[sz].area if sz in sizes else 0.0) for sz, n in column_bar_counts(r, circular).items())
+
+
+def _column_layout(model, r, section):
+    """[(y2, y3, size, db)] of every bar of column bars ``r`` in ``section`` (m), and how many of
+    them are the pattern's (the rest are placed by hand) - None without a section to place them in."""
+    sec = model.frame_sections.get(section)
+    if sec is None or not sec.t3:
+        return None
+    from ..app.rebar_3d import column_bars  # (one layout: the drawings', the 3-D bars', the checks')
+    sizes, L = model.rebar_sizes, model.units.factor("length")
+    bars = [(y2, y3, sz, sizes[sz].diameter * L if sz in sizes else 0.0) for y2, y3, sz in column_bars(model, r, sec)]
+    return bars, len(bars) - len(column_free_bars(r))
+
+
+def column_clear_gaps(model, r, section: str, size: str = None) -> List[float]:
+    """The clear gap from each bar (of ``size``, or every bar) to its nearest neighbour (m)."""
+    got = _column_layout(model, r, section)
+    if got is None:
+        return []
+    bars, _k = got
+    out = []
+    for i, (y2, y3, sz, db) in enumerate(bars):
+        if size is not None and sz != size:
+            continue
+        gaps = [math.hypot(y2 - b[0], y3 - b[1]) - (db + b[3]) / 2 for j, b in enumerate(bars) if j != i]
+        if gaps:
+            out.append(min(gaps))
+    return out
+
+
+def column_layout_problems(model, r, section: str) -> List[str]:
+    """(2026-12-13) What is wrong with the bars placed by hand of column bars ``r`` in ``section``:
+    no bars; fewer than 4 (ACI 318-19 10.7.3.1, bars within ties); a bar beyond the ties (its
+    centre further out than cover + tie + db/2 from the face); two bars closer than the least
+    clear gap of column bars (25.2.3).  Nothing when there are none and the pattern is on."""
+    free = column_free_bars(r)
+    ties = column_free_ties(r)
+    if not free and not ties and column_pattern_on(r):
+        return []
+    shape = section_shape(model, section)
+    got = _column_layout(model, r, section)
+    if shape is None or got is None:
+        return []
+    bars, k = got
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
+    c = (r.cover or 0.0) * L
+    out = []
+    if not bars:
+        return [f"{section}: no longitudinal bars"]
+    if len(bars) < 4:
+        word = "bar" if len(bars) == 1 else "bars"
+        out.append(f"{section}: {len(bars)} {word} - at least 4 within ties (ACI 318-19 10.7.3.1)")
+
+    def name(i):
+        y2, y3, sz, _db = bars[i]
+        what = f"bar {i - k + 1}" if i >= k else "pattern bar"
+        return f"{what} ({sz} at 3 = {y3 * 1000:.0f}, 2 = {y2 * 1000:.0f} mm)"
+    for i in range(k, len(bars)):
+        y2, y3, sz, db = bars[i]
+        if not db:
+            continue  # (a size not defined: said by the size check)
+        if "d" in shape:
+            beyond = math.hypot(y2, y3) - (shape["d"] / 2 - c - td - db / 2)
+        else:
+            beyond = max(abs(y2) - (shape["h"] / 2 - c - td - db / 2), abs(y3) - (shape["b"] / 2 - c - td - db / 2))
+        if beyond > 1e-4:
+            out.append(f"{section}: {name(i)} is beyond the ties by {beyond * 1000:.0f} mm "
+                       f"(cover {c * 1000:.0f} + tie {td * 1000:.0f} + db/2)")
+    close = []
+    for i in range(k, len(bars)):
+        for j in range(len(bars)):
+            if j == i or k <= j < i:  # (each pair once: a free bar with the pattern and the later free bars)
+                continue
+            a, b = bars[i], bars[j]
+            if not a[3] or not b[3]:
+                continue
+            gap = math.hypot(a[0] - b[0], a[1] - b[1]) - (a[3] + b[3]) / 2
+            need = clear_need(max(a[3], b[3]), "Column", r.aggregate * L)
+            if gap < need - 1e-9:
+                close.append((gap, need, i, j))
+    close.sort()
+    for gap, need, i, j in close[:3]:
+        what = "overlap" if gap < 0 else f"clear gap {gap * 1000:.0f} mm < {need * 1000:.0f} mm"
+        out.append(f"{section}: {name(i)} and {name(j)} - {what} ({clear_rule('Column', r.aggregate * L)})")
+    if len(close) > 3:
+        out.append(f"{section}: {len(close) - 3} more pairs of bars too close")
+    for n_tie, t in enumerate(ties, 1):  # (ties drawn by hand: each corner on a bar)
+        pts = list(zip(t.y2, t.y3))
+        if len(pts) < (3 if t.closed else 2) or (not t.closed and len(pts) != 2):
+            out.append(f"{section}: tie {n_tie} by hand - {len(pts)} bars ({'3 or more' if t.closed else '2'} needed)")
+            continue
+        off = [(a * L, b * L) for a, b in pts
+               if not any(math.hypot(a * L - x[0], b * L - x[1]) <= TIE_ON_BAR for x in bars)]
+        if off:
+            a, b = off[0]
+            out.append(f"{section}: tie {n_tie} by hand - a corner at 3 = {b * 1000:.0f}, 2 = {a * 1000:.0f} mm holds "
+                       f"no bar")
+    return out
+
+
+def column_unheld_bars(model, r, section: str) -> List[int]:
+    """(2026-12-13) The bars placed by hand (1, 2 ...) at no corner of a tie drawn by hand - their
+    lateral support is for the engineer to check (ACI 318-19 25.7.2.3)."""
+    L = model.units.factor("length")
+    corners = [(a * L, b * L) for t in column_free_ties(r) for a, b in zip(t.y2, t.y3)]
+    return [i for i, b in enumerate(column_free_bars(r), 1)
+            if not any(math.hypot(b.y2 * L - c[0], b.y3 * L - c[1]) <= TIE_ON_BAR for c in corners)]
+
+
+def column_layout_text(r, circular: bool, mm: float = 1000.0) -> str:
+    """Where the bars are, for the schedules: "8 = 3 on each local-2 face x 3 on each local-3 face",
+    and those placed by hand by their place (local 2, local 3) from the centre in mm (``mm``: mm
+    per model length unit)."""
+    parts = []
+    n = column_pattern_count(r, circular)
+    if n:
+        parts.append(f"{n} around" if circular else
+                     f"{n} = {r.bars_2} on each local-2 face x {r.bars_3} on each local-3 face")
+    free = column_free_bars(r)
+    if free:
+        at = ", ".join(f"{b.size or r.bar_size} at 3 = {b.y3 * mm:.0f}, 2 = {b.y2 * mm:.0f}" for b in free[:12])
+        parts.append(f"{len(free)} placed by hand (local 3, local 2 from the centre, mm): {at}" +
+                     (" ..." if len(free) > 12 else ""))
+    ties = column_free_ties(r)
+    if ties:
+        hoops = sum(1 for t in ties if t.closed)
+        parts.append(", ".join(x for x in (f"{hoops} tie{'s' if hoops != 1 else ''} round bars by hand" if hoops else "",
+                                           f"{len(ties) - hoops} cross tie{'s' if len(ties) - hoops != 1 else ''} by hand"
+                                           if len(ties) - hoops else "") if x))
+    return "; ".join(parts) or "no bars"
+
+
 # A beam set over spans of one size keys its zones by position ("mid"); over spans of several
 # sizes each size has its own sections, keyed "position|section" ("mid|B40x80").
 def zone_key(position: str, section: str = None) -> str:
@@ -368,7 +547,7 @@ def check_marks(design, rebar_sizes, materials, frames) -> List[tuple]:
                     sizes += z.sizes()
                 sizes += [r.corner_top, r.corner_bottom]
             else:
-                sizes += [r.bar_size, r.tie_size]
+                sizes += [r.bar_size, r.tie_size] + [b.size for b in column_free_bars(r)]
             for s in sorted({s for s in sizes if s}):
                 if s not in rebar_sizes:
                     out.append(("REBAR_MARK_SIZE", f"{kind} rebar set {name}: bar size {s} is not defined "
@@ -684,6 +863,9 @@ def fit_problems(model, r, sections, positions=None) -> List[str]:
                                    f"({clear_rule('Beam', r.aggregate * L)})")
         return out
     for sec in sections:
+        out += column_layout_problems(model, r, sec)
+        if not column_pattern_on(r):  # (no pattern: the bars placed by hand only)
+            continue
         shape = section_shape(model, sec)
         if shape is None:
             continue
@@ -1077,7 +1259,7 @@ def _steel_area(r, sizes, keys=None, circular: bool = None) -> float:
                    for b in z.top_layers() + z.bottom_layers())
     if circular is None:
         circular = not (r.bars_2 and r.bars_3)
-    return (r.bars_total if circular else r.bar_count()) * (sizes[r.bar_size].area if r.bar_size in sizes else 0.0)
+    return column_steel_area(r, sizes, circular)
 
 
 def other_table(design, kind: str) -> dict:
@@ -1340,6 +1522,9 @@ def _clear_geometry(model, kind: str, r, section: str, size: str):
         cover = r.cover * L + td
         if shape is None:
             return cover, None
+        if column_free_bars(r) or not column_pattern_on(r):  # (bars placed by hand: from their places)
+            gaps = column_clear_gaps(model, r, section, size)
+            return cover, (min(gaps) if gaps else None)
         db = d(r.bar_size)
         if "d" in shape:
             return cover, ring_fit(shape["d"], r.cover * L, td, r.bars_total, db)[1]
@@ -1361,7 +1546,8 @@ def _clear_geometry(model, kind: str, r, section: str, size: str):
 def longitudinal_sizes(kind: str, r) -> List[str]:
     """The sizes of a set's longitudinal bars (not its stirrups / ties)."""
     if kind == "Column":
-        return [r.bar_size] if r.bar_size else []
+        out = [r.bar_size] if r.bar_size and column_pattern_on(r) else []
+        return out + sorted({b.size or r.bar_size for b in column_free_bars(r)} - set(out) - {""})
     out = {sz for z in r.zones.values() for layer in z.top_layers() + z.bottom_layers() for sz in layer.sizes()}
     out |= {s_ for s_ in (r.corner_top, r.corner_bottom) if s_}
     return sorted(out)
@@ -1502,12 +1688,10 @@ def rebar_set_rows(model) -> List[dict]:
                 row["bars"] = ""
             else:
                 circ = any(getattr(model.frame_sections.get(s), "shape", "") == "Circular" for s in secs)
-                n = r.bars_total if circ else r.bar_count()
                 mm = L * 1000.0
-                lay = (f"{n} around" if circ else
-                       f"{n} = {r.bars_2} on each local-2 face x {r.bars_3} on each local-3 face")
+                lay = column_layout_text(r, circ, mm)
                 legs = "" if circ else f" {r.tie_legs_2}x{r.tie_legs_3} legs (local 2 x 3)"
-                row["bars"] = (f"{n}-{r.bar_size} ({lay}); ties {r.tie_size}{legs} @{r.tie_spacing * mm:.0f}" +
+                row["bars"] = (f"{column_bars_text(r, circ)} ({lay}); ties {r.tie_size}{legs} @{r.tie_spacing * mm:.0f}" +
                                (f", ends @{r.tie_spacing_end * mm:.0f} over {r.end_length * mm:.0f}"
                                 if r.tie_spacing_end else "") +
                                f"; cover {r.cover * mm:.0f}; {r.long_material or '-'} / {r.tie_material or '-'} [mm]")

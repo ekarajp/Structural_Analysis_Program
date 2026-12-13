@@ -427,8 +427,22 @@ def zone_tie_R(model, z, diam) -> float:
 def column_bar_xy(model, r, sec) -> List[tuple]:
     """Where the longitudinal bars of a column lie in its section: [(y2, y3)] in metres from
     the section's centre - around a circle, or along the faces of a rectangle with the corner
-    bars resting in the bends of the ties.  One list for the 3-D bars and for the pairing of
-    the bars of two storeys at a floor (:func:`column_joint`)."""
+    bars resting in the bends of the ties, then the bars placed by hand.  One list for the 3-D
+    bars and for the pairing of the bars of two storeys at a floor (:func:`column_joint`)."""
+    return [(y2, y3) for y2, y3, _sz in column_bars(model, r, sec)]
+
+
+def column_bars(model, r, sec) -> List[tuple]:
+    """[(y2, y3, size)] of every longitudinal bar of a column (m from the section's centre): the
+    pattern (when on), then the bars placed by hand (2026-12-13), each with its size."""
+    from ..model.reinforcement import column_free_bars, column_pattern_on
+    L = model.units.factor("length")
+    out = [(y2, y3, r.bar_size) for y2, y3 in (_pattern_xy(model, r, sec) if column_pattern_on(r) else [])]
+    out += [(b.y2 * L, b.y3 * L, b.size or r.bar_size) for b in column_free_bars(r)]
+    return out
+
+
+def _pattern_xy(model, r, sec) -> List[tuple]:
     L = model.units.factor("length")
     diam = _sizes(model)
     db = diam.get(r.bar_size, 0.0)
@@ -538,7 +552,6 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     axis = _unit(pl.b - pl.a) * up  # (upwards)
     circular = (sec.shape or "").lower().startswith("circ")
     d2, d3 = sec.t3 * L, (sec.t2 or sec.t3) * L  # (along local 2, local 3; m)
-    xy = column_bar_xy(m, r, sec)
     up_sp = column_splice(m, name, above)
     dn_sp = column_splice(m, below, name) if below is not None else None
     # a lap in the storey (special frames: about its middle): these bars start where it starts
@@ -547,10 +560,14 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     # a mechanical splice: a sleeve only where a bar above is on the line of the bar below
     joint = column_joint(m, name, above) if (above is not None and up_sp["kind"] == "mechanical") else None
     sleeved = {i for i, _j in joint["pairs"]} if joint is not None else None
-    if db > 0:
-        hk = hooks_of(m, r.bar_size, db)
-        R = (hk["bend"] + db) / 2 / L
-        for i_bar, (y2, y3) in enumerate(xy):
+    bars = column_bars(m, r, sec)
+    if bars:
+        for i_bar, (y2, y3, size_b) in enumerate(bars):
+            db = diam.get(size_b, 0.0)
+            if db <= 0:
+                continue
+            hk = hooks_of(m, size_b, db)
+            R = (hk["bend"] + db) / 2 / L
             p0 = pl.at(t_bot, y2 / L, y3 / L) + axis * min(lap_lo, length)
             p1 = pl.at(t_top, y2 / L, y3 / L)
             if up_sp["kind"] == "lap":  # (lapped into the column above)
@@ -561,14 +578,15 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
                 pts = np.array([p0, p1])
                 if up_sp["kind"] == "mechanical" and (sleeved is None or i_bar in sleeved):
                     half = axis * (2.5 * db / L)
-                    out.splice.append((np.array([p1 - half, p1 + half]), 1.6 * db, name, r.bar_size))
+                    out.splice.append((np.array([p1 - half, p1 + half]), 1.6 * db, name, size_b))
             else:  # (nothing to go on with: up to under the floor's top bars, turned inwards)
                 top = p1 - axis * ((cover + 2 * db) / L)
                 inward = (-np.sign(y2) * pl.ax[1]) if abs(y2) >= abs(y3) else (-np.sign(y3) * pl.ax[2])
                 if not np.any(inward):
                     inward = -pl.ax[1]
                 pts = fillet([p0, top, top + inward * (hk["ext90"] / L + R)], R)
-            out.long.append((pts, db, name, r.bar_size))
+            out.long.append((pts, db, name, size_b))
+    db = diam.get(r.bar_size, 0.0)
     if td <= 0 or not (r.tie_spacing or 0) > 0:
         return
     se, lb, lt = column_end_ties(m, name, r)
@@ -588,9 +606,12 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     hk = hooks_of(m, r.tie_size, td)
     R = _col_tie_R(m, r, td, db) / L
     c = (cover + td / 2)
+    hand_ties = hand_tie_lines(m, r, sec, td, hk)
     for k_tie, st in enumerate(sts):
         t = st / length if up > 0 else 1.0 - st / length
         turn = k_tie + 2 * level  # (the hooks staggered from one tie to the next, 25.7.2.3.1 / 25.3.5)
+        for leg in hand_ties:  # (2026-12-13: ties drawn by hand, at every tie of the column)
+            out.tie.append((pl.at_many(t, leg[:, 0] / L, leg[:, 1] / L) + axis * (3 * td / L), td, name, r.tie_size))
         if circular:
             ring = circular_hoop(pl, t, (d2 / 2 - c) / L, R, hk["tie_ext90"] / L, max(r.bars_total, 0), turn,
                                  axis * (td / L), L)
@@ -607,7 +628,8 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
         Rc = max(R, (db + td) / 2 / L)
         rest = Rc - (db + td) / 2 / L
         for legs, n, across in ((r.tie_legs_2, max(r.bars_3, 2), True), (r.tie_legs_3, max(r.bars_2, 2), False)):
-            inner = max(0, (legs or 2) - 2)
+            # (bars placed by hand only: the perimeter tie - no cross ties on the pattern's places)
+            inner = max(0, (legs or 2) - 2) if getattr(r, "pattern", True) else 0
             if inner <= 0 or n < 3:
                 continue
             e = e3b if across else e2b
@@ -625,6 +647,44 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
                     p2 = cross_tie_2d((x, e3b), (x, -e3b), Rc, hk["ext135"] / L, hk["tie_ext90"] / L, rest)
                     leg = np.array([pl.at(t, u, flip * v) for u, v in p2])
                 out.tie.append((leg + axis * (2 * td / L), td, name, r.tie_size))
+
+
+def hand_tie_lines(model, r, sec, td: float, hk) -> List[np.ndarray]:
+    """(2026-12-13) The ties drawn by hand of a column in its section: [(n, 2) arrays of (y2, y3)]
+    in m - a tie round bars: its outline round them (no hooks drawn); a cross tie: its leg with a
+    135-degree hook round one bar and a 90-degree hook round the other (:func:`cross_tie_2d`)."""
+    from ..app.reinforcement_views import hoop_outline
+    from ..model.reinforcement import TIE_ON_BAR, column_free_ties
+    ties = column_free_ties(r)
+    if not ties or td <= 0:
+        return []
+    L = model.units.factor("length")
+    diam = _sizes(model)
+    bars = column_bars(model, r, sec)
+
+    def radius(y2, y3):
+        near = [diam.get(sz, 0.0) for a, b, sz in bars if math.hypot(a - y2, b - y3) <= TIE_ON_BAR]
+        return (max(near) if near else diam.get(r.bar_size, 0.0)) / 2
+    out = []
+    for t in ties:
+        pts = [(a * L, b * L) for a, b in zip(t.y2, t.y3)]
+        if t.closed and len(pts) >= 3:
+            rr = max(radius(*q) for q in pts) + td / 2
+            ring = hoop_outline([(b, a) for a, b in pts], rr, arc=6)  # (x = local 3, y = local 2)
+            out.append(np.array([(y, x) for x, y in ring]))
+        elif len(pts) == 2:
+            (a2, a3), (b2, b3) = pts
+            length = math.hypot(b2 - a2, b3 - a3)
+            if length <= 0:
+                continue
+            ra, rb = radius(a2, a3) + td / 2, radius(b2, b3) + td / 2
+            Rc = max(ra, rb, (hk["tie_bend"] + td) / 2)
+            p2 = np.array(cross_tie_2d((0.0, length), (0.0, 0.0), Rc, hk["ext135"], hk["tie_ext90"],
+                                       Rc - max(ra, rb)))
+            e = np.array([(b2 - a2) / length, (b3 - a3) / length])  # (A -> B, as (2, 3))
+            n = np.array([-e[1], e[0]])
+            out.append(np.array([(a2, a3) + e * v + n * u for u, v in p2]))
+    return out
 
 
 def circular_hoop(pl, t: float, rr: float, R: float, ext: float, n_bars: int, turn: int, rise, L: float) -> np.ndarray:

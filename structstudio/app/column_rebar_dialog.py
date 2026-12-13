@@ -20,7 +20,8 @@ from ..model.column_rebar import (ColumnRebar, column_splice, end_length_lo, off
 from ..model.rebar_defaults import default_cover
 from .checks_panel import INFO, WARNING, ChecksPanel, item as check_item
 from ..model.seismic import column_end_ties, column_limits, column_seismic_problems, round_down, seismic_on
-from ..model.reinforcement import fit_problems, is_concrete_frame, lengths_text, set_lengths
+from ..model.reinforcement import (column_bars_text, column_layout_problems, column_unheld_bars, fit_problems,
+                                   is_concrete_frame, lengths_text, set_lengths)
 from .reinforcement_dialogs import (NO_CHECK, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
                                     default_set, rebar_materials, watch_edits)
 from .reinforcement_views import STACK_COLORS, ColumnSectionView, ColumnStackView, StackOverview
@@ -78,6 +79,15 @@ class _ColumnTab(QtWidgets.QWidget):
         fr.addWidget(self.total)
         fl.addRow("Bars per face", fr)
         fl.addRow("Bars around", self.bars_total)
+        # (2026-12-13) bars placed by hand - with the bars on the faces or instead of them
+        self.pattern, self.free_bars, self.free_ties = True, [], []
+        self.free_text = QtWidgets.QLabel("none")
+        self.edit_bars = QtWidgets.QPushButton("Edit Bars...")
+        self.edit_bars.setToolTip("Place bars by hand: by coordinates or by clicking, with grid and snaps")
+        hr = QtWidgets.QHBoxLayout()
+        hr.addWidget(self.free_text, 1)
+        hr.addWidget(self.edit_bars)
+        fl.addRow("By hand", hr)
         self._form_bars = fl
         left.addWidget(box)
         tb = QtWidgets.QGroupBox("Ties")
@@ -129,8 +139,13 @@ class _ColumnTab(QtWidgets.QWidget):
         left.addWidget(tb)
         # (the tag: one for the whole stack - above, 2026-12-11)
         self.same_below = QtWidgets.QPushButton("Same as below")
-        self.same_below.setToolTip("Copy bars and ties from the column below")
-        left.addWidget(self.same_below)
+        self.same_below.setToolTip("Bars (by hand too) and ties of the column below")
+        self.copy_up = QtWidgets.QPushButton("Copy to Above")
+        self.copy_up.setToolTip("These bars (by hand too) and ties to every storey above")
+        cr = QtWidgets.QHBoxLayout()
+        cr.addWidget(self.same_below)
+        cr.addWidget(self.copy_up)
+        left.addLayout(cr)
         self.laps = QtWidgets.QLabel("")  # (the problems: the window's Checks panel)
         self.laps.setWordWrap(True)
         left.addWidget(self.laps)
@@ -159,6 +174,8 @@ class _ColumnTab(QtWidgets.QWidget):
         self.section.activated.connect(lambda *_: dialog._section_chosen(self))
         self.new_section_btn.clicked.connect(lambda: dialog._new_section(self))
         self.same_below.clicked.connect(lambda: dialog._same_below(self))
+        self.copy_up.clicked.connect(lambda: dialog._copy_up(self))
+        self.edit_bars.clicked.connect(lambda: dialog._edit_bars(self))
 
     def _lo(self):
         self.end_length.set_model_value(end_length_lo(self.dialog.section_model(), self.frame))
@@ -186,6 +203,7 @@ class _ColumnTab(QtWidgets.QWidget):
         self.bars_2.setValue(max(2, r.bars_2 or 2))
         self.bars_3.setValue(max(2, r.bars_3 or 2))
         self.bars_total.setValue(max(4, r.bars_total or 4))
+        self.set_free(getattr(r, "pattern", True), getattr(r, "free_bars", []), getattr(r, "free_ties", []))
         self.legs_2.setValue(max(2, r.tie_legs_2))
         self.legs_3.setValue(max(2, r.tie_legs_3))
         self.tie_spacing.set_model_value(r.tie_spacing or 0.15 / L)
@@ -208,10 +226,28 @@ class _ColumnTab(QtWidgets.QWidget):
         self._std(self.end_std.isChecked())
         self._setting = False
 
+    def set_free(self, pattern: bool, free, ties=()):
+        """The pattern on / off, the bars placed by hand (shown as "2-DB16") and the ties drawn by
+        hand - edited in Edit Bars."""
+        self.pattern, self.free_bars = bool(pattern), copy.deepcopy(list(free or []))
+        self.free_ties = copy.deepcopy(list(ties or []))
+        counts = {}
+        for b in self.free_bars:
+            sz = b.size or self.bar_size.size()
+            counts[sz] = counts.get(sz, 0) + 1
+        text = " + ".join(f"{n}-{sz}" for sz, n in counts.items()) or "none"
+        nt = len(self.free_ties)
+        self.free_text.setText(text + (f", {nt} tie{'s' if nt != 1 else ''}" if nt else "") +
+                               ("" if self.pattern else "  (no face bars)"))
+        for w in (self.bars_2, self.bars_3, self.bars_total):
+            w.setToolTip(w.toolTip().split(" (off")[0] + ("" if self.pattern else " (off: Edit Bars)"))
+
     def read(self, r: ColumnRebar):
         """The bars of this tab into ``r``."""
         r.bar_size, r.tie_size = self.bar_size.size(), self.tie_size.size()
         r.bars_2, r.bars_3, r.bars_total = self.bars_2.value(), self.bars_3.value(), self.bars_total.value()
+        r.pattern, r.free_bars = self.pattern, copy.deepcopy(self.free_bars)
+        r.free_ties = copy.deepcopy(self.free_ties)
         r.tie_legs_2, r.tie_legs_3 = self.legs_2.value(), self.legs_3.value()
         r.tie_spacing = self.tie_spacing.model_value()
         if seismic_on(self.dialog.model):
@@ -627,6 +663,63 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         t.set_value(r)
         self.redraw()
 
+    def _hand_ties(self, r, secname: str) -> list:
+        """The ties drawn by hand of ``r`` for the section drawing: [(pts m, closed, bar radii m)]."""
+        from .rebar_3d import column_bars
+        from ..model.reinforcement import TIE_ON_BAR
+        m = self.model
+        sec = m.frame_sections.get(secname)
+        if not r.free_ties or sec is None or not sec.t3:
+            return []
+        L, sizes = m.units.factor("length"), m.rebar_sizes
+        bars = column_bars(m, r, sec)
+        out = []
+        for tie in r.free_ties:
+            pts = [(a * L, b * L) for a, b in zip(tie.y2, tie.y3)]
+            radii = []
+            for a, b in pts:
+                near = [sizes[sz].diameter * L for y2, y3, sz in bars
+                        if sz in sizes and abs(y2 - a) <= TIE_ON_BAR and abs(y3 - b) <= TIE_ON_BAR]
+                radii.append((max(near) if near else 0.0) / 2)
+            out.append((pts, tie.closed, radii))
+        return out
+
+    def _copy_up(self, t: _ColumnTab):
+        """(2026-12-13) This storey's bars and ties to every storey shown above it."""
+        r = self.column_value(t.frame)
+        i = self.stack.index(t.frame)
+        above = [n for n in self.stack[i + 1:] if n in self.tab_of]
+        if not above:
+            QtWidgets.QMessageBox.information(self, self.windowTitle(), "No storey above")
+            return
+        for n in above:
+            self.tab_of[n].set_value(r)
+            self.edited.add(n)
+        self.redraw()
+
+    def _edit_bars(self, t: _ColumnTab):
+        """(2026-12-13) Edit Bars: the bars of this storey placed by hand."""
+        from .column_bar_editor import ColumnBarEditor
+        from .rebar_3d import column_bars
+        r = self.column_value(t.frame)
+        sec_name = self._section_of(t.frame)
+        sec = self.model.frame_sections.get(sec_name)
+        if sec is None or not sec.t3 or sec.shape not in ("Rectangular", "Circular"):
+            QtWidgets.QMessageBox.information(self, self.windowTitle(), "Bars by hand need a rectangular or circular "
+                                                                        "section")
+            return
+        pat = copy.deepcopy(r)
+        pat.pattern, pat.free_bars, pat.free_ties = True, [], []
+        L = self.model.units.factor("length")
+        ed = ColumnBarEditor(self.model, r, sec_name, column_bars(self.model, pat, sec), self.k / L, self.ulen,
+                             self.du.decimals("section_dim"), self.title(t.frame), self)
+        if not ed.exec():
+            return
+        pattern, free = ed.result_bars()
+        t.set_free(pattern, free, ed.result_ties())
+        self.edited.add(t.frame)
+        self.redraw()
+
     def _picked(self, i: int):
         if 0 <= i < len(self.stack) and self.stack[i] in self.tab_of:
             self.tabs.setCurrentWidget(self.tab_of[self.stack[i]])
@@ -655,8 +748,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             db = sp = se = le = le_top = td = 0.0
             name = ""
             if r is not None:
-                nb = r.bars_total if circ else r.bar_count()
-                bars = f"{nb}-{r.bar_size}" + ("" if r.locked else "  (unlocked)")
+                bars = column_bars_text(r, circ) + ("" if r.locked else "  (unlocked)")
                 db = sizes[r.bar_size].diameter * L if r.bar_size in sizes else 0.02
                 td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
                 se_, lb_, lt_ = column_end_ties(pm, n, r)  # (the closer ties at the ends: seismic detailing)
@@ -691,12 +783,18 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 w.setEnabled(not circular)
             t.bars_total.setEnabled(circular or shape is None)
             t._form_bars.setRowVisible(t.bars_total, circular or shape is None)  # (only for a circle)
-            t.total.setText(str(r.bars_total if circular else r.bar_count()))
+            t.total.setText(str(r.bar_count(circular)))
             db = sizes[r.bar_size].diameter * L if r.bar_size in sizes else 0.0
             td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
             t.view.agg = r.aggregate * L
+            t.view.set_free(r.pattern, [(b.y2 * L, b.y3 * L, sizes[b.size or r.bar_size].diameter * L
+                                         if (b.size or r.bar_size) in sizes else 0.0) for b in r.free_bars],
+                            next(iter(column_layout_problems(m, r, secname)), "").split(": ", 1)[-1],
+                            self._hand_ties(r, secname))
             t.view.set_data(shape, r.bars_2, r.bars_3, r.bars_total, db, td, r.cover * L, r.tie_legs_2, r.tie_legs_3,
                             kk, self.ulen)
+            for w in (t.bars_2, t.bars_3, t.bars_total):  # (face bars off: the counts are not used)
+                w.setEnabled(w.isEnabled() and r.pattern)
             t.laps.setText("ld / lap class B (ACI 318-19 25.4, 25.5): " +
                            lengths_text(set_lengths(m, "Column", r, [secname]), kk, self.ulen, "Column"))
 
@@ -772,6 +870,11 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 out.append(check_item(where, f"do not fit - {p}", n))
             for p in column_seismic_problems(m, n, r):  # (seismic detailing: the spacing, lo)
                 out.append(check_item(where, p, n))
+            unheld = column_unheld_bars(m, r, m.frames[n].section) if r.free_bars else []
+            if unheld:  # (2026-12-13: bars by hand at no corner of a tie drawn by hand)
+                out.append(check_item(where, f"bars by hand at no tie: {', '.join(map(str, unheld[:10]))}" +
+                                      (" ..." if len(unheld) > 10 else "") +
+                                      " - check their lateral support (ACI 318-19 25.7.2.3)", n, INFO))
             i = self.stack.index(n)
             if i > 0:  # (the bars of the column below: how they go on into these)
                 b_ = self.stack[i - 1]
