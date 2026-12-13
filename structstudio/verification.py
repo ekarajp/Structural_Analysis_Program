@@ -8,11 +8,12 @@ modal periods and base reactions for every load case ETABS reports.
 """
 from __future__ import annotations
 
+import argparse
 import csv
+import math
 import os
-import sys
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import numpy as np
 
@@ -39,9 +40,11 @@ class Comparison:
     case: str
     n: int = 0
     max_abs_ref: float = 0.0
-    max_err: float = 0.0  # max |ours - etabs| / max|etabs| over the compared items
+    max_err: float = 0.0  # largest absolute difference, in the original units
     worst: str = ""
     notes: List[str] = field(default_factory=list)
+
+    period_rel: Optional[float] = None  # maximum of the individual mode ratios
 
     NUMERICAL_ZERO = 1e-6  # kip, inch: both results below this are equal (round-off)
 
@@ -51,14 +54,20 @@ class Comparison:
         zero: 0.  A difference against a reference that is zero, or a value that is not a
         number: infinity - never "0 %" for a difference that has nothing to be measured
         against (QA01, Recheck-1853: a base reaction of 1.5 kip against zeros read 0 %)."""
-        import math
         if not (math.isfinite(self.max_err) and math.isfinite(self.max_abs_ref)):
             return math.inf
+        if self.period_rel is not None:
+            return self.period_rel if math.isfinite(self.period_rel) else math.inf
         if self.max_err <= self.NUMERICAL_ZERO and self.max_abs_ref <= 1e3 * self.NUMERICAL_ZERO:
             return 0.0
         if self.max_abs_ref <= 0:
             return math.inf
         return self.max_err / self.max_abs_ref
+
+
+def _finite(values, context):
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{context}: non-finite or missing numerical value")
 
 
 def _step_ok(row: dict, envelope: bool) -> bool:
@@ -140,9 +149,8 @@ def compare_example(name: str, e2k_path: str, results_dir: str, analyze_kw: Opti
                 mine = np.concatenate([ours[:3] * L, ours[3:]])
                 if envelope:
                     mine, ref = np.abs(mine), np.abs(ref)
+                _finite([mine[:3], ref[:3]], f"{case} {point} translation")
                 for k in range(3):  # translations decide the comparison
-                    if np.isnan(ref[k]):
-                        continue
                     cmp_.n += 1
                     cmp_.max_abs_ref = max(cmp_.max_abs_ref, abs(ref[k]))
                     err = abs(mine[k] - ref[k])
@@ -169,22 +177,26 @@ def compare_example(name: str, e2k_path: str, results_dir: str, analyze_kw: Opti
             # scaled by the largest period met so far, and changed with the order of the rows)
             worst_rel = 0.0
             for r in rr:
-                k = int(round(_f(r["Mode"]))) - 1
-                if k < 0 or k >= len(ours):
+                mode = _f(r["Mode"])
+                if not mode.is_integer() or mode < 1:
+                    raise ValueError(f"{case}: invalid mode {r['Mode']!r}")
+                k = int(mode) - 1
+                if k >= len(ours):
                     continue
                 ref = _f(r["Period"])
+                _finite([ours[k], ref], f"{case} mode {k+1}")
                 cmp_.n += 1
                 cmp_.max_abs_ref = max(cmp_.max_abs_ref, abs(ref))
                 diff = abs(ours[k] - ref)
+                cmp_.max_err = max(cmp_.max_err, diff)
                 if abs(ref) > 0:
                     rel_k = diff / abs(ref)
                 else:  # (a period of zero in the reference: equal only to a zero)
                     rel_k = 0.0 if diff <= Comparison.NUMERICAL_ZERO else float("inf")
-                if not rel_k <= worst_rel:  # (larger, or not a number)
-                    worst_rel = rel_k if rel_k == rel_k else float("inf")
+                if rel_k > worst_rel:
+                    worst_rel = rel_k
                     cmp_.worst = f"mode {k + 1}: ours {ours[k]:.6g} vs ETABS {ref:.6g}"
-            cmp_.max_err = worst_rel * cmp_.max_abs_ref if cmp_.max_abs_ref > 0 else (
-                float("inf") if worst_rel > 0 else 0.0)
+            cmp_.period_rel = worst_rel
             if cmp_.n:
                 out.append(cmp_)
 
@@ -213,6 +225,7 @@ def compare_example(name: str, e2k_path: str, results_dir: str, analyze_kw: Opti
                 if frame is None:
                     continue
                 x = _f(r["ObjSta"]) / L  # inch -> model length
+                _finite(x, f"{case} {frame} station")
                 # a station listed twice (point load, element end) is the value just
                 # before and just after the discontinuity
                 key = (frame, round(x, 9))
@@ -234,13 +247,11 @@ def compare_example(name: str, e2k_path: str, results_dir: str, analyze_kw: Opti
                 ref = np.array([_f(r[c]) for c in ("P", "V2", "V3", "T", "M2", "M3")])
                 if envelope:
                     mine, ref = np.abs(mine), np.abs(ref)
+                _finite([mine, ref], f"{case} {frame} forces")
                 for j, lab in enumerate(("P", "V2", "V3", "T", "M2", "M3")):
-                    if np.isnan(ref[j]):
-                        continue
                     cmp_.n += 1
                     scale_key = j >= 3
                     cmp_.max_abs_ref = max(cmp_.max_abs_ref, abs(ref[j]) if not scale_key else 0.0)
-                    cmp_.notes.append("")  # placeholder to keep the dataclass simple
                     err = abs(mine[j] - ref[j])
                     # moments are judged relative to the largest moment, forces to the largest force
                     cmp_._m = max(getattr(cmp_, "_m", 0.0), abs(ref[j]) if scale_key else 0.0)
@@ -254,7 +265,6 @@ def compare_example(name: str, e2k_path: str, results_dir: str, analyze_kw: Opti
                 cmp_._m = max(getattr(cmp_, "_m", 0.0), 1e-3 * cmp_.max_abs_ref, 1e-9)
                 rf = getattr(cmp_, "_ef", 0.0) / cmp_.max_abs_ref
                 rm = getattr(cmp_, "_em", 0.0) / cmp_._m
-                cmp_.notes = []
                 if rf >= rm:
                     cmp_.max_err, cmp_.worst = getattr(cmp_, "_ef", 0.0), getattr(cmp_, "_efw", "")
                 else:
@@ -279,9 +289,10 @@ def compare_example(name: str, e2k_path: str, results_dir: str, analyze_kw: Opti
             mine = ours[:3] * F
             if envelope:
                 mine, ref = np.abs(mine), np.abs(ref)
-            cmp_ = Comparison(name, "base reaction", case, n=3, max_abs_ref=float(np.nanmax(np.abs(ref))) if len(ref) else 0)
+            _finite([mine, ref], f"{case} base reaction")
+            cmp_ = Comparison(name, "base reaction", case, n=3, max_abs_ref=float(np.max(np.abs(ref))))
             err = np.abs(mine - ref)
-            k = int(np.nanargmax(err))
+            k = int(np.argmax(err))
             cmp_.max_err = float(err[k])
             cmp_.worst = f"F{'XYZ'[k]}: ours {mine[k]:.6g} vs ETABS {ref[k]:.6g}"
             out.append(cmp_)
@@ -337,62 +348,105 @@ RESULT_FILES = {"joint_displacements": "joint displacement", "modal_periods": "p
 
 
 def expected_quantities(results_dir: str, name: str) -> set:
-    """The quantities a reference file of ``name`` is there for (what must be compared)."""
-    return {q for suffix, q in RESULT_FILES.items() if os.path.exists(os.path.join(results_dir, f"{name}.{suffix}.csv"))}
+    """Quantities for which a reference file exists, including empty exports."""
+    return {q for suffix, q in RESULT_FILES.items()
+            if os.path.isfile(os.path.join(results_dir, f"{name}.{suffix}.csv"))}
+
+
+def _empty_export(path: str) -> bool:
+    # A valid header alone can be normal for a model without this kind of result.
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        rows = csv.DictReader(fh)
+        fields = set(rows.fieldnames or ())
+        required = {"Mode", "Period"} if path.endswith(".modal_periods.csv") else {"ObjSta", "P"}
+        return "Case" in fields and required <= fields and next(rows, None) is None
 
 
 def evidence_problems(rows: List[Comparison], data_dir: str, examples: Optional[List[str]] = None,
-                      results_dir: Optional[str] = None) -> List[str]:
-    """Why a run of comparisons is no evidence (QA03 / QA04): an example asked for that has no
-    model, an example without any reference file, a reference file from which nothing was
-    compared, a comparison that failed to run, a difference that is not a finite number."""
-    import math
+                      results_dir: Optional[str] = None, *, structural=False, check_cases=False) -> List[str]:
+    """Report absent, invalid or unused evidence independently of numerical tolerances.
+
+    Structural examples require translations and base forces, plus frame forces
+    and periods when the model contains those objects. Other callers can supply
+    a single quantity. Strict CLI runs also report unmatched reference cases.
+    """
+    from .io import import_model
+    from .model.loads import ModalCase
+
     results_dir = results_dir or os.path.join(data_dir, "results")
     models = _models(data_dir) if os.path.isdir(data_dir) else {}
+    names = examples or sorted(models)
+    if not names:
+        return [f"no model files in {data_dir}"]
     out = []
-    for n in (examples or sorted(models)):
+    for n in names:
         if n not in models:
             out.append(f"{n}: no model file in {data_dir}")
             continue
+        mine = [r for r in rows if r.example == n]
+        got = {r.quantity for r in mine if r.quantity != "ERROR" and r.n > 0}
+        for r in mine:
+            if r.quantity == "ERROR":
+                out.append(f"{n}: not compared - {'; '.join(r.notes)[:200]}")
+            elif r.n <= 0 or not math.isfinite(r.rel):
+                out.append(f"{n} {r.quantity} {r.case}: no measurable comparison ({r.worst})")
         want = expected_quantities(results_dir, n)
         if not want:
             out.append(f"{n}: no reference results in {results_dir}")
             continue
-        mine = [r for r in rows if r.example == n]
-        got = {r.quantity for r in mine if r.n > 0}
-        for q in sorted(want - got):
-            out.append(f"{n}: a reference file for {q} but nothing was compared")
-        for r in mine:
-            if r.quantity == "ERROR":
-                out.append(f"{n}: not compared - {'; '.join(r.notes)[:200]}")
-            elif not math.isfinite(r.rel):
-                out.append(f"{n} {r.quantity} {r.case}: the difference cannot be measured ({r.worst})")
+        if not got:
+            out.append(f"{n}: no comparisons")
+            continue
+        try:
+            if structural or (want - got) & {"period", "frame forces"}:
+                model = import_model(models[n]).model
+                if structural:
+                    want.update(("joint displacement", "base reaction"))
+                for suffix, applies in (("modal_periods", any(isinstance(c, ModalCase)
+                                                              for c in model.load_cases.values())),
+                                        ("frame_forces", bool(model.frames))):
+                    q = RESULT_FILES[suffix]
+                    if applies and structural:
+                        want.add(q)
+                    if not applies and q in want - got:
+                        if _empty_export(os.path.join(results_dir, f"{n}.{suffix}.csv")):
+                            want.remove(q)
+            for q in sorted(want - got):
+                out.append(f"{n}: missing comparison for {q}")
+            if check_cases:
+                for suffix, q in RESULT_FILES.items():
+                    if q not in want & got:
+                        continue
+                    refs = read_csv(os.path.join(results_dir, f"{n}.{suffix}.csv"))
+                    cases = {r["Case"] for r in refs if q == "period" or
+                             (r.get("StepType") or "").strip().lower() != "mode"}
+                    seen = {r.case for r in mine if r.quantity == q and r.n > 0}
+                    for case in sorted(cases - seen):
+                        out.append(f"{n}: no {q} comparison for case {case}")
+                    if q == "period":
+                        for r in mine:
+                            if r.quantity == q and r.n != sum(ref["Case"] == r.case for ref in refs):
+                                out.append(f"{n}: incomplete modes for {r.case}")
+        except (ValueError, KeyError, OSError, csv.Error, TypeError) as exc:
+            out.append(f"{n}: cannot check reference coverage: {exc}")
     return out
 
 
 def main(argv=None) -> int:
-    """``python -m structstudio.verification [--strict] [--results DIR] [data dir] [examples...]``.
-    With ``--strict`` the exit code is 1 when the run is no evidence (:func:`evidence_problems`);
-    the reasons are printed."""
-    argv = list(sys.argv[1:] if argv is None else argv)
-    results = None
-    strict = "--strict" in argv
-    if strict:
-        argv.remove("--strict")
-    if "--results" in argv:
-        k = argv.index("--results")
-        results = argv[k + 1]
-        del argv[k:k + 2]
-    data_dir = argv[0] if argv else os.path.join("tests", "verification", "data", "etabs")
-    rows = run(data_dir, argv[1:] or None, results)
+    """Return nonzero on missing models, errors or empty runs. Strict checks coverage too."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--strict", action="store_true", help="require coverage of reference quantities and cases")
+    parser.add_argument("--results", help="directory of reference CSV files")
+    parser.add_argument("data_dir", nargs="?", default=os.path.join("tests", "verification", "data", "etabs"))
+    parser.add_argument("examples", nargs="*")
+    args = parser.parse_intermixed_args(argv)
+    rows = run(args.data_dir, args.examples, args.results) if os.path.isdir(args.data_dir) else []
     print(format_table(rows))
-    if strict:
-        bad = evidence_problems(rows, data_dir, argv[1:] or None, results)
-        for line in bad:
-            print("NOT EVIDENCE:", line)
-        return 1 if bad else 0
-    return 0
+    problems = evidence_problems(rows, args.data_dir, args.examples, args.results, check_cases=args.strict)
+    for line in problems:
+        print("NOT EVIDENCE:", line)
+    return int(bool(problems))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

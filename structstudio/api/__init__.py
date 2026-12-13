@@ -222,6 +222,16 @@ def mesh_signature(model) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def _mesh_percent(value: float, limit: float) -> str:
+    """Format an error already in percent without masking a near-limit result."""
+    label = f"{value:.2f}"
+    rounded = float(label)
+    changes_side = (rounded - limit) * (value - limit) <= 0 and rounded != value
+    if (value and not rounded) or changes_side:
+        return f"{value:.6g}" if f"{value:.6g}" != f"{limit:g}" else str(value)
+    return label
+
+
 def check_mesh(model: Model, kernel: Optional[Kernel] = None, progress=None) -> dict:
     """Analyze > Check Mesh: find the fine mesh of the automatically meshed floors and
     walls once (h-convergence of the largest slab / wall deflection of the linear static
@@ -260,7 +270,7 @@ def check_mesh(model: Model, kernel: Optional[Kernel] = None, progress=None) -> 
     ok = status == "converged"
     step = "h" if factor >= 1.0 else f"h/{round(1 / factor):d}"
     text = (f"Fine mesh: {step} = element size {size_txt}, {len(am.shells)} shell elements; estimated error of the "
-            f"largest deflection {100 * err:.2f} % (allowed {100 * opts.refine_tolerance:g} %)"
+            f"largest deflection {_mesh_percent(100 * err, 100 * opts.refine_tolerance)} % (allowed {100 * opts.refine_tolerance:g} %)"
             + ("" if ok else " - not reached" + (" (stopped at the 12,000 element limit)" if chk.get("capped") else "")
                + (f" ({chk['reason']})" if chk.get("reason") else "")))
     report(100, text)
@@ -434,7 +444,7 @@ def _refine_until_converged(model, am, mesh_options, kernel, cases, report):
     p_txt = f"observed order {order:.1f}" if order is not None else "order not established - error taken as the last change"
     if ok:
         best.info.append(f"Mesh check: automatic shell mesh {size_txt} ({len(best.shells)} shells), estimated "
-                         f"error of the largest shell displacement {100 * est:.2f} % (limit "
+                         f"error of the largest shell displacement {_mesh_percent(100 * est, 100 * opts.refine_tolerance)} % (limit "
                          f"{100 * opts.refine_tolerance:g} %, {p_txt})")
     else:
         why = (f" (not refined further: more than {opts.refine_max_shells} elements)" if capped

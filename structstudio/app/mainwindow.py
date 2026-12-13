@@ -2853,11 +2853,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._remember(path)
         return path
 
-    def _open_copy(self, path: str, suggested: str, what: str):
+    def _open_copy(self, path: str, suggested: str, what: str, *, recovery_entry=None):
         """The model of a backup or a recovery point, as a new unsaved model: the file it is
         read from - and the project it belongs to - are not written (CW03 / P-B)."""
         try:
-            self.doc.open(path, as_copy=True, suggested=suggested)
+            self.doc.open(path, as_copy=True, suggested=suggested, recovery_entry=recovery_entry)
         except Exception as exc:  # (damaged: said; the model here and every file stay as they are)
             QtWidgets.QMessageBox.critical(self, "Open failed", f"This {what} cannot be read:\n"
                                            f"{os.path.basename(path)}\n{exc}\n\nNo file was changed.")
@@ -3018,7 +3018,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             return None
         if not self.maybe_save_changes("Recover"):
             return None
-        got = self._open_copy(entry["path"], recovery.suggested_name(entry), "recovery point")
+        got = self._open_copy(entry["path"], recovery.suggested_name(entry), "recovery point",
+                              recovery_entry=entry)
         if got is not None and self._recovery_tick(force=True):
             recovery.discard(entry)
         return got
@@ -3026,7 +3027,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
     def _doc_key(self):
         """The document as it is now: which project, and which state of it."""
         d = self.doc
-        return (getattr(d, "project_serial", 0), getattr(d, "_state", None), id(d.model))
+        return (getattr(d, "project_serial", 0), getattr(d, "_state", None), d.revision, id(d.model))
 
     def _abandon_import(self) -> None:
         """The window closes while a file is still being read: what the reader gives belongs

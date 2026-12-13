@@ -27,3 +27,25 @@ def _delete_closed_windows():
     if QtCore is None or QtCore.QCoreApplication.instance() is None:
         return
     QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _finish_windows_gui_session():
+    """Release Qt widgets while Python and the Windows graphics backend are alive."""
+    yield
+    if sys.platform != "win32":
+        return
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    core = sys.modules.get("PySide6.QtCore")
+    if not widgets or not core:
+        return
+    app = widgets.QApplication.instance()
+    if not isinstance(app, widgets.QApplication):
+        return
+    import gc
+    gc.collect()
+    for widget in app.topLevelWidgets():
+        if widget.parent() is None:
+            widget.deleteLater()
+    core.QCoreApplication.sendPostedEvents(None, core.QEvent.DeferredDelete)
+    gc.collect()

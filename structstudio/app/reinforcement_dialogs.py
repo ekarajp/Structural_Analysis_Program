@@ -23,6 +23,7 @@ from ..model.reinforcement import (BEAM_POSITIONS, BEAM_SET_PREFIX, COLUMN_SET_P
                                    column_stacks, fit_problems, free_mark, mark_users, section_at,
                                    apply_corners, max_layers, segment_tags, set_places, set_zone_keys,
                                    split_key, split_shared_sets, zone_for, zone_key)
+from .forms import spin_text
 from .reinforcement_views import (POSITION_COLORS, POSITION_NUMBER, STACK_COLORS, BeamElevationView,
                                   BeamSectionView, ColumnSectionView, ColumnStackView, typical_line)
 
@@ -89,9 +90,7 @@ class LengthBox(QtWidgets.QDoubleSpinBox):
         n = self._dec
         while n < self.decimals() and abs(round(v, n) - v) > 1e-9 * max(1.0, abs(v)):
             n += 1
-        loc = QtCore.QLocale(self.locale())
-        loc.setNumberOptions(loc.numberOptions() | QtCore.QLocale.OmitGroupSeparator)
-        return loc.toString(float(v), "f", n)
+        return spin_text(self.locale(), v, n)
 
     def model_value(self) -> float:
         if self._exact is not None and self._shown is not None and abs(self.value() - self._shown) < 1e-12:

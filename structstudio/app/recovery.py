@@ -81,7 +81,7 @@ class RecoveryPoint:
 
     def _key(self):
         d = self.doc
-        return (d.path, getattr(d, "project_serial", 0), getattr(d, "_state", None))
+        return (d.path, getattr(d, "project_serial", 0), getattr(d, "_state", None), getattr(d, "revision", 0))
 
     def due(self) -> bool:
         """There is unsaved work the point does not hold yet."""
@@ -93,8 +93,9 @@ class RecoveryPoint:
         doc, m = self.doc, self.doc.model
         key = self._key()
         self._n += 1
-        new = os.path.join(self._dir(), f"{self.id}.{self._n}.ssj.json")
+        new = None
         try:
+            new = os.path.join(self._dir(), f"{self.id}.{self._n}.ssj.json")
             write_text_atomic(new, m.to_json(), backup=False)  # (the text Save would write)
             meta = {
                 "id": self.id, "pid": os.getpid(), "host": socket.gethostname(),
@@ -109,7 +110,8 @@ class RecoveryPoint:
         except Exception as exc:  # (a full disk, no right, a value JSON cannot hold: said, not raised)
             self.error = str(getattr(exc, "strerror", None) or exc)
             try:
-                os.remove(new)
+                if new is not None:
+                    os.remove(new)
             except OSError:
                 pass
             return False
@@ -180,7 +182,13 @@ def recover(entry: dict) -> Model:
     from ..model import ModelError
     if entry.get("damaged"):
         raise ModelError("RECOVERY_DAMAGED", f"This recovery point cannot be read: {entry['damaged']}")
-    return Model.from_json(entry["path"])
+    # The selected point can have changed since the list was built. Parse the
+    # exact bytes checked here, even if the file is replaced during recovery.
+    with open(entry["path"], "rb") as fh:
+        data = fh.read()
+    if hashlib.sha256(data).hexdigest() != entry.get("sha256") or not data.lstrip().startswith(b"{"):
+        raise ModelError("RECOVERY_DAMAGED", "This recovery point changed or is incomplete")
+    return Model.from_json(data.decode("utf-8"))
 
 
 def suggested_name(entry: dict) -> str:

@@ -21,6 +21,7 @@ unit (its label gets ``[kgf/m]``) and returned in the model's units.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional, Sequence
 
 from PySide6 import QtCore, QtWidgets
@@ -36,6 +37,16 @@ def QtGui_text(rich: str) -> str:
 
 def display_units():
     return DISPLAY.get("units")
+
+
+def spin_text(locale: QtCore.QLocale, value: float, places: int) -> str:
+    """Match the digits in results and drawings, keeping the input locale's decimal separator."""
+    loc = QtCore.QLocale(locale)
+    loc.setNumberOptions(loc.numberOptions() | QtCore.QLocale.OmitGroupSeparator)
+    text = loc.toString(float(value), "f", places)
+    if text.isascii():
+        return text
+    return "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
 
 
 class UnitSpin(QtWidgets.QDoubleSpinBox):
@@ -55,9 +66,7 @@ class UnitSpin(QtWidgets.QDoubleSpinBox):
         n = self.places
         while n < self.decimals() and abs(round(v, n) - v) > 1e-9 * max(1.0, abs(v)):
             n += 1
-        loc = QtCore.QLocale(self.locale())
-        loc.setNumberOptions(loc.numberOptions() | QtCore.QLocale.OmitGroupSeparator)
-        return loc.toString(float(v), "f", n)
+        return spin_text(self.locale(), v, n)
 
 
 class FormDialog(QtWidgets.QDialog):

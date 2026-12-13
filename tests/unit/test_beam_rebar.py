@@ -941,6 +941,9 @@ def test_column_window_one_tag_storey_names_and_overview(app):
     m5 = _stack_model(4)
     d5 = ColumnRebarDialog(Document(m5), ["C0"])
     d5.resize(1300, 300)
+    # The right-hand form can enforce a taller window on Windows / high DPI.
+    # Constrain the actual viewport used by this scrolling test.
+    d5.stack_scroll.setMaximumHeight(300)
     d5.show()
     app.processEvents()
     vb = d5.stack_scroll.verticalScrollBar()

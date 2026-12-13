@@ -525,7 +525,7 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     lap, mechanical splices at the floor, or - nothing to go on with - a hook into the
     floor); ``level``: the column's place in its stack (the hooks of its ties are staggered
     on from the column below)."""
-    from ..model.column_rebar import column_splice, own_bars
+    from ..model.column_rebar import column_splice, face_setbacks, own_bars
     from ..model.seismic import column_end_ties
     m = model
     f = m.frames[name]
@@ -566,12 +566,26 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     # the splice say it): its faces set back less than 75 mm - the bars are bent over to it at
     # 1 in 6 under the floor; 75 mm or more, or the column above larger - the bars stop in the
     # floor and separate dowels, on the lines of the bars above, lap with them.  (DS03: the bars
-    # went straight up, 50 mm outside a column 600 -> 400.)  Circular columns: as before.
+    # went straight up, 50 mm outside a column 600 -> 400.)
     step, k2, k3 = None, 1.0, 1.0
     f_up = m.frames.get(above) if above is not None else None
     sec_up = m.frame_sections.get(f_up.section) if f_up is not None else None
-    if up_sp["kind"] == "lap" and sec_up is not None and sec_up.t3 and not circular \
-            and not (sec_up.shape or "").lower().startswith("circ"):
+    changed_section = up_sp["kind"] == "lap" and sec_up is not None and sec_up.t3
+    if changed_section and circular and (sec_up.shape or "").lower().startswith("circ"):
+        # For concentric rings the face setback is a change of radius. Use the same
+        # decision as offset_notes, including its comparison in millimetres.
+        setback, _ = face_setbacks(m, f.section, f_up.section)
+        if abs(setback) >= 1e-6:
+            if setback < 0 or setback * 1000 >= 75 - 1e-6:
+                step = "dowel"
+            else:
+                step = "bend"
+                # The extrema along local 2 and 3 need not reach the ring radius.
+                # Scale both coordinates equally to keep each bar's polar angle.
+                radius = max((math.hypot(y2, y3) for y2, y3, _size in bars), default=0.0)
+                if radius > 0:
+                    k2 = k3 = max(0.0, radius - setback) / radius
+    elif changed_section and not circular and not (sec_up.shape or "").lower().startswith("circ"):
         u2, u3 = sec_up.t3 * L, (sec_up.t2 or sec_up.t3) * L
         s2, s3 = (d2 - u2) / 2, (d3 - u3) / 2  # (how far the faces above are set back; m)
         if max(abs(s2), abs(s3)) > 1e-6:
@@ -598,7 +612,10 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
             elif up_sp["kind"] == "lap" and step == "dowel":
                 # (the bar stops under the floor's top bars, turned inwards; the dowels: below)
                 top = p1 - axis * ((cover + 2 * db) / L)
-                inward = (-np.sign(y2) * pl.ax[1]) if abs(y2) >= abs(y3) else (-np.sign(y3) * pl.ax[2])
+                if circular:
+                    inward = -_unit(y2 * pl.ax[1] + y3 * pl.ax[2])
+                else:
+                    inward = (-np.sign(y2) * pl.ax[1]) if abs(y2) >= abs(y3) else (-np.sign(y3) * pl.ax[2])
                 if not np.any(inward):
                     inward = -pl.ax[1]
                 pts = fillet([p0, top, top + inward * (hk["ext90"] / L + R)], R)

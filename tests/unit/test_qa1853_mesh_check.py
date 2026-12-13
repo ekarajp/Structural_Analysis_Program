@@ -202,3 +202,10 @@ def test_api01_a_case_that_is_not_there_is_said_and_none_means_all(refine):
         api.analyze(m, iter(["Dead", "Daed"]))
     assert e.value.code == "UNKNOWN_CASE" and "Daed" in str(e.value)
     assert set(api.analyze(m).case_names) == set(m.load_cases)
+
+
+def test_api02_mesh_error_text_does_not_round_failure_to_zero_or_limit():
+    assert 0 < float(api._mesh_percent(0.00012345, 1e-8)) < 0.001
+    assert float(api._mesh_percent(1.00004, 1.0)) > 1.0
+    assert api._mesh_percent(1.234, 2.0) == "1.23"
+    assert api._mesh_percent(0.0, 1.0) == "0.00"

@@ -142,10 +142,14 @@ ETABS_RESULTS = DATA / "results"
 
 
 def _etabs_rows(name):
-    if not (ETABS_RESULTS / f"Example{name}.joint_displacements.csv").exists():
+    from structstudio.verification import compare_example, evidence_problems, expected_quantities
+    key = f"Example{name}"
+    if not expected_quantities(str(ETABS_RESULTS), key):
         pytest.skip("ETABS results not exported (scripts/Export-VerificationResults.cmd)")
-    from structstudio.verification import compare_example
-    return compare_example(f"Example{name}", str(DATA / f"Example{name}.e2k"), str(ETABS_RESULTS))
+    rows = compare_example(key, str(DATA / f"{key}.e2k"), str(ETABS_RESULTS))
+    problems = evidence_problems(rows, str(DATA), [key], str(ETABS_RESULTS), structural=True)
+    assert not problems, "\n".join(problems)
+    return rows
 
 
 @pytest.mark.parametrize("name", ["02", "04", "05", "06", "07", "08", "09"])

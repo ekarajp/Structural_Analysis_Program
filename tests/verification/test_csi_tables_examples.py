@@ -14,7 +14,7 @@ import pytest
 
 from structstudio import analyze
 from structstudio.io import import_model
-from structstudio.verification import run
+from structstudio.verification import evidence_problems, run
 
 DATA = os.path.join(os.path.dirname(__file__), "data")
 ETABS_TABLES = os.path.join(DATA, "etabs", "tables")
@@ -25,7 +25,10 @@ have_etabs = pytest.mark.skipif(not (os.path.isdir(ETABS_TABLES) and os.path.isd
 
 
 def _rows(name, data_dir, results):
-    return run(data_dir, [name], results)
+    rows = run(data_dir, [name], results)
+    problems = evidence_problems(rows, data_dir, [name], results, structural=True)
+    assert not problems, "\n".join(problems)
+    return rows
 
 
 @have_etabs

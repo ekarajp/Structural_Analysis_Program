@@ -1,6 +1,7 @@
 """Document: the model being edited, its file, undo/redo and results."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pickle
@@ -12,13 +13,20 @@ from ..model.base import ModelError
 from ..results import Results
 
 
-def _stamp(path: str) -> Optional[tuple]:
-    """(the file, its time and size as written) - to tell when someone else wrote it."""
+def _stamp(path: str, *, required: bool = False) -> Optional[tuple]:
+    """Check content too: synchronisation can preserve both mtime and size."""
     try:
-        st = os.stat(path)
+        with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
     except OSError:
+        if required:
+            raise
         return None
-    return (os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size)
+    return (os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size, digest.digest())
+
 
 
 def _touch_later(path: str, before: tuple) -> Optional[tuple]:
@@ -794,7 +802,8 @@ class Document:
         self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
         self._emit("model")
 
-    def open(self, path: str, as_copy: bool = False, suggested: Optional[str] = None):
+    def open(self, path: str, as_copy: bool = False, suggested: Optional[str] = None,
+             *, recovery_entry: Optional[dict] = None):
         """Open a Structural Studio model, or import an ETABS / SAP2000 / SAFE file
         (text, tables, or native files converted by the installed CSI program).
         ``as_copy``: the file is one of the program's own that is not a project to work in -
@@ -803,10 +812,28 @@ class Document:
         never written (CW03 / P-B, 2026-12-12)."""
         low = path.lower()
         if low.endswith(".json") or as_copy:
-            self.model = Model.from_json(path)
+            # Take the guard before loading. A concurrent save while parsing
+            # must not become the baseline for the older model in memory.
+            if recovery_entry is not None:
+                from .recovery import recover
+                if not as_copy or recovery_entry["path"] != path:
+                    raise ValueError("A recovery point must be opened as its own copy")
+                self.model = recover(recovery_entry)
+            else:
+                if not as_copy:
+                    initial_stamp = _stamp(path, required=True)
+                self.model = Model.from_json(path)
+            # The recovery file lives in a separate directory. Resolve drawings
+            # beside the project, where the recovered copy is suggested.
+            reference_home = path
+            if as_copy and not low.endswith(".bak"):
+                if recovery_entry is not None:
+                    reference_home = recovery_entry.get("project") or path
+                elif suggested and os.path.isabs(suggested):
+                    reference_home = suggested
             self.locked = False
             self.path = path
-            self._file_stamp = _stamp(path)
+            self._file_stamp = None if as_copy else initial_stamp
             self.dirty = False
             self._mark_saved()
             report = ""
@@ -847,13 +874,13 @@ class Document:
                 from . import cadref
                 cadref.reload()
                 for ref in self.model.references.values():
-                    if cadref.source_of(ref, self.model, path)[0] == "missing":
+                    if cadref.source_of(ref, self.model, reference_home)[0] == "missing":
                         self.note(f"Reference {ref.name}: the drawing file is not found ({ref.path or ref.rel_path}) "
                                   "- References > Manage References > Choose File", "warning")
-                    other = cadref.other_file(ref, path)
+                    other = cadref.other_file(ref, reference_home)
                     if other:  # (a copied project: its own drawing is used, not the original's)
                         self.note(f"Reference {ref.name}: the drawing beside the model is used "
-                                  f"({cadref.linked_path(ref, path)}); the file it was placed from is there too, "
+                                  f"({cadref.linked_path(ref, reference_home)}); the file it was placed from is there too, "
                                   f"not used ({other})", "info")
             self.results = None
             self._undo.clear()
@@ -863,8 +890,16 @@ class Document:
             self.suggested_path = None
             if as_copy:
                 if getattr(self.model, "references", None):  # (its drawings: the files they are now)
-                    from .cadref import update_rel_paths
-                    update_rel_paths(self.model, path, path)
+                    from .cadref import linked_path, update_rel_paths
+                    update_rel_paths(self.model, reference_home, reference_home)
+                    # Until the first Save As there is no project directory.
+                    # Keep the resolved drawing instead of accidentally rebasing
+                    # the old relative link onto an unrelated file at Save As.
+                    for ref in self.model.references.values():
+                        resolved = linked_path(ref, reference_home)
+                        if resolved is not None:
+                            ref.path = os.path.abspath(resolved)
+                            ref.rel_path = ""
                 self.path = None
                 self._file_stamp = None
                 self._state_count += 1
@@ -976,7 +1011,9 @@ class Document:
                 stamp = _touch_later(path, before)
         self.path = path
         self.suggested_path = None
-        self._file_stamp = stamp
+        # A sharing violation after replace is not a new, unguarded project.
+        # An unverifiable stamp never matches, so the next save asks first.
+        self._file_stamp = stamp or (os.path.normcase(os.path.abspath(path)),)
         self.dirty = False
         self._mark_saved()
         self._emit("file")

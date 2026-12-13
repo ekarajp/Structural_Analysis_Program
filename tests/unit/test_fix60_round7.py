@@ -534,7 +534,10 @@ assert w._recovery_timer.isActive() and w._recovery_timer.interval() == 30000
 folder = os.environ['STRUCTSTUDIO_RECOVERY_DIR']
 def look():
     if any(n.endswith('.meta.json') for n in (os.listdir(folder) if os.path.isdir(folder) else [])):
-        open({ready!r}, 'w').write(str(os.getpid()))
+        if not os.path.exists({ready!r}):
+            with open({ready!r} + '.writing', 'w') as f:
+                f.write(str(os.getpid()))
+            os.replace({ready!r} + '.writing', {ready!r})
 t = QtCore.QTimer(); t.timeout.connect(look); t.start(250)
 app.exec()                                     # (runs until it is killed)
 """
@@ -550,7 +553,8 @@ def test_pb_the_programs_own_timer_writes_the_point_and_a_killed_program_leaves_
     import time
     from structstudio.app import recovery
     folder, path, ready = tmp_path / "rec", tmp_path / "job.ssj.json", tmp_path / "ready"
-    env = dict(os.environ, STRUCTSTUDIO_RECOVERY_DIR=str(folder), QT_QPA_PLATFORM="offscreen",
+    env = dict(os.environ, STRUCTSTUDIO_RECOVERY_DIR=str(folder),
+               QT_QPA_PLATFORM="windows" if sys.platform == "win32" else "offscreen",
                HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path))
     env.pop("STRUCTSTUDIO_GUI_CHILD", None)
     code = CRASH_CHILD.format(root=str(ROOT), tests=str(Path(__file__).parent), path=str(path),
@@ -564,7 +568,12 @@ def test_pb_the_programs_own_timer_writes_the_point_and_a_killed_program_leaves_
             time.sleep(0.25)
         waited = time.monotonic() - t0
         assert recovery.found(str(folder)) == []  # (the program still runs: the point is its own)
-        proc.send_signal(signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM)
+        if sys.platform == "win32":
+            # A Windows venv can launch a redirector. Kill our test interpreter,
+            # which wrote the ready marker, so it cannot keep running detached.
+            os.kill(int(ready.read_text()), signal.SIGTERM)
+        else:
+            proc.send_signal(signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM)
         proc.wait(30)
     finally:
         if proc.poll() is None:

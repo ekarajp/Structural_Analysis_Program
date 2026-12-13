@@ -774,7 +774,9 @@ class ViewportArea(QtWidgets.QWidget):
             return
         try:
             for vp in self.visible_viewports():
-                vp.render()
+                # Activation/restore timers may both expire while input is
+                # pending. Share the viewport's scheduled frame in that case.
+                vp.request_render()
         except RuntimeError:  # being deleted (the program closes)
             self._closing = True
 

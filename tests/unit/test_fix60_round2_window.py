@@ -329,7 +329,21 @@ def test_pa_the_same_file_in_other_letter_case(tmp_path):
     p = tmp_path / "tower.ssj.json"
     p.write_text("{}", encoding="utf-8")
     upper = str(tmp_path / "TOWER.SSJ.JSON")
-    assert not file_guard.same_file(str(p), upper)  # (this drive tells them apart: two files)
+    # Check the real drive first, including the common Windows case.
+    assert file_guard.same_file(str(p), upper) == os.path.exists(upper)
+    # On a case-sensitive volume two spellings can refer to two distinct files.
+    # Give the second spelling its own backing file even on case-insensitive drives.
+    distinct = tmp_path / "distinct.ssj.json"
+    distinct.write_text("{}", encoding="utf-8")
+    native_samefile = os.path.samefile
+
+    def case_sensitive_samefile(a, b):
+        def backing(path):
+            return distinct if os.fspath(path) == upper else path
+        return native_samefile(backing(a), backing(b))
+
+    with patch.object(os.path, "normcase", os.fspath), patch.object(os.path, "samefile", case_sensitive_samefile):
+        assert not file_guard.same_file(str(p), upper)
     with patch.object(os.path, "normcase", lambda s: os.fspath(s).replace("/", "\\").lower()):
         assert file_guard.same_file(str(p), upper)  # (as Windows compares)
         assert "open" in file_guard.export_refusal(upper, [str(p)])

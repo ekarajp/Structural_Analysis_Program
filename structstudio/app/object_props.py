@@ -986,7 +986,8 @@ def results_summary(model, results, case=None) -> List[tuple]:
     elif mc:
         e = 100 * float(mc["estimated_error"])
         tol = 100 * float(mc.get("tolerance", 0.01))
-        txt = f"{e:.2f} % estimated (limit {tol:g} %)"
+        from ..api import _mesh_percent
+        txt = f"{_mesh_percent(e, tol)} % estimated (limit {tol:g} %)"
         rows.append(("  Mesh check", txt if mc.get("converged") else "!" + txt + " - refine the mesh"))
     if case is None:
         return rows

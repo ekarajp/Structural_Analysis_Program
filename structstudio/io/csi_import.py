@@ -82,7 +82,7 @@ class _NamedTables(list):
     def __iter__(self):
         from . import csi_tables as _ct
         for t in list.__iter__(self):
-            _ct.CURRENT_TABLE[0] = t.name
+            _ct.CURRENT_TABLE[0] = t.report_name
             yield t
 
 
@@ -249,7 +249,7 @@ class CsiImporter:
             return []
         self._used.add(t.key)
         from . import csi_tables as _ct
-        _ct.CURRENT_TABLE[0] = t.name  # (named in the reports of numbers that cannot be read)
+        _ct.CURRENT_TABLE[0] = t.report_name  # (named in the reports of numbers that cannot be read)
         return t.rows
 
     def _tables(self, *prefixes: str, contains: Sequence[str] = ()):
@@ -268,7 +268,7 @@ class CsiImporter:
     def _loss(self, category: str, table, text: str, pattern: str = "", how: str = "skipped") -> None:
         """One row of the file that is not in the model: counted and listed (table, what, pattern)."""
         self._count(category, how)
-        tname = getattr(table, "name", table) or ""
+        tname = getattr(table, "report_name", table) or ""
         self.losses.append(f"{text} ({tname}{', pattern ' + pattern if pattern else ''})")
 
     def _reject(self, category: str, table, text: str, pattern: str = "") -> None:
@@ -456,11 +456,11 @@ class CsiImporter:
                     from .csi_tables import ImportRefused
                     kind = _KINDS.get((got[1], got[2]), "a unit of another kind")
                     raise ImportRefused(
-                        f"Unit of another kind: sheet {t.name!r}, column {fld.upper()} is {_KINDS[want]} but its "
+                        f"Unit of another kind: sheet {t.report_name!r}, column {fld.upper()} is {_KINDS[want]} but its "
                         f"unit is {label!r} ({kind}). Correct the unit in the file - nothing was imported")
                 conv = column_unit_factor(label, U)
                 if conv is None:
-                    self._warn(f"Unit not understood: sheet {t.name!r}, column {fld!r}, unit {label!r} - its values "
+                    self._warn(f"Unit not understood: sheet {t.report_name!r}, column {fld!r}, unit {label!r} - its values "
                                f"were taken in the model units ({U.text}); check them")
                     continue
                 if abs(conv - 1.0) <= 1e-12:

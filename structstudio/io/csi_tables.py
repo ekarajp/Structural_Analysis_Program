@@ -168,6 +168,12 @@ class Table:
     fields: List[str] = field(default_factory=list)  # original field names in order
     rows: List[Dict[str, object]] = field(default_factory=list)
     units: Dict[str, str] = field(default_factory=dict)  # normalised field -> unit label
+    source_name: str = ""  # retained when an installed field dictionary renames this table
+
+    @property
+    def report_name(self) -> str:
+        """Label the user can find in the file, even if the importer uses a different key."""
+        return self.source_name or self.name
 
     @property
     def key(self) -> str:
@@ -294,6 +300,7 @@ class TableSet:
                         renamed += 1
             if norm(tkey) != t.key:
                 del self.tables[t.key]
+                t.source_name = t.report_name
                 t.name = tkey
                 self.add(t)
         return renamed
