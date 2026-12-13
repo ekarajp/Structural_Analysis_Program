@@ -1689,6 +1689,37 @@ def test_check_mesh_then_use_fine_mesh(window, app):
 
 
 @gui
+def test_check_mesh_that_compares_nothing_keeps_no_fine_mesh(window, app):
+    """QA Recheck-1853 API02: a check with nothing to compare ended 'Finished' in green with 0.00 %
+    and the fine mesh could be used; a fine mesh found before stayed after a check that failed."""
+    window.doc.replace_model(new_building(x_spacings=(6,), y_spacings=(6,), story_heights=(3.0,), grid_only=False))
+    window.check_mesh()
+    _wait_analysis(window, app)
+    o = window.doc.model.options
+    assert o.fine_mesh_status == "converged" and window._progress_dlg.percent.text() == "Finished \u2713"
+    window._progress_dlg.close()
+    window.act_use_fine.trigger()
+    assert o.use_fine_mesh and o.fine_mesh_signature
+    m = window.doc.model
+    m.load_combinations.clear()
+    m.load_cases = {k: v for k, v in m.load_cases.items() if k == "Modal"}
+    window.check_mesh()
+    _wait_analysis(window, app)
+    o = window.doc.model.options
+    assert o.fine_mesh_status == "not_applicable" and o.fine_mesh_factor is None and not o.use_fine_mesh
+    assert o.fine_mesh_size_min is None and not o.fine_mesh_signature
+    assert not window.act_use_fine.isEnabled() and not window.act_use_fine.isChecked()
+    dlg = window._progress_dlg
+    assert dlg.percent.text() == "Not applicable" and "Finished" not in dlg.windowTitle()
+    assert "linear static" in dlg.step.text() and "%" not in dlg.step.text()
+    dlg.close()
+    from structstudio.app.mesh_dialog import AreaMeshDialog
+    form = AreaMeshDialog("Floor", window.doc.model, "auto", None, lambda: None, window)
+    assert not form.fine.isEnabled() and "linear static" in form.found.text()
+    form.close()
+
+
+@gui
 def test_analysis_cancel_and_no_edits_while_running(window, app):
     _with_objects(window, app)
     window.run_analysis()

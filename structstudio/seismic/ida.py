@@ -41,6 +41,9 @@ def peak_story_drift(res, case: str) -> float:
     intensity)."""
     rows = res.story_drift_history(case)
     if rows:
+        if any(r.get("Steps") != "all" for r in rows):  # (R02: never a peak of the saved steps only)
+            raise EdpNotAvailable("the peak story drift of every step is not in these results (the history was "
+                                  "saved every few steps by an earlier version): run the analysis again")
         return max(r["MaxDrift"] for r in rows)
     vals = [abs(float(r["Drift"])) for r in res.story_drifts(case) if r.get("Drift") is not None]
     if not vals:
@@ -77,12 +80,16 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
       is not used by :func:`collapse_intensities` (CQ02, 2026-12-12: a misspelt joint name
       was counted as a collapse at the lowest intensity, and an EDP of NaN as "no collapse").
 
-    A gravity case that is not in the model is refused before anything is run."""
+    A gravity case that is not in the model is refused before anything is run.  An EDP function
+    that fails the first time it is called (a misspelt joint, a wrong key: a mistake that every
+    run would repeat) is not run again: its own exception is raised at once.  Only a failure
+    after an EDP has been measured, and :class:`EdpNotAvailable`, make an "error" row."""
     U = model.units
     if gravity_case is not None and gravity_case not in model.load_cases:
         raise ValueError(f"gravity_case {gravity_case!r} is not a load case of the model "
                          f"(its cases: {', '.join(list(model.load_cases)[:8]) or 'none'})")
     out = []
+    measured = 0  # EDP values the function has given so far
     for k, rec in enumerate(records):
         if im.upper() == "PGA":
             im0 = float(np.abs(rec.acc_g).max())
@@ -124,9 +131,14 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
                 else:
                     try:
                         e = float(edp(res, name))
+                    except EdpNotAvailable as exc:
+                        status, error = "error", f"the EDP could not be evaluated - {type(exc).__name__}: {exc}"
                     except Exception as exc:
+                        if not measured:  # (the function's own mistake: said now, not at every run)
+                            raise
                         status, error = "error", f"the EDP could not be evaluated - {type(exc).__name__}: {exc}"
                     else:
+                        measured += 1
                         if math.isnan(e):
                             status, error = "error", "the EDP is not a number (NaN)"
                         elif e >= collapse_edp:

@@ -148,15 +148,33 @@ def test_cq02_mistakes_in_what_is_asked_are_not_collapses():
     """A joint name misspelt in the EDP function, an EDP of NaN, a gravity case that is not
     there: each was a "collapse" at the lowest intensity (or, for NaN, "no collapse").  They
     are no results: status "error" with the reason and the name, collapse None, the next
-    intensity is still run - and they are not among the collapse intensities."""
+    intensity is still run - and they are not among the collapse intensities.
+
+    Changed on purpose, 13 Dec 2026 (QA Recheck-1853 CQ02): an EDP function that fails the
+    first time it is called is the function's own mistake, which every run would repeat - its
+    exception is raised at once, after one analysis (it made an "error" row of every run).  A
+    failure after an EDP has been measured is still an "error" row."""
+    from structstudio.model.base import ModelError
     from structstudio.seismic import incremental_dynamic_analysis
     from structstudio.seismic.ida import collapse_intensities, fit_fragility_ida, unusable_runs
     m, rec, tmpl = _ida()
-    rows = incremental_dynamic_analysis(m, [rec], [0.05, 0.10], case_template=tmpl,
-                                        edp=lambda res, c: res.time_history(c, "NO_SUCH_POINT", "UX"))
-    assert [(r["status"], r["collapse"]) for r in rows] == [("error", None), ("error", None)]  # (both run)
-    assert all("NO_SUCH_POINT" in r["error"] and math.isnan(r["EDP"]) and r["scale"] is not None for r in rows)
-    assert collapse_intensities(rows) == {} and len(unusable_runs(rows)) == 2
+    seen = []
+
+    def misspelt(res, c):
+        seen.append(c)
+        return res.time_history(c, "NO_SUCH_POINT", "UX")
+    with pytest.raises(ModelError) as exc:
+        incremental_dynamic_analysis(m, [rec], [0.05, 0.10], case_template=tmpl, edp=misspelt)
+    assert "NO_SUCH_POINT" in str(exc.value) and len(seen) == 1  # (said once, the second not run)
+
+    def later(res, c):  # (the same mistake at one run only, after a value was measured: a row)
+        seen.append(c)
+        return _at_b(res, c) if len(seen) != 3 else res.time_history(c, "NO_SUCH_POINT", "UX")
+    del seen[:]
+    rows = incremental_dynamic_analysis(m, [rec], [0.02, 0.05, 0.06], case_template=tmpl, edp=later)
+    assert [(r["status"], r["collapse"]) for r in rows] == [("ok", False), ("ok", False), ("error", None)]
+    assert "NO_SUCH_POINT" in rows[2]["error"] and math.isnan(rows[2]["EDP"]) and rows[2]["scale"] is not None
+    assert collapse_intensities(rows) == {} and len(unusable_runs(rows)) == 1
     rows = incremental_dynamic_analysis(m, [rec], [0.05, 0.10], case_template=tmpl, edp=lambda res, c: float("nan"))
     assert [(r["status"], r["collapse"]) for r in rows] == [("error", None), ("error", None)]
     assert "NaN" in rows[0]["error"] and collapse_intensities(rows) == {}
@@ -173,11 +191,14 @@ def test_cq02_mistakes_in_what_is_asked_are_not_collapses():
 
     def flaky(res, c):
         calls.append(c)
-        if len(calls) == 1:
+        if len(calls) == 2:
             raise KeyError("typo")
         return _at_b(res, c)
-    rows = incremental_dynamic_analysis(m, [rec], [0.05, 0.10], case_template=tmpl, edp=flaky, collapse_edp=0.004)
-    assert [r["status"] for r in rows] == ["error", "collapse"] and collapse_intensities(rows) == {"motion": 0.10}
+    rows = incremental_dynamic_analysis(m, [rec], [0.02, 0.05, 0.10], case_template=tmpl, edp=flaky, collapse_edp=0.004)
+    assert [r["status"] for r in rows] == ["ok", "error", "collapse"] and collapse_intensities(rows) == {"motion": 0.10}
+    with pytest.raises(KeyError):  # (the first call: the function's own exception, as it is)
+        incremental_dynamic_analysis(m, [rec], [0.05, 0.10], case_template=tmpl,
+                                     edp=lambda res, c: {}["QA synthetic readout error"])
 
 
 # ------------------------------------------------------------------ CQ03

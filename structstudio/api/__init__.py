@@ -27,6 +27,13 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     def report(pct, msg):
         if progress is not None:
             progress(float(min(max(pct, 0.0), 100.0)), msg)
+    if cases is not None:  # (an iterator is read once: the mesh check and the run take the same names)
+        cases = [cases] if isinstance(cases, str) else list(cases)
+        unknown = [c for c in cases if c not in model.load_cases]
+        if unknown:
+            raise dg.AnalysisError([dg.Issue("error", f"There is no load case '{c}'",
+                                             hint="Check the name (Define > Load Cases)") for c in unknown[:20]],
+                                   "UNKNOWN_CASE")
     report(0, "Preparing the analysis model")
     springs = any(any(p.springs) or any(p.rotational_springs) for p in model.points.values())
     if not model.frames and not model.areas and not getattr(model, "links", None) and not springs:
@@ -146,23 +153,73 @@ def _out_of_memory(model, am, exc=None):
 
 
 def mesh_signature(model) -> str:
-    """Fingerprint of what the mesh depends on (shell and frame geometry, supports),
-    in SI so a change of units does not count as a change."""
+    """Fingerprint of what Check Mesh depends on: the geometry, how each floor / wall / frame is
+    meshed and joined (sizes of its own, divisions, releases, end zones), the sections and
+    materials, the supports, the mesh options, and the linear static cases with their loads
+    (the estimate is of their deflections).  In SI, rounded, so that a change of units is not a
+    change."""
     import hashlib
     import json
-    k = model.units.factor("length")
+    from ..model.base import convert_dataclass, to_dict
+    from ..units import SI
+    units = model.units
+    k = units.factor("length")
     pts = model.points
-    r = lambda xyz: [round(float(v) * k, 3) for v in xyz]  # noqa: E731
+    # (rounded, a hair above the value: a round number that sits exactly between two rounded ones
+    # - 1.2345 m to the millimetre - must not fall either way after a change of units and back)
+    r = lambda xyz: [round(float(v) * k + 1e-9, 3) for v in xyz]  # noqa: E731
+    ln = lambda v: None if v is None else round(float(v) * k + 1e-10, 6)  # noqa: E731
+
+    def rounded(v):
+        if isinstance(v, float):
+            return float(f"{v * (1 + 1e-11):.9g}")
+        if isinstance(v, dict):
+            return {str(q): rounded(x) for q, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [rounded(x) for x in v]
+        return v
+
+    def si(obj):
+        import dataclasses as _dc
+        if _dc.is_dataclass(obj) and not isinstance(obj, type):
+            return rounded(to_dict(convert_dataclass(obj, units, SI)))
+        if isinstance(obj, dict):
+            return {str(q): si(x) for q, x in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [si(x) for x in obj]
+        return rounded(obj)
+
+    o = model.options
+    static = {n: c for n, c in model.load_cases.items() if type(c).__name__ == "LinearStaticCase"}
     data = {
-        "areas": sorted([a.name, a.type, [r(pts[q].xyz) for q in a.points]] for a in model.areas.values()),
-        "frames": sorted([f.name, r(pts[f.point_i].xyz), r(pts[f.point_j].xyz)] for f in model.frames.values()),
-        "supports": sorted([p.name, list(p.restraints)] for p in pts.values() if any(p.restraints)),
-        "mesh": [model.options.floor_mesh_max_size, model.options.wall_mesh_max_size],
+        "areas": sorted([a.name, a.type, [r(pts[q].xyz) for q in a.points], a.section, round(float(a.angle or 0.0), 6),
+                         rounded(list(a.modifiers or ())), rounded(si(a.lateral_modifiers)), bool(a.auto_mesh),
+                         a.mesh_type, ln(a.max_mesh_size), rounded(si(a.mesh_divisions)), rounded(si(a.edge_releases)),
+                         a.spring is not None and bool(a.spring), a.diaphragm] for a in model.areas.values()),
+        "frames": sorted([f.name, r(pts[f.point_i].xyz), r(pts[f.point_j].xyz), f.section, f.type,
+                          round(float(f.angle or 0.0), 6), rounded(si(f.releases_i)), rounded(si(f.releases_j)),
+                          ln(f.end_offset_i), ln(f.end_offset_j), f.rigid_factor, f.auto_end_offsets,
+                          bool(f.offsets_in_analysis), rounded(si(f.modifiers)), bool(f.auto_mesh),
+                          bool(f.mesh_at_intersections), bool(f.mesh_at_floor)] for f in model.frames.values()),
+        "supports": sorted([p.name, list(p.restraints), any(p.springs or ()), any(p.rotational_springs or ()),
+                            rounded(si(p.local_axes))] for p in pts.values()
+                           if any(p.restraints) or any(p.springs or ()) or any(p.rotational_springs or ())),
+        "diaphragms": sorted([p.name, p.diaphragm] for p in pts.values() if p.diaphragm),
+        "mesh": [ln(o.floor_mesh_max_size), ln(o.wall_mesh_max_size), ln(o.merge_tolerance),
+                 bool(o.slab_column_rigid_zone), bool(o.frame_auto_end_offsets), o.rigid_zone_factor_concrete,
+                 o.rigid_zone_factor_steel, o.rigid_zone_factor_other, o.mesh_refine_tolerance],
+        "definitions": {t: {n: si(v) for n, v in sorted(getattr(model, t).items())}
+                        for t in ("materials", "frame_sections", "shell_sections", "line_springs", "diaphragms")},
+        "cases": {n: si(c) for n, c in sorted(static.items())},
+        "patterns": {n: si(v) for n, v in sorted(model.load_patterns.items())},
+        "loads": [[t, x.name, si(x.loads)] for t in ("points", "frames", "areas")
+                  for x in getattr(model, t).values() if x.loads],
+        "panel_loads": si(model.panel_loads),
     }
     from ..mesh import area_mesh as _am
     if _am.AUTO_RULE != "fine":  # the automatic size rule (a check made with another rule is out of date)
         data["auto"] = [_am.AUTO_RULE, _am.DEFAULT_MAX_SIZE]
-    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def check_mesh(model: Model, kernel: Optional[Kernel] = None, progress=None) -> dict:
@@ -180,25 +237,36 @@ def check_mesh(model: Model, kernel: Optional[Kernel] = None, progress=None) -> 
     opts = MeshOptions(refine_check=True, area_fine=False, refine_tolerance=float(getattr(o, "mesh_refine_tolerance", 0.02)))
     report(0, "Preparing the analysis model")
     am = build_analysis_model(model, opts, progress=lambda f, msg: report(2 + 20 * f, msg))
+
+    def no_result(status, why):
+        text = ("Check Mesh: not applicable - " if status == "not_applicable" else "Check Mesh failed - ") + why
+        report(100, text)
+        return {"status": status, "factor": None, "converged": False, "levels": [], "error": None, "reason": why,
+                "text": text, "signature": mesh_signature(model), "size_min": None, "size_max": None}
     if not am.auto_sizes or not am.shells:
-        return {"factor": 1.0, "converged": True, "levels": [], "error": 0.0,
-                "text": "No automatically meshed floors / walls: nothing to refine (the mesh sizes are set)"}
+        return no_result("not_applicable", "no automatically meshed floors / walls: nothing to refine (the mesh sizes are set)")
     am = _refine_until_converged(model, am, opts, kernel, None,
                                  lambda pct, msg: report(min(95.0, 25 + (pct - 26) * 6), msg))
-    chk = getattr(am, "mesh_check", None) or {}
-    levels = chk.get("levels") or [(1.0, len(am.shells))]
+    chk = getattr(am, "mesh_check", None) or {"status": "failed", "reason": "the check returned nothing"}
+    status = chk.get("status", "failed")
+    if status in ("not_applicable", "failed"):
+        return no_result(status, chk.get("reason") or "no reason was recorded")
+    levels = chk["levels"]
     factor = min(1.0, float(levels[-1][0]))
-    sizes = sorted(set(am.auto_sizes.values()))
-    size_txt = f"{sizes[0]:.3g}" + (f"-{sizes[-1]:.3g}" if len(sizes) > 1 else "") + f" {model.units.length}"
-    err = float(chk.get("estimated_error", 0.0))
-    ok = bool(chk.get("converged", True))
+    k = model.units.factor("length")  # (the mesher's sizes are in metres)
+    sizes = sorted({float(v) / k for v in am.auto_sizes.values()})
+    size_txt = f"{sizes[0]:.4g}" + (f"-{sizes[-1]:.4g}" if len(sizes) > 1 else "") + f" {model.units.length}"
+    err = float(chk["estimated_error"])
+    ok = status == "converged"
     step = "h" if factor >= 1.0 else f"h/{round(1 / factor):d}"
     text = (f"Fine mesh: {step} = element size {size_txt}, {len(am.shells)} shell elements; estimated error of the "
             f"largest deflection {100 * err:.2f} % (allowed {100 * opts.refine_tolerance:g} %)"
-            + ("" if ok else " - not reached" + (" (stopped at the 12,000 element limit)" if chk.get("capped") else "")))
+            + ("" if ok else " - not reached" + (" (stopped at the 12,000 element limit)" if chk.get("capped") else "")
+               + (f" ({chk['reason']})" if chk.get("reason") else "")))
     report(100, text)
-    return {"factor": factor, "converged": ok, "levels": levels, "error": err, "text": text,
-            "signature": mesh_signature(model), "size_min": float(sizes[0]), "size_max": float(sizes[-1])}
+    return {"status": status, "factor": factor, "converged": ok, "levels": levels, "error": err, "text": text,
+            "reason": chk.get("reason", ""), "signature": mesh_signature(model),
+            "size_min": float(sizes[0]), "size_max": float(sizes[-1])}
 
 
 def _shell_peak(model, am, res) -> dict:
@@ -239,8 +307,18 @@ def _refine_until_converged(model, am, mesh_options, kernel, cases, report):
         return am
     names = [n for n in (list(cases) if cases else list(model.load_cases))
              if type(model.load_cases[n]).__name__ == "LinearStaticCase"]
-    if not names:
+
+    def without(status, why, warn):
+        """No estimate: said so (never 'converged' or an error of 0 % from nothing compared)."""
+        am.mesh_check = {"status": status, "reason": why, "converged": False, "levels": [],
+                         "estimated_error": None, "order": None, "tolerance": opts.refine_tolerance, "capped": False}
+        (am.warnings if warn else am.info).append(
+            ("Mesh check could not be made: " if status == "failed" else "Mesh check not made: ") + why)
         return am
+    if not names:
+        return without("not_applicable", "there is no linear static load case"
+                       + (" among the cases asked for" if cases else "")
+                       + " (the check compares the deflections of linear static cases)", False)
 
     engines = {}
 
@@ -255,11 +333,11 @@ def _refine_until_converged(model, am, mesh_options, kernel, cases, report):
     def estimate(seq):
         """(relative error at the finest, observed order or None) from the last
         two or three solutions (coarse -> fine)."""
-        worst, order = 0.0, None
+        worst, order = None, None
         for c in seq[-1]:
             vals = [s[c] for s in seq[-3:] if c in s]
-            if len(vals) < 2 or abs(vals[-1]) <= 1e-12:
-                continue
+            if len(vals) < 2 or not all(_m.isfinite(v) for v in vals) or abs(vals[-1]) <= 1e-12:
+                continue  # (nothing to compare for this case)
             d2 = abs(vals[-1] - vals[-2])
             p = None
             if len(vals) == 3:
@@ -274,16 +352,27 @@ def _refine_until_converged(model, am, mesh_options, kernel, cases, report):
             else:
                 err = d2  # order unknown: the whole last change
             rel = err / abs(vals[-1])
-            if rel >= worst:
+            if worst is None or rel >= worst:
                 worst = rel
                 order = p
-        return worst, order
+        return worst, order  # (None: no case had two meshes with a deflection to compare)
+
+    def said(exc):
+        """One line of why a mesh of the check could not be made or solved."""
+        issues = getattr(exc, "issues", None)
+        text = "; ".join(str(getattr(i, "message", i)) for i in list(issues)[:2]) if issues else str(exc)
+        if isinstance(exc, MemoryError):
+            text = "not enough memory" + (f" ({text})" if text else "")
+        text = " ".join((text or type(exc).__name__).split())
+        return text if len(text) <= 300 else text[:297] + "..."
 
     factor = opts.size_factor
     seq, levels = [], []
+    step = "the automatic mesh (h)"
     try:
         for k, f in enumerate((4 * factor, 2 * factor)):
             report(26 + 2 * k, f"Mesh refinement check: coarser mesh ({round(f / factor):d}h)")
+            step = f"the coarser mesh {round(f / factor):d}h"
             try:
                 a = build_analysis_model(model, dataclasses.replace(opts, size_factor=f))
                 seq.append(solve(a))
@@ -292,12 +381,18 @@ def _refine_until_converged(model, am, mesh_options, kernel, cases, report):
                 if f == 2 * factor:
                     raise
         report(30, "Mesh refinement check: automatic mesh (h)")
+        step = "the automatic mesh (h)"
         seq.append(solve(am))
         levels.append((factor, len(am.shells)))
-    except Exception:
-        return am  # the analysis proper reports any problem
+    except Exception as exc:  # (the analysis proper reports the problem itself, if it is the model's)
+        engines.clear()
+        return without("failed", f"{step} could not be solved: {said(exc)}", True)
     est, order = estimate(seq)
-    best, capped = am, False
+    if est is None:
+        engines.clear()
+        return without("not_applicable", "no linear static case moves an automatically meshed floor / wall "
+                                         "(nothing to compare between the meshes)", False)
+    best, capped, stopped = am, False, ""
     for k in range(max(opts.refine_levels, 0)):
         if est <= opts.refine_tolerance:
             break
@@ -305,14 +400,22 @@ def _refine_until_converged(model, am, mesh_options, kernel, cases, report):
         report(32 + 3 * k, f"Mesh refinement check: element size h/{round(opts.size_factor / factor):d}")
         try:
             fine = build_analysis_model(model, dataclasses.replace(opts, size_factor=factor))
-        except Exception:
+        except Exception as exc:
+            stopped = f"the mesh h/{round(opts.size_factor / factor):d} could not be made: {said(exc)}"
             break
         if len(fine.shells) > opts.refine_max_shells:
             capped = True
             break
         try:
             seq.append(solve(fine))
-        except Exception:
+        except Exception as exc:
+            seq = seq[:len(levels)]
+            stopped = f"the mesh h/{round(opts.size_factor / factor):d} could not be solved: {said(exc)}"
+            break
+        nxt = estimate(seq)[0]
+        if nxt is None:
+            seq.pop()
+            stopped = f"the mesh h/{round(opts.size_factor / factor):d} gave nothing to compare"
             break
         best = fine
         levels.append((factor, len(fine.shells)))
@@ -323,9 +426,10 @@ def _refine_until_converged(model, am, mesh_options, kernel, cases, report):
         eng.displacements_only = False
         eng.results = {}
         best._engine = eng
-    best.mesh_check = {"levels": levels, "estimated_error": est, "order": order, "converged": ok,
+    best.mesh_check = {"status": "converged" if ok else "not_reached", "reason": stopped,
+                       "levels": levels, "estimated_error": est, "order": order, "converged": ok,
                        "tolerance": opts.refine_tolerance, "capped": capped}
-    sizes = sorted(set(best.auto_sizes.values()))
+    sizes = sorted(set(best.auto_sizes.values()))  # (the mesher's sizes: metres)
     size_txt = f"{sizes[0]:g}" + (f"-{sizes[-1]:g}" if len(sizes) > 1 else "") + " m"
     p_txt = f"observed order {order:.1f}" if order is not None else "order not established - error taken as the last change"
     if ok:
@@ -333,7 +437,8 @@ def _refine_until_converged(model, am, mesh_options, kernel, cases, report):
                          f"error of the largest shell displacement {100 * est:.2f} % (limit "
                          f"{100 * opts.refine_tolerance:g} %, {p_txt})")
     else:
-        why = f" (not refined further: more than {opts.refine_max_shells} elements)" if capped else ""
+        why = (f" (not refined further: more than {opts.refine_max_shells} elements)" if capped
+               else f" (not refined further: {stopped})" if stopped else "")
         best.warnings.append(f"Mesh check: estimated mesh error of the largest shell displacement is still "
                              f"{100 * est:.1f} % with the automatic mesh {size_txt} ({len(best.shells)} shells, "
                              f"{p_txt}){why} - set a smaller mesh size")

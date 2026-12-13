@@ -483,7 +483,7 @@ class NonlinearRunner:
         rmax: Dict[int, np.ndarray] = {}
         rmin: Dict[int, np.ndarray] = {}
         sta = StationEnvelope(self.asm, self.am)  # section forces at every step
-        drifts = DriftEnvelope(self.model, self.am)  # story drifts at every step (not only the saved ones)
+        drifts = DriftEnvelope(self.model, self.am, mon)  # story drifts at every step (not only the saved ones)
         shl = ShellEnvelope(self.asm, case.n_steps)  # shell resultants at every step (within its budget)
         bpk = {}  # base resultant at every step (not only the saved ones)
         dt = float(case.dt)
@@ -741,7 +741,7 @@ class NonlinearRunner:
         rmax: Dict[int, np.ndarray] = {}
         rmin: Dict[int, np.ndarray] = {}
         sta = StationEnvelope(self.asm, self.am)
-        drifts = DriftEnvelope(self.model, self.am)
+        drifts = DriftEnvelope(self.model, self.am, mon)
         shl = ShellEnvelope(self.asm, case.n_steps)
         bpk = {}
         every = max(int(case.save_every), 1)
@@ -954,7 +954,7 @@ class NonlinearRunner:
                     RE[nid] = RE.get(nid, np.zeros((n + 1, 6))) + np.outer(fac, rv)
             U6 = U.reshape(n + 1, n_nodes, 6)
         sta = StationEnvelope(asm, self.am)  # section forces at every step
-        drifts = DriftEnvelope(self.model, self.am)
+        drifts = DriftEnvelope(self.model, self.am, mon)
         drifts.update_many(U6.reshape(len(U6), -1))
         shl = ShellEnvelope(asm, len(U6) - 1)
         for k in range(len(U6)):

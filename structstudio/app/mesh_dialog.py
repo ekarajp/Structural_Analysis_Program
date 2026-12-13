@@ -219,13 +219,17 @@ class AreaMeshDialog(QtWidgets.QDialog):
             if self.fine.isChecked():
                 self.auto.setChecked(True)
             self.fine.setText("Fine mesh")
-            self.found.setText("Fine mesh: not found yet - press Find Fine Mesh first.")
+            last = o.fine_mesh_report if o.fine_mesh_status in ("failed", "not_applicable") else ""
+            import html
+            self.found.setText(f"Fine mesh: none. {html.escape(last)}" if last
+                               else "Fine mesh: not found yet - press Find Fine Mesh first.")
         else:
             size = fine_mesh_size_text(self.model)
             self.fine.setText(f"Fine mesh ({size})")
             from ..api import mesh_signature
             stale = bool(o.fine_mesh_signature) and o.fine_mesh_signature != mesh_signature(self.model)
             self.found.setText(f"Fine mesh found: element size {size}." + (
+                "  <b>The allowed error was not reached.</b>" if o.fine_mesh_status == "not_reached" else "") + (
                 "  <b>The model has changed since - find it again to be sure.</b>" if stale else ""))
         self._enable()
 

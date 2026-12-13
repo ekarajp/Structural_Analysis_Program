@@ -804,6 +804,7 @@ EXEMPT = {
     "time_history": "a time history's own record", "base_reaction_history": "a time history's own record",
     "time_history_envelope": "a time history's own record",
     "time_history_frame_envelope": "a time history's own record", "story_drift_history": "a time history's own record",
+    "shown_displacement_events": "the items' fields shown_displacements chooses between (test_qa1853_outputs)",
     "modal": "a modal case", "modal_periods": "a modal case", "modal_participating_mass_ratios": "a modal case",
     "mode_shape": "a modal case", "participation_factors": "a modal case",
 }

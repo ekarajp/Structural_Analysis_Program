@@ -51,16 +51,58 @@ def drift_matrix(pairs: List[tuple], n_nodes: int) -> sparse.csr_matrix:
     return sparse.csr_matrix((vals, (rows, cols)), shape=(2 * len(pairs), 6 * n_nodes))
 
 
-class DriftEnvelope:
-    """The extremes of the story drifts over the steps of a time history."""
+def master_steps(am, mon) -> List[tuple]:
+    """The story drifts measured at the diaphragms' joints that a time history monitors:
+    (tower, story, index in ``mon``, index of the story below or None, height) from the base
+    up, each tower apart.  One list for the history's every-step peaks (the engine) and for
+    the series of the saved steps (the results)."""
+    mon = [int(n) for n in mon]
+    st = am.story_towers
+    groups = {}
+    for c in am.constraints:
+        if c.master in mon and c.story in am.story_elevations:
+            groups.setdefault(st.get(c.story), []).append((am.story_elevations[c.story], c.story, mon.index(c.master)))
+    out = []
+    for tw, stories in groups.items():
+        stories.sort()
+        elevs = [z for n, z in am.story_elevations.items() if st.get(n) == tw] if tw is not None \
+            else list(am.story_elevations.values())
+        prev_z, prev_i = (min(elevs) if elevs else 0.0), None
+        for z, name, i in stories:
+            out.append((tw, name, i, prev_i, z - prev_z))
+            prev_z, prev_i = z, i
+    return out
 
-    def __init__(self, model, am):
+
+class DriftEnvelope:
+    """The extremes of the story drifts over the steps of a time history: of the pairs of joints
+    above each other and, with ``mon`` (the joints whose histories are kept), of the diaphragms'
+    joints - at every step, whatever steps are saved."""
+
+    def __init__(self, model, am, mon=None):
         pairs, _ = drift_pairs(model, am.point_to_node)
         self.n = len(pairs)
         self.C = drift_matrix(pairs, am.n_nodes) if pairs else None
         self.max = self.min = None
+        self.master = None  # (story steps, 2): largest |relative displacement| X, Y
+        if mon is not None:
+            mon = np.asarray(mon, dtype=int)
+            steps = master_steps(am, mon)
+            self._top = np.array([mon[i] for _t, _n, i, _p, _h in steps], dtype=int)
+            self._low = np.array([mon[p] if p is not None else -1 for _t, _n, _i, p, _h in steps], dtype=int)
+            self.master = np.zeros((len(steps), 2))
+
+    def _masters(self, U6: np.ndarray) -> None:
+        """``U6`` (steps, nodes, 6)."""
+        if self.master is None or not len(self._top):
+            return
+        d = U6[:, self._top, :2].copy()
+        has = self._low >= 0
+        d[:, has] -= U6[:, self._low[has], :2]
+        np.maximum(self.master, np.abs(d).max(axis=0), out=self.master)
 
     def update(self, u_full: np.ndarray) -> None:
+        self._masters(np.asarray(u_full, float).reshape(1, -1, 6))
         if self.C is None:
             return
         v = self.C @ np.asarray(u_full, float).reshape(-1)
@@ -69,6 +111,8 @@ class DriftEnvelope:
 
     def update_many(self, U: np.ndarray) -> None:
         """``U`` (n_steps, n_full): every step at once."""
+        if len(U):
+            self._masters(np.asarray(U, float).reshape(len(U), -1, 6))
         if self.C is None or not len(U):
             return
         V = (self.C @ np.asarray(U, float).reshape(len(U), -1).T).T
@@ -76,6 +120,7 @@ class DriftEnvelope:
         self.min = V.min(axis=0) if self.min is None else np.minimum(self.min, V.min(axis=0))
 
     def as_dict(self) -> dict:
+        out = {} if self.master is None else {"master_drift": self.master}
         if self.max is None:
-            return {}
-        return {"drift_max": self.max, "drift_min": self.min, "drift_pairs": self.n}
+            return out
+        return {**out, "drift_max": self.max, "drift_min": self.min, "drift_pairs": self.n}

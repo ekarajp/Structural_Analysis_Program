@@ -36,13 +36,20 @@ def bilinear_asce41(disp: Sequence[float], force: Sequence[float], d_target: Opt
     if d_target is None:
         d_target = float(d[int(np.argmax(v))])
     d_target = min(d_target, float(d[-1]))
-    m = d <= d_target + 1e-15
-    dd, vv = d[m], v[m]
     v_t = float(np.interp(d_target, d, v))
+    # the curve up to the target - the target itself is its last point, on the line between
+    # the two points around it (QK01: with the target between two points the area stopped at
+    # the point before it, and the answer changed when a point was put in on the same line)
+    m = d < d_target * (1 - 1e-12) if d_target > 0 else d < d_target
+    dd, vv = np.append(d[m], d_target), np.append(v[m], v_t)
     A = _area(dd, vv)
 
     def disp_at(force):
-        k = int(np.argmax(vv >= force))
+        """Where the curve first reaches ``force`` (the end of the curve if it never does)."""
+        at = np.flatnonzero(vv >= force)
+        if not len(at):
+            return float(dd[-1])
+        k = int(at[0])
         if k == 0:
             return float(dd[0]) if vv[0] > 0 else 0.0
         return float(dd[k - 1] + (force - vv[k - 1]) * (dd[k] - dd[k - 1]) / (vv[k] - vv[k - 1]))

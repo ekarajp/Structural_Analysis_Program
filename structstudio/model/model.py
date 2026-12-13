@@ -275,6 +275,9 @@ class AnalysisOptions:
     # then analyses with it (never coarser than the automatic mesh: factor <= 1)
     fine_mesh_factor: Optional[float] = None  # automatic element size x this (1, 0.5, 0.25 ...)
     fine_mesh_report: str = ""  # what the check found (shown in the Fine mesh help)
+    # how the last check ended: "converged", "not_reached" (the finest mesh tried is kept),
+    # "not_applicable" / "failed" (no fine mesh); "" = not run (or a file of before 13 Dec 2026)
+    fine_mesh_status: str = ""
     fine_mesh_signature: str = ""  # geometry the check was run on (a later change is reported)
     fine_mesh_size_min: Optional[float] = None  # element sizes of the fine mesh (model length units)
     fine_mesh_size_max: Optional[float] = None

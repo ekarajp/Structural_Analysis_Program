@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Dict, Optional, Sequence
 
+import math
+
 import numpy as np
 
 from ..engine.nonlinear.runner import _piecewise_exact
@@ -44,5 +46,19 @@ def scale_to_target(record: GroundMotionRecord, target_T: Sequence[float], targe
     if T_range:
         m = (T >= T_range[0]) & (T <= T_range[1])
         T, Sa_t = T[m], Sa_t[m]
-    sp = response_spectrum(record, T, damping)
-    return float(np.exp(np.mean(np.log(Sa_t / sp["PSa"]))))
+    if not len(T):
+        raise ValueError("scale_to_target: no period of the target is in the range to match")
+    if not (np.all(np.isfinite(Sa_t)) and np.all(Sa_t > 0)):
+        raise ValueError("scale_to_target: the target spectrum must be finite and above 0 at every period "
+                         "that is matched")
+    sp = np.asarray(response_spectrum(record, T, damping)["PSa"], float)
+    if not (np.all(np.isfinite(sp)) and np.all(sp > 0)):
+        # (a record of zeros - or one that does not move the oscillator - has no factor that
+        #  brings it to the target: it gave a factor of infinity)
+        raise ValueError(f"scale_to_target: the record {getattr(record, 'name', '') or ''!s} has no response "
+                         f"(spectral acceleration {float(np.min(sp)):g} g) at a period that is matched - "
+                         f"it cannot be scaled to the target")
+    f = float(np.exp(np.mean(np.log(Sa_t / sp))))
+    if not (math.isfinite(f) and f > 0):
+        raise ValueError(f"scale_to_target: the scale factor is {f!r} - the record cannot be scaled to the target")
+    return f

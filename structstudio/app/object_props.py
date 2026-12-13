@@ -980,8 +980,11 @@ def results_summary(model, results, case=None) -> List[tuple]:
         rows.append(("  Shell mesh size", lo + (f" - {hi}" if len(sizes) > 1 else "") +
                      f" {dq.label('coordinates')} (automatic)"))
     mc = getattr(am, "mesh_check", None)
-    if mc:
-        e = 100 * float(mc.get("estimated_error", 0.0))
+    if mc and mc.get("estimated_error") is None:  # (no estimate: said so, never shown as 0 %)
+        rows.append(("  Mesh check", ("!not made - " if mc.get("status") == "failed" else "not made - ")
+                     + str(mc.get("reason") or "nothing to compare")))
+    elif mc:
+        e = 100 * float(mc["estimated_error"])
         tol = 100 * float(mc.get("tolerance", 0.01))
         txt = f"{e:.2f} % estimated (limit {tol:g} %)"
         rows.append(("  Mesh check", txt if mc.get("converged") else "!" + txt + " - refine the mesh"))

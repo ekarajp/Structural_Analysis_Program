@@ -266,6 +266,20 @@ class Results:
             return best, bound
         return np.array(self.displacement_envelope(case).governing(), float), True
 
+    def shown_displacement_events(self, case: str, comps: Sequence[int] = (0, 1, 2)):
+        """The displacement fields (n_nodes, 6, SI) that :meth:`shown_displacements` chooses
+        between, one at a time: the items of an Envelope of cases, each with its scale factor
+        (an item that is itself an Envelope: its items); any other case: its one field.  What is
+        between two joints - a member's deflected shape - is of one of these, never a blend of
+        the two ends' own (R01, QA Recheck-1853)."""
+        combos = self.model.load_combinations
+        if self.two_valued(case) and case in combos and combo_kind(combos[case].type) == "envelope":
+            for it in self._combo(case).items:
+                for D in self.shown_displacement_events(it.name, comps):
+                    yield D * float(it.scale)
+        else:
+            yield self.shown_displacements(case, comps)[0]
+
     def displacement_trace(self, case: str, point: Optional[str] = None, node: Optional[int] = None,
                            comps: Sequence[int] = (0, 1, 2)) -> dict:
         """Where the displacement a picture of ``case`` gives a joint comes from (P-F,
@@ -881,31 +895,31 @@ class Results:
         return np.array(out)
 
     def story_drift_history(self, case: str) -> List[dict]:
-        """Peak story drift ratios over a time history from the diaphragm (or monitored) joints."""
+        """Peak story drift ratios over a time history from the diaphragm (or monitored) joints.
+
+        ``Steps`` says what the peak is of: "all" - every step of the analysis (kept as it ran,
+        whatever ``save_every``), or "saved" - only the steps that were saved (results of before
+        13 Dec 2026 with ``save_every`` > 1: a peak between two saved steps is not in it)."""
+        from ..engine.drift_pairs import master_steps
         h = self._hist(case)
         out = []
         disp = h["displacements"]
         mon = h["monitor_nodes"]
-        st = self.am.story_towers  # several towers: each tower's diaphragms apart, from its own base
-        groups = {}
-        for c in self.am.constraints:
-            if c.master in mon and c.story in self.am.story_elevations:
-                groups.setdefault(st.get(c.story), []).append(
-                    (self.am.story_elevations[c.story], c.story, mon.index(c.master)))
-        for tw, stories in groups.items():
-            stories.sort()
-            prev_z, prev_i = None, None
-            elevs = [z for n, z in self.am.story_elevations.items() if st.get(n) == tw] if tw is not None \
-                else list(self.am.story_elevations.values())
-            base = min(elevs) if elevs else 0.0
-            for z, name, i in stories:
-                dz = z - (prev_z if prev_z is not None else base)
-                for comp, k in (("X", 0), ("Y", 1)):
+        steps = master_steps(self.am, mon)
+        every = (h.get("envelope") or {}).get("master_drift")
+        if every is not None and np.shape(every) != (len(steps), 2):
+            every = None  # (not of this list of stories)
+        n_all = getattr(self.model.load_cases.get(case), "n_steps", None)
+        whole = every is not None or (n_all is not None and len(disp) >= int(n_all) + 1)
+        for n, (tw, name, i, prev_i, dz) in enumerate(steps):
+            for comp, k in (("X", 0), ("Y", 1)):
+                if every is not None:
+                    peak = float(every[n][k])
+                else:
                     d = disp[:, i, k] - (disp[:, prev_i, k] if prev_i is not None else 0.0)
-                    row = {"Story": name, **({"Tower": tw} if tw is not None else {}), "Direction": comp,
-                           "MaxDrift": float(np.max(np.abs(d)) / dz) if dz else 0.0}
-                    out.append(row)
-                prev_z, prev_i = z, i
+                    peak = float(np.max(np.abs(d))) if len(d) else 0.0
+                out.append({"Story": name, **({"Tower": tw} if tw is not None else {}), "Direction": comp,
+                            "MaxDrift": peak / dz if dz else 0.0, "Steps": "all" if whole else "saved"})
         return out
 
     # ------------------------------------------------------------- modal

@@ -2500,10 +2500,37 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
     # frames: cubic (Hermite) deflected shape from the end translations and
     # rotations, so members bend and tilt with the joints (straight if released)
     d = plan.deflection(D, plan.el, plan.x, plan.H)
+    ring_d = plan.deflection(D, plan.ring_el, plan.ring_x, plan.ring_H) if len(plan.ring_el) else np.zeros((0, 3))
+    if mode is None and _is_envelope_of_cases(model, results, case):
+        # An Envelope of cases: each joint has the displacement of the item that moves it most.
+        # Between the joints the shape of each item is made apart and every station takes the
+        # item that moves it most - the two ends' vectors may be of different items, and one
+        # curve through them is no item's shape (R01: 0 at midspan for +9.5 / -9.5 mm).
+        d, ring_d, size, ring_size = None, None, None, None
+        for E in results.shown_displacement_events(case):
+            E = np.asarray(E, float)
+            de = plan.deflection(E, plan.el, plan.x, plan.H)
+            ne = np.linalg.norm(de, axis=1)
+            if d is None:
+                d, size = de, ne
+            else:
+                take = ne > size
+                d[take] = de[take]
+                size = np.maximum(size, ne)
+            if len(plan.ring_el):
+                re_ = plan.deflection(E, plan.ring_el, plan.ring_x, plan.ring_H)
+                rn = np.linalg.norm(re_, axis=1)
+                if ring_d is None:
+                    ring_d, ring_size = re_, rn
+                else:
+                    take = rn > ring_size
+                    ring_d[take] = re_[take]
+                    ring_size = np.maximum(ring_size, rn)
+        if ring_d is None:
+            ring_d = np.zeros((0, 3))
     FP = plan.base + scale * d
     FV = np.linalg.norm(d, axis=1) * fac
-    ring_pts = plan.ring_base + scale * plan.deflection(D, plan.ring_el, plan.ring_x, plan.ring_H) \
-        if len(plan.ring_el) else np.zeros((0, 3))
+    ring_pts = plan.ring_base + scale * ring_d if len(plan.ring_el) else np.zeros((0, 3))
     if len(FV):
         vmax = max(vmax, float(FV.max()))
     lut, (vmin, vmax), step = result_lut(0.0, vmax or 1e-12)
@@ -2817,6 +2844,16 @@ def value_trace_lines(model: Model, trace: dict) -> List[str]:
     if st:
         lines.append(f"extremes of {st['extremes']} steps; {st['recorded']} recorded")
     return lines + list(trace.get("notes") or [])
+
+
+def _is_envelope_of_cases(model: Model, results, case: str) -> bool:
+    """An Envelope combination of two or more values (the picture chooses an item per place)."""
+    from ..model.loads import combo_kind
+    combos = model.load_combinations
+    try:
+        return case in combos and combo_kind(combos[case].type) == "envelope" and bool(results.two_valued(case))
+    except Exception:
+        return False
 
 
 def displacement_is_bound(results, case: str) -> bool:

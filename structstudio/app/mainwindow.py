@@ -3327,6 +3327,10 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             if o.fine_mesh_signature and o.fine_mesh_signature != mesh_signature(self.doc.model):
                 cur += "<br><b style='color:#b26a00'>The model has changed since this check - run Check Mesh " \
                        "again.</b>"
+            if o.fine_mesh_status == "not_reached":
+                cur += "<br><b style='color:#b26a00'>The allowed error was not reached.</b>"
+        elif o.fine_mesh_status in ("failed", "not_applicable") and o.fine_mesh_report:
+            cur = o.fine_mesh_report + " (Use fine mesh is off.)"
         else:
             cur = "Not checked yet: run Check Mesh first (Use fine mesh is off until then)."
         QtWidgets.QMessageBox.information(self, "Fine mesh", self.FINE_MESH_TEXT + "<br><br><b>This model:</b> " + cur)
@@ -3394,18 +3398,38 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
     def _mesh_checked(self, info):
         self.doc.busy = False
         o = self.doc.model.options
-        o.fine_mesh_factor = float(info["factor"])
+        status = info.get("status") or ("converged" if info.get("converged") else "not_reached")
+        found = status in ("converged", "not_reached") and info.get("factor")
+        if found:
+            o.fine_mesh_factor = float(info["factor"])
+            o.fine_mesh_signature = info.get("signature", "")
+            o.fine_mesh_size_min = info.get("size_min")
+            o.fine_mesh_size_max = info.get("size_max")
+        else:  # (no fine mesh found: one found before is not kept as if this check had passed)
+            o.fine_mesh_factor = None
+            o.fine_mesh_signature = ""
+            o.fine_mesh_size_min = o.fine_mesh_size_max = None
+            o.use_fine_mesh = False
         o.fine_mesh_report = info["text"]
-        o.fine_mesh_signature = info.get("signature", "")
-        o.fine_mesh_size_min = info.get("size_min")
-        o.fine_mesh_size_max = info.get("size_max")
+        o.fine_mesh_status = status
         self.doc.changed_outside()
-        self.logger.log("Check Mesh: " + info["text"])
+        self.logger.log(("Check Mesh: " if found else "") + info["text"])
         self._sync_fine_mesh()
         dlg = getattr(self, "_progress_dlg", None)
         if dlg is not None:
-            dlg.finish(True, info["text"] + " - tick Use fine mesh to analyse with it")
-            dlg.setWindowTitle("Check Mesh - Finished")
+            if status == "converged":
+                dlg.finish(True, info["text"] + " - tick Use fine mesh to analyse with it")
+                dlg.setWindowTitle("Check Mesh - Finished")
+            elif status == "not_reached":
+                dlg.finish(False, info["text"] + ". The finest mesh tried is kept: Use fine mesh analyses with it, "
+                                                 "or set a smaller mesh size.")
+                dlg.percent.setText("Not reached")
+                dlg.setWindowTitle("Check Mesh - Allowed error not reached")
+            else:
+                dlg.finish(False, info["text"])
+                dlg.percent.setText("Not applicable" if status == "not_applicable" else "Failed")
+                dlg.setWindowTitle("Check Mesh - Not applicable" if status == "not_applicable"
+                                   else "Check Mesh - Failed")
         self.statusBar().showMessage("Check Mesh finished: " + info["text"], 12000)
 
     def _ask_unlock(self) -> bool:

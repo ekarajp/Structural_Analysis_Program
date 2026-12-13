@@ -61,7 +61,10 @@ class GroundMotionRecord:
         else:
             t5 = t95 = 0.0
         return {"PGA": float(np.abs(self.acc_g).max()), "PGV": float(np.abs(v).max()), "PGD": float(np.abs(d).max()),
-                "AriasIntensity": ia, "D5_95": t95 - t5, "CAV": float(np.sum(np.abs(a)) * dt)}
+                "AriasIntensity": ia, "D5_95": t95 - t5,
+                # (the integral of |a| over the record's duration, as the other measures: trapezoids -
+                #  a sum of every point times dt counted one step more than the record lasts)
+                "CAV": float(np.sum(0.5 * (np.abs(a[1:]) + np.abs(a[:-1]))) * dt)}
 
 
 class RecordError(ValueError):
@@ -98,6 +101,11 @@ def _check_dt(dt, path: str) -> float:
     return float(dt)
 
 
+_AT2_UNITS = {**{w: 1.0 for w in ("G", "G'S", "GS")},
+              **{w: 1.0 / G for w in ("M/S2", "M/S/S", "M/SEC2", "M/SEC/SEC", "M/SS")},
+              **{w: 0.01 / G for w in ("CM/S2", "CM/S/S", "CM/SEC2", "CM/SEC/SEC", "CM/SS", "GAL", "GALS")}}
+
+
 def read_peer_at2(path: str) -> GroundMotionRecord:
     """PEER NGA ``.AT2`` file (acceleration in g, NPTS / DT header line).  The file must hold
     exactly the NPTS values it states, all finite, at a time step > 0: a file cut short (or
@@ -128,7 +136,20 @@ def read_peer_at2(path: str) -> GroundMotionRecord:
     dt = _check_dt(dt, path)
     if npts <= 0:
         raise RecordError(f"{name}: NPTS must be > 0 (it is {npts})")
-    vals = [v for _n, row in _numbers(lines[4:], 5, path) for v in row]
+    # the unit the header states ("... IN UNITS OF G"): g as PEER writes it, or another one it
+    # names - never read as g when the header says otherwise (a record in m/s2 was 9.8 times
+    # too strong); a unit that is not known is refused, not guessed
+    factor = 1.0
+    for ln in header:
+        mu = re.search(r"UNITS?\s+OF\s+([^\s,;]+)", ln, re.I)
+        if mu:
+            word = mu.group(1).strip().strip(".").upper().replace("^", "").replace("**", "").replace("\u00b2", "2")
+            factor = _AT2_UNITS.get(word)
+            if factor is None:
+                raise RecordError(f"{name}: the header gives the acceleration in units of {mu.group(1)!r}, which "
+                                  f"is not known here (g, m/s2, cm/s2, gal) - read it with read_record and its units")
+            break
+    vals = [v * factor for _n, row in _numbers(lines[4:], 5, path) for v in row]
     if len(vals) != npts:
         diff = npts - len(vals)
         raise RecordError(f"{name}: the header states NPTS = {npts} but the file holds {len(vals)} value(s) - "
