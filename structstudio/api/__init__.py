@@ -27,6 +27,14 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     def report(pct, msg):
         if progress is not None:
             progress(float(min(max(pct, 0.0), 100.0)), msg)
+
+    # A rejected case can itself cause UNKNOWN_CASE / NO_LOAD_CASES.
+    # Report the actionable source error first, also for explicit case lists.
+    if getattr(model, "import_issues", None):
+        issues = [dg.Issue("error", f"{e.code}: {e.message}") for e in model.validate()
+                  if e.code == "IMPORT_INCOMPLETE"]
+        if issues:
+            raise dg.AnalysisError(issues, "IMPORT_INCOMPLETE")
     if cases is not None:  # (an iterator is read once: the mesh check and the run take the same names)
         cases = [cases] if isinstance(cases, str) else list(cases)
         unknown = [c for c in cases if c not in model.load_cases]

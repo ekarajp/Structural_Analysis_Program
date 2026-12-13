@@ -8,6 +8,7 @@ Concrete opacity, which bars (longitudinal, stirrups / ties), beams / columns, f
 the views (3-D, plan, the two elevations) are set at the top."""
 from __future__ import annotations
 
+from itertools import product
 from typing import Optional, Sequence
 
 import numpy as np
@@ -284,6 +285,9 @@ class Rebar3DWindow(QtWidgets.QDialog):
             a._kind = kind
             self.bar_actors[kind] = a
             self.ren.AddActor(a)
+        # _rescale_camera moved the eye before these new (possibly rescaled)
+        # actors existed. Update depth against the geometry actually drawn.
+        self.ren.ResetCameraClippingRange()
         self._style()
         marked = getattr(self, "joint", None)
         self.joint_actors = []  # (taken away with everything else above)
@@ -481,9 +485,34 @@ class Rebar3DWindow(QtWidgets.QDialog):
             cam.SetPosition(*[k * v for v in cam.GetPosition()])
             cam.SetFocalPoint(*[k * v for v in cam.GetFocalPoint()])
             cam.SetParallelScale(k * cam.GetParallelScale())
-            self.ren.ResetCameraClippingRange()
         except Exception:  # (no camera yet)
             pass
+
+    def _keep_in_view(self):
+        """Limit the preset zoom if a projected corner crosses the viewport.
+
+        In perspective the nearer column can extend past the bottom after
+        ResetCamera + zoom, even in a wide window. Fit the visible box with
+        a small margin without changing the view direction or focal point.
+        """
+        size = np.asarray(self.ren.GetSize(), float)
+        box = np.asarray(self.ren.ComputeVisiblePropBounds(), float).reshape(3, 2)
+        if np.any(size <= 0) or np.any(box[:, 0] > box[:, 1]):
+            return
+        radius = 0.
+        for xyz in product(*box):
+            self.ren.SetWorldPoint(*xyz, 1.)
+            self.ren.WorldToDisplay()
+            xy = np.asarray(self.ren.GetDisplayPoint()[:2])
+            radius = max(radius, float(np.max(np.abs(2. * xy / size - 1.))))
+        if radius > .96:
+            cam = self.ren.GetActiveCamera()
+            factor = radius / .96
+            if cam.GetParallelProjection():
+                cam.SetParallelScale(cam.GetParallelScale() * factor)
+            else:
+                tangent = np.tan(np.radians(cam.GetViewAngle()) / 2.)
+                cam.SetViewAngle(float(np.degrees(2. * np.arctan(tangent * factor))))
 
     def set_view(self, name: str):
         """The model windows' views: 3D (perspective, from -X -Y above), Plan, X / Y elevations
@@ -494,6 +523,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
             self.ren.GetActiveCamera().Zoom(1.15)
         else:
             set_view(self.ren, {"3D": "3d", "Plan": "plan", "X": "xz", "Y": "yz"}[name])
+        self._keep_in_view()
         self.ren.ResetCameraClippingRange()
         self._render()
 

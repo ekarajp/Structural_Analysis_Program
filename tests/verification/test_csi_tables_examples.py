@@ -34,8 +34,12 @@ def _rows(name, data_dir, results):
 @have_etabs
 @pytest.mark.parametrize("name", ["Example02", "Example04", "Example05", "Example06", "Example07", "Example08",
                                   "Example09"])
-def test_etabs_tables_frames_match_etabs21(name):
-    rows = _rows(name, ETABS_TABLES, ETABS_RESULTS)
+def test_etabs_tables_frames_match_etabs21(name, request):
+    tables = ETABS_TABLES
+    if name == "Example02":
+        assert os.path.isfile(os.path.join(tables, "Example 02.ETABS.tables.txt")), "missing ETABS table"
+        tables = str(request.getfixturevalue("etabs02_complete_tables").parent)
+    rows = _rows(name, tables, ETABS_RESULTS)
     assert {r.quantity for r in rows} >= {"joint displacement", "base reaction"}
     for r in rows:
         assert r.quantity != "ERROR", r.notes

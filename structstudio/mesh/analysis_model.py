@@ -226,11 +226,14 @@ class AnalysisModel:
     story_elevations: Dict[str, float] = field(default_factory=dict)
     story_towers: Dict[str, str] = field(default_factory=dict)  # story -> tower (several towers only)
     warnings: List[str] = field(default_factory=list)
-    # load panels: {panel name: {pattern: (applied, carried)}} totals (force, SI) for checks
+    # load panels: {panel name: {pattern: (applied, carried)}} totals (force, model units) for checks
     panel_report: Dict[str, Dict[str, Tuple[float, float]]] = field(default_factory=dict)
     gravity: float = 9.80665
     auto_sizes: Dict[str, float] = field(default_factory=dict)  # area -> automatic mesh size (SI)
     mesh_check: Optional[dict] = None  # result of the mesh refinement check (api.analyze)
+
+    # Per-item coverage and global forces before summing signed magnitudes.
+    panel_checks: Dict[str, Dict[str, List[dict]]] = field(default_factory=dict)
 
     # -------------------------------------------------------------- helpers
     @property

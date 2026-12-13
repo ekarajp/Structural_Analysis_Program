@@ -283,10 +283,12 @@ class ColumnSectionView(_View):
         self.pattern, self.free, self.free_problem = bool(pattern), list(free or []), problem
         self.hand_ties = list(ties or [])
         self.problem = self._check()
+        self._fit_labels()
         self.update()
 
     def set_marks(self, marks, note: str = ""):
         self.marks, self.marks_note = list(marks or []), note
+        self._fit_labels()
         self.update()
 
     def set_data(self, shape, n2, n3, n_round, db, tie_d, cover, legs2, legs3, k, unit):
@@ -294,7 +296,38 @@ class ColumnSectionView(_View):
         self.db, self.tie_d, self.cover, self.legs2, self.legs3 = db, tie_d, cover, legs2, legs3
         self.k, self.unit = k, unit
         self.problem = self._check()
+        self._fit_labels()
         self.update()
+
+    def _labels(self, width):
+        """Wrap dimensions, joint information and warnings in their own measured rows."""
+        circle = "d" in self.shape
+        W = self.shape["d"] if circle else self.shape["b"]
+        H = self.shape["d"] if circle else self.shape["h"]
+        if circle:
+            n_all = (self.n_round if self.pattern else 0) + len(self.free)
+            txt = f"D {length_text(W * self.k, self.unit, True)} {self.unit},  {n_all} bars"
+        else:
+            txt = f"{length_text(W * self.k, self.unit, True)} (local 3) x " \
+                  f"{length_text(H * self.k, self.unit, True)} (local 2) {self.unit},  " \
+                  f"{(2 * self.n2 + 2 * self.n3 - 4 if self.pattern else 0) + len(self.free)} bars"
+        font = self.font()
+        font.setPointSizeF(max(7.0, font.pointSizeF() - 1))
+        fm = QtGui.QFontMetrics(font)
+        flags = QtCore.Qt.AlignCenter | QtCore.Qt.TextWordWrap
+        bounds = QtCore.QRect(0, 0, width - 4, 10000)
+        if any(fm.horizontalAdvance(word) > bounds.width()
+               for line in (txt, self.marks_note, self.problem) for word in line.split()):
+            flags |= QtCore.Qt.TextWrapAnywhere
+
+        def height(line):
+            return fm.boundingRect(bounds, int(flags), line).height() + 4 if line else 0
+        return txt, font, flags, height(self.marks_note), height(txt), height(self.problem)
+
+    def _fit_labels(self):
+        if self.shape:
+            *_, top, title, warning = self._labels(self.minimumWidth() - 8)
+            self.setMinimumHeight(max(240, 156 + top + title + warning))
 
     def _check(self) -> str:
         if not self.shape:
@@ -335,8 +368,10 @@ class ColumnSectionView(_View):
         circle = "d" in self.shape
         W = self.shape["d"] if circle else self.shape["b"]
         H = self.shape["d"] if circle else self.shape["h"]
-        s = min((r.width() - 60) / W, (r.height() - 60) / H)
-        cx, cy = r.center().x() + 10, r.center().y() - 12
+        txt, font, flags, note_h, title_h, problem_h = self._labels(r.width())
+        drawing = r.adjusted(0, note_h + 6, 0, -title_h - problem_h - 8)
+        s = min((drawing.width() - 64) / W, (drawing.height() - 12) / H)
+        cx, cy = drawing.center().x() + 16, drawing.center().y()
         p.setPen(_pen(fg, 1.2))
         p.setBrush(concrete)
         tie_pen = _pen("#555" if bg.lightness() > 128 else "#bbb", max(1.0, td * s))
@@ -379,12 +414,12 @@ class ColumnSectionView(_View):
                 y = cy + ys[i] * s
                 _crosstie(p, cx - x0 * s, y, cx + x0 * s, y, R, R, rcol, tail)
         if not circle:  # the local axes: 2 up the depth, 3 across the width
-            ax, ay = r.left() + 14, r.bottom() - 54
+            ax, ay = r.left() + 10, cy + H * s / 2 - 8
             p.setPen(_pen(fg, 1.2))
             p.drawLine(QtCore.QPointF(ax, ay), QtCore.QPointF(ax, ay - 30))
-            p.drawLine(QtCore.QPointF(ax, ay), QtCore.QPointF(ax + 30, ay))
+            p.drawLine(QtCore.QPointF(ax, ay), QtCore.QPointF(ax + 18, ay))
             p.drawText(QtCore.QPointF(ax - 4, ay - 34), "2")
-            p.drawText(QtCore.QPointF(ax + 33, ay + 4), "3")
+            p.drawText(QtCore.QPointF(ax + 20, ay + 4), "3")
         p.setPen(_pen(fg, 0.8))
         p.setBrush(QtGui.QColor("#c0392b"))
         rad = max(2.0, db * s / 2)
@@ -408,24 +443,15 @@ class ColumnSectionView(_View):
                 p.drawLine(QtCore.QPointF(mx - mr, my - mr), QtCore.QPointF(mx + mr, my + mr))
                 p.drawLine(QtCore.QPointF(mx - mr, my + mr), QtCore.QPointF(mx + mr, my - mr))
         p.setPen(fg)
-        f = p.font()
-        f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
-        p.setFont(f)
+        p.setFont(font)
         if self.marks_note:
-            p.drawText(QtCore.QRectF(r.left(), r.top() + 2, r.width(), 16), QtCore.Qt.AlignCenter, self.marks_note)
-        bottom = cy + H * s / 2
-        if circle:
-            n_all = (self.n_round if self.pattern else 0) + len(self.free)
-            txt = f"D {length_text(W * self.k, self.unit, True)} {self.unit},  {n_all} bars"
-        else:
-            txt = f"{length_text(W * self.k, self.unit, True)} (local 3) x " \
-                  f"{length_text(H * self.k, self.unit, True)} (local 2) {self.unit},  " \
-                  f"{(2 * self.n2 + 2 * self.n3 - 4 if self.pattern else 0) + len(self.free)} bars"
-        p.drawText(QtCore.QRectF(r.left(), bottom + 4, r.width(), 16), QtCore.Qt.AlignCenter, txt)
+            p.drawText(QtCore.QRectF(r.left(), r.top(), r.width(), note_h), flags, self.marks_note)
+        title_y = cy + H * s / 2 + 6
+        p.drawText(QtCore.QRectF(r.left(), title_y, r.width(), title_h), flags, txt)
         if self.problem:
             p.setPen(QtGui.QColor("#c0392b"))
-            p.drawText(QtCore.QRectF(r.left(), bottom + 20, r.width(), 32), QtCore.Qt.AlignCenter |
-                       QtCore.Qt.TextWordWrap, self.problem)
+            p.drawText(QtCore.QRectF(r.left(), title_y + title_h, r.width(), problem_h),
+                       flags, self.problem)
 
 
 def _inner(n_bars: int, legs: int) -> List[int]:

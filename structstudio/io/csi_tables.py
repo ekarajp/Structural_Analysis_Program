@@ -28,11 +28,14 @@ names are mapped to the field keys as well.
 from __future__ import annotations
 
 import glob
+import math
 import os
 import re
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
@@ -53,12 +56,33 @@ def norm(text) -> str:
 # numbers that could not be read (or are ambiguous): (field, text, reason), collected
 # while a model is imported and reported by the importer with the table name
 PARSE_PROBLEMS: List[Tuple[str, str, str, str]] = []  # (table, field, text, reason)
-_CURRENT_FIELD = [""]
-CURRENT_TABLE = [""]
+# Standalone callers of to_float can still inspect PARSE_PROBLEMS. A model build
+# (including a nested or parallel import) owns a separate diagnostic buffer.
+_TABLE = ContextVar("csi_table", default="")
+_PROBLEMS = ContextVar("csi_parse_problems", default=None)
+
+
+def parsing_problems():
+    problems = _PROBLEMS.get()
+    return PARSE_PROBLEMS if problems is None else problems
+
+
+@contextmanager
+def parse_scope():
+    table, problems = _TABLE.set(""), _PROBLEMS.set([])
+    try:
+        yield
+    finally:
+        _PROBLEMS.reset(problems)
+        _TABLE.reset(table)
+
+
+def reading_table(name: str):
+    _TABLE.set(name)
+
 
 _MINUS = "\u2212\u2012\u2013\u2014\ufe63\uff0d"  # minus sign, dashes used as minus
 _SPACES = "\u00a0\u2009\u202f\u2007"  # no-break / thin spaces (digit grouping)
-_NUM_TAIL = re.compile(r"^\s+\S")  # "10 (Centroid)", "1.2E+03 kN": text after a space
 
 
 def _number(t: str) -> Tuple[Optional[float], Optional[str]]:
@@ -75,8 +99,8 @@ def _number(t: str) -> Tuple[Optional[float], Optional[str]]:
     if not m:
         return None, "not a number"
     body, tail = m.group(0).rstrip(), t[len(m.group(0).rstrip()):]
-    if tail and not _NUM_TAIL.match(tail):
-        return None, "not a number"
+    if tail:
+        return None, "a number with unexpected trailing text or an inline unit"
     sign = ""
     if body[0] in "+-":
         sign, body = body[0], body[1:]
@@ -123,24 +147,34 @@ def _number(t: str) -> Tuple[Optional[float], Optional[str]]:
     return float(sign + (ip or "0") + "." + (fp or "0") + exp), None
 
 
-def to_float(value, default: Optional[float] = None) -> Optional[float]:
+def to_float(value, default: Optional[float] = None, *, field_name="") -> Optional[float]:
     if value is None:
         return default
     if isinstance(value, bool):
         return 1.0 if value else 0.0
-    if isinstance(value, (int, float)):
-        return float(value)
     t = str(value).strip()
     if not t:
         return default
+    # CSI's insertion-point enumeration, not permission to discard arbitrary
+    # trailing text (e.g. a force "1500 lb" in a kip/in file).
+    if field_name.lower() in ("cardinalpoint", "cardinalpt", "cardinal"):
+        t = re.sub(r"^([1-9]|1[01])\s+\([^()]+\)$", r"\1", t)
+    elif not field_name and t == "10 (Centroid)":
+        t = "10"
     try:
-        return float(t)
-    except ValueError:
-        pass
-    v, why = _number(t)
+        if "_" in t:
+            raise ValueError
+        v, why = float(t), None
+    except (ValueError, OverflowError):
+        v, why = _number(t)
     if v is not None:
-        return v
-    PARSE_PROBLEMS.append((CURRENT_TABLE[0], _CURRENT_FIELD[0], t, why))
+        if not math.isfinite(v):
+            why = "non-finite or outside numeric range"
+        elif v == 0.0 and re.search("[1-9]", re.split("[eE]", t, maxsplit=1)[0]):
+            why = "too small to represent (underflow)"
+        else:
+            return v
+    parsing_problems().append((_TABLE.get(), field_name, t, why))
     return default
 
 
@@ -169,6 +203,13 @@ class Table:
     rows: List[Dict[str, object]] = field(default_factory=list)
     units: Dict[str, str] = field(default_factory=dict)  # normalised field -> unit label
     source_name: str = ""  # retained when an installed field dictionary renames this table
+    # Physical sheet name and its own units, over a half-open interval of rows.
+    # An empty unit map means model units, not the preceding sheet's units.
+    unit_blocks: List[Tuple[int, int, str, Dict[str, str]]] = field(default_factory=list)
+
+    def blocks(self):
+        return self.unit_blocks or [(0, len(self.rows), self.report_name, self.units)]
+
 
     @property
     def report_name(self) -> str:
@@ -213,11 +254,7 @@ def get(row: Dict[str, object], *aliases: str, default=None):
 
 
 def getf(row, *aliases, default: Optional[float] = None) -> Optional[float]:
-    _CURRENT_FIELD[0] = aliases[0] if aliases else ""
-    try:
-        return to_float(get(row, *aliases), default)
-    finally:
-        _CURRENT_FIELD[0] = ""
+    return to_float(get(row, *aliases), default, field_name=aliases[0] if aliases else "")
 
 
 def gets(row, *aliases, default: Optional[str] = None) -> Optional[str]:
@@ -245,8 +282,12 @@ class TableSet:
             for f in table.fields:
                 if f not in old.fields:
                     old.fields.append(f)
+            if old.unit_blocks or table.unit_blocks or old.units or table.units:
+                start = len(old.rows)
+                old.unit_blocks = list(old.blocks()) + [
+                    (start + a, start + b, name, units) for a, b, name, units in table.blocks()]
+                old.units = {**table.units, **old.units}  # representative units only, for inference
             old.rows += table.rows
-            old.units.update(table.units)
             return old
         self.tables[k] = table
         return table
@@ -298,6 +339,16 @@ class TableSet:
                     if disp in row and fkey not in row:
                         row[fkey] = row.pop(disp)
                         renamed += 1
+            def mapped(units):
+                result = {}
+                for key, label in units.items():
+                    dest = fmap.get(key, key)
+                    if dest in result and result[dest] != label:
+                        raise ImportRefused(f"Conflicting units in {t.report_name!r}, column {dest!r}")
+                    result[dest] = label
+                return result
+            t.units = mapped(t.units)
+            t.unit_blocks = [(a, b, title, mapped(units)) for a, b, title, units in t.unit_blocks]
             if norm(tkey) != t.key:
                 del self.tables[t.key]
                 t.source_name = t.report_name
@@ -367,9 +418,17 @@ def looks_like_text_tables(text: str) -> bool:
 
 def _parse_record(line: str) -> List[Tuple[str, str]]:
     out = []
-    for m in _FIELD.finditer(line):
+    fields = list(_FIELD.finditer(line))
+    for i, m in enumerate(fields):
         name = m.group(1) if m.group(1) is not None else m.group(2)
         val = m.group(4) if m.group(3).startswith('"') else m.group(3)
+        # Keep trailing text after an unquoted numeric token ("F3=-1500 lb")
+        # for field validation. Taking just the numeric prefix changes units.
+        if val and re.match(r"^[+-]?[.,]?\d", val):
+            following = fields[i+1].start() if i + 1 < len(fields) else len(line)
+            tail = line[m.end():following].strip()
+            if tail and not tail.startswith((";", "//", "#")):
+                val += " " + tail
         out.append((name, val if val is not None else ""))
     return out
 
@@ -476,7 +535,17 @@ def _units_row(fields, first, rest) -> bool:
     for j, (f, c) in enumerate(zip(fields, first)):
         if c in (None, ""):
             continue
-        if not isinstance(c, str) or to_float(c) is not None:
+        if not isinstance(c, str):
+            return False
+        word = c.strip().lower()
+        if word in {"yes", "no", "true", "false", "on", "off"}:
+            return False
+        # "N" may also be newtons, so restrict the one-letter boolean
+        # interpretation to support directions.
+        if word in {"n", "y"} and norm(f) in {"ux", "uy", "uz", "rx", "ry", "rz",
+                                                "u1", "u2", "u3", "r1", "r2", "r3"}:
+            return False
+        if _number(c)[0] is not None:
             return False
         if (j == 0 or norm(f) in _NAME_FIELDS) and c.strip().lower() not in _UNIT_WORDS:
             return False
@@ -490,14 +559,6 @@ def _formula_problems(path: str) -> List[str]:
     Their value cannot be known without running the formula - which is not done; they are
     named (sheet, cell, formula) and the import stops (CI01, 2026-12-12: such a cell was read
     as empty and a load of 1.5 kip became zero without a word)."""
-    import zipfile
-    try:
-        with zipfile.ZipFile(path) as z:
-            has = any(b"<f" in z.read(n) for n in z.namelist() if n.startswith("xl/worksheets/") and n.endswith(".xml"))
-    except (zipfile.BadZipFile, KeyError, OSError):
-        return []
-    if not has:
-        return []
     import openpyxl
     from openpyxl.utils import get_column_letter
     out: List[str] = []
@@ -506,17 +567,23 @@ def _formula_problems(path: str) -> List[str]:
     try:
         for wv, wf in zip(values.worksheets, formulas.worksheets):
             title = None
-            for i, (rv, rf) in enumerate(zip(wv.iter_rows(values_only=True), wf.iter_rows(values_only=True)), 1):
-                if i == 1 and rv and _cell_str(rv[0]).upper().startswith("TABLE:"):
-                    title = _cell_str(rv[0])[6:].strip().strip('"')
-                for j, f in enumerate(rf, 1):
-                    if not (isinstance(f, str) and f.startswith("=")):
+            # XML namespaces and array/data-table formulas are normal Excel
+            # constructs. Test cell types, not literal "<f" bytes or "=" strings.
+            for i, (rv, rf) in enumerate(zip(wv.iter_rows(), wf.iter_rows()), 1):
+                if i == 1 and rv and _cell_str(rv[0].value).upper().startswith("TABLE:"):
+                    title = _cell_str(rv[0].value)[6:].strip().strip('"')
+                for j, cell in enumerate(rf, 1):
+                    stored = rv[j - 1] if j <= len(rv) else None
+                    v = stored.value if stored is not None else None
+                    formula = cell.data_type == "f"
+                    error = (stored is not None and stored.data_type == "e") or (
+                        formula and isinstance(v, str) and v.strip() in _EXCEL_ERRORS)
+                    if not error and not (formula and v in (None, "")):
                         continue
-                    v = rv[j - 1] if j - 1 < len(rv) else None
-                    if v is None or (isinstance(v, str) and v.strip() in _EXCEL_ERRORS):
-                        why = "no stored result" if v is None else f"the error {v.strip()}"
-                        where = f"sheet {wv.title!r}" + (f" ({title})" if title else "")
-                        out.append(f"{where}, cell {get_column_letter(j)}{i}: {f[:40]} has {why}")
+                    why = f"the error {v}" if error else "no stored result"
+                    where = f"sheet {wv.title!r}" + (f" ({title})" if title else "")
+                    f = str(getattr(cell.value, "text", cell.value)) if formula else "cell"
+                    out.append(f"{where}, cell {get_column_letter(j)}{i}: {f[:40]} has {why}")
     finally:
         values.close()
         formulas.close()
@@ -531,7 +598,7 @@ def read_xlsx_tables(path: str) -> TableSet:
     bad = _formula_problems(path)
     if bad:
         raise ImportRefused(
-            f"{len(bad)} cell(s) hold a formula whose value is not in the file: " + "; ".join(bad[:8])
+            f"{len(bad)} cell(s) hold an error or a formula without a usable result: " + "; ".join(bad[:8])
             + (" ..." if len(bad) > 8 else "") + ". Open the workbook in Excel and save it, or type the values - "
             "nothing was imported")
     ts = TableSet(source=path, container="xlsx")
@@ -560,7 +627,7 @@ def read_xlsx_tables(path: str) -> TableSet:
             if data and _units_row(fields, data[0], [r for r in data[1:6] if r is not None]):
                 u = [_cell_str(c) for c in data[0]]
                 t.units = {norm(f): unit for f, unit in zip(fields, u)
-                           if f and unit and unit.strip().lower() not in _UNIT_WORDS}
+                           if f and unit and unit.strip().lower() not in _UNIT_WORDS - {"unitless"}}
                 data = data[1:]
             for rec in data:
                 if rec is None or all(c is None or c == "" for c in rec):
@@ -568,6 +635,7 @@ def read_xlsx_tables(path: str) -> TableSet:
                 row = {norm(f): _cell_str(c) for f, c in zip(fields, rec) if f and c is not None and c != ""}
                 if row:
                     t.rows.append(row)
+            t.unit_blocks = [(0, len(t.rows), ws.title, t.units)]
             ts.add(t)
     finally:
         wb.close()

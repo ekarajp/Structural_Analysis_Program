@@ -38,7 +38,10 @@ def _mass_text(size: RebarSize, units) -> str:
     a * (the note under the table says what the * is)."""
     from ..model.properties import rebar_mass
     mass, nominal = rebar_mass(size, units)
-    return _fmt(mass, 3) + ("" if nominal else " *")
+    if nominal:
+        from .numbers import format_number
+        return format_number(mass, "")
+    return _fmt(mass, 3) + " *"
 
 
 class RebarSizesDialog(QtWidgets.QDialog):
@@ -49,6 +52,10 @@ class RebarSizesDialog(QtWidgets.QDialog):
         self.du = DisplayUnits.of(self.model)
         self.sizes: Dict[str, RebarSize] = copy.deepcopy(self.model.rebar_sizes)
         self.renames: Dict[str, str] = {}  # first name -> name now (the rebar sets follow on OK)
+        # Only the rows that existed at opening have an origin. Importing a new DB20
+        # after moving DB20 to Core20 must never redirect the old DB20's references.
+        self._origin = {name: name for name in self.sizes}
+        self._invalid = {}  # (row, col) -> (typed text, reason)
         self.setWindowTitle("Reinforcing Bar Sizes")
         self.resize(640, 460)
         lay = QtWidgets.QHBoxLayout(self)
@@ -66,6 +73,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
         self.mass_note.setStyleSheet("color: #666")
         left.addWidget(self.mass_note)
         self.error = QtWidgets.QLabel("")
+        self.error.setTextFormat(QtCore.Qt.PlainText)
         self.error.setStyleSheet("color: #c0392b")
         self.error.setWordWrap(True)
         left.addWidget(self.error)
@@ -85,6 +93,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
             side.addWidget(b)
         side.addStretch(1)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.ok_button = bb.button(QtWidgets.QDialogButtonBox.Ok)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         side.addWidget(bb)
@@ -98,24 +107,39 @@ class RebarSizesDialog(QtWidgets.QDialog):
         t.setRowCount(len(self.sizes))
         for i, s in enumerate(self.sizes.values()):
             vals = (s.name, s.standard or "(user)", _fmt(s.diameter * self.du.factor("section_dim")),
-                    _fmt(s.area * self.du.factor("section_area")), _mass_text(s, self.model.units))
+                    _fmt(s.area * self.du.factor("section_area"), 6), _mass_text(s, self.model.units))
             for j, v in enumerate(vals):
-                it = QtWidgets.QTableWidgetItem(v)
+                it = t.item(i, j)
+                if it is None:
+                    it = QtWidgets.QTableWidgetItem()
+                    t.setItem(i, j, it)
+                bad = self._invalid.get((i, j))
+                it.setText(bad[0] if bad else v)
+                hint = v
+                if j == 2:
+                    hint = _fmt(s.diameter * self.du.factor("section_dim"), 15)
+                elif j == 3:
+                    hint = _fmt(s.area * self.du.factor("section_area"), 15)
+                it.setToolTip(bad[1] if bad else hint)
+                it.setForeground(QtGui.QBrush(QtGui.QColor("#c0392b")) if bad else QtGui.QBrush())
                 it.setData(QtCore.Qt.UserRole, s.name)
                 if j in (1, 4):
                     it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
                 if j >= 2:
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                t.setItem(i, j, it)
         t.resizeColumnsToContents()
         t.blockSignals(False)
         if select:
             t.clearSelection()
             for i in range(t.rowCount()):
-                if t.item(i, 0).text() in select:
+                if t.item(i, 0).data(QtCore.Qt.UserRole) in select:
                     t.selectRow(i)
-        self.btn_delete.setEnabled(bool(self.sizes))
-        self.btn_export.setEnabled(bool(self.sizes))
+        for button in (self.btn_import, self.btn_catalog, self.btn_add, self.ok_button):
+            button.setEnabled(not self._invalid)
+        self.btn_delete.setEnabled(bool(self.sizes) and not self._invalid)
+        self.btn_export.setEnabled(bool(self.sizes) and not self._invalid)
+        if self._invalid:
+            self.error.setText(next(iter(self._invalid.values()))[1] + " · Correct the red cells before continuing.")
         self.mass_note.setVisible(any(" *" in (t.item(i, 4).text() if t.item(i, 4) else "") for i in range(t.rowCount())))
 
     def _edited(self, item):
@@ -124,6 +148,8 @@ class RebarSizesDialog(QtWidgets.QDialog):
         if s is None:
             return
         txt = item.text().strip()
+        key = item.row(), item.column()
+        self._invalid.pop(key, None)
         self.error.setText("")
         try:
             if item.column() == 0:
@@ -133,15 +159,20 @@ class RebarSizesDialog(QtWidgets.QDialog):
                     raise ValueError(f"{txt!r} already exists")
                 s.name = txt
                 self.sizes = {(txt if k == old else k): v for k, v in self.sizes.items()}
-                if txt != old:  # (the rebar sets follow the new name on OK)
-                    first = next((o for o, nw in self.renames.items() if nw == old), old)
-                    self.renames[first] = txt
+                if old in self._origin:
+                    self._origin[txt] = self._origin.pop(old)
+                    self.renames = {origin: now for now, origin in self._origin.items() if now != origin}
             elif item.column() == 2:
                 d = _positive(txt, "diameter") / self.du.factor("section_dim")
                 if not (math.isfinite(d) and d > 0):
                     raise ValueError("diameter must be a finite number > 0")
-                s.diameter = d
-                s.area = math.pi * d * d / 4.0  # a new diameter: nominal area of a round bar
+                area = math.pi * d * d / 4.0
+                if not (math.isfinite(area * self.du.factor("section_area")) and area > 0):
+                    raise ValueError("diameter must give a finite, positive area")
+                # A valid new diameter recomputes this row's area, replacing even
+                # uncommitted area text. Keep other cells' validation intact.
+                self._invalid.pop((item.row(), 3), None)
+                s.diameter, s.area = d, area
                 s.standard = ""
                 s.mass = None  # (no longer the size of the standard: its mass is worked out)
             elif item.column() == 3:
@@ -152,25 +183,18 @@ class RebarSizesDialog(QtWidgets.QDialog):
                 s.standard = ""
                 s.mass = None
         except ValueError as exc:
-            self.error.setText(str(exc))
-            col = item.column()
-            self.refresh(select=[s.name])
-            row = list(self.sizes).index(s.name)  # (the text typed kept in the cell, to be put right)
-            cell = self.table.item(row, col)
-            if cell is not None:
-                self.table.blockSignals(True)
-                cell.setText(txt)
-                cell.setForeground(QtGui.QBrush(QtGui.QColor("#c0392b")))
-                self.table.blockSignals(False)
-            return
+            self._invalid[key] = (txt, str(exc))
         self.refresh(select=[s.name])
 
     def selected(self) -> List[str]:
         rows = sorted({i.row() for i in self.table.selectedIndexes()})
-        return [self.table.item(r, 0).text() for r in rows]
+        return [self.table.item(r, 0).data(QtCore.Qt.UserRole) for r in rows]
 
     # -- actions
     def add(self):
+        if self._invalid:
+            return
+        self.error.clear()
         k = 1
         while f"Bar{k}" in self.sizes:
             k += 1
@@ -182,19 +206,54 @@ class RebarSizesDialog(QtWidgets.QDialog):
         self.table.editItem(self.table.item(row, 0))
 
     def delete(self):
+        if self._invalid:
+            return
+        from ..model.reinforcement import rebar_size_users
+        users = rebar_size_users(self.model.design, self.model.frames)
         names = self.selected()
-        for n in names:
-            self.sizes.pop(n, None)
+        for name in names:
+            used = users.get(self._origin.get(name))
+            if used:
+                sample = ", ".join(sorted(used)[:5])
+                extra = f" and {len(used) - 5} more" if len(used) > 5 else ""
+                self.error.setText(f"{name} is in use by {sample}{extra}. Reassign it first. Nothing was deleted.")
+                return
+        self.error.clear()
+        for name in names:
+            self.sizes.pop(name)
+            self.renames.pop(self._origin.pop(name, None), None)
         self.refresh()
 
     def add_entries(self, entries) -> List[str]:
-        added = []
+        """Stage the entire selection. Never replace an existing size on name collision."""
+        from dataclasses import replace
+        if self._invalid:
+            return []
+        sizes = dict(self.sizes)
+        added, conflicts = [], []
         for e in entries:
             s = e.rebar_size(self.model.units)
-            if s.name in self.sizes and self.sizes[s.name].standard != s.standard:
-                s.name = f"{s.name} ({e.standard.split()[0]})"
-            self.sizes[s.name] = s
+            values = (s.diameter, s.area, _mass_kg_m(s, self.model.units),
+                      s.area * self.du.factor("section_area"), s.diameter * self.du.factor("section_dim"))
+            if not all(math.isfinite(x) and x > 0 for x in values):
+                self.error.setText(f"{s.name}: invalid after unit conversion. Nothing was imported.")
+                return []
+            name = s.name
+            suffix = next(iter(s.standard.split()), "import")
+            count = 0
+            while s.name in sizes and sizes[s.name] != s:
+                count += 1
+                s = replace(s, name=f"{name} ({suffix}{' ' + str(count) if count > 1 else ''})")
+            if s.name in sizes:
+                continue  # identical entry, including nominal mass and source
+            if name != s.name:
+                conflicts.append(f"{name} → {s.name}")
+            sizes[s.name] = s
             added.append(s.name)
+        self.sizes = sizes
+        self.error.setText("Existing sizes kept. Added separately: " + ", ".join(conflicts[:4]) +
+                           (f" and {len(conflicts)-4} more" if len(conflicts) > 4 else "")
+                           if conflicts else "" if added else "No new sizes. Existing entries were kept.")
         self.refresh(select=added)
         return added
 
@@ -218,6 +277,8 @@ class RebarSizesDialog(QtWidgets.QDialog):
         self.add_entries(entries)
 
     def export_file(self):
+        if self._invalid:
+            return
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export rebar sizes", "rebar_sizes.csv", "CSV (*.csv)")
         if not path:
             return
@@ -225,15 +286,19 @@ class RebarSizesDialog(QtWidgets.QDialog):
         if file_guard.refuse(self, path, "Export"):  # (never over the open project)
             return
         from ..catalog import rebar_csv
-        with open(path, "w", encoding="utf-8", newline="") as fh:
-            fh.write(rebar_csv(list(self.sizes.values()), self.model.units))
-        try:  # (what the file is traced back by, beside it: the CSV itself stays importable - P-N)
-            from ..provenance import provenance, write_sidecar
-            write_sidecar(path, provenance(self.model, table="Rebar sizes"))
-        except OSError:
-            pass
+        from ..provenance import atomic_export, provenance, write_sidecar
+        try:
+            with atomic_export(path, csv_metadata=True) as temp:
+                with open(temp, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(rebar_csv(list(self.sizes.values()), self.model.units))
+                write_sidecar(temp, provenance(self.model, table="Rebar sizes"))
+        except (OSError, ValueError) as exc:
+            QtWidgets.QMessageBox.warning(self, "Export rebar sizes", str(exc))
 
     def _ok(self):
+        if self._invalid:
+            self.table.setCurrentCell(*next(iter(self._invalid)))
+            return
         sizes = copy.deepcopy(self.sizes)
         renames = {o: n for o, n in self.renames.items() if o != n and o in self.model.rebar_sizes}
         if sizes != self.model.rebar_sizes or renames:

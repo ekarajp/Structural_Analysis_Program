@@ -1295,30 +1295,49 @@ def export_rows(rows, path: str, cols: Optional[List[str]] = None, info: Optiona
         return v
     if info is not None:
         info = dict(info, columns=list(cols))
-    if path.lower().endswith(".xlsx"):
-        from openpyxl import Workbook
-        wb = Workbook()
-        ws = wb.active
-        ws.append(cols)
-        for r in rows:
-            ws.append([cell(r, c) for c in cols])
-        if info is not None:
-            about = wb.create_sheet("About")
-            about.append(["Key", "Value"])
-            for k, v in provenance_rows(info):
-                about.append([k, v])
-            about.column_dimensions["A"].width = 24
-            about.column_dimensions["B"].width = 90
-        wb.save(path)
-    else:
-        import csv
-        with open(path, "w", newline="", encoding="utf-8") as fh:
-            w = csv.DictWriter(fh, fieldnames=cols)
-            w.writeheader()
-            for r in rows:
-                w.writerow({c: cell(r, c) for c in cols})
-        if info is not None:
-            write_sidecar(path, info)
+    from ..provenance import atomic_export
+    xlsx = str(path).lower().endswith(".xlsx")
+    with atomic_export(path, csv_metadata=not xlsx) as temp:
+        if xlsx:
+            from openpyxl import Workbook
+            from openpyxl.cell import WriteOnlyCell
+
+            def append(sheet, values):
+                # OpenPyXL infers formulas and errors from strings. Table labels,
+                # including project names in About, are always literal text.
+                cells = []
+                for value in values:
+                    item = WriteOnlyCell(sheet, value=value)
+                    if isinstance(value, str):
+                        item.data_type = "s"
+                    cells.append(item)
+                sheet.append(cells)
+
+            wb = Workbook()
+            try:
+                ws = wb.active
+                append(ws, cols)
+                for r in rows:
+                    append(ws, [cell(r, c) for c in cols])
+                if info is not None:
+                    about = wb.create_sheet("About")
+                    append(about, ["Key", "Value"])
+                    for k, v in provenance_rows(info):
+                        append(about, [k, v])
+                    about.column_dimensions["A"].width = 24
+                    about.column_dimensions["B"].width = 90
+                wb.save(temp)
+            finally:
+                wb.close()
+        else:
+            import csv
+            with open(temp, "w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=cols)
+                w.writeheader()
+                for r in rows:
+                    w.writerow({c: cell(r, c) for c in cols})
+            if info is not None:
+                write_sidecar(temp, info)
 
 
 class LogPanel(QtWidgets.QPlainTextEdit):

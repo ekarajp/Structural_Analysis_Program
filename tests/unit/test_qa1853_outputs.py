@@ -139,3 +139,32 @@ def test_r02_results_without_the_every_step_peaks_are_not_taken_for_the_peak():
     full = analyze(pulse(1))
     del full.cases["H"].history["envelope"]["master_drift"]
     assert all(row["Steps"] == "all" for row in full.story_drift_history("H"))  # (every step was saved)
+
+
+@pytest.mark.parametrize("extruded", [False, True])
+def test_r01_never_bridge_opposite_events_in_the_rendered_cells(extruded):
+    vtk = pytest.importorskip("vtk")
+    from structstudio.app import scene
+    m = opposed_beam()
+    actors, scale = scene.build_deformed_mesh_actors(m, analyze(m), "Both", extruded=extruded)
+    spans = []
+    for actor in actors:
+        if not isinstance(actor, vtk.vtkActor):
+            continue
+        poly = actor.GetMapper().GetInput()
+        for k in range(poly.GetNumberOfCells()):
+            cell = poly.GetCell(k)
+            pts = [poly.GetPoint(cell.GetPointId(j)) for j in range(cell.GetNumberOfPoints())]
+            zs = [p[2] for p in pts]
+            # The cardinal point offsets a 0.5 m section. Its top and bottom may
+            # straddle zero. No real face can span more than its full depth plus
+            # the largest *single-event* end-to-end movement (1 mm, scaled).
+            assert max(zs) - min(zs) <= (0.5 if extruded else 0.) + 0.001 * scale + 1e-6
+            xs = [p[0] for p in pts]
+            spans.append((min(xs), max(xs)))
+    assert spans
+    x = 0.
+    for a, b in sorted(spans):
+        assert a <= x + 1e-6
+        x = max(x, b)
+    assert x == pytest.approx(6.)

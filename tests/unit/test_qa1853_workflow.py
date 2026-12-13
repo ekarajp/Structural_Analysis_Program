@@ -274,3 +274,64 @@ def test_wf03_bars_pasted_into_another_project_bring_their_sizes_and_steel():
     assert d.model.materials[r.long_material].fy == pytest.approx(fy)
     assert d.model.rebar_sizes[r.bar_size].diameter == pytest.approx(dia)
     assert d.model.materials[steel].fy == pytest.approx(235e3)  # (the project's own: untouched)
+
+
+# Include every metric, US and gravitational force/length combination of the
+# independent workflow matrix, with the original temperature scale.
+_DEEP_UNITS = tuple(f"{force} {length} {temp}"
+                    for force, lengths, temp in (("kgf", ("cm", "m", "mm"), "C"),
+                                                 ("kip", ("in", "ft"), "F"),
+                                                 ("kN", ("m", "mm"), "C"),
+                                                 ("lb", ("in", "ft"), "F"),
+                                                 ("N", ("m", "mm"), "C"),
+                                                 ("tonf", ("cm", "m", "mm"), "C"))
+                    for length in lengths)
+
+
+@pytest.mark.parametrize("src,dst", list(itertools.permutations(_DEEP_UNITS, 2)))
+def test_deep_wf01_undo_redo_round_trip_and_settlement(tmp_path, src, dst):
+    m = twin()
+    b = m.points["B"]
+    m.add_point_load("B", "W", force=(10, -2, -4), moment=(-1, 2, 3))
+    b.springs = (2000, 3000, 4000)
+    b.rotational_springs = (5, 6, 7)
+    b.mass = (.15, .25, .35)
+    b.rotational_mass = (.2, .4, .6)
+    b.ground_displacements = [GroundDisplacement("W", (.004, -.012, .03), (.01, .02, .03))]
+    m.frames["FA"].foundation = (0., 2000., 3000.)
+    m.add_frame_distributed_load("FA", "W", 4.)
+    m.add_frame_point_load("FA", "W", -7., rel=1.75, absolute=True)
+    d = _doc(m.convert_units(src))
+    point = C.copy_assigns(d.model, "point", "B")
+    frame = C.copy_assigns(d.model, "frame", "FA")
+    d.change_units(dst)
+    C.paste_assigns(d, point, ["D"], loads=True)
+    C.paste_assigns(d, frame, ["FC"], loads=True)
+
+    def check(model):
+        v = _si(model)
+        p, f = v.points["D"], v.frames["FC"]
+        for key in ("springs", "rotational_springs", "mass", "rotational_mass"):
+            assert getattr(p, key) == pytest.approx(getattr(b, key), rel=1e-9)
+        assert p.loads[0].force == pytest.approx((10, -2, -4), rel=1e-9)
+        assert p.loads[0].moment == pytest.approx((-1, 2, 3), rel=1e-9)
+        g, = p.ground_displacements
+        assert g.translations == pytest.approx((.004, -.012, .03), rel=1e-9)
+        assert g.rotations == pytest.approx((.01, .02, .03), rel=1e-9)
+        assert f.foundation == pytest.approx((0., 2000., 3000.), rel=1e-9)
+        q, t = f.loads
+        assert (q.value_a, q.value_b, t.value_a, t.rel_a) == pytest.approx((4., 4., -7., 1.75), rel=1e-9)
+        assert t.absolute
+
+    check(d.model)
+    d.undo()
+    d.undo()
+    assert not d.model.points["D"].loads and not d.model.frames["FC"].loads
+    d.redo()
+    d.redo()
+    check(d.model)
+    path = str(tmp_path / "pair.ssj.json")
+    d.save(path)
+    fresh = _doc(Model())
+    fresh.open(path)
+    check(fresh.model.convert_units(src).convert_units(dst))

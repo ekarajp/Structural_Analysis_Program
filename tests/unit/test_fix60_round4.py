@@ -307,7 +307,9 @@ def test_pg_a_record_is_looked_at_before_and_after_it_is_resampled():
     rec = read_record(path, resample="finest")
     assert len(rec.acc_g) == 51 and float(np.abs(rec.acc_g).max()) == pytest.approx(0.8)
     assert rec.meta["resampled"]["before"]["pga"] == 0.8 and rec.meta["resampled"]["after"]["pga"] == pytest.approx(0.8)
-    rec = read_record(path, resample="median")  # (chosen knowingly)
+    with pytest.raises(ValueError, match="accept_peak_change"):
+        read_record(path, resample="median")
+    rec = read_record(path, resample="median", accept_peak_change=True)  # (chosen knowingly)
     assert len(rec.acc_g) == 6 and rec.meta["resampled"]["after"]["pga"] == pytest.approx(0.01)
 
 

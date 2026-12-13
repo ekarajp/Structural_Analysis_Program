@@ -26,6 +26,7 @@ from ..model.beam_rebar import (BOTTOM_CUT_RULES, CANTILEVER_TITLE, KIND_TITLES,
                                 span_fit_problems, span_leg_problems, span_title, spans_of, stirrup_layout, write_span, zone_keys,
                                 zone_layout, zone_ref)
 from ..model.rebar_defaults import default_cover
+from .reinforcement_dialogs import cover_warning
 from .checks_panel import INFO, WARNING, ChecksPanel, item as check_item
 from ..model.seismic import beam_zone_limits, frame_kind, round_down, seismic_on, span_seismic_problems
 from ..model.reinforcement import BeamZone, leg_bars, apply_corners, is_concrete_frame, lengths_text, max_layers, set_lengths
@@ -469,9 +470,16 @@ class BeamRebarDialog(QtWidgets.QDialog):
         store = getattr(parent, "settings_store", None)
         self._store = store() if callable(store) else None
         self._lengths_open = self._setting("lengths_open", False, bool)
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(8, 6, 8, 6)
+        from .fit import scroll_page
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(8, 6, 8, 6)
+        outer.setSpacing(4)
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
+        self.page_scroll = scroll_page(page)
+        outer.addWidget(self.page_scroll, 1)
         ln = self.line
         head = QtWidgets.QLabel(f"Beam line {ln.frames[0]}{' ... ' + ln.frames[-1] if len(ln.frames) > 1 else ''}"
                                 f"{' (' + str(ln.story) + ')' if ln.story else ''}: "
@@ -497,7 +505,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
             note.setWordWrap(True)
             lay.addWidget(note)
         # what the spans shown share
-        grid = QtWidgets.QHBoxLayout()
+        grid = QtWidgets.QGridLayout()
         mats = rebar_materials(m)
         self.long_mat, self.tie_mat = QtWidgets.QComboBox(), QtWidgets.QComboBox()
         for cb, v in ((self.long_mat, first.long_material), (self.tie_mat, first.tie_material)):
@@ -511,7 +519,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.cover_own = QtWidgets.QCheckBox("Override")
         self.cover_own.setToolTip("Off: the project cover (Define > Project Settings)")
         self.cover_own.setChecked(bool(first.cover_own))
-        self.cover.set_model_value(first.cover if first.cover_own and first.cover else self._project_cover)
+        # An imported cover can differ from the project even with Override off.
+        # Match the 3D drawing and keep it until the user explicitly changes the cover.
+        self._cover_touched = False
+        self.cover.set_model_value(first.cover if (first.cover_own or lead in self.had) and first.cover
+                                   else self._project_cover)
         self.cover.setEnabled(bool(first.cover_own))
         self.cover_w = QtWidgets.QWidget()
         cl = QtWidgets.QHBoxLayout(self.cover_w)
@@ -526,14 +538,16 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.cover.setToolTip("Clear cover to the stirrups")
         self.aggregate.setToolTip("Max aggregate size")
         (self.lock if first.locked else self.unlock).setChecked(True)
-        for t, w in (("Longitudinal bars", self.long_mat), ("Stirrups", self.tie_mat),
-                     ("Cover", self.cover_w), ("Aggregate", self.aggregate)):
-            grid.addWidget(QtWidgets.QLabel(t))
-            grid.addWidget(w)
-            grid.addSpacing(8)
-        grid.addWidget(self.lock)
-        grid.addWidget(self.unlock)
-        grid.addStretch(1)
+        fields = (("Longitudinal bars", self.long_mat), ("Stirrups", self.tie_mat),
+                  ("Cover", self.cover_w), ("Aggregate", self.aggregate))
+        for index, (label, field) in enumerate(fields):
+            row, col = divmod(index, 2)
+            grid.addWidget(QtWidgets.QLabel(label), row, col * 2)
+            grid.addWidget(field, row, col * 2 + 1)
+        grid.addWidget(self.lock, 0, 4)
+        grid.addWidget(self.unlock, 1, 4)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
         lay.addLayout(grid)
         self.split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         top_w = QtWidgets.QWidget()
@@ -544,7 +558,10 @@ class BeamRebarDialog(QtWidgets.QDialog):
         top_l.addWidget(self.overview)
         self.elev = SpanElevationView()
         self.elev_scroll = ElevationScroll(self.elev)
-        self.elev_scroll.setMinimumHeight(200)
+        # The elevation has a minimum drawing height of its own. Leave room
+        # for the long-line scrollbar even with the checks expanded.
+        min_height = self.elev.minimumHeight() + self.elev_scroll.horizontalScrollBar().sizeHint().height() + 12
+        self.elev_scroll.setMinimumHeight(max(min_height, 12 * self.fontMetrics().height()))
         self.elev.setToolTip("To scale - click a span to edit it")
         top_l.addWidget(self.elev_scroll, 1)
         self.split.addWidget(top_w)
@@ -558,18 +575,17 @@ class BeamRebarDialog(QtWidgets.QDialog):
             secs = sorted({m.frames[f_].section for f_ in sp.frames}, key=_natural)
             self.tabs.addTab(holder, f"{span_title(m, sp)} ({', '.join(secs)})")
         self._tab_titles = [self.tabs.tabText(i) for i in range(self.tabs.count())]
+        self.tabs.setMinimumHeight(max(240, 12 * self.fontMetrics().height()))
         self.split.addWidget(self.tabs)
         # (2026-12-09) the checks: what is wrong, where, and the clause - one line folded
         self.checks = ChecksPanel(open_=self._setting("checks_open", False, bool))
         self.checks.picked.connect(self._check_picked)
-        self.checks.toggled.connect(self._checks_toggled)
-        self.checks.height_changed.connect(lambda: self._checks_toggled(True))
-        self.split.addWidget(self.checks)
         self.split.setStretchFactor(0, 0)
         self.split.setStretchFactor(1, 1)
-        self.split.setStretchFactor(2, 0)
         self.split.setChildrenCollapsible(False)
         lay.addWidget(self.split, 1)
+        # Keep the check verdict visible when the elevation and editors need scrolling.
+        outer.addWidget(self.checks)
         foot = QtWidgets.QLabel(f"{NO_CHECK[0].upper()}{NO_CHECK[1:]}.")
         foot.setEnabled(False)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -578,7 +594,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
         bottom = QtWidgets.QHBoxLayout()  # (the note beside the buttons: one line)
         bottom.addWidget(foot, 1)
         bottom.addWidget(bb)
-        lay.addLayout(bottom)
+        foot.setWordWrap(True)
+        outer.addLayout(bottom)
         for w in (self.cover, self.aggregate):
             w.valueChanged.connect(self.schedule_redraw)
         self.cover_own.toggled.connect(self._cover_own_toggled)
@@ -681,6 +698,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
 
     # ------------------------------------------------------------------- values
     def _cover_own_toggled(self, on: bool):
+        self._cover_touched = True
         self.cover.setEnabled(on)
         if not on:
             self.cover.set_model_value(self._project_cover)
@@ -708,7 +726,10 @@ class BeamRebarDialog(QtWidgets.QDialog):
             given = sp.key() in self.picked or sp.key() in self.edited
             if (v != first[key] and given) or (len(self.picked) == 1 and sp.key() == self.picked[0]):
                 setattr(r, key, v)
-        if not r.cover_own:  # (the project's cover)
+        if self._cover_touched and (sp.key() in self.picked or sp.key() in self.edited):
+            r.cover_own = cur["cover_own"]
+            r.cover = cur["cover"] if r.cover_own else self._project_cover
+        elif not r.cover_own and (sp.key() not in self.had or not r.cover):
             r.cover = self._project_cover
         t = self.tab_of.get(sp.key())
         if t is not None:
@@ -967,19 +988,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         if total > 0:
             share = min(0.75, max(0.2, self._setting("elevation_share", 0.45)))
             top = max(240, int(total * share))
-            chk = self._checks_height()
-            self.split.setSizes([top, max(1, total - top - chk), chk])
-
-    def _checks_height(self) -> int:
-        return self.checks.preferred_height()
-
-    def _checks_toggled(self, _on: bool):
-        sizes = self.split.sizes()
-        if len(sizes) == 3 and sum(sizes) > 0:
-            chk = self._checks_height()
-            sizes[1] = max(120, sizes[1] + sizes[2] - chk)
-            sizes[2] = chk
-            self.split.setSizes(sizes)
+            self.split.setSizes([top, max(1, total - top)])
 
     def _check_picked(self, target):
         """A check's row clicked: its span's tab, its section card in view."""
@@ -993,6 +1002,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         if pn is not None:
             pn.setFocus()
             pn.spacing.setFocus()
+            self.page_scroll.ensureWidgetVisible(pn.spacing)
 
     def _check_items(self, values) -> list:
         """Every span's problems (not only the tabs opened), each tied to its section card."""
@@ -1010,6 +1020,9 @@ class BeamRebarDialog(QtWidgets.QDialog):
             ends = self.ends[sp.key()]
             secs = sorted({self._section_of(f) for f in sp.frames}, key=_natural)
             name = span_title(m, sp).replace("Span ", "")
+            conflict = cover_warning(r, self._project_cover, self.k, self.ulen)
+            if conflict:
+                out.append(check_item(name, conflict, (sp.key(), None)))
 
             def where(zk):
                 n = self.numbers.get((sp.key(), zk))

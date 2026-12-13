@@ -55,7 +55,7 @@ class ChecksPanel(QtWidgets.QWidget):
         self.btn.setCheckable(True)
         self.btn.setAutoRaise(True)
         self.btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
-        self.btn.setText("Checks")
+        self.btn.setText("Detailing checks")
         f = self.btn.font()
         f.setBold(True)
         self.btn.setFont(f)
@@ -66,6 +66,9 @@ class ChecksPanel(QtWidgets.QWidget):
         self.summary.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         self._summary = ""
         head.addWidget(self.summary, 1)
+        self.strength_status = QtWidgets.QLabel("Strength not checked")
+        self.strength_status.setToolTip("These are detailing checks only. No member strength check has been run.")
+        head.addWidget(self.strength_status)
         lay.addLayout(head)
         self.table = QtWidgets.QTreeWidget()
         self.table.setRootIsDecorated(False)
@@ -131,11 +134,11 @@ class ChecksPanel(QtWidgets.QWidget):
                                  + f" - {first['where']}: {first['text']}")
             color = QtGui.QColor("#c0392b")
         elif info:
-            self.summary.setText(f"No problems - {len(info)} note{'s' if len(info) > 1 else ''}")
+            self.summary.setText(f"No detailing issues found - {len(info)} note{'s' if len(info) > 1 else ''}")
             color = pal.color(QtGui.QPalette.WindowText)
         else:
-            self.summary.setText("No problems")
-            color = QtGui.QColor("#27ae60")
+            self.summary.setText("No detailing issues found")
+            color = pal.color(QtGui.QPalette.WindowText)
         self.summary.setStyleSheet(f"color: {color.name()};")
         self._summary = self.summary.text()
         self.summary.setToolTip(self._summary)

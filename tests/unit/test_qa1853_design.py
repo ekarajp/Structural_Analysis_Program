@@ -268,5 +268,7 @@ def test_ds08_fpc_at_its_limit_is_the_same_in_any_units(fpc, pre):
         m.load_cases["EQ"].cd = 3.6
         m = Model.from_json(m.convert_units(units).to_json())
         c = t11(m)
+        if fpc == .899:
+            assert any("0.899 MPa < 0.9 MPa" in t for t in c.notes), c.notes
         got.append((c.status, bool(c.prestressed), round(c.vc, 6)))
     assert len(set(got)) == 1 and got[0][1] is pre, got

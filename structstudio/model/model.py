@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+from contextvars import ContextVar
 import math
 import hashlib
 import json
@@ -2104,11 +2105,10 @@ class Model:
             names = ", ".join((unk + unf)[:6]) + (" ..." if len(unk) + len(unf) > 6 else "")
             raise ModelError("UNKNOWN_DATA", f"Units not changed: the file holds data this version does not know "
                              f"({names}) and cannot convert. Display units can still be changed", (unk + unf)[0])
+        if src == new_units:
+            # Conversion methods may return the original object for the identity transform.
+            return copy.deepcopy(self)
         out = Model(self.info.name, new_units)
-        if unk:
-            out.unknown_data = copy.deepcopy(self.unknown_data)
-        if unf:
-            out.unknown_fields = list(unf)
         out.import_issues = list(getattr(self, "import_issues", None) or [])
         out.info = dataclasses.replace(self.info)
         for attr in ("materials", "rebar_sizes", "frame_sections", "shell_sections", "stories", "towers", "grid_systems", "diaphragms",
@@ -2165,12 +2165,15 @@ class Model:
 
     # ----------------------------------------------------------- persistence
     def to_dict(self) -> dict:
+        extra = copy.deepcopy(getattr(self, "_unknown_metadata", {}))
         return {
             "schema_version": SCHEMA_VERSION,
-            "units": {"force": self.units.force, "length": self.units.length, "temperature": self.units.temperature},
-            "display_units": dict(self.display_units),
-            "info": to_dict(self.info),
-            "options": to_dict(self.options),
+            **({"defaults": extra["defaults"]} if "defaults" in extra else {}),
+            "units": {**extra.get("units", {}), "force": self.units.force,
+                      "length": self.units.length, "temperature": self.units.temperature},
+            "display_units": {**dict(self.display_units), **extra.get("display_units", {})},
+            "info": {**extra.get("info", {}), **to_dict(self.info)},
+            "options": {**extra.get("options", {}), **to_dict(self.options)},
             "materials": to_dict(self.materials),
             "rebar_sizes": to_dict(self.rebar_sizes),
             "frame_sections": to_dict(self.frame_sections),
@@ -2227,7 +2230,6 @@ class Model:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Model":
-        global _UNKNOWN
         ver = data.get("schema_version", "1.0")
         vt = _version_tuple(ver)
         if vt == (0,) and str(ver) not in ("0", "0.0"):
@@ -2238,17 +2240,44 @@ class Model:
                                               f"this version reads schema {SCHEMA_VERSION} and older.  The file was not "
                                               "opened, so none of its data is lost - use the newer version",
                              "schema_version")
-        global _DEFAULTS
-        _UNKNOWN = []
-        _DEFAULTS = data.get("defaults") if isinstance(data.get("defaults"), dict) else None
+        defaults = data.get("defaults", {})
+        if not isinstance(defaults, dict) or any(not isinstance(v, dict) for v in defaults.values()):
+            raise ModelError("INVALID_DEFAULTS", "Expected a defaults table for each object type", "defaults")
+        paths = []
+        u_token = _UNKNOWN.set(paths)
+        d_token = _DEFAULTS.set(defaults)
         try:
             m = cls._from_dict_checked(data)
             m.import_issues = [str(x) for x in (data.get("import_issues") or [])]
             m.unknown_data = {k: v for k, v in data.items() if k not in _KNOWN_KEYS}
-            m.unknown_fields = list(_UNKNOWN)
+            # Metadata bypasses the dataclass decoder. Keep unfamiliar fields opaque,
+            # including defaults for object types not present in this model.
+            metadata = {}
+            for key, typ in (("info", ProjectInfo), ("options", AnalysisOptions), ("units", UnitSystem)):
+                names = {f.name for f in dataclasses.fields(typ)}
+                extra = {k: v for k, v in _strip(data.get(key, {})).items() if k not in names}
+                if extra:
+                    metadata[key] = extra
+                    paths.extend(f"{key}.{k}" for k in extra)
+            display_extra = {k: v for k, v in (data.get("display_units") or {}).items()
+                             if not isinstance(v, str) and v is not None}
+            if display_extra:
+                metadata["display_units"] = display_extra
+                paths.extend(f"display_units.{k}" for k in display_extra)
+            for tag, values in defaults.items():
+                typ = _TYPE_REGISTRY.get(tag)
+                names = {f.name for f in dataclasses.fields(typ)} if typ is not None else set()
+                extra = {k: v for k, v in values.items() if k not in names}
+                if extra or typ is None:
+                    metadata.setdefault("defaults", {})[tag] = extra
+                    paths.extend(f"defaults.{tag}.{k}" for k in extra)
+                    if not extra:
+                        paths.append(f"defaults.{tag}")
+            m._unknown_metadata = copy.deepcopy(metadata)
+            m.unknown_fields = paths
         finally:
-            _UNKNOWN = None
-            _DEFAULTS = None
+            _UNKNOWN.reset(u_token)
+            _DEFAULTS.reset(d_token)
         return m
 
     @classmethod
@@ -2259,8 +2288,11 @@ class Model:
         known = {f.name for f in dataclasses.fields(ProjectInfo)}
         m.info = ProjectInfo(**{k: v for k, v in _strip(data.get("info", {})).items() if k in known})
         from ..display_units import force_label
-        m.display_units = {str(k): force_label(v) for k, v in (data.get("display_units") or {}).items() if v}
-        m.options = AnalysisOptions(**_coerce_tuples(_strip(data.get("options", {}))))
+        m.display_units = {str(k): force_label(v) for k, v in (data.get("display_units") or {}).items()
+                           if v and isinstance(v, str)}
+        options = {f.name for f in dataclasses.fields(AnalysisOptions)}
+        m.options = AnalysisOptions(**_coerce_tuples({k: v for k, v in data.get("options", {}).items()
+                                                     if k in options}))
         if isinstance(data.get("design"), dict):
             m.design = _from_dict(data["design"], "design")
         if isinstance(data.get("label_rules"), dict):
@@ -2401,8 +2433,9 @@ def _coerce_tuples(d: dict) -> dict:
     return {k: (tuple(v) if isinstance(v, list) else v) for k, v in d.items()}
 
 
-_UNKNOWN: Optional[List[str]] = None  # paths of unknown fields met by the current from_dict
-_DEFAULTS: Optional[dict] = None  # the "defaults" of the compact file being read
+# Parallel opens and nested deserializations must never share a file's defaults or warnings.
+_UNKNOWN = ContextVar("model_unknown_fields", default=None)
+_DEFAULTS = ContextVar("model_compact_defaults", default=None)
 
 
 def _same_json(a, b) -> bool:
@@ -2442,6 +2475,7 @@ def compact_dict(data: dict) -> dict:
     and those defaults written once under "defaults" (only the ones left out somewhere).
     :meth:`Model.from_dict` reads it back to the same model (the same hash)."""
     used: Dict[str, Dict[str, object]] = {}
+    known = {}
 
     def walk(v):
         if isinstance(v, dict):
@@ -2450,18 +2484,25 @@ def compact_dict(data: dict) -> dict:
             if cls is None:
                 return {k: walk(x) for k, x in v.items()}
             dflt = _type_defaults(cls)
+            if cls not in known:
+                known[cls] = {f.name for f in dataclasses.fields(cls)}
             out = {}
             for k, x in v.items():
                 if k != "_type" and k in dflt and _same_json(x, dflt[k]):
                     used.setdefault(t, {})[k] = dflt[k]
                     continue
-                out[k] = walk(x)
+                # Do not reinterpret an opaque future extension with a familiar
+                # "_type" tag. Its defaults belong to the extension's schema.
+                out[k] = walk(x) if k in known[cls] else x
             return out
         if isinstance(v, list):
             return [walk(x) for x in v]
         return v
-    out = {k: (walk(v) if k not in ("info", "options", "units", "display_units", "schema_version") else v)
+    plain = {"info", "options", "units", "display_units", "schema_version", "defaults"}
+    out = {k: (walk(v) if k in _KNOWN_KEYS and k not in plain else v)
            for k, v in data.items()}
+    for name, fields in data.get("defaults", {}).items():
+        used.setdefault(name, {}).update(fields)
     if used:
         out["defaults"] = used
     return out
@@ -2475,7 +2516,8 @@ def _from_dict(d, path: str = ""):
                                              "version; the file was not opened (its data would be lost)", path)
         kwargs = {}
         names = set()
-        dflt = _DEFAULTS.get(d["_type"]) if _DEFAULTS else None
+        defaults = _DEFAULTS.get()
+        dflt = defaults.get(d["_type"]) if defaults else None
         for f in dataclasses.fields(cls):
             names.add(f.name)
             if f.name in d:
@@ -2494,8 +2536,9 @@ def _from_dict(d, path: str = ""):
         extra = {k: v for k, v in d.items() if k != "_type" and k not in names}
         if extra:  # fields of a newer version: kept (written back as read) and reported
             obj.__dict__["_unknown_fields"] = extra
-            if _UNKNOWN is not None:
-                _UNKNOWN.extend(f"{path}.{k}" if path else k for k in extra)
+            paths = _UNKNOWN.get()
+            if paths is not None:
+                paths.extend(f"{path}.{k}" if path else k for k in extra)
         return obj
     if isinstance(d, dict):
         return {k: _from_dict(v, f"{path}.{k}" if path else str(k)) for k, v in d.items()}

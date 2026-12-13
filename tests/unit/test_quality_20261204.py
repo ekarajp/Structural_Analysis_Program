@@ -366,9 +366,17 @@ def test_qa_i02_text_file_loads(f3, rz, tmp_path):
     warnings = list(getattr(imp, "warnings", []) or [])
     if "TIP" not in m.load_cases:
         m.add_linear_static_case("TIP", {"TIP": 1.0})
-    r = analyze(reopened(m, tmp_path), ["TIP"], kernel=SciPyKernel())
-    if rz is None:  # (1 kip before, without a word)
+    reopened_model = reopened(m, tmp_path)
+    if rz is None:
+        from structstudio.diagnostics import AnalysisError
         assert any("JOINT LOADS - FORCE" in w and "F3" in w and "-1..5" in w for w in warnings)
+        # CSX05: a malformed load now also blocks analysis until the missing
+        # item is explicitly accepted. Keep checking the unloaded control.
+        with pytest.raises(AnalysisError, match="IMPORT_INCOMPLETE"):
+            analyze(reopened_model, ["TIP"], kernel=SciPyKernel())
+        assert reopened_model.accept_import_issues() == imp.losses
+    r = analyze(reopened_model, ["TIP"], kernel=SciPyKernel())
+    if rz is None:
         assert r.base_reactions("TIP")[2] == pytest.approx(0.0, abs=1e-12)
     else:
         assert r.base_reactions("TIP")[2] == pytest.approx(rz, rel=1e-9)

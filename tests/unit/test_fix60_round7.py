@@ -121,7 +121,11 @@ def test_pc_lines_with_no_section_of_a_real_file_are_listed_not_dropped_in_silen
     res = import_model(str(ROOT / "tests" / "verification" / "data" / "etabs" / "Example12.e2k"))
     c = res.counts["Frames"]
     assert c["skipped"] == 4 and c["source"] == c["read"] + 4 and len(res.model.frames) == c["read"]
-    assert len(res.losses) == 4 and all("no section (NONE)" in x and x.startswith("Frame L1 ") for x in res.losses)
+    frames = [x for x in res.losses if x.startswith("Frame ")]
+    assert len(frames) == 4 and all("no section (NONE)" in x and x.startswith("Frame L1 ") for x in frames)
+    # This file also defines COMB1 solely from unsupported history HIST1.
+    assert len(res.losses) == 5 and any("COMB1" in x and "HIST1" in x for x in res.losses)
+    assert "COMB1" not in res.model.load_combinations
     _adds_up(res.counts)
     assert any(i.code == "IMPORT_INCOMPLETE" for i in res.model.validate())
 
@@ -730,3 +734,29 @@ def test_pi_the_joint_for_the_3d_picture_and_room_in_a_frame_that_is_not_special
         d2 = splice_details(s, "C0", "U0")
     assert d2["room"] == pytest.approx(2.4) and "no code limit" in d2["room_rule"] and "18.7" not in d2["room_rule"]
     assert any(line.startswith("room 2400 mm: the clear height above") for line in splice_detail_lines(d2))
+
+
+def test_dy06_peak_change_requires_user_confirmation(app, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from structstudio.app.record_dialog import RecordDialog
+    path = tmp_path / "spike.txt"
+    path.write_text("0 0\n.01 0\n.025 1\n.04 0\n.05 0\n")
+    doc = _doc()
+    dlg = RecordDialog(doc)
+    dlg.set_file(str(path))
+    assert dlg.view["change"] == pytest.approx(-1 / 3)
+    prompts = []
+    answers = iter([QMessageBox.No, QMessageBox.Yes])
+
+    def ask(parent, title, body, options, default):
+        assert default == QMessageBox.No
+        prompts.append(body)
+        return next(answers)
+
+    monkeypatch.setattr(QMessageBox, "question", ask)
+    dlg._add()
+    assert not doc.model.functions
+    dlg._add()
+    assert "spike" in doc.model.functions
+    assert len(prompts) == 2 and all("-33.33 %" in s and "0.05 s" in s for s in prompts)
+    dlg.close()

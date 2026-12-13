@@ -5,8 +5,39 @@ model.  Items lost go to ``Model.import_issues``: the model is not analysed unti
 accepted (as the table importer does)."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from typing import Dict, List
+
+
+def discard_incomplete_combinations(model) -> Dict[str, str]:
+    """Resolve after the last declaration (forward references are legal).
+    Remove an invalid combination and all parents, never just its missing
+    terms. This remains true after a user accepts the import loss list."""
+    parents = defaultdict(set)
+    problems = {}
+    combinations = model.load_combinations
+    for name, combo in combinations.items():
+        missing = []
+        if not combo.items:
+            problems[name] = "no terms"
+        for term in combo.items:
+            if term.is_combo:
+                parents[term.name].add(name)
+                if term.name not in combinations:
+                    missing.append(f"combination {term.name}")
+            elif term.name not in model.load_cases:
+                missing.append(f"case {term.name}")
+        if missing:
+            problems[name] = "missing or unsupported " + ", ".join(missing)
+    queue = deque(problems)
+    while queue:
+        name = queue.popleft()
+        del combinations[name]
+        for parent in sorted(parents[name]):
+            if parent not in problems:
+                problems[parent] = f"depends on incomplete combination {name}"
+                queue.append(parent)
+    return problems
 
 
 class Summary:

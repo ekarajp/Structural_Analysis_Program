@@ -39,6 +39,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .geometry import cross3
+from . import panel_balance
 
 XYZ = Tuple[float, float, float]
 
@@ -65,6 +66,7 @@ class PanelResult:
     # two-way with ``overhang``: load beyond the bar it goes to with nothing on the far side
     # (a cantilever part of a membrane floor) - its moment about that bar, per station
     overhangs: List["BarOverhang"] = field(default_factory=list)
+    uncovered: Optional[float] = 0.0  # unsigned force in unsupported strips; None = no receivers
 
 
 @dataclass
@@ -352,13 +354,14 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
     if receivers_allowed is not None:
         recs = [r for r in recs if r.name in receivers_allowed]
     if not recs:
-        return PanelResult([], {}, applied, 0.0)
+        return PanelResult([], {}, applied, 0.0, uncovered=None)
     # accumulated load per receiver at fixed stations
     stations = np.linspace(0.0, 1.0, n_stations)
     acc: Dict[str, np.ndarray] = {r.name: np.zeros(n_stations) for r in recs}  # force per station bin
     ov_S: Dict[str, np.ndarray] = {}
     ov_o: Dict[str, np.ndarray] = {}
     ov_F: Dict[str, np.ndarray] = {}
+    uncovered = 0.0
     if distribution == "one_way":
         if span_dir is None:
             raise ValueError("one-way panel needs a span direction")
@@ -377,7 +380,7 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                              f"{_vec_text(to3(s2) - origin)}; the beams there run along it): {abs(applied):.4g} "
                              f"not carried - turn the span (local axis angle + 90), add beams across it, or use "
                              f"a two-way floor")
-            return PanelResult([], {}, applied, 0.0)
+            return PanelResult([], {}, applied, 0.0, uncovered=None)
         spans_ = _carrier_spans(carriers, t2)
         grid = _strip_grid(poly2, t2, strips, [x for sp in spans_ for x in sp])
         # a strip of width w lands on a bar over w / sin(angle): its load is spread over that
@@ -427,7 +430,8 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                                                (ov_S, ov_o, ov_F) if overhang else None, acc, half)
                                 edge_f[rb.name] = edge_f.get(rb.name, 0.0) + q
                                 continue
-                            lost_band[(lo_s, hi_s)] = lost_band.get((lo_s, hi_s), 0.0) + q  # not carried
+                            uncovered += abs(q)
+                            lost_band[(lo_s, hi_s)] = lost_band.get((lo_s, hi_s), 0.0) + abs(q)
                             continue
                         left = [s_ for s_ in sup if s_[0] <= tm]
                         right = [s_ for s_ in sup if s_[0] > tm]
@@ -497,7 +501,7 @@ def distribute(poly: Sequence[XYZ], distribution: str, span_dir: Optional[XYZ], 
                     O[k] = O[min(near, key=lambda j: abs(j - k))]
         O = O / np.maximum(np.linalg.norm(O, axis=1), 1e-300)[:, None]
         ovs.append(BarOverhang(name, stations.copy(), S, O, dvec, ov_F[name]))
-    return PanelResult(out, {}, applied, carried, overhangs=ovs)
+    return PanelResult(out, {}, applied, carried, overhangs=ovs, uncovered=uncovered)
 
 
 def _inside_many(Q: np.ndarray, poly2: np.ndarray, edge_tol: float = 1e-9) -> np.ndarray:
@@ -543,31 +547,6 @@ def _ray_hits_many(P: np.ndarray, V: np.ndarray, a: np.ndarray, b: np.ndarray) -
     return np.where(hit, t, np.inf)
 
 
-def _exact_integral_2d(poly2, host2, load, origin, e1, e2) -> Optional[float]:
-    """Exact integral of the (linear) load over ``poly2`` inside ``host2`` (None: all)."""
-    from .polygon2d import clip_convex, signed_area, triangulate
-    try:
-        pieces = [np.asarray(poly2, float)] if host2 is None else \
-            [clip_convex(np.asarray(poly2, float), np.asarray(host2, float)[list(t)]) for t in triangulate(host2)]
-        tot = 0.0
-        for pc in pieces:
-            if len(pc) < 3:
-                continue
-            for i, j, k in triangulate(pc):
-                tri = pc[[i, j, k]]
-                c = tri.mean(axis=0)
-                if load.get("varying"):
-                    z0, z1, v0, v1 = load["z0"], load["z1"], load["value_lower"], load["value_upper"]
-                    z = origin[2] + c[0] * e1[2] + c[1] * e2[2]
-                    v = 0.5 * (v0 + v1) if abs(z1 - z0) < 1e-12 else v0 + (v1 - v0) * min(max((z - z0) / (z1 - z0), 0.0), 1.0)
-                else:
-                    v = float(load["value"])
-                tot += abs(signed_area(tri)) * v
-        return tot
-    except Exception:
-        return None
-
-
 def _two_way(poly2, host2, recs, sup2, load, origin, e1, e2, stations, acc, ov):
     """Two-way (nearest bar) distribution of the load on the polygon: a 128 x 128 grid of
     cells (a cell partly inside counts by 4 x 4 sub-samples), each cell's load to the
@@ -603,8 +582,6 @@ def _two_way(poly2, host2, recs, sup2, load, origin, e1, e2, stations, acc, ov):
     keep = frac > 0.0
     if host2 is not None:
         keep &= _inside_many(centre, host2)
-    if not keep.any():
-        return
     Q = centre[keep]
     frac = frac[keep]
     if load.get("varying"):
@@ -617,13 +594,10 @@ def _two_way(poly2, host2, recs, sup2, load, origin, e1, e2, stations, acc, ov):
     else:
         val = np.full(len(Q), float(load["value"]))
     force = val * cell * frac
-    # the grid samples the area: their total is made the exact integral of the load over
-    # the polygon (inside the host) - a small piece (an opening taken back) is otherwise
-    # off by the cells cut by its edges
-    exact = _exact_integral_2d(poly2, host2, load, origin, e1, e2)
-    tot = float(force.sum())
-    if exact is not None and tot != 0.0 and 0.8 < exact / tot < 1.25:
-        force = force * (exact / tot)
+    Q, force = panel_balance.conserve_signs(
+        Q, force, poly2, host2, lambda q: _height_value(origin + q[0] * e1 + q[1] * e2, load))
+    if not len(Q):
+        return
     # nearest bar; a sample as near to two bars or more (the diagonal of a square bay)
     # is shared equally between them (not all to the first: the result must not depend
     # on the order of the bars)
@@ -738,24 +712,23 @@ def _two_way_reference(poly2, host2, recs, sup2, load, origin, e1, e2, stations,
             if host2 is not None and not point_in_poly2(q2, host2):
                 continue
             samples.append((q2, _height_value(to3(q2), load) * cell * frac))
-    exact = _exact_integral_2d(poly2, host2, load, origin, e1, e2)  # (as _two_way: the exact total)
-    tot = sum(f for _, f in samples)
-    k_ex = exact / tot if (exact is not None and tot != 0.0 and 0.8 < exact / tot < 1.25) else 1.0
-    for q2, force in samples:
-            force = force * k_ex
-            cand = []
-            for r in recs:
-                e = r.b - r.a
-                L2 = float(e @ e)
-                u = float((q2 - r.a) @ e) / L2
-                uc = min(max(u, 0.0), 1.0)
-                cand.append((float(np.linalg.norm(r.a + uc * e - q2)), r, uc))
-            dmin = min(c[0] for c in cand)
-            scale = float(np.max(hi - lo))
-            near = [c for c in cand if c[0] <= dmin * (1.0 + 1e-9) + 1e-12 * scale]  # a tie: shared
-            for best in near:
-                _ref_one(best, force / len(near), acc, stations, overhang, recs, sup2, host2, poly2, e1, e2,
-                         ov_S, ov_o, ov_F, n_stations, q2)
+    Q, F = panel_balance.conserve_signs(
+        np.array([q for q, _ in samples]).reshape(-1, 2), np.array([f for _, f in samples]),
+        poly2, host2, lambda q: _height_value(to3(q), load))
+    for q2, force in zip(Q, F):
+        cand = []
+        for r in recs:
+            e = r.b - r.a
+            L2 = float(e @ e)
+            u = float((q2 - r.a) @ e) / L2
+            uc = min(max(u, 0.0), 1.0)
+            cand.append((float(np.linalg.norm(r.a + uc * e - q2)), r, uc))
+        dmin = min(c[0] for c in cand)
+        scale = float(np.max(hi - lo))
+        near = [c for c in cand if c[0] <= dmin * (1.0 + 1e-9) + 1e-12 * scale]  # a tie: shared
+        for best in near:
+            _ref_one(best, force / len(near), acc, stations, overhang, recs, sup2, host2, poly2, e1, e2,
+                     ov_S, ov_o, ov_F, n_stations, q2)
 
 
 def _ref_one(best, force, acc, stations, overhang, recs, sup2, host2, poly2, e1, e2, ov_S, ov_o, ov_F,
@@ -1453,7 +1426,7 @@ def membrane_floors_without_beams(model) -> List[str]:
     return out
 
 
-def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None):
+def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None, checks=None):
     """Convert every load panel of ``model`` into frame loads (model units, object
     relative coordinates) and area loads.  Returns ({frame: [FrameLoad]},
     {area: [AreaLoad]}, report) where report[panel][pattern] = (applied, carried).
@@ -1647,7 +1620,24 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                 frame_loads.setdefault(name, []).append(
                     FrameLoad(pattern, "distributed", _direction_text(eh), "Moment", ra, rb, False, va, vb))
 
-    def membrane_load(aname, pattern, value, direction, rep, region=None, height=None):
+    def check(panel, pattern, direction, applied, carried, P, load, uncovered=0., receivers=None,
+              region=None, holes=()):
+        # The legacy signed pair remains available. Keep coverage and each
+        # vector independently so cancellations cannot turn a gap into OK.
+        gross, lost, excess, bounds = panel_balance.coverage(
+            polygon_frame(P), P, lambda x: _height_value(x, load), receivers, region, holes)
+        if uncovered is None:
+            lost = gross
+        else:
+            lost += max(0., uncovered)
+        if lost and not bounds:
+            xyz = np.asarray(P if region is None else region, float)
+            bounds = [xyz.min(axis=0).tolist(), xyz.max(axis=0).tolist()]
+        panel_balance.record(checks, panel, pattern, direction, applied, carried,
+                             gross, lost, excess, bounds, model.units.factor("force"))
+        return lost
+
+    def membrane_load(aname, pattern, value, direction, rep, region=None, height=None, label=None):
         """A load on a membrane floor: its part normal to the floor goes two-way to
         the frames (the membrane cannot carry it); a load in its plane stays on it.
         ``region``: the part of the floor loaded (a panel over part of it; None: all of it);
@@ -1676,7 +1666,9 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
             got = integral_over(A, region, fun, holes_of(aname))
             old = rep.get(pattern, (0.0, 0.0))
             rep[pattern] = (old[0] + got, old[1] + got)
-            return
+            if label is not None:
+                check(label, pattern, dvec, got, got, A, load, holes=holes_of(aname))
+            return 0.
         ends = ends_for(A)
         n_edge, n_note = len(EDGE_RAW), len(NOTES)
         ov = may_cantilever(aname)
@@ -1687,38 +1679,46 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
         if region is None:
             res = distribute(A, dist, sdir, load, tuple(dvec), ends, None, strips, tol, area_polys,
                              overhang=ov, supports=wall_edges)
-            if height is not None:  # (the applied total: exact, as the shells' path)
-                res.applied_total = integral_over(A, None, lambda x: _height_value(x, load))
         else:  # the loaded part only (the receivers are the floor's)
             res = distribute(region, dist, sdir, load, tuple(dvec), ends, None, strips, tol, area_polys,
                              within=A, overhang=ov, supports=wall_edges)
         to_frames(res, pattern, dvec)
         overhang_loads(aname, res.overhangs, pattern)
-        applied, carried = res.applied_total, res.carried_total
-        if res.carried_total:
-            for H in holes_of(aname):  # openings carry nothing: their share is taken back
-                for Hp in ([H] if region is None else _clip3(H, region)):
-                    cut = distribute(Hp, dist, sdir, neg, tuple(dvec), ends, None, strips, tol,
-                                     area_polys, within=A, overhang=ov, supports=wall_edges)
-                    to_frames(cut, pattern, dvec)
-                    overhang_loads(aname, cut.overhangs, pattern)
-                    applied += cut.applied_total
-                    carried += cut.carried_total
+        # The hole may carry a nonzero force even when the intact floor's
+        # resultant is exactly zero. Subtract each disjoint piece regardless
+        # of sign. Applied is always the geometric integral, independently
+        # of what the receivers actually take.
+        holes = holes_of(aname)
+        applied = integral_over(A, region, lambda x: _height_value(x, load), holes)
+        carried, uncovered = res.carried_total, res.uncovered
+        for H in holes:
+            for Hp in ([H] if region is None else _clip3(H, region)):
+                cut = distribute(Hp, dist, sdir, neg, tuple(dvec), ends, None, strips, tol,
+                                 area_polys, within=A, overhang=ov, supports=wall_edges)
+                to_frames(cut, pattern, dvec)
+                overhang_loads(aname, cut.overhangs, pattern)
+                carried += cut.carried_total
+                if uncovered is not None:
+                    uncovered -= cut.uncovered or 0.
         _edge_notes(aname, pattern, n_edge)
         _name_notes(aname, pattern, n_note)
         old = rep.get(pattern, (0.0, 0.0))
         rep[pattern] = (old[0] + applied, old[1] + carried)
+        if label is not None or uncovered is None:
+            return check(label, pattern, dvec, applied, carried, A, load, uncovered, region=region, holes=holes)
+        return max(0., uncovered)
 
     for aname, w in membranes.items():  # self weight of the membrane floors
         rep = {}
+        label = f"{aname} (membrane: self weight and area loads to the frames)"
         for pat in model.load_patterns.values():
             mult = float(getattr(pat, "self_weight_multiplier", 0.0) or 0.0)
             if mult and w:
-                membrane_load(aname, pat.name, w * mult, "Gravity", rep)
+                membrane_load(aname, pat.name, w * mult, "Gravity", rep, label=label)
         for ld in getattr(model.areas[aname], "loads", []) or []:  # loads kept on the area object
-            membrane_load(aname, ld.pattern, ld.value, ld.direction, rep)
+            membrane_load(aname, ld.pattern, ld.value, ld.direction, rep, label=label)
         if rep:
-            report[f"{aname} (membrane: self weight and area loads to the frames)"] = rep
+            report[label] = rep
 
     for panel in model.panel_loads.values():
         rep: Dict[str, Tuple[float, float]] = {}
@@ -1727,7 +1727,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
             zs_b = [p[2] for p in panel.points] or [0.0]
             for case, ld in zip(panel.loads, area_items(panel)):
                 h = (min(zs_b), max(zs_b), case.value_lower, case.value_upper) if case.varying else None
-                membrane_load(bound.name, ld.pattern, ld.value, ld.direction, rep, height=h)
+                membrane_load(bound.name, ld.pattern, ld.value, ld.direction, rep, height=h, label=panel.name)
             report[panel.name] = rep
             continue
         if bound is not None and panel.distribution == "shells":
@@ -1747,6 +1747,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                     cproj = abs(float(polygon_frame(A)[3] @ dv_)) if proj_ else 1.0
                 except ValueError:
                     cproj = 1.0
+                    dv_ = e1 if str(ld.direction) == "1" else e2
                 total = ld.value * cproj * integral_over(A, None, lambda x: 1.0, hs) if ar > 0 else 0.0
                 if case.varying:  # (varying with height: integrated over each element - the
                     # value at the centroid put the resultant at mid-height: 784.8 for 523.2 kN m)
@@ -1759,6 +1760,12 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                 old = rep.get(ld.pattern, (0.0, 0.0))
                 carried = total if not bound.is_opening else 0.0
                 rep[ld.pattern] = (old[0] + total, old[1] + carried)
+                if ar > 0:
+                    load = (dict(varying=True, z0=min(zs), z1=max(zs), value_lower=case.value_lower * cproj,
+                                 value_upper=case.value_upper * cproj) if case.varying else
+                            {"value": ld.value * cproj})
+                    check(panel.name, ld.pattern, dv_, total, carried, A, load,
+                          uncovered=None if bound.is_opening else 0., holes=hs)
             report[panel.name] = rep
             continue
         # a panel made from an area follows the area's current polygon
@@ -1788,18 +1795,20 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
             _name_notes(panel.name, case.pattern, n_note)
             to_frames(res, case.pattern, dvec)
             carried = res.carried_total
+            uncovered, receivers = res.uncovered, None
             if panel.distribution == "shells":
                 # what really lands: the floors / walls under the panel less their openings
                 # (an opening is no receiver; a membrane floor passes its share to its frames)
-                carried = 0.0
+                carried, receivers = 0.0, []
                 for aname, pressure in res.shell_pressures.items():
                     if model.areas[aname].is_opening:
                         continue
+                    receivers.append((area_polys[aname], holes_of(aname)))
                     if aname in membranes:  # (the part under the panel, its value as it varies)
                         sub: Dict[str, Tuple[float, float]] = {}
                         h = (load["z0"], load["z1"], load["value_lower"], load["value_upper"]) if case.varying else None
-                        membrane_load(aname, case.pattern, pressure, _direction_text(dvec), sub,
-                                      region=res.shell_regions.get(aname), height=h)
+                        uncovered += membrane_load(aname, case.pattern, pressure, _direction_text(dvec), sub,
+                                                    region=res.shell_regions.get(aname), height=h)
                         carried += sum(c_ for _, c_ in sub.values())
                         continue
                     region = res.shell_regions.get(aname)
@@ -1824,6 +1833,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
                             case.pattern, pressure, _direction_text(dvec), np.asarray(region, float),
                             part / full if full > 0 else 0.0))
                         carried += pressure * part
+            check(panel.name, case.pattern, dvec, res.applied_total, carried, P, load, uncovered, receivers)
             old = rep.get(case.pattern, (0.0, 0.0))
             rep[case.pattern] = (old[0] + res.applied_total, old[1] + carried)
         report[panel.name] = rep

@@ -62,10 +62,10 @@ def test_qa01_zero_reference_cannot_hide_cantilever_response(tmp_path):
         assert c.rel == math.inf, (q, c)
 
 
-def test_qa02_period_error_is_independent_of_row_order(tmp_path):
+def test_qa02_period_error_is_independent_of_row_order(tmp_path, etabs02_complete_tables):
     samples = v.read_csv(str(DATA / "results" / "Example02.modal_periods.csv"))
     modes = {int(r["Mode"]): float(r["Period"]) for r in samples}
-    table = DATA / "tables" / "Example 02.ETABS.tables.txt"
+    table = etabs02_complete_tables
     pairs = [(1, modes[1]), (3, modes[3] * 1.1)]
     ratios = []
     for i, order in enumerate((pairs, pairs[::-1])):
@@ -117,8 +117,8 @@ def test_qa04_cli_never_passes_an_empty_run(tmp_path, args, capsys):
     assert "NOT EVIDENCE" in capsys.readouterr().out
 
 
-def test_qa04_strict_checks_case_coverage(tmp_path, capsys):
-    args = ["--strict", "--results", str(tmp_path), str(DATA / "tables"), "Example02"]
+def test_qa04_strict_checks_case_coverage(tmp_path, capsys, etabs02_complete_tables):
+    args = ["--strict", "--results", str(tmp_path), str(etabs02_complete_tables.parent), "Example02"]
     csv_path = tmp_path / "Example02.modal_periods.csv"
     assert v.main(args) != 0
     header = "Case,Mode,Period\n"

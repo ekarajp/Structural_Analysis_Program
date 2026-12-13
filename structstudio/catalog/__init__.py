@@ -92,12 +92,25 @@ def _f(v) -> Optional[float]:
 
 
 def _rows(text: str, required) -> List[dict]:
-    rd = csv.DictReader(io.StringIO(text.lstrip("﻿")))
-    cols = [c.strip() for c in (rd.fieldnames or [])]
-    missing = [c for c in required if c not in cols]
-    if missing:
-        raise CatalogError("missing column(s): " + ", ".join(missing))
-    return [{(k or "").strip(): (v or "").strip() for k, v in r.items()} for r in rd]
+    rd = csv.DictReader(io.StringIO(text.lstrip("\ufeff")), strict=True)
+    try:
+        cols = [c.strip() for c in (rd.fieldnames or [])]
+        for pos, name in enumerate(cols):
+            if not name or name in cols[:pos]:
+                reason = f"duplicate column {name!r}" if name else "empty column name"
+                raise CatalogError(f"line 1, column {pos + 1}: {reason}")
+        missing = [c for c in required if c not in cols]
+        if missing:
+            raise CatalogError("line 1: missing column(s): " + ", ".join(missing))
+        rd.fieldnames = cols
+        rows = []
+        for row in rd:
+            if None in row:
+                raise CatalogError(f"line {rd.line_num}: extra field at column {len(cols) + 1}")
+            rows.append({key: (value or "").strip() for key, value in row.items()})
+        return rows
+    except csv.Error as exc:
+        raise CatalogError(f"line {rd.reader.line_num}: {exc}") from exc
 
 
 def read_steel(text: str, default_standard: str = "Imported") -> List[SteelEntry]:
@@ -164,7 +177,12 @@ def read_rebar(text: str, default_standard: str = "Imported") -> List[RebarEntry
             mass = None  # (a mass this program worked out and said so: not a nominal one)
         if len(bad) > before or not name:
             continue
-        out.append(RebarEntry(r.get("standard") or default_standard, name, d, a or math.pi * d * d / 4.0, mass))
+        if a is None:
+            a = math.pi * d * d / 4.0
+            if not math.isfinite(a) or a <= 0:
+                bad.append(f"line {n} ({name}): diameter gives a non-finite or zero area")
+                continue
+        out.append(RebarEntry(r.get("standard") or default_standard, name, d, a, mass))
     if bad:
         raise CatalogError("; ".join(bad[:12]) + (f"; ... and {len(bad) - 12} more" if len(bad) > 12 else "")
                            + " - nothing was imported")
@@ -230,6 +248,8 @@ def rebar_csv(sizes, units: UnitSystem) -> str:
     w.writerow(REBAR_COLUMNS)
     for s in sizes:
         mass, nominal = rebar_mass(s, units)
-        w.writerow([s.standard, s.name, f"{s.diameter * k:g}", f"{s.area * k * k:g}", f"{mass:.4g}",
+        # Keep the source mass exactly (e.g. #14 is 11.384, not 11.38).
+        # Dimensions are converted back to mm and mm², not rounded to UI precision.
+        w.writerow([s.standard, s.name, f"{s.diameter * k:.15g}", f"{s.area * k * k:.15g}", repr(mass),
                     MASS_NOMINAL if nominal else MASS_COMPUTED])
     return buf.getvalue()

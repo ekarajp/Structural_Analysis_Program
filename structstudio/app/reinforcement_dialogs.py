@@ -57,6 +57,23 @@ def _natural(name: str):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
+def cover_warning(r, project: float, factor: float, unit: str) -> str:
+    """Explain how to reconcile a mismatching stored length without changing it on OK."""
+    from ..model.rebar_defaults import cover_conflict
+    if not cover_conflict(r, project):
+        return ""
+    return (f"Stored cover {_num(r.cover * factor)} {unit} differs from project {_num(project * factor)} {unit}. "
+            "Stored value kept. Select this member and enable Override to keep it, "
+            "or enable then disable Override to use the project value.")
+
+
+class CountBox(QtWidgets.QSpinBox):
+    """Keep the input locale, but use the same digits as drawings and lengths."""
+
+    def textFromValue(self, value):
+        return str(value)
+
+
 class LengthBox(QtWidgets.QDoubleSpinBox):
     """A length in the display unit, within ``lo_m`` .. ``hi_m`` metres, stepping by
     ``step_m`` (value() / setValue() in model units).  A value given (from the model) is
@@ -187,7 +204,7 @@ class BarRow(QtWidgets.QWidget):
             h = QtWidgets.QHBoxLayout(line)
             h.setContentsMargins(0, 0, 0, 0)
             h.setSpacing(3)
-            sp = QtWidgets.QSpinBox()
+            sp = CountBox()
             sp.setRange(0, 20)
             sp.setSuffix(" ×")
             sp.setSpecialValueText("none" if i == 0 else "0 ×")
@@ -317,7 +334,7 @@ class LayerStack(QtWidgets.QWidget):
         lay = QtWidgets.QFormLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
-        self.n = QtWidgets.QSpinBox()
+        self.n = CountBox()
         self.n.setRange(1, self.MAX_ROWS)
         self.n.setSuffix(" layer(s)")
         self.limit_note = QtWidgets.QLabel("")
@@ -470,15 +487,21 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.marks = _MarkList(self)
         self.marks.setMaximumWidth(210)
         lay.addWidget(self.marks)
+        from .fit import scroll_page
         right = QtWidgets.QVBoxLayout()
         lay.addLayout(right, 1)
+        header = QtWidgets.QWidget()
+        header_lay = QtWidgets.QVBoxLayout(header)
+        header_lay.setContentsMargins(0, 0, 0, 0)
         head = QtWidgets.QGridLayout()
         self.name_label = QtWidgets.QLabel("")
         f = self.name_label.font()
         f.setBold(True)
         f.setPointSizeF(f.pointSizeF() + 2)
         self.name_label.setFont(f)
-        head.addWidget(self.name_label, 0, 0, 2, 1)
+        self.name_label.setTextFormat(QtCore.Qt.PlainText)
+        self.name_label.setWordWrap(True)
+        header_lay.addWidget(self.name_label)
         mats = rebar_materials(self.model)
         self.long_mat = QtWidgets.QComboBox()
         self.tie_mat = QtWidgets.QComboBox()
@@ -527,7 +550,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.tag_edit.textEdited.connect(self._tag_edited)
         head.setColumnStretch(2, 1)
         head.setColumnStretch(4, 1)
-        right.addLayout(head)
+        header_lay.addLayout(head)
         # locked: the bars are checked; unlocked: the program designs anew (the bars kept aside)
         # one of two, so the state is always plain to see
         mode_box = QtWidgets.QGroupBox("Rebar set status")
@@ -551,7 +574,8 @@ class _ScheduleDialog(QtWidgets.QDialog):
         self.lock_note.setWordWrap(True)
         mode.addSpacing(12)
         mode.addWidget(self.lock_note, 1)
-        right.addWidget(mode_box)
+        header_lay.addWidget(mode_box)
+        right.addWidget(scroll_page(header))
         # (the body scrolls when the window is smaller than it needs: the window always fits the
         # screen, with OK / Cancel in reach)
         body_host = QtWidgets.QWidget()
@@ -710,13 +734,20 @@ class _ScheduleDialog(QtWidgets.QDialog):
         for w in (self.marks.copy, self.marks.rename, self.marks.delete):
             w.setEnabled(has)
         self.set_editable(has)
+        self.body_scroll.widget().setEnabled(has)
+        self.body_scroll.setVisible(has)
+        if not has:
+            self.show_btn.setEnabled(False)
+            self.laps.clear()
+            self.lock_note.clear()
+            self.error.clear()
         if has:
             pick = select if select in names else names[0]
             lst.setCurrentRow(names.index(pick))
             self._select(pick)
         else:
             self._current = None
-            self.name_label.setText("No rebar set yet: Assign " + self.kind + " Rebar Set (or Add)")
+            self.name_label.setText(f"No {self.kind.lower()} set yet. Choose Add to start.")
             self.usage.setText("")
             self.redraw()
 
@@ -1214,7 +1245,7 @@ class PositionPanel(QtWidgets.QGroupBox):
         self.top, self.top2 = self.top_stack.rows[0], self.top_stack.rows[1]
         self.bottom, self.bottom2 = self.bottom_stack.rows[0], self.bottom_stack.rows[1]
         self.stirrup = SizeBox(m, k, u)
-        self.legs = QtWidgets.QSpinBox()
+        self.legs = CountBox()
         self.legs.setRange(2, 8)
         self.legs.setSuffix(" legs")
         self.spacing = LengthBox(m, k, u, 0.05, 0.40, 0.025)
@@ -1916,11 +1947,11 @@ class ColumnScheduleDialog(_ScheduleDialog):
         box = QtWidgets.QGroupBox("Longitudinal bars")
         fl = QtWidgets.QFormLayout(box)
         self.bar_size = SizeBox(m, k, u)
-        self.bars_2 = QtWidgets.QSpinBox()
-        self.bars_3 = QtWidgets.QSpinBox()
+        self.bars_2 = CountBox()
+        self.bars_3 = CountBox()
         for sp in (self.bars_2, self.bars_3):
             sp.setRange(2, 20)
-        self.bars_total = QtWidgets.QSpinBox()
+        self.bars_total = CountBox()
         self.bars_total.setRange(4, 60)
         fl.addRow("Bar size", self.bar_size)
         fl.addRow("Rectangular: bars on each face along local 2", self.bars_2)
@@ -1932,8 +1963,8 @@ class ColumnScheduleDialog(_ScheduleDialog):
         tb = QtWidgets.QGroupBox("Ties")
         tl = QtWidgets.QFormLayout(tb)
         self.tie_size = SizeBox(m, k, u)
-        self.legs_2 = QtWidgets.QSpinBox()
-        self.legs_3 = QtWidgets.QSpinBox()
+        self.legs_2 = CountBox()
+        self.legs_3 = CountBox()
         for sp in (self.legs_2, self.legs_3):
             sp.setRange(2, 12)
         self.tie_spacing = LengthBox(m, k, u, 0.05, 0.40, 0.025)

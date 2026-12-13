@@ -215,9 +215,9 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         top.addWidget(self.detail_code)
         self.detail_basis = _grey("")
         top.addWidget(self.detail_basis, 1)
-        self.reset_own = QtWidgets.QPushButton("Reset to code")
+        self.reset_own = QtWidgets.QPushButton("Reset all")
         self.reset_own.setAutoDefault(False)
-        self.reset_own.setToolTip("Clear the values typed by hand")
+        self.reset_own.setToolTip("Restore all sizes to code values. Clear a single cell to reset only that value.")
         self.reset_own.clicked.connect(self._reset_own)
         top.addWidget(self.reset_own)
         self.show_pic = QtWidgets.QCheckBox("Picture")
@@ -236,19 +236,20 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         mid.addWidget(self.detail, 1)
         from .detail_pictures import DetailPicture
         self.picture = DetailPicture()
-        self.picture.setFixedWidth(250)
         mid.addWidget(self.picture)
         self.show_pic.toggled.connect(self.picture.setVisible)
         bv.addLayout(mid, 1)
         self.detail_note = _grey("")
         bv.addWidget(self.detail_note)
         self.detail_error = QtWidgets.QLabel("")  # (what was typed and is not a length: said, P04)
+        self.detail_error.setTextFormat(QtCore.Qt.PlainText)
         self.detail_error.setStyleSheet("color: #c0392b")
         self.detail_error.setWordWrap(True)
         self.detail_error.hide()
         bv.addWidget(self.detail_error)
         # a lap typed by hand for a bar that may not be lapped: said here, before OK (P-I)
         self.lap_warn = QtWidgets.QLabel("")
+        self.lap_warn.setTextFormat(QtCore.Qt.PlainText)
         self.lap_warn.setStyleSheet("color: #c0392b")
         self.lap_warn.setWordWrap(True)
         self.lap_warn.hide()
@@ -407,9 +408,9 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         self._rows = rows = detailing_rows(m, conc, bar, code, self.own)
         k = self._show
         dec = 0 if k >= 1000 else 1 if k >= 100 else 3
-        self._fmt = lambda x: f"{x * k:.{dec}f}" if x and x > 0 else "-"
-        # (a length typed by hand: shown as typed - 850.4 mm is not 850)
-        self._fmt_own = lambda x: f"{float(f'{x * k:.7g}'):.{max(dec, 6)}f}".rstrip("0").rstrip(".") if x and x > 0 else "-"
+        from .numbers import format_number
+        self._fmt = lambda x: format_number(x * k, f".{dec}f") if x and x > 0 else "-"
+        self._fmt_own = lambda x: format_number(x * k, ".12g") if x and x > 0 else "-"
         if rows and rows[0]["fc"] > 0 and rows[0]["fy"] > 0:
             self.detail_basis.setText(f"{conc} (f'c {rows[0]['fc']:.0f} MPa) · {bar} (fy {rows[0]['fy']:.0f} MPa) · "
                                       f"{self._unit}")
@@ -425,7 +426,13 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         for i, r in enumerate(rows):
             for j, text in enumerate([r["size"], self._fmt(r["db"])] +
                                      [(self._fmt_own if key in r["own"] else self._fmt)(r[key]) for key, _t in DETAIL_KEYS]):
-                it = QtWidgets.QTableWidgetItem(text)
+                # Keep indexes and the active editor intact. A queued rebuild that
+                # reselected the previous cell moved the next keystroke back onto it.
+                it = self.detail.item(i, j)
+                if it is None:
+                    it = QtWidgets.QTableWidgetItem()
+                    self.detail.setItem(i, j, it)
+                it.setText(text)
                 if j < 2:
                     it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
                 else:
@@ -438,21 +445,31 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
                         it.setFont(f)
                         it.setToolTip(f"By hand · {code}: {self._fmt(r['code'][key])}")
                     else:
+                        it.setForeground(QtGui.QBrush())
+                        it.setFont(self.detail.font())
                         it.setToolTip(code)
-                self.detail.setItem(i, j, it)
-        self.detail.blockSignals(False)
-        self.reset_own.setEnabled(bool(self.own))
+        count = sum(map(len, self.own.values()))
+        self.reset_own.setText(f"Reset all ({count})")
+        self.reset_own.setEnabled(bool(count))
         from ..model.reinforcement import LAP_MAX_DB
         barred = [r["size"] for r in rows if r["db"] > LAP_MAX_DB + 1e-9 and ({"lap", "lap_top"} & set(r["own"]))]
         self.lap_warn.setText("Lap by hand: " + ", ".join(barred) + " - no lap above No. 36 "
                               "(ACI 318-19 25.5.1.1). Use a mechanical or welded splice." if barred else "")
         self.lap_warn.setVisible(bool(barred))
+        self.detail_error.hide()
+        if barred:
+            self.detail_error.setText("Manual tension lap applied despite the restriction. Review these splices before use.")
+            self.detail_error.show()
+        elif any("ld" in r["own"] and {"ld_top", "lap", "lap_top"}.intersection(r["own"]) for r in rows):
+            self.detail_error.setText("Manual lengths are independent. Changing ld does not update other manual values.")
+            self.detail_error.show()
         for i, r in enumerate(rows):
             if r["size"] in barred:
                 for j, (key, _t) in enumerate(DETAIL_KEYS, start=2):
                     if key in ("lap", "lap_top") and key in r["own"] and self.detail.item(i, j) is not None:
                         self.detail.item(i, j).setToolTip(self.detail.item(i, j).toolTip() +
                                                           "\nNo lap above No. 36 (ACI 318-19 25.5.1.1)")
+        self.detail.blockSignals(False)
         self._picture(max(0, self.detail.currentRow()), max(2, self.detail.currentColumn()))
 
     def _picture(self, row: int, col: int):
@@ -460,7 +477,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             return
         r = self._rows[row]
         key = DETAIL_KEYS[max(0, col - 2)][0] if col >= 2 else "ld"
-        self.picture.show_value(key, r["size"], {kk: self._fmt(r[kk]) for kk, _t in DETAIL_KEYS})
+        values = {k: self.detail.item(row, j).text() for j, (k, _) in enumerate(DETAIL_KEYS, start=2)}
+        self.picture.show_value(key, r["size"], values, r["own"])
 
     def _typed(self, item: QtWidgets.QTableWidgetItem):
         """A value typed over the code's: the bar size's own (m); empty, "-" or 0: the code's."""
@@ -469,11 +487,13 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             return
         size, key = self._rows[row]["size"], DETAIL_KEYS[col - 2][0]
         raw = item.text().strip()
-        text = raw.replace(",", ".")
+        from .numbers import parse_number
         import re
-        zero = text in ("", "-") or re.fullmatch(r"[+-]?0*(\.0*)?", text) is not None
+        # Only an explicit clear command or a written zero clears a manual value.
+        # In particular "+" and "." are incomplete input, and underflow is not zero.
+        zero = raw in ("", "-") or re.fullmatch(r"[+-]?(?:0+(?:[.,]0*)?|[.,]0+)", raw) is not None
         try:
-            v = 0.0 if zero else float(text) / self._show
+            v = 0.0 if zero else parse_number(raw) / self._show
         except ValueError:
             v = None
         if v is not None and (not math.isfinite(v) or v < 0):  # (inf, 1e309, NaN: not lengths)
@@ -484,10 +504,10 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             v = None
         if v is None:  # (not a length: back as it was - a length given before is kept - and said)
             title = DETAIL_KEYS[col - 2][1] if len(DETAIL_KEYS[col - 2]) > 1 else key
+            self._fill_detail()
             self.detail_error.setText(f"{size}, {title}: {raw!r} is not a length - the value was kept. "
                                       "Type a number > 0, or leave it empty for the code's.")
             self.detail_error.show()
-            QtCore.QTimer.singleShot(0, self._fill_detail)
             return
         self.detail_error.hide()
         mine = self.own.setdefault(size, {})
@@ -497,9 +517,24 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             mine.pop(key, None)
         if not mine:
             self.own.pop(size, None)
-        QtCore.QTimer.singleShot(0, lambda: (self._fill_detail(), self.detail.setCurrentCell(row, col)))
+        self._fill_detail()
+        if re.fullmatch(r"[+-]?[1-9]\d{0,2}[,.]\d{3}", raw) and self.detail_error.isHidden():
+            from .numbers import decimal_sign
+            self.detail_error.setText(f"{size}: {raw} read as {self._fmt_own(v)} {self._unit} "
+                                      f"(decimal sign {decimal_sign()}). Check the length before OK.")
+            self.detail_error.show()
 
     def _reset_own(self):
+        count = sum(map(len, self.own.values()))
+        if count > 1:
+            names = ", ".join(list(self.own)[:6]) + ("…" if len(self.own) > 6 else "")
+            answer = QtWidgets.QMessageBox.question(
+                self, "Reset all manual lengths?",
+                f"Replace {count} values with code values for {names}?\n"
+                "To reset just one value, clear that cell instead.",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+            if answer != QtWidgets.QMessageBox.Yes:
+                return
         self.own = {}
         self._fill_detail()
 
@@ -543,7 +578,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         if same_cover and same_set and on == seismic_on(m) and frame == frame_kind(m) and not switch:
             super().accept()
             return
-        changed = []
+        changed, conflicts = [], []
+        previous = {kind: default_cover(m, kind) for kind in ("Beam", "Column")}
 
         def change(model):
             p = model.design.concrete_frame
@@ -551,7 +587,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
                 p.beam_cover, p.column_cover, p.slab_cover = covers["Beam"], covers["Column"], covers["Slab"]
             p.seismic, p.seismic_frame = on, frame
             model.design.project = new
-            changed.extend(follow_project_cover(model))
+            changed.extend(follow_project_cover(model, previous=previous, conflicts=conflicts))
         try:
             with self.doc.named("Project Settings"):
                 self.doc.edit_design(change, "design")
@@ -560,6 +596,9 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             return
         if changed:
             self.doc.note(f"Rebar cover: {len(changed)} members updated", "info")
+        if conflicts:
+            self.doc.note("Stored cover differs from project, preserved for review in Rebar: "
+                          + ", ".join(conflicts[:10]), "warning")
         if switch:  # (a step of its own: every value converted, results kept)
             try:
                 self._apply_units(u, d)

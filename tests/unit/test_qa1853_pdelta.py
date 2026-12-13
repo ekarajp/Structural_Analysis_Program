@@ -63,10 +63,12 @@ def exact_tip(P, H):
 # ------------------------------------------------------------------ ENG01
 @pytest.mark.parametrize("plane", ["X", "Y"])
 @pytest.mark.parametrize("n", [1, 2, 4, 8, 16])
-def test_eng01_member_forces_of_a_pdelta_case_balance_the_joints(n, plane):
+@pytest.mark.parametrize("kernel", ["default", "scipy"])
+def test_eng01_member_forces_of_a_pdelta_case_balance_the_joints(n, plane, kernel):
+    from structstudio.engine.kernel import SciPyKernel
     P, H = 2200.0, 8.0
     m = column(P, H, n, plane=plane)
-    r = analyze(m)
+    r = analyze(m) if kernel == "default" else analyze(m, kernel=SciPyKernel())
     k = 0 if plane == "X" else 1
     delta = float(r.joint_displacement(f"N{n}", "PD")[k])
     base = r.frame_end_forces("C1", "PD")[0]

@@ -141,7 +141,8 @@ class Mesher:
                 am.self_weight[p.name] = float(p.self_weight_multiplier)
         self._apply_mass_source()
         # load panels -> frame / area loads (model units), before any element is built
-        self._panel_frame_loads, self._panel_area_loads, am.panel_report = panel_loads_to_members(m)
+        self._panel_frame_loads, self._panel_area_loads, am.panel_report = panel_loads_to_members(
+            m, checks=am.panel_checks)
         from .panel_loads import EDGE_NOTES as _edge_notes, NOTES as _panel_notes
         for note in dict.fromkeys(_panel_notes):
             am.warnings.append(f"Load panels: {note}")
@@ -154,12 +155,28 @@ class Mesher:
                     a.section == sec.name and a.type in ("Floor", "Ramp") for a in m.areas.values()):
                 am.warnings.append(f"Shell section {sec.name}: one-way load distribution applies to membrane floors "
                                    f"only - a {sec.model_type} floor carries its loads by bending (ignored)")
+        from .panel_balance import panel_status, item_text
         for name, rep in am.panel_report.items():
             for pat, (applied, carried) in rep.items():
-                if abs(applied) > 1e-12 and abs(carried - applied) > 1e-3 * abs(applied):
-                    am.warnings.append(
-                        f"Load {name}, pattern {pat}: {100.0 * (1.0 - carried / applied):.1f}% of the load is not applied "
-                        f"(no floor / beam under that part of the panel, or an opening there)")
+                state = panel_status(am, name, pat, applied, carried)
+                if state["OK"]:
+                    continue
+                gross = state["Gross"]
+                missing = state["Missing"]
+                if missing and abs(applied) > 1e-3 * gross:
+                    amount = f"{100. * missing / gross:.1f}%"
+                else:
+                    amount = f"{missing:.6g} {self.U.shown('force')}"
+                detail = " | ".join(item_text(x) for x in state["Items"] if not x["OK"])
+                if missing:
+                    reason = (f"{amount} of the load is not applied "
+                              "(no floor / beam under that part of the panel, or an opening there)")
+                elif state["Excess"]:
+                    reason = f"overlapping receivers carry {state['Excess']:.6g} {self.U.shown('force')} in excess"
+                else:
+                    reason = "load transfer differs from the applied force"
+                am.warnings.append(f"Load {name}, pattern {pat}: {reason}. "
+                                   f"Forces {self.U.shown('force')}, coordinates {self.U.shown('length')}. {detail}")
 
         # 1. nodes for point objects.  Points used by frames / areas come first; an
         #    unconnected point that coincides with another point object stays a separate

@@ -262,7 +262,8 @@ def test_compact_file_keeps_the_defaults_it_was_saved_with(tmp_path, monkeypatch
     m2 = Model.from_dict(data)
     assert all(f.min_stations == 7 for f in m2.frames.values())
     assert dataclasses.fields(Frame)  # (the class itself unchanged)
-    assert mm._DEFAULTS is None  # not left over for the next file
+    assert mm._UNKNOWN.get() is None
+    assert mm._DEFAULTS.get() is None  # not left over for the next file
 
 
 def test_full_files_of_earlier_versions_still_open(tmp_path):

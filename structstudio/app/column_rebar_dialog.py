@@ -18,11 +18,12 @@ from ..display_units import DisplayUnits
 from ..model.column_rebar import (ColumnRebar, column_splice, end_length_lo, offset_notes, own_bars, pick_columns,
                                    splice_detail_lines, splice_details, splice_text, whole_stack)
 from ..model.rebar_defaults import default_cover
+from .reinforcement_dialogs import cover_warning
 from .checks_panel import INFO, WARNING, ChecksPanel, item as check_item
 from ..model.seismic import column_end_ties, column_limits, column_seismic_problems, round_down, seismic_on
 from ..model.reinforcement import (column_bars_text, column_layout_problems, column_unheld_bars, fit_problems,
                                    is_concrete_frame, lengths_text, set_lengths)
-from .reinforcement_dialogs import (NO_CHECK, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
+from .reinforcement_dialogs import (NO_CHECK, CountBox, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
                                     default_set, rebar_materials, watch_edits)
 from .reinforcement_views import STACK_COLORS, ColumnSectionView, ColumnStackView, StackOverview
 
@@ -59,10 +60,10 @@ class _ColumnTab(QtWidgets.QWidget):
         box = QtWidgets.QGroupBox("Longitudinal bars")
         fl = QtWidgets.QFormLayout(box)
         self.bar_size = SizeBox(m, k, u)
-        self.bars_2, self.bars_3 = QtWidgets.QSpinBox(), QtWidgets.QSpinBox()
+        self.bars_2, self.bars_3 = CountBox(), CountBox()
         for sp in (self.bars_2, self.bars_3):
             sp.setRange(2, 20)
-        self.bars_total = QtWidgets.QSpinBox()
+        self.bars_total = CountBox()
         self.bars_total.setRange(4, 60)
         self.total = QtWidgets.QLabel("")
         # (2026-12-09: kept short - the two faces on one row, the circular row only for one)
@@ -93,7 +94,7 @@ class _ColumnTab(QtWidgets.QWidget):
         tb = QtWidgets.QGroupBox("Ties")
         tl = QtWidgets.QFormLayout(tb)
         self.tie_size = SizeBox(m, k, u)
-        self.legs_2, self.legs_3 = QtWidgets.QSpinBox(), QtWidgets.QSpinBox()
+        self.legs_2, self.legs_3 = CountBox(), CountBox()
         for sp in (self.legs_2, self.legs_3):
             sp.setRange(2, 12)
         self.tie_spacing = LengthBox(m, k, u, 0.05, 0.40, 0.025)
@@ -332,7 +333,11 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         self.cover_own = QtWidgets.QCheckBox("Override")
         self.cover_own.setToolTip("Off: the project cover (Define > Project Settings)")
         self.cover_own.setChecked(bool(first.cover_own))
-        self.cover.set_model_value(first.cover if first.cover_own and first.cover else self._project_cover)
+        # An imported cover can differ from the project even with Override off.
+        # Match the 3D drawing and keep it until the user explicitly changes the cover.
+        self._cover_touched = False
+        self.cover.set_model_value(first.cover if (first.cover_own or lead in self.had) and first.cover
+                                   else self._project_cover)
         self.cover.setEnabled(bool(first.cover_own))
         self.cover_w = QtWidgets.QWidget()
         cl = QtWidgets.QHBoxLayout(self.cover_w)
@@ -452,6 +457,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         bottom = QtWidgets.QHBoxLayout()  # (the note beside the buttons: one line)
+        foot.setWordWrap(True)
         bottom.addWidget(foot, 1)
         bottom.addWidget(bb)
         lay.addLayout(bottom)
@@ -475,6 +481,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
 
     # ------------------------------------------------------------------- values
     def _cover_own_toggled(self, on: bool):
+        self._cover_touched = True
         self.cover.setEnabled(on)
         if not on:
             self.cover.set_model_value(self._project_cover)
@@ -604,7 +611,10 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             # rest of the column is shown, not changed; one storey shown: its own)
             if (v != first[key] and (n in self.picked or n in self.edited)) or (len(self.picked) == 1 and n == self.picked[0]):
                 setattr(r, key, v)
-        if not r.cover_own:  # (the project's cover)
+        if self._cover_touched and (n in self.picked or n in self.edited):
+            r.cover_own = cur["cover_own"]
+            r.cover = cur["cover"] if r.cover_own else self._project_cover
+        elif not r.cover_own and (n not in self.had or not r.cover):
             r.cover = self._project_cover
         self.tab_of[n].read(r)
         return r
@@ -866,6 +876,9 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 continue
             r = own_bars(m.frames[n])
             where = self.title(n)
+            conflict = cover_warning(r, self._project_cover, self.k, self.ulen)
+            if conflict:
+                out.append(check_item(where, conflict, n))
             for p in fit_problems(m, r, [m.frames[n].section]):
                 out.append(check_item(where, f"do not fit - {p}", n))
             for p in column_seismic_problems(m, n, r):  # (seismic detailing: the spacing, lo)

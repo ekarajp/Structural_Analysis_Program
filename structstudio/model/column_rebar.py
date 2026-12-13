@@ -263,6 +263,11 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
         out["rule"] = (f"mechanical or welded splice, no lap above No. 36 ({size}: ACI 318-19 25.5.1.1)"
                        if "25.5.1.1" in (d["lap_note"] or "") else f"{size}: {d['lap_note'] or 'no lap'}")
         out["notes"].append(out["rule"])
+        out["notes"].append("Bar alignment only. Verify splice strength and location "
+                            "(ACI 318-19 10.7.5.1, 25.5.7).")
+        if seismic_on(model) and frame_kind(model) == "special":
+            out["notes"].append("Special frame: check splice type, grade and joint exclusion zones "
+                                "(ACI 318-19 18.7.4.4, 18.2.7, 18.2.8).")
         _match_bars(model, lower, upper, lo, up, out)
         return out
     out["kind"] = "lap"

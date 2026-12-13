@@ -78,7 +78,10 @@ def _numbers(lines, first: int, path: str):
     import os
     rows = []
     for n, ln in enumerate(lines, start=first):
-        body = ln.split("#", 1)[0].replace(",", " ").split()
+        raw = ln.split("#", 1)[0].strip()
+        if raw and "," in raw and any(not field.strip() for field in raw.split(",")):
+            raise RecordError(f"{os.path.basename(path)}, line {n}: empty numeric field")
+        body = raw.replace(",", " ").split()
         if not body:
             continue
         vals = []
@@ -89,6 +92,8 @@ def _numbers(lines, first: int, path: str):
                 raise RecordError(f"{os.path.basename(path)}, line {n}: {tok!r} is not a number") from None
             if not math.isfinite(v):
                 raise RecordError(f"{os.path.basename(path)}, line {n}: {tok!r} is not a finite number")
+            if v == 0 and any(ch in "123456789" for ch in tok.lower().partition("e")[0]):
+                raise RecordError(f"{os.path.basename(path)}, line {n}: {tok!r} underflows to zero")
             vals.append(v)
         rows.append((n, vals))
     return rows
@@ -118,24 +123,21 @@ def read_peer_at2(path: str) -> GroundMotionRecord:
     if len(lines) < 4:
         raise RecordError(f"{name}: not an AT2 file (4 header lines, then the values)")
     header = lines[:4]
-    npts, dt = None, None
-    for ln in header:
-        mn = re.search(r"NPTS\s*=\s*([0-9]+)", ln, re.I)
-        md = re.search(r"DT\s*=\s*([-+0-9.Ee]+)", ln, re.I)
-        if mn and md:
-            try:
-                npts, dt = int(mn.group(1)), float(md.group(1))
-            except ValueError:
-                raise RecordError(f"{name}: NPTS / DT of the header cannot be read ({ln.strip()!r})") from None
-    if npts is None:  # old format: "NPTS DT" numbers on line 4
-        nums = re.findall(r"[-+0-9.Ee]+", lines[3])
-        try:
-            npts, dt = int(float(nums[0])), float(nums[1])
-        except (ValueError, IndexError):
-            raise RecordError(f"{name}: NPTS and DT are not in the header (line 4: {lines[3].strip()!r})") from None
+    # Consume entire numeric fields, including the legacy header. A prefix
+    # match would turn "3.9" into 3 or silently ignore the x of "0.02x".
+    number = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?"
+    declared = rf"NPTS\s*=\s*(\d+)(?:\s*,\s*|\s+)DT\s*=\s*({number})\s*(?:SEC(?:ONDS?)?\.?|S)?"
+    legacy = rf"(\d+)(?:\s*,\s*|\s+)({number})(?:\s+(?:SEC\.?|NPTS\s*,?\s*DT.*))?"
+    line = header[3].strip()
+    fields = re.fullmatch(declared, line, re.I) or re.fullmatch(legacy, line, re.I)
+    if not fields:
+        raise RecordError(f"{name}: valid NPTS and DT are not in the header (line 4: {line!r})")
+    npts, dt = int(fields.group(1)), float(fields.group(2))
     dt = _check_dt(dt, path)
     if npts <= 0:
         raise RecordError(f"{name}: NPTS must be > 0 (it is {npts})")
+    if npts < 2:
+        raise RecordError(f"{name}: a record needs at least two samples")
     # the unit the header states ("... IN UNITS OF G"): g as PEER writes it, or another one it
     # names - never read as g when the header says otherwise (a record in m/s2 was 9.8 times
     # too strong); a unit that is not known is refused, not guessed
@@ -173,7 +175,7 @@ def inspect_record(path: str, dt: Optional[float] = None, units: str = "g", skip
     ``after[way]``: npts, dt (min / max), duration (s), pga (g); ``times`` / ``acc_g`` and
     ``resampled[way]`` = (times, acc_g) are the series themselves, to be drawn.  ``regular``:
     the time step is constant (nothing to resample).  The ways: "median" (the median step),
-    "finest" (the smallest step: keeps the peaks of an irregular record)."""
+    "finest" (the smallest step, which can still miss an off-grid peak)."""
     import os
     name = os.path.basename(path)
     f = {"g": 1.0, "m/s2": 1 / G, "cm/s2": 0.01 / G, "gal": 0.01 / G}.get(str(units).lower())
@@ -192,7 +194,10 @@ def inspect_record(path: str, dt: Optional[float] = None, units: str = "g", skip
     first = np.array([v[0] for _n, v in rows])
     timelike = two and len(rows) > 1 and bool(np.all(np.diff(first) > 0))
     if fmt is None:
-        if two and dt is None:
+        if (2 in widths and not two) or (two and not timelike and len(rows) > 1):
+            # An explicit acceleration-only choice is still possible for packed samples.
+            fmt = "time-acceleration"
+        elif two and dt is None:
             fmt = "time-acceleration"
         elif two and timelike:
             # two columns AND a time step given: the first column is a time axis - is it the
@@ -225,6 +230,8 @@ def inspect_record(path: str, dt: Optional[float] = None, units: str = "g", skip
             raise RecordError(f"{name}: a file of accelerations alone needs dt")
         a = np.array([v for _n, row in rows for v in row]) * f
         t = np.arange(len(a)) * step
+    if len(a) < 2:
+        raise RecordError(f"{name}: a record needs at least two samples")
     out = {"path": path, "format": fmt, "times": t, "acc_g": a, "before": _summary(t, a), "after": {}, "resampled": {}}
     d = np.diff(t)
     out["regular"] = bool(len(d) == 0 or float(np.max(np.abs(d - np.median(d)))) <= 1e-6 * float(np.median(d)))
@@ -238,15 +245,17 @@ def inspect_record(path: str, dt: Optional[float] = None, units: str = "g", skip
 
 
 def read_record(path: str, dt: Optional[float] = None, units: str = "g", skip: int = 0,
-                columns: Optional[str] = None, resample: Optional[str] = None) -> GroundMotionRecord:
+                columns: Optional[str] = None, resample: Optional[str] = None, *,
+                accept_peak_change: bool = False) -> GroundMotionRecord:
     """Plain text record: two columns (time, acceleration) or accelerations alone with ``dt``.
     ``units``: g | m/s2 | cm/s2 | gal.  ``columns`` says which when a file could be either
     (two columns and ``dt`` given).  A record whose time step is not constant is put on a
-    constant one; when that changes its peak by more than 5 % the way must be chosen
+    constant one; changes of peak over 5 % require explicit accept_peak_change=True and a method
     (``resample``: "finest" | "median") - see :func:`inspect_record` for what each gives.
     RecordError for values that are no finite numbers, a time that does not go on, a time
     step that is not > 0 (CQ03 / P-G, 2026-12-12)."""
     import os
+    path = os.fspath(path)
     if path.lower().endswith(".at2"):
         return read_peer_at2(path)
     info = inspect_record(path, dt, units, skip, columns)
@@ -262,13 +271,15 @@ def read_record(path: str, dt: Optional[float] = None, units: str = "g", skip: i
     way = resample or "median"
     after = info["after"][way]
     change = abs(after["pga"] - before["pga"]) / before["pga"] if before["pga"] > 0 else 0.0
-    if resample is None and change > 0.05:
+    if change > 0.05 and (resample is None or not accept_peak_change):
         fin = info["after"]["finest"]
+        after = info["after"]["median"]
         raise RecordError(
             f"{name}: the time step is not constant ({before['dt_min']:g} to {before['dt_max']:g} s, "
             f"{before['npts']} points, peak {before['pga']:g} g). On the median step {after['dt']:g} s the peak "
             f"becomes {after['pga']:g} g ({after['npts']} points); on the finest step {fin['dt']:g} s it is "
-            f"{fin['pga']:g} g ({fin['npts']} points). Choose resample='finest' or resample='median'")
+            f"{fin['pga']:g} g ({fin['npts']} points). Choose resample='finest' or resample='median' "
+            "and set accept_peak_change=True after reviewing the change")
     tt, aa = info["resampled"][way]
     meta["resampled"] = {"way": way, "before": before, "after": after}
     return GroundMotionRecord(float(after["dt"]), aa, name=path, meta=meta)

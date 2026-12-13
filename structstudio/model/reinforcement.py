@@ -1727,6 +1727,40 @@ def rename_rebar_size(design, old: str, new: str, frames=None) -> int:
     return rename_rebar_sizes(design, {old: new}, frames)
 
 
+def _bar_size_fields(design, frames=None):
+    """Yield references with owner names. Renaming and deletion must see the same fields."""
+    import dataclasses
+
+    def walk(owner, obj):
+        if isinstance(obj, (tuple, list, dict)):
+            for item in obj.values() if isinstance(obj, dict) else obj:
+                yield from walk(owner, item)
+        elif dataclasses.is_dataclass(obj):
+            for field in dataclasses.fields(obj):
+                value = getattr(obj, field.name)
+                if field.name in _SIZE_FIELDS and isinstance(value, str):
+                    yield owner, obj, field.name, value
+                elif isinstance(value, (tuple, list, dict)) or dataclasses.is_dataclass(value):
+                    yield from walk(owner, value)
+
+    for table in (design.beam_reinforcement, design.column_reinforcement):
+        for key, obj in table.items():
+            yield from walk(f"set {key}", obj)
+    for key, frame in (frames or {}).items():
+        if getattr(frame, "rebar", None) is not None:
+            yield from walk(key, frame.rebar)
+
+
+def rebar_size_users(design, frames=None):
+    """Which sizes are in use in member data, sets or project-specific lengths?"""
+    users = {}
+    for owner, _, _, name in _bar_size_fields(design, frames):
+        users.setdefault(name, set()).add(owner)
+    for name in getattr(getattr(design, "project", None), "detailing_own", {}) or {}:
+        users.setdefault(name, set()).add("Project Settings")
+    return users
+
+
 def rename_rebar_sizes(design, names: dict, frames=None) -> int:
     """Several bar sizes renamed at once (``names``: the name before -> the name now): every
     reference is looked up by the name it has BEFORE any of the renames, so names that are
@@ -1734,31 +1768,15 @@ def rename_rebar_sizes(design, names: dict, frames=None) -> int:
     member on its own bar.  Applied one after the other the second rename also took what the
     first had just renamed (CD03, 2026-12-12: column bars went from 20 mm to 16 mm, 36 % of
     their area).  Returns the references changed."""
-    import dataclasses
     names = {o: n for o, n in names.items() if o != n}
     if not names:
         return 0
-    n = 0
-
-    def walk(o):
-        nonlocal n
-        if isinstance(o, list):
-            for x in o:
-                walk(x)
-            return
-        if not dataclasses.is_dataclass(o):
-            return
-        for f in dataclasses.fields(o):
-            v = getattr(o, f.name)
-            if f.name in _SIZE_FIELDS and isinstance(v, str) and v in names:
-                setattr(o, f.name, names[v])
-                n += 1
-            elif isinstance(v, (list, dict)) or dataclasses.is_dataclass(v):
-                walk(list(v.values()) if isinstance(v, dict) else v)
-    for table in (design.beam_reinforcement, design.column_reinforcement):
-        walk(list(table.values()))
-    if frames is not None:
-        walk([f.rebar for f in frames.values() if getattr(f, "rebar", None) is not None])
+    # Capture the original spellings before writing (some members can share objects).
+    changes = [(obj, field, names[value]) for _, obj, field, value in _bar_size_fields(design, frames)
+               if value in names]
+    for obj, field, new in changes:
+        setattr(obj, field, new)
+    n = len(changes)
     own = getattr(getattr(design, "project", None), "detailing_own", None)
     if own and any(o in own for o in names):  # (the lengths given by hand go with their sizes)
         moved = {names.get(k, k): v for k, v in own.items()}

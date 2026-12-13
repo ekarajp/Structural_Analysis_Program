@@ -49,3 +49,55 @@ def _finish_windows_gui_session():
             widget.deleteLater()
     core.QCoreApplication.sendPostedEvents(None, core.QEvent.DeferredDelete)
     gc.collect()
+
+
+@pytest.fixture
+def etabs02_complete_tables(tmp_path):
+    """Complete only the test input from its same-model text export.
+
+    The archived TABLES file has the six case references but omits Load
+    Pattern Definitions. Never guess their self weights or change a reference
+    result. The unmodified file must remain blocked in the ordinary importer.
+    """
+    from pathlib import Path
+    import re
+    from structstudio.io import import_model
+
+    data = Path(__file__).parent / "verification" / "data" / "etabs"
+    path = data / "tables" / "Example 02.ETABS.tables.txt"
+    assert import_model(str(path)).model.import_issues
+    text = path.read_text(encoding="utf-8-sig")
+    source = (data / "Example02.e2k").read_text(encoding="cp1252")
+    assert '"Load Pattern Definitions"' not in text
+    model = re.search(r'PROJECTINFO\s+MODELNAME\s+"([^"]+)"', source)[1]
+    version = re.search(r'PROGRAM\s+"ETABS"\s+VERSION\s+"([^"]+)"', source)[1]
+    units = re.search(r'UNITS\s+"(\w+)"\s+"(\w+)"\s+"(\w+)"', source).groups()
+    assert f"ModelName={model} " in text and f"Version={version} " in text
+    assert "currunits=" + "_".join(units).lower() in text.lower()
+    refs = re.findall(r'Name=(\S+).*?LoadType=Load\s+LoadName=(\S+)\s+LoadSF=(\S+)', text)
+    cases = re.findall(r'LOADCASE\s+"([^"]+)"\s+LOADPAT\s+"([^"]+)"\s+SF\s+(\S+)', source)
+    assert refs and sorted(refs) == sorted(cases)
+    defs = re.findall(r'LOADPATTERN\s+"(\w+)"\s+TYPE\s+"(\w+)"\s+SELFWEIGHT\s+(\S+)', source)
+    assert sorted(k for k, _, _ in defs) == sorted({k for _, k, _ in refs})
+    rows = ['TABLE:  "Load Pattern Definitions"']
+    for name, kind, mult in defs:
+        rows.append(f"   Name={name}   Type={kind}   SelfWtMult={float(mult)}")
+    assert text.count("END TABLE DATA") == 1
+    folder = tmp_path / "complete"
+    folder.mkdir()
+    out = folder / path.name
+    out.write_text(text.replace("END TABLE DATA", "\n".join(rows) + "\n\nEND TABLE DATA"), encoding="utf8")
+    imported = import_model(str(out))
+    assert imported.losses == []
+    completed = imported.model
+    # Check the public validation result and actual definitions, not the presence
+    # of an optional internal list. Missing validators/fields must fail the test.
+    assert completed.validate() == []
+    assert set(completed.load_patterns) == {name for name, _, _ in defs}
+    for name, kind, multiplier in defs:
+        pattern = completed.load_patterns[name]
+        assert pattern.type == kind
+        assert pattern.self_weight_multiplier == float(multiplier)
+    for case, pattern, factor in refs:
+        assert completed.load_cases[case].loads == {pattern: float(factor)}
+    return out

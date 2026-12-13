@@ -279,6 +279,13 @@ class RecordDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, "Time History Functions",
                                           "Give a name that is not in use." if name else "Give a name.")
             return
+        if abs(v["change"]) > 0.05:
+            choice = QtWidgets.QMessageBox.question(
+                self, "Review peak acceleration",
+                "\n".join(v["text"]) + "\nAdd this resampled record despite the peak change?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+            if choice != QtWidgets.QMessageBox.Yes:
+                return
         t, a = v["used"]
         t0 = float(t[0]) if len(t) else 0.0
         self.doc.edit(lambda m: m.add_time_history_function(name, [float(x) - t0 for x in t], [float(x) for x in a]),

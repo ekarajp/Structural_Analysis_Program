@@ -800,7 +800,11 @@ class _Checker:
         if sec.post_tensioned and not pt_slab and not any("nonprestressed" in t for t in c.notes):
             c.notes.append("post-tensioned slab without fpc1 / fpc2: designed as nonprestressed")
         elif pt_slab and not meets:
-            c.notes.append(f"fpc {min(fpc1, fpc2):.2f} MPa < 0.9 MPa (8.6.2.1): designed as nonprestressed")
+            low = min(fpc1, fpc2)
+            shown = f"{low:.6g}"
+            if float(shown) >= FPC_MIN:
+                shown = repr(float(low))
+            c.notes.append(f"fpc {shown} MPa < {FPC_MIN:g} MPa (8.6.2.1): designed as nonprestressed")
         if meets and not interior_pt:
             c.notes.append("PT connection within 4h of an edge: vc per 22.6.5.2 (22.6.5.4(b))")
         c.prestressed = meets if p.code == "ACI 318-19" else False

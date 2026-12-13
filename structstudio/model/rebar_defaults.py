@@ -35,14 +35,31 @@ def _own_bars(model):
             yield n, r
 
 
-def follow_project_cover(model) -> List[str]:
+def cover_conflict(bars, project_cover: float) -> bool:
+    """An API or imported member may have a stored cover but no corresponding override flag.
+
+    Preserve the positive length already used by 3D and detailing until explicitly resolved.
+    The zero used by new, uninitialised reinforcement still means the project default.
+    """
+    return (not getattr(bars, "cover_own", False) and bars.cover > 0 and
+            abs(bars.cover - project_cover) > 1e-9 * max(1.0, project_cover))
+
+
+def follow_project_cover(model, previous=None, conflicts=None) -> List[str]:
     """The members whose cover is not their own take the project's (after it changed): the
-    frames changed."""
+    frames changed. With previous defaults, leave pre-existing conflicts alone and
+    report them. A direct call without previous defaults explicitly synchronises all.
+    """
     out = []
     for n, r in _own_bars(model):
         if getattr(r, "cover_own", False):
             continue
-        c = default_cover(model, _kind(r))
+        kind = _kind(r)
+        c = default_cover(model, kind)
+        if previous is not None and cover_conflict(r, previous[kind]):
+            if conflicts is not None and cover_conflict(r, c):
+                conflicts.append(n)
+            continue
         if abs(r.cover - c) > 1e-12:
             r.cover = c
             out.append(n)

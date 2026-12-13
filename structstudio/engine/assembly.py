@@ -142,8 +142,7 @@ class Assembler:
                 M[node.id] += node.mass[0]
         if am.mass_from_loads:
             for pattern, mult in am.mass_from_loads.items():
-                F = self._raw_load_vector(pattern)
-                M += -F[2::6] * mult / am.gravity
+                M += self._gravity_for_mass(pattern) * mult / am.gravity
         return self._lump_to_stories(M, stride=1)
 
     def _story_lumping(self):
@@ -225,23 +224,44 @@ class Assembler:
                     M[stride * t + c] += w * m
         return M
 
-    def _raw_load_vector(self, pattern: str) -> np.ndarray:
-        """Load vector without constraint transformation (used before DOF numbering)."""
+    def _gravity_for_mass(self, pattern: str) -> np.ndarray:
+        """Physical downward loads (N), before member releases or support motions.
+
+        Split each frame FORCE at its actual station with the linear weights
+        (1 - x/L, x/L). This preserves the integral and first moment, including
+        an affine load that changes sign. Neither the load transmitted directly
+        to the soil nor the spring force k*settlement can change that weight.
+        Also used before DOF numbering to locate diaphragm centres of mass.
+        """
         am = self.am
-        F = np.zeros(6 * am.n_nodes)
+        weight = np.zeros(am.n_nodes)
         sw = am.self_weight.get(pattern, 0.0)
         for fe in self.frames:
             loads = fe.element_loads(pattern, sw, am.gravity)
-            if loads:
-                f, _ = fe.load_vector_global(loads)
-                F[self._element_dofs(fe.el.nodes)] += f
+            if not loads:
+                continue
+            L = fe.kin.L
+            down = -fe.kin.axes[:, 2]
+            for ld in loads:
+                if ld.load_type != "Force" or ld.kind not in ("point", "distributed"):
+                    continue
+                a, b = ld.x_a, ld.x_b
+                qa = float(down @ ld.value_a)
+                if ld.kind == "point":
+                    total, first = qa, a * qa
+                else:
+                    qb = float(down @ ld.value_b)
+                    total = (b - a) * (qa + qb) / 2.0
+                    first = a * total + (b - a)**2 * (qa + 2.0 * qb) / 6.0
+                weight[fe.el.node_i] += total - first / L
+                weight[fe.el.node_j] += first / L
         for se in self.shells:
             f = se.load_vector_global(pattern, sw)
             if np.any(f):
-                F[self._element_dofs(se.el.nodes)] += f
+                np.add.at(weight, list(se.el.nodes), -f[2::6])
         for nid, vec in am.nodal_loads.get(pattern, {}).items():
-            F[6 * nid:6 * nid + 6] += vec
-        return F
+            weight[nid] -= vec[2]
+        return weight
 
     # -------------------------------------------------------------- numbering
     def support_residual(self, residual: np.ndarray):
@@ -664,9 +684,7 @@ class Assembler:
         if am.mass_from_loads:
             # gravity loads (global -Z) of the given patterns / g -> translational mass
             for pattern, mult in am.mass_from_loads.items():
-                F = self.load_vector_full(pattern)
-                fz = F[2::6]
-                m_add = -fz * mult / am.gravity
+                m_add = self._gravity_for_mass(pattern) * mult / am.gravity
                 for nid in range(am.n_nodes):
                     M[6 * nid:6 * nid + 3] += m_add[nid]
         # analytical inertia corrections for area objects lumped into rigid diaphragms (not

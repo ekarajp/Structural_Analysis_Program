@@ -17,7 +17,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .import_summary import Summary
+from .csi_tables import ImportRefused
+from .import_summary import Summary, discard_incomplete_combinations
 from ..model import (FIXED, FREE, Area, Diaphragm, Frame, FrameModifiers, FrameSection, LoadPattern, MassSource,
                      Material, Model, ModelError, Point, ShellModifiers, ShellSection, Story)
 from ..model.objects import Tower
@@ -259,13 +260,17 @@ class E2KImporter(Summary):
     # ---------------------------------------------------------------- pass 1
     def _controls(self, toks):
         if toks[0][0].upper() == "UNITS":
+            if len(toks) < 3:
+                raise ImportRefused("CONTROLS, UNITS: force and length are required")
             force, length = toks[1][0], toks[2][0]
             temp = toks[3][0] if len(toks) > 3 and toks[3] else "C"  # UNITS "KIP" "IN" "F"
             try:
                 units = UnitSystem.parse(f"{force} {length} {temp}")
-            except ValueError:
-                units = UnitSystem.parse("kN m")
-                self.warnings.append(f"Unknown units {force} {length}; assuming kN-m")
+            except ValueError as exc:
+                raise ImportRefused(f"CONTROLS, UNITS: unknown model units {force} {length} {temp}") from exc
+            if getattr(self, "_declared_units", units) != units:
+                raise ImportRefused(f"CONTROLS, UNITS: conflicting unit systems ({units.text})")
+            self._declared_units = units
             self.model.units = units
             self.model.options.auto_base_restraints = True
             # ETABS gravity constant per unit system
@@ -624,7 +629,15 @@ class E2KImporter(Summary):
         p = self._joint(label, story)
         if "RESTRAINT" in d:
             dofs = str(d["RESTRAINT"]).upper().split()
-            p.restraints = tuple(n in dofs for n in ("UX", "UY", "UZ", "RX", "RY", "RZ"))
+            directions = ("UX", "UY", "UZ", "RX", "RY", "RZ")
+            self._tally("Joint restraints", "source")
+            unknown = set(dofs).difference(directions)
+            if unknown:
+                self._lost("Joint restraints", f"POINTASSIGN {p.name}: unknown RESTRAINT {sorted(unknown)}",
+                           "rejected")
+            else:
+                p.restraints = tuple(n in dofs for n in directions)
+                self._tally("Joint restraints", "read")
         if "DIAPH" in d:
             p.diaphragm = str(d["DIAPH"])
         mass = list(p.mass)
@@ -645,8 +658,10 @@ class E2KImporter(Summary):
             rmass = [rmass[i] + vals[3 + i] for i in range(3)]
         p.mass = tuple(mass)
         p.rotational_mass = tuple(rmass)
-        if "SPRINGPROP" in d:
+        if "SPRINGPROP" in d and str(d["SPRINGPROP"]).upper() != "NONE":
             self.skipped["POINTASSIGN SPRINGPROP"] += 1
+            self._tally("Joint springs", "source")
+            self._lost("Joint springs", f"POINTASSIGN {p.name}: unsupported SPRINGPROP {d['SPRINGPROP']}")
         if "PANELZONE" in d:
             p.panel_zone = str(d["PANELZONE"])
 
@@ -783,11 +798,48 @@ class E2KImporter(Summary):
             area.modifiers = sm
         self.model.areas[name] = area
 
+    def _object_load_fields(self, toks, numeric):
+        """Unlike general E2K records, supported object loads are scalar
+        key/value pairs. Check raw tokens before _kv can turn underflow into 0,
+        an orphan unit into a flag, or several numbers into a list."""
+        record = str(toks[0][0])
+        pattern = next((str(toks[i+1][0]) for i in range(3, len(toks)-1)
+                        if not toks[i][1] and str(toks[i][0]).upper() == "LC"), "?")
+        seen = {}
+        for i in range(3, len(toks), 2):
+            key = str(toks[i][0]).upper()
+            raw = str(toks[i+1][0]) if i+1 < len(toks) else ""
+            if not raw or key in seen or key not in numeric | {"TYPE", "LC", "DIR"}:
+                details = " ".join(str(t[0]) for t in toks[max(i-2, 3):i+2])
+                self.skipped[f"{record} pattern {pattern}: malformed or unsupported fields {details!r}"] += 1
+                return None
+            if key in numeric:
+                number = _num(raw)
+                if (number is None or "_" in raw or not math.isfinite(number)
+                        or (number == 0 and re.search("[1-9]", raw.lower().split("e")[0]))):
+                    self.skipped[f"{record} pattern {pattern}: invalid {key}={raw!r}"] += 1
+                    return None
+                seen[key] = number
+            else:
+                seen[key] = raw
+        if not numeric.intersection(seen):
+            self.skipped[f"{record} pattern {pattern}: no load value"] += 1
+            return None
+        return seen
+
     def _point_load(self, toks):
         label, story = toks[1][0], self._st(toks[2][0])
-        d = _kv(toks, 3)
-        p = self._joint(label, story)
+        d = self._object_load_fields(toks, {"FX", "FY", "FZ", "MX", "MY", "MZ"})
+        if d is None:
+            return
         pattern = str(d.get("LC", ""))
+        if "DIR" in d:
+            self.skipped[f"POINTLOAD pattern {pattern}: unsupported DIR {d['DIR']!r}"] += 1
+            return
+        if label not in self._plan_points or story not in self.model.stories:
+            self.skipped[f"POINTLOAD pattern {pattern}: unknown point or story"] += 1
+            return
+        p = self._joint(label, story)
         if pattern not in self.model.load_patterns:
             self.skipped[f"POINTLOAD pattern {pattern}"] += 1
             return
@@ -798,7 +850,10 @@ class E2KImporter(Summary):
 
     def _line_load(self, toks):
         label, story = toks[1][0], self._st(toks[2][0])
-        d = _kv(toks, 3)
+        d = self._object_load_fields(toks, {"DIST", "RDIST", "FVAL", "RDSTART", "RDEND", "DSTART",
+                                            "DEND", "FSTART", "FEND"})
+        if d is None:
+            return
         name = f"{label}@{story}"
         fr = self.model.frames.get(name)
         if fr is None:
@@ -810,7 +865,18 @@ class E2KImporter(Summary):
             return
         ltype = str(d.get("TYPE", "UNIFF")).upper()
         direction = _direction(str(d.get("DIR", "GRAV")))
+        if direction is None:
+            self.skipped[f"LINELOAD pattern {pattern}: unsupported DIR {d['DIR']!r}"] += 1
+            return
         load_type = "Moment" if ltype.endswith("M") else "Force"
+        if ltype.startswith("TRAP"):
+            required = ({"RDSTART", "RDEND"} if "RDSTART" in d or "RDEND" in d else {"DSTART", "DEND"})
+            required.update(("FSTART", "FEND"))
+        else:
+            required = {"FVAL"}
+        if not required.issubset(d):
+            self.skipped[f"LINELOAD pattern {pattern}: missing {sorted(required.difference(d))}"] += 1
+            return
         from ..model import FrameLoad
         if ltype.startswith("POINT"):
             if "RDIST" in d:
@@ -834,7 +900,9 @@ class E2KImporter(Summary):
 
     def _area_load(self, toks):
         label, story = toks[1][0], self._st(toks[2][0])
-        d = _kv(toks, 3)
+        d = self._object_load_fields(toks, {"VALUE"})
+        if d is None:
+            return
         area = self.model.areas.get(f"{label}@{story}")
         if area is None:
             self.skipped["AREALOAD (unknown area)"] += 1
@@ -848,7 +916,11 @@ class E2KImporter(Summary):
             self.skipped[f"AREALOAD type {ltype}"] += 1
             return
         from ..model import AreaLoad
-        area.loads.append(AreaLoad(pattern, float(d.get("VALUE", 0.0) or 0.0), _direction(str(d.get("DIR", "GRAV")))))
+        direction = _direction(str(d.get("DIR", "GRAV")))
+        if direction is None:
+            self.skipped[f"AREALOAD pattern {pattern}: unsupported DIR {d['DIR']!r}"] += 1
+            return
+        area.loads.append(AreaLoad(pattern, float(d.get("VALUE", 0.0) or 0.0), direction))
 
     def _load_case(self, toks):
         name = toks[1][0]
@@ -907,6 +979,13 @@ class E2KImporter(Summary):
             typ = (c["type"] or "").lower()
             o = c["opts"]
             if typ.startswith("linear static"):
+                self._tally("Static cases", "source")
+                missing = [pat for pat in c["loads"] if pat not in self.model.load_patterns]
+                if missing:
+                    self._lost("Static cases", f"LOADCASE {name}: unknown LOADPAT {', '.join(missing)}. "
+                               "Entire case rejected", "rejected")
+                    continue
+                self._tally("Static cases", "read")
                 self.model.load_cases[name] = LinearStaticCase(name=name, loads=c["loads"])
             elif typ.startswith("modal"):
                 self.model.load_cases[name] = ModalCase(name=name, max_modes=int(o.get("MAXMODES", 12)),
@@ -951,13 +1030,17 @@ class E2KImporter(Summary):
                     combo.type = {"linearadd": "LinearAdd", "envelope": "Envelope", "absolute": "Absolute",
                                   "srss": "SRSS", "range": "Range"}.get(combo_kind(it[1]), it[1].replace(" ", ""))
                 elif it[0] == "CASE":
-                    if it[1] in self.model.load_cases:
-                        combo.items.append(ComboItem(it[1], it[2], False))
-                    else:
+                    if it[1] not in self.model.load_cases:
                         self.skipped[f"COMBO case {it[1]}"] += 1
+                    combo.items.append(ComboItem(it[1], it[2], False))
                 else:
                     combo.items.append(ComboItem(it[1], it[2], True))
             self.model.load_combinations[name] = combo
+        bad = discard_incomplete_combinations(self.model)
+        self._tally("Combinations", "source", len(self._pending_combos))
+        self._tally("Combinations", "read", len(self._pending_combos) - len(bad))
+        for name, why in bad.items():
+            self._lost("Combinations", f"COMBO {name}: {why}. Entire combination rejected", "rejected")
 
     # -------------------------------------------------------------- report
     def report(self) -> str:
@@ -1014,12 +1097,12 @@ def _releases(text: str):
     return tuple(ri), tuple(rj)
 
 
-def _direction(text: str) -> str:
+def _direction(text: str) -> Optional[str]:
     t = text.upper()
-    mapping = {"GRAV": "Gravity", "GRAVPROJ": "GravityProjected", "X": "X", "Y": "Y", "Z": "Z", "XPROJ": "XProjected",
+    mapping = {"GRAV": "Gravity", "GRAVITY": "Gravity", "GRAVPROJ": "GravityProjected", "X": "X", "Y": "Y", "Z": "Z", "XPROJ": "XProjected",
                "YPROJ": "YProjected", "ZPROJ": "ZProjected", "1": "1", "2": "2", "3": "3", "LOCAL1": "1",
                "LOCAL2": "2", "LOCAL3": "3", "-Z": "Gravity"}
-    return mapping.get(t, "Gravity")
+    return mapping.get(t)
 
 
 def read_e2k(path: str) -> Model:

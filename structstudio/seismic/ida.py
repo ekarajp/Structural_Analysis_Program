@@ -65,7 +65,7 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
     """Run an IDA.  ``im``: "PGA" (g) or "Sa" with ``im_function(record) -> Sa(T1)`` of
     the unscaled record; ``intensities`` in the same units.  ``case_template``:
     extra :class:`~structstudio.model.nonlinear.TimeHistoryCase` fields
-    (damping, integrator, tolerance ...).  Returns one row per run.
+    (damping, integrator, tolerance ...).  Returns one row per run, in increasing IM order.
 
     Each row has ``status``:
 
@@ -84,6 +84,22 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
     that fails the first time it is called (a misspelt joint, a wrong key: a mistake that every
     run would repeat) is not run again: its own exception is raised at once.  Only a failure
     after an EDP has been measured, and :class:`EdpNotAvailable`, make an "error" row."""
+    # Always evaluate in ascending order: only a higher IM can be skipped.
+    records = list(records)
+    keys = [rec.name or k for k, rec in enumerate(records)]
+    if not keys or len(keys) != len(set(keys)):
+        raise ValueError("At least one record is required and duplicate record names are not allowed")
+    intensities = sorted(float(x) for x in intensities)
+    if not intensities or any(not math.isfinite(x) or x < 0 for x in intensities):
+        raise ValueError("Provide finite, non-negative intensity levels")
+    if im.upper() not in ("PGA", "SA"):
+        raise ValueError("im must be PGA or Sa")
+    if not math.isfinite(collapse_edp) or collapse_edp <= 0:
+        raise ValueError("collapse_edp must be finite and positive")
+    for rec in records:
+        if (not math.isfinite(rec.dt) or rec.dt <= 0 or np.ndim(rec.acc_g) != 1
+                or len(rec.acc_g) < 2 or not np.isfinite(rec.acc_g).all()):
+            raise ValueError(f"Invalid record {rec.name}: check time step and acceleration samples")
     U = model.units
     if gravity_case is not None and gravity_case not in model.load_cases:
         raise ValueError(f"gravity_case {gravity_case!r} is not a load case of the model "
@@ -121,7 +137,7 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
             except Exception as exc:
                 code = str(getattr(exc, "code", "") or "")
                 text = f"{type(exc).__name__}: {exc}"
-                if code in _INSTABILITY or any(w in text.upper() for w in _INSTABILITY):
+                if code in _INSTABILITY:
                     status, e = "collapse", np.inf  # dynamic instability: the record's flatline
                 else:
                     status, error = "error", f"the analysis failed - {text}"
@@ -138,11 +154,12 @@ def incremental_dynamic_analysis(model, records: Sequence[GroundMotionRecord], i
                             raise
                         status, error = "error", f"the EDP could not be evaluated - {type(exc).__name__}: {exc}"
                     else:
-                        measured += 1
-                        if math.isnan(e):
-                            status, error = "error", "the EDP is not a number (NaN)"
-                        elif e >= collapse_edp:
-                            status = "collapse"
+                        if not math.isfinite(e):
+                            status, error = "error", "the EDP is not finite (NaN or infinity)"
+                        else:
+                            measured += 1
+                            if e >= collapse_edp:
+                                status = "collapse"
             col = True if status == "collapse" else (None if status == "error" else False)
             collapsed = collapsed or bool(col)
             row = {"record": rec.name or k, "IM": float(level), "EDP": math.nan if status == "error" else e,
@@ -172,7 +189,10 @@ def unusable_runs(rows: List[dict]) -> List[dict]:
 
 def fit_fragility_ida(im_values: Sequence[float]) -> Dict[str, float]:
     """Lognormal fragility from limit-state intensities of individual records."""
-    x = np.log(np.asarray([v for v in im_values if np.isfinite(v) and v > 0], float))
+    values = np.asarray(list(im_values), float)
+    if values.ndim != 1 or not len(values) or not np.all(np.isfinite(values) & (values > 0)):
+        raise ValueError("All limit-state intensities must be finite and positive")
+    x = np.log(values)
     theta = float(np.exp(x.mean()))
     beta = float(x.std(ddof=1)) if len(x) > 1 else 0.0
     return {"theta": theta, "beta": beta, "n": len(x)}
@@ -183,10 +203,30 @@ def fit_fragility_mle(im_levels: Sequence[float], n_exceed: Sequence[int], n_tot
     im = np.asarray(im_levels, float)
     z = np.asarray(n_exceed, float)
     n = np.asarray(n_total, float)
+    if im.ndim != 1 or im.size < 2 or im.shape != z.shape or z.shape != n.shape:
+        raise ValueError("Provide matching one-dimensional IM, exceedance and total arrays (two or more levels)")
+    if not np.all(np.isfinite(im) & (im > 0)) or np.unique(im).size < 2:
+        raise ValueError("At least two distinct, finite positive intensities are required")
+    if not np.all(np.isfinite(z) & np.isfinite(n) & (z == np.floor(z)) & (n == np.floor(n))
+                  & (n > 0) & (z >= 0) & (z <= n)):
+        raise ValueError("Counts must be integers with n_total > 0 and 0 <= n_exceed <= n_total")
+    if not np.any(z > 0) or not np.any(z < n):
+        raise ValueError("Cannot estimate a fragility curve without both exceedances and non-exceedances")
+    order = np.argsort(im)
+    im, z, n = im[order], z[order], n[order]
+    # In the probit parametrization log(IM) has slope 1/beta > 0.
+    # A nonpositive score at the intercept-only fit puts the optimum
+    # at zero slope. Perfect/quasi separation instead drives beta to zero.
+    if im[z > 0].min() >= im[z < n].max():
+        raise ValueError("Separated exceedances do not identify a finite positive dispersion")
+    score = np.dot(np.log(im), z - n * (z.sum() / n.sum()))
+    if np.ptp(z / n) == 0 or not score > 0:
+        raise ValueError("No increasing fragility trend is supported by the counts")
 
     def nll(p):
-        th, b = math.exp(p[0]), math.exp(p[1])
-        P = stats.norm.cdf(np.log(im / th) / b)
+        if np.any(np.abs(p) > math.log(np.finfo(float).max)):
+            return math.inf
+        P = stats.norm.cdf((np.log(im) - p[0]) / math.exp(p[1]))
         P = np.clip(P, 1e-12, 1 - 1e-12)
         return -float(np.sum(z * np.log(P) + (n - z) * np.log(1 - P)))
 
@@ -194,6 +234,8 @@ def fit_fragility_mle(im_levels: Sequence[float], n_exceed: Sequence[int], n_tot
     th0 = float(np.interp(0.5, np.clip(frac, 0, 1), im)) if np.any(frac >= 0.5) else float(im.max())
     r = optimize.minimize(nll, [math.log(max(th0, 1e-6)), math.log(0.4)], method="Nelder-Mead",
                           options={"xatol": 1e-10, "fatol": 1e-12, "maxiter": 4000})
+    if not r.success or not np.isfinite(r.fun):
+        raise ValueError("Fragility fit did not converge")
     return {"theta": math.exp(r.x[0]), "beta": math.exp(r.x[1]), "neg_log_likelihood": float(r.fun)}
 
 

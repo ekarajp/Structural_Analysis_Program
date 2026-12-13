@@ -2501,20 +2501,28 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
     # rotations, so members bend and tilt with the joints (straight if released)
     d = plan.deflection(D, plan.el, plan.x, plan.H)
     ring_d = plan.deflection(D, plan.ring_el, plan.ring_x, plan.ring_H) if len(plan.ring_el) else np.zeros((0, 3))
+    switches = {}
     if mode is None and _is_envelope_of_cases(model, results, case):
         # An Envelope of cases: each joint has the displacement of the item that moves it most.
         # Between the joints the shape of each item is made apart and every station takes the
         # item that moves it most - the two ends' vectors may be of different items, and one
         # curve through them is no item's shape (R01: 0 at midspan for +9.5 / -9.5 mm).
         d, ring_d, size, ring_size = None, None, None, None
-        for E in results.shown_displacement_events(case):
+        # Keep just the two neighbouring vectors of each winning event. They
+        # let us end both curves at a switch without a diagonal between events.
+        winner = np.zeros(len(plan.el), dtype=np.int64)
+        for index, E in enumerate(results.shown_displacement_events(case)):
             E = np.asarray(E, float)
             de = plan.deflection(E, plan.el, plan.x, plan.H)
             ne = np.linalg.norm(de, axis=1)
             if d is None:
                 d, size = de, ne
+                prev_d, next_d = np.roll(de, 1, axis=0), np.roll(de, -1, axis=0)
             else:
                 take = ne > size
+                winner[take] = index
+                prev_d[take] = np.roll(de, 1, axis=0)[take]
+                next_d[take] = np.roll(de, -1, axis=0)[take]
                 d[take] = de[take]
                 size = np.maximum(size, ne)
             if len(plan.ring_el):
@@ -2528,6 +2536,23 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
                     ring_size = np.maximum(ring_size, rn)
         if ring_d is None:
             ring_d = np.zeros((0, 3))
+        for i in np.flatnonzero((winner[1:] != winner[:-1]) & (plan.el[1:] == plan.el[:-1])):
+            # The intersection of the two piecewise linear magnitude plots.
+            # At a tie there are two valid shapes, one from each event.
+            j = i + 1
+            a = max(0., size[i] - np.linalg.norm(prev_d[j]))
+            b = max(0., size[j] - np.linalg.norm(next_d[i]))
+            t = a / (a + b) if a + b else 0.5
+            base = (1 - t) * plan.base[i] + t * plan.base[j]
+            spans = []
+            for u, v, end, first in ((d[i], next_d[i], i, True), (prev_d[j], d[j], j, False)):
+                if (first and t == 0) or (not first and t == 1):
+                    continue
+                delta = (1 - t) * u + t * v
+                xyz = np.array([plan.base[end] + scale * d[end], base + scale * delta])
+                values = np.array([size[end], (1 - t) * np.linalg.norm(u) + t * np.linalg.norm(v)]) * fac
+                spans.append((xyz, values) if first else (xyz[::-1], values[::-1]))
+            switches[i] = spans
     FP = plan.base + scale * d
     FV = np.linalg.norm(d, axis=1) * fac
     ring_pts = plan.ring_base + scale * ring_d if len(plan.ring_el) else np.zeros((0, 3))
@@ -2579,7 +2604,19 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
                 if rings is None:
                     rings = tube_rings(r, axes)
                 ring_cache[key] = rings
-            sm.sweep(FP[line], FV[line], rings)
+            if not switches:
+                sm.sweep(FP[line], FV[line], rings)
+            else:
+                start = line.start
+                for i in range(start, line.stop - 1):
+                    if i in switches:
+                        if i > start:
+                            sm.sweep(FP[start:i+1], FV[start:i+1], rings)
+                        for xyz, values in switches[i]:
+                            sm.sweep(xyz, values, rings)
+                        start = i + 1
+                if line.stop - start > 1:
+                    sm.sweep(FP[start:line.stop], FV[start:line.stop], rings)
         if sm.pts:
             actors.append(mapped_actor(sm.polydata(), lut))
     for kind in (() if extruded else ("shells", "frames")):
@@ -2598,7 +2635,13 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
             # every member a thick pipe on a tall building and hundreds of thousands
             # of triangles.  Real section shapes are the extruded view's job.
             poly.SetPoints(_points(FP))
-            poly.SetLines(_cells(line_off, np.arange(len(FP), dtype=np.int64)))
+            if switches:
+                breaks = np.union1d(line_off, np.asarray(list(switches)) + 1)
+                runs = [np.arange(i, j) for i, j in zip(breaks, breaks[1:]) if j - i > 1]
+                if runs:
+                    poly.SetLines(_cells(np.cumsum([0] + list(map(len, runs))), np.concatenate(runs)))
+            else:
+                poly.SetLines(_cells(line_off, np.arange(len(FP), dtype=np.int64)))
             poly.GetPointData().SetScalars(_float_scalars(FV, "U"))
         mapper = vtk.vtkPolyDataMapper()
         mapper.SetInputData(poly)
@@ -2614,6 +2657,20 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
             prop.SetLineWidth(gsize("deformed_width"))
             prop.LightingOff()
         actors.append(actor)
+        if kind == "frames" and switches:
+            # Keep the original station array intact for probes and picking.
+            parts = [span for spans in switches.values() for span in spans]
+            corners = vtk.vtkPolyData()
+            corners.SetPoints(_points(np.concatenate([p for p, _ in parts])))
+            corners.SetLines(_cells(np.arange(0, 2 * len(parts) + 1, 2), np.arange(2 * len(parts))))
+            corners.GetPointData().SetScalars(_float_scalars(np.concatenate([v for _, v in parts]), "U"))
+            extra = vtk.vtkPolyDataMapper()
+            extra.ShallowCopy(mapper)
+            extra.SetInputData(corners)
+            ends = vtk.vtkActor()
+            ends.SetMapper(extra)
+            ends.SetProperty(prop)
+            actors.append(ends)
     if len(ring_pts):
         actors.append(_release_rings(list(ring_pts)))
     if marker is not None:  # (after the shape, before the scale: the scale stays the last)

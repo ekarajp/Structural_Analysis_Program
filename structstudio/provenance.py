@@ -10,7 +10,10 @@ of the numbers, where the results come from and their warnings.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import datetime
+import shutil
+import tempfile
 import hashlib
 import json
 import os
@@ -142,12 +145,87 @@ def write_sidecar(path: str, info: dict) -> str:
     """``info`` beside the export ``path`` as ``<path>.meta.json``, with the SHA-256 of the
     export itself (the two files belong together, and it can be checked that they still do)."""
     out = dict(info)
-    try:
-        with open(path, "rb") as fh:
-            out["file"] = {"name": os.path.basename(path), "sha256": hashlib.sha256(fh.read()).hexdigest()}
-    except OSError:
-        pass
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    out["file"] = {"name": os.path.basename(path), "sha256": digest.hexdigest()}
     side = sidecar_path(path)
     with open(side, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=1, ensure_ascii=False)
     return side
+
+
+@contextmanager
+def _csv_publish_lock(path):
+    """Serialize the two final renames (including rollback) across processes.
+    Unlike model saves we cannot proceed unlocked or reclaim a lock by age.
+    A lock surviving a crash needs inspection before manual removal.
+    """
+    import errno
+    import time
+    import uuid
+
+    from .model.model import LOCK_WAIT
+
+    lock = path + ".publish.lock"
+    owner = f"{os.getpid()} {uuid.uuid4().hex}".encode("ascii")
+    end = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            break
+        except FileExistsError:
+            if time.monotonic() >= end:
+                raise OSError(errno.EBUSY, "CSV publication is locked. Check for another export "
+                              "before inspecting a leftover lock", lock) from None
+            time.sleep(0.05)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(owner)
+        yield
+    finally:
+        # An administrator may have replaced the lock. Never take ownership
+        # of a different publisher's file, including during rollback.
+        try:
+            with open(lock, "rb") as fh:
+                owned = fh.read(len(owner) + 1) == owner
+            if owned:
+                os.remove(lock)
+        except FileNotFoundError:
+            pass
+
+
+@contextmanager
+def atomic_export(path, *, csv_metadata=False):
+    """Complete and close the export on the destination volume before publishing.
+
+    A CSV and its optional hash sidecar are separate files. Stage both, publish
+    the metadata first and restore it if the final data replacement is denied.
+    A machine crash between renames can still be detected by the file hash.
+    """
+    path = os.path.abspath(path)
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(path), prefix=".export-") as folder:
+        temp = os.path.join(folder, os.path.basename(path))
+        yield temp
+        if not csv_metadata:
+            os.replace(temp, path)
+            return
+        with _csv_publish_lock(path):
+            side, pending = sidecar_path(path), sidecar_path(temp)
+            prior = temp + ".previous-metadata"
+            existing = os.path.isfile(side)
+            if existing:
+                shutil.copy2(side, prior)
+            if os.path.isfile(pending):
+                os.replace(pending, side)
+            elif existing:
+                os.remove(side)
+            try:
+                os.replace(temp, path)
+            except OSError:
+                if existing:
+                    os.replace(prior, side)
+                elif os.path.exists(side):
+                    os.remove(side)
+                raise

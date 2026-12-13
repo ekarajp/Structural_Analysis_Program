@@ -27,20 +27,27 @@ class DetailPicture(QtWidgets.QWidget):
         super().__init__(parent)
         self.kind, self.key = "ld", "ld"
         self.size = ""
+        self.manual = set()
         self.texts: Dict[str, str] = {}
-        self.setMinimumSize(230, 220)
+        # Size the drawing and its labels together at larger UI fonts.
+        self._scale = max(1., self.fontMetrics().height() / 17.)
+        self.setFixedWidth(math.ceil(260 * self._scale))
+        self.setMinimumHeight(math.ceil(240 * self._scale))
 
-    def show_value(self, key: str, size: str, texts: Dict[str, str]):
+    def show_value(self, key: str, size: str, texts: Dict[str, str], manual=()):
         """The picture of value ``key`` for bar ``size`` (texts: key -> the value as shown)."""
         self.key = key if key in KIND_OF else "ld"
         self.kind = KIND_OF[self.key]
         self.size, self.texts = size, dict(texts)
+        self.manual = set(manual)
+        self.setToolTip("\n".join(self._label(k, k) for k in texts))
         self.update()
 
     # ------------------------------------------------------------------ drawing helpers
     def _label(self, key: str, name: str) -> str:
         v = self.texts.get(key, "")
-        return f"{name} = {v}" if v else name
+        mark = "*" if key in self.manual else ""
+        return f"{name}{mark} = {v}" if v else name
 
     def _pen(self, key: str = "") -> QtGui.QPen:
         picked = key and key == self.key
@@ -67,6 +74,10 @@ class DetailPicture(QtWidgets.QWidget):
             r = QtCore.QRectF(mid.x() - w / 2, mid.y() + (off - h if side < 0 else off - h / 2 + 4), w, h)
         else:  # (vertical: left / right)
             r = QtCore.QRectF(mid.x() + (off if side > 0 else off - w), mid.y() - h / 2, w, h)
+        if r.left() < 5:
+            r.moveLeft(5)
+        if r.right() > 255:
+            r.moveRight(255)
         p.drawText(r, QtCore.Qt.AlignCenter, text)
         f.setBold(False)
         p.setFont(f)
@@ -86,27 +97,29 @@ class DetailPicture(QtWidgets.QWidget):
     def paintEvent(self, _ev):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
-        W, H = self.width(), self.height()
         p.fillRect(self.rect(), self.palette().base())
+        p.scale(self._scale, self._scale)
+        W, H = int(self.width() / self._scale), int(self.height() / self._scale)
         f = p.font()
-        f.setPointSizeF(max(7.5, f.pointSizeF() - 0.5))
+        f.setPixelSize(13)
         p.setFont(f)
         p.setPen(self.palette().text().color())
         title = TITLES[self.kind] + (f" - {self.size}" if self.size else "")
+        title = p.fontMetrics().elidedText(title, QtCore.Qt.ElideMiddle, W - 12)
         p.drawText(QtCore.QRectF(6, 4, W - 12, 18), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, title)
-        p.translate(0, 22)
-        getattr(self, "_draw_" + self.kind)(p, W, H - 22)
+        p.translate(0, 36)
+        getattr(self, "_draw_" + self.kind)(p, W, H - 36)
         p.end()
 
     def _draw_ld(self, p, W, H):
         # a beam over a support: the top bar from the face back, the bottom bar into the span
         x0, x1 = 16, W - 16
-        top, bot = 30, H - 50
+        top, bot = 30, H - 68
         self._block(p, QtCore.QRectF(x0, top, x1 - x0, bot - top))
         face = x0 + (x1 - x0) * 0.25
         p.setPen(QtGui.QPen(EDGE, 1, QtCore.Qt.DashLine))
         p.drawLine(QtCore.QPointF(face, top - 14), QtCore.QPointF(face, bot + 14))
-        p.drawText(QtCore.QRectF(face - 60, bot + 14, 120, 14), QtCore.Qt.AlignCenter, "critical section")
+        p.drawText(QtCore.QRectF(6, bot + 26, W - 12, 18), QtCore.Qt.AlignLeft, "Critical section")
         yt, yb = top + 14, bot - 14
         end_t, end_b = x1 - 18, x1 - 40
         pt = QtGui.QPainterPath(QtCore.QPointF(face, yt))
@@ -120,7 +133,7 @@ class DetailPicture(QtWidgets.QWidget):
         self._dim(p, QtCore.QPointF(face, yb + 10), QtCore.QPointF(end_b, yb + 10), self._label("ld", "ld"), "ld")
         p.setPen(self.palette().text().color())
         p.drawText(QtCore.QRectF(6, H - 20, W - 12, 18), QtCore.Qt.AlignLeft,
-                   "top bars (over 300 mm of concrete): x1.3")
+                   "* Manual length" if {"ld", "ld_top"} & self.manual else "Top bars (>300 mm): ×1.3")
 
     def _draw_lap(self, p, W, H):
         x0, x1 = 16, W - 16
@@ -135,7 +148,9 @@ class DetailPicture(QtWidgets.QWidget):
         self._dim(p, QtCore.QPointF(a, top - 8), QtCore.QPointF(b, top - 8),
                   self._label("lap_top", "Lap top"), "lap_top", -1)
         p.setPen(self.palette().text().color())
-        p.drawText(QtCore.QRectF(6, H - 20, W - 12, 18), QtCore.Qt.AlignLeft, "class B: 1.3 ld, at least 300 mm")
+        p.drawText(QtCore.QRectF(6, H - 20, W - 12, 18), QtCore.Qt.AlignLeft,
+                   "* Manual length" if {"lap", "lap_top"} & self.manual else
+                   "Independent code values" if {"ld", "ld_top"} & self.manual else "Class B: 1.3 ld, min. 300 mm")
 
     def _draw_ldh(self, p, W, H):
         # a column (left) with the beam's top bar hooked down into it
