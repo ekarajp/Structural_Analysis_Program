@@ -74,10 +74,93 @@ class DofMap:
         return len(self.free)
 
 
+def _opening_boundary(am, loops, edges):
+    """Match complete, planar inner boundary loops to declared opening corners.
+
+    An open edge alone is not evidence of a hole. Trace each straight side
+    through mesh subdivisions. Exactly one membrane must surround the loop,
+    each side must have material outside it, and no edge may branch.
+    """
+    if not loops or not edges:
+        return set()
+    from ..mesh import polygon2d as pg
+
+    boundary = {}
+    for i, ring in edges.items():
+        rim = [j for j, n in ring.items() if n == 1]
+        if len(rim) == 2 and all(n in (1, 2) for n in ring.values()):
+            boundary[i] = rim
+    # Track the parent area of all incident cells, not just the edge cells.
+    hosts = {}
+    cells = {}
+    for el in am.shells:
+        for k, i in enumerate(el.nodes):
+            if i not in boundary:
+                continue
+            hosts.setdefault(i, set()).add(el.object)
+            for j in (el.nodes[k-1], el.nodes[(k+1) % len(el.nodes)]):
+                if j in boundary[i]:
+                    cells[i, j] = el.nodes
+
+    xyz = am.coords()
+
+    def trace(loop):
+        if not all(i in boundary for i in loop):
+            return set()
+        P = xyz[list(loop)]
+        tol = 128 * np.finfo(float).eps * max(1., float(np.max(np.ptp(P, axis=0))))
+        try:
+            frame = pg.plane_frame(P)
+        except ValueError:
+            return set()
+        if pg.off_plane(P, frame) > tol or pg.self_intersects(pg.to_2d(P, frame), tol):
+            return set()
+        found = set()
+        for start, end in zip(loop, loop[1:] + loop[:1]):
+            edge = xyz[end] - xyz[start]
+            length = np.linalg.norm(edge)
+            if length <= tol:
+                return set()
+            axis = edge / length
+            # Mesh cuts round the in-plane parameter to 12 decimal places.
+            # Only match positions along the outline at that precision. The
+            # coplanarity and element-normal checks below stay at round-off.
+            line_tol = 2.e-12 * max(1., length)
+            inward = np.cross(frame[3], axis)
+            i, distance = start, 0.
+            while i != end:
+                if i in found or i not in boundary or (i != start and am.nodes[i].point is not None):
+                    return set()
+                found.add(i)
+                ahead = []
+                for j in boundary[i]:
+                    offset = xyz[j] - xyz[start]
+                    t = offset @ axis
+                    if distance + tol < t <= length + tol and np.linalg.norm(offset - t * axis) <= line_tol:
+                        ahead.append((j, t))
+                if len(ahead) != 1:
+                    return set()
+                j, distance = ahead[0]
+                # Exterior outlines have material on the opposite side.
+                cell = xyz[list(cells[i, j])]
+                if pg.off_plane(cell, frame) > tol or (cell.mean(axis=0) - xyz[i]) @ inward >= -tol:
+                    return set()
+                i = j
+        if len({host for i in found for host in hosts[i]}) != 1:
+            return set()
+        return found
+
+    result = set()
+    for loop in loops:
+        result.update(trace(loop))
+    return result
+
+
 class Assembler:
     """Builds and caches global matrices for an :class:`AnalysisModel`."""
 
-    def __init__(self, am: AnalysisModel, links=None, *, linear_static=False):
+    def __init__(self, am: AnalysisModel, links=None, *, linear_static=False, opening_loops=()):
+        self._opening_loops = opening_loops
         self.am = am
         # links of the linear analyses (linear stiffness + mass); see NonlinearBuilder.linear_links
         self.links = list(links or [])
@@ -367,7 +450,7 @@ class Assembler:
 
     def _plane_membrane_dofs(self, defs: Dict[int, List], *, reduce: bool) -> None:
         """CIV01. Use only in-plane translations at unloaded, massless, internal
-        mesh nodes of a plane membrane in linear statics. Each such node owns
+        or verified opening boundary nodes of a plane membrane in linear statics. Each such node owns
         an independent null vector along the common element normal. Use its
         minimum-norm displacement (n.u = 0) via the existing transformation T.
         Never approximate a fold, modify the full K, or create a support.
@@ -418,8 +501,9 @@ class Assembler:
         for pattern, factor in am.mass_from_loads.items():
             if factor and edges:
                 massive.update(np.flatnonzero(self._gravity_for_mass(pattern)))
+        opening = _opening_boundary(am, self._opening_loops, edges)
         check = {}
-        count = 0
+        count = on_opening = 0
         for i, n in normals.items():
             if i in excluded:
                 continue
@@ -442,10 +526,13 @@ class Assembler:
             if (not reduce or i in involved or node.local_axes is not None or node.has_springs() or
                     node.ground_disp or np.any(node.restraints)):
                 continue
-            # All incident edges must have two neighbours. An open edge,
-            # a real joint or any mass must retain its physical coordinates.
-            if (i not in edges or node.point is not None or i in massive or np.any(node.mass) or
-                    len(edges[i]) < 3 or any(k != 2 for k in edges[i].values())):
+            # Only a verified opening permits single-sided edges or an
+            # explicit point. No other physical or loading guard is relaxed.
+            if i not in edges or i in massive or np.any(node.mass) or len(edges[i]) < 3:
+                continue
+            if i in opening:
+                on_opening += 1
+            elif node.point is not None or any(k != 2 for k in edges[i].values()):
                 continue
             p = int(np.argmax(np.abs(n)))
             # Solve n.u = 0 for the largest component so |coefficient| <= 1.
@@ -453,8 +540,11 @@ class Assembler:
             count += 1
         if check:
             self._membrane_normals = np.array(list(check)), np.array(list(check.values()))
-        if count:
-            am.info.append(f"Membrane: {count} internal mesh node(s) use in-plane translations only. "
+        if on_opening:
+            am.info.append(f"Membrane: {on_opening} opening boundary node(s) use in-plane translations only. "
+                           "Normal displacement is undefined and displayed as zero in local coordinates.")
+        if count > on_opening:
+            am.info.append(f"Membrane: {count - on_opening} internal mesh node(s) use in-plane translations only. "
                            "Normal displacement is undefined and displayed as zero in local coordinates.")
 
     def check_membrane_load(self, force: np.ndarray) -> None:

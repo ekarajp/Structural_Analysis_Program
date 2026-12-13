@@ -4226,11 +4226,11 @@ class ModelViewport(QtWidgets.QWidget):
             if getattr(self, "_drag_hidden", None):
                 return
             acts, n = [], 0
-            col = self.renderer.GetActors2D()
-            col.InitTraversal()
-            for _ in range(col.GetNumberOfItems()):
-                a = col.GetNextActor2D()
-                mp = a.GetMapper() if a is not None else None
+            # View props include 3-D actors, volumes and assemblies too.
+            for a in self.renderer.GetViewProps():
+                if not isinstance(a, vtk.vtkActor2D):
+                    continue
+                mp = a.GetMapper()
                 if isinstance(mp, vtk.vtkLabelPlacementMapper) and a.GetVisibility():
                     src = mp.GetInputAlgorithm()
                     data = src.GetInputDataObject(0, 0) if src is not None else None

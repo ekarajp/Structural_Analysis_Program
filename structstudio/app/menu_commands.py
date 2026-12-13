@@ -2039,11 +2039,14 @@ class MenuCommandsMixin:
                               {"optional": True, "item": "force"})])
 
     def assign_frame_mesh(self):
+        from ..model.objects import MAX_FRAME_MESH_SEGMENTS
         self.assign_form("frame.mesh", "Frame Auto Mesh Options", ("frame",),
                          lambda names, v: C.assign(self.doc, "frame", names, auto_mesh=v["auto"],
-                                                   mesh_at_intersections=v["inter"]),
+                                                   mesh_at_intersections=v["inter"], mesh_segments=v["segments"]),
                          fields=lambda f: [
-                             ("auto", "Auto mesh frame at intermediate joints / intersections", bool(f.auto_mesh)),
+                             ("auto", "Enable automatic frame mesh", bool(f.auto_mesh)),
+                             ("segments", "Equal divisions when enabled (1 = no extra cuts)", int(f.mesh_segments),
+                              {"min": 1, "max": MAX_FRAME_MESH_SEGMENTS}),
                              ("inter", "Mesh at intersections with other frames and area edges",
                               bool(f.mesh_at_intersections))])
 

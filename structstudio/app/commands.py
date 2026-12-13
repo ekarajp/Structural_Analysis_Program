@@ -234,7 +234,19 @@ DEFINITION_TABLES = ("materials", "frame_sections", "shell_sections", "load_patt
                      # (2026-12-13, WF03) the bar sizes a copied member's bars name (their steel is
                      # in "materials"): pasted into another project without them the bars had no
                      # size or took the other project's - DB16 of 12 mm, SD40 of 235 MPa
-                     "rebar_sizes")
+                     "rebar_sizes", "beam_reinforcement", "column_reinforcement")
+_MARK_TABLES = ("beam_reinforcement", "column_reinforcement")
+
+
+def _mark_table(frame):
+    return "column_reinforcement" if frame.type == "Column" else "beam_reinforcement"
+
+
+def _definition_table(model, table):
+    """Scheduled marks live under design. Member bars are stored on frames."""
+    return getattr(model.design if table in _MARK_TABLES else model, table)
+
+
 REBAR_MATERIAL_FIELDS = ("long_material", "tie_material")
 REBAR_SIZE_FIELDS = ("size", "extra_size", "stirrup_size", "bar_size", "tie_size", "corner_top", "corner_bottom")
 
@@ -269,12 +281,44 @@ def rebar_refs(bars, rename: Optional[Callable[[str, str], str]] = None) -> List
     return out
 
 
+def _segment_sections(sections: dict, roots: Iterable[str], existing=()) -> List[str]:
+    """Resolve nonprismatic start/end sections, including shared descendants.
+
+    Iterative DFS distinguishes a repeated section from a cycle. When adding
+    definitions, stop at a destination section explicitly kept by the user.
+    """
+    stack = [(name, False) for name in roots]
+    active, done, ordered = set(), set(), []
+    while stack:
+        name, leaving = stack.pop()
+        if leaving:
+            active.remove(name)
+            done.add(name)
+            continue
+        if name in done or name in existing:
+            continue
+        if name in active:
+            raise ModelError("CYCLIC_DEFINITION",
+                             f"Nonprismatic frame section {name!r} refers back to itself through its segments.")
+        active.add(name)
+        ordered.append(name)
+        stack.append((name, True))
+        for i, row in enumerate(getattr(sections[name], "nonprismatic", None) or (), 1):
+            for key in ("start", "end"):
+                child = row.get(key) if isinstance(row, dict) else None
+                if not isinstance(child, str) or not child.strip() or child not in sections:
+                    raise ModelError("MISSING_DEFINITION",
+                                     f"Frame section {name!r}, segment {i}: missing {key} section {child!r}.")
+                stack.append((child, False))
+    return ordered
+
+
 def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], points: Sequence[Point]) -> Dict[str, dict]:
     """Every definition the copied objects refer to."""
     out: Dict[str, dict] = {t: {} for t in DEFINITION_TABLES}
 
     def take(table: str, name):
-        src = getattr(model, table, {})
+        src = _definition_table(model, table)
         if name and name in src and name not in out[table]:
             out[table][name] = copy.deepcopy(src[name])
     for f in frames:
@@ -289,6 +333,23 @@ def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], p
         take("frame_nonlinear", getattr(f, "nonlinear", None))
         for table, name in rebar_refs(getattr(f, "rebar", None)):
             take(table, name)
+        if f.reinforcement:
+            table = _mark_table(f)
+            take(table, f.reinforcement)
+            mark = out[table].get(f.reinforcement)
+            if mark is None:
+                raise ModelError("MISSING_DEFINITION", f"{f.name}: missing {CONFLICT_WORDS[table]} "
+                                 f"{f.reinforcement!r}. Correct the source before copying.")
+            for key, name in rebar_refs(mark):
+                if name not in _definition_table(model, key):
+                    raise ModelError("MISSING_DEFINITION", f"{mark.name}: missing {CONFLICT_WORDS[key]} "
+                                     f"{name!r}. Correct the source before copying.")
+                take(key, name)
+            # Legacy beam sets can hold a zone per section: "end|B300".
+            for zone in getattr(mark, "zones", {}):
+                section = zone.partition("|")[2]
+                if section:
+                    take("frame_sections", section)
     for a in areas:
         take("shell_sections", a.section)
         sec = model.shell_sections.get(a.section) if a.section else None
@@ -311,6 +372,8 @@ def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], p
         for mat in (fs.core_material, fs.cover_material, fs.steel_material):
             take("nonlinear_materials", mat)
         take("frame_sections", fs.frame_section)
+    for name in _segment_sections(model.frame_sections, out["frame_sections"]):
+        take("frame_sections", name)
     for t in ("frame_sections", "shell_sections"):
         for d in list(out[t].values()):
             take("materials", getattr(d, "material", None))
@@ -367,7 +430,7 @@ def _missing_definitions(model: Model, clip: Clipboard) -> Tuple[Dict[str, List[
     lost: List[str] = []
 
     def need(table: str, name, what: str):
-        if not name or name in getattr(model, table):
+        if not name or name in _definition_table(model, table):
             return
         if name in clip.definitions.get(table, {}):
             if name not in add[table]:
@@ -386,6 +449,18 @@ def _missing_definitions(model: Model, clip: Clipboard) -> Tuple[Dict[str, List[
         need("frame_nonlinear", getattr(f, "nonlinear", None), "frame nonlinear property")
         for table, name in rebar_refs(getattr(f, "rebar", None)):
             need(table, name, "rebar material" if table == "materials" else "bar size")
+        if f.reinforcement:
+            table = _mark_table(f)
+            need(table, f.reinforcement, CONFLICT_WORDS[table])
+    for table in _MARK_TABLES:
+        for name in add[table]:
+            mark = defs[table][name]
+            for key, ref in rebar_refs(mark):
+                need(key, ref, CONFLICT_WORDS[key])
+            for zone in getattr(mark, "zones", {}):
+                section = zone.partition("|")[2]
+                if section in defs.get("frame_sections", {}):
+                    need("frame_sections", section, "frame section")
     for n in add["hinge_properties"]:
         need("fiber_sections", getattr(defs["hinge_properties"][n], "fiber_section", None), "fiber section")
     for n in add["frame_nonlinear"]:
@@ -396,6 +471,8 @@ def _missing_definitions(model: Model, clip: Clipboard) -> Tuple[Dict[str, List[
             need("nonlinear_materials", mat, "nonlinear material")
         if fs.frame_section:
             need("frame_sections", fs.frame_section, "frame section")
+    add["frame_sections"] = _segment_sections(defs.get("frame_sections", {}), add["frame_sections"],
+                                               existing=model.frame_sections)
     for t in ("frame_sections", "shell_sections"):
         for n in add[t]:
             section = clip.definitions[t][n]
@@ -458,7 +535,7 @@ def definition_conflicts(model: Model, clip: Clipboard) -> List[Tuple[str, str]]
     while True:
         added = []
         for table in DEFINITION_TABLES:
-            mine = getattr(model, table, {})
+            mine = _definition_table(model, table)
             for name, d in probe.definitions.get(table, {}).items():
                 if name in mine and not _same_definition(mine[name], d):
                     added.append((table, name))
@@ -476,7 +553,7 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
     new: Dict[Tuple[str, str], str] = {}
     for table, name in names:
         k = 2
-        taken = set(getattr(model, table, {})) | set(out.definitions.get(table, {}))
+        taken = set(_definition_table(model, table)) | set(out.definitions.get(table, {}))
         while f"{name} ({k})" in taken:
             k += 1
         new[(table, name)] = f"{name} ({k})"
@@ -495,6 +572,10 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
             for g in getattr(d, "geometry", None) or []:
                 if isinstance(g, dict) and g.get("material"):
                     g["material"] = ren("materials", g["material"])
+    for section in out.definitions.get("frame_sections", {}).values():
+        for row in section.nonprismatic or ():
+            for key in ("start", "end"):
+                row[key] = ren("frame_sections", row[key])
     for m in out.definitions.get("materials", {}).values():
         if getattr(m, "nonlinear", None):
             m.nonlinear = ren("nonlinear_materials", m.nonlinear)
@@ -509,8 +590,23 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
                 setattr(fs, attr, ren("nonlinear_materials", getattr(fs, attr)))
         if fs.frame_section:
             fs.frame_section = ren("frame_sections", fs.frame_section)
+    for table in _MARK_TABLES:
+        for mark in out.definitions.get(table, {}).values():
+            rebar_refs(mark, ren)
+            if table == "beam_reinforcement":
+                from ..model.reinforcement import split_key, zone_key
+                zones = {}
+                for key, bars in mark.zones.items():
+                    position, section = split_key(key)
+                    key = zone_key(position, ren("frame_sections", section)) if section else key
+                    if key in zones:
+                        raise ModelError("DEFINITION_CONFLICT", f"{mark.name}: duplicate rebar zone {key!r}.")
+                    zones[key] = bars
+                mark.zones = zones
     for f in out.frames:
         f.section = ren("frame_sections", f.section)
+        if f.reinforcement:
+            f.reinforcement = ren(_mark_table(f), f.reinforcement)
         for ld in f.loads:
             ld.pattern = ren("load_patterns", ld.pattern)
         for h in getattr(f, "hinges", None) or []:
@@ -537,10 +633,14 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
 CONFLICT_WORDS = {"materials": "material", "frame_sections": "frame section", "shell_sections": "shell section",
                   "load_patterns": "load pattern", "diaphragms": "diaphragm", "hinge_properties": "hinge property",
                   "frame_nonlinear": "frame nonlinear property", "fiber_sections": "fiber section",
-                  "nonlinear_materials": "nonlinear material", "rebar_sizes": "bar size"}
+                  "nonlinear_materials": "nonlinear material", "rebar_sizes": "bar size",
+                  "beam_reinforcement": "beam rebar set", "column_reinforcement": "column rebar set"}
 
 
 def _resolve_paste(model: Model, clip: Clipboard, on_conflict):
+    # Also validate an older/incomplete clipboard before any conflict renaming.
+    sections = clip.definitions.get("frame_sections", {})
+    _segment_sections(sections, sections)
     conflicts = definition_conflicts(model, clip)
     if conflicts and on_conflict not in ("existing", "rename"):
         raise ModelError("DEFINITION_CONFLICT", "Cannot paste: this model has " + ", ".join(
@@ -602,7 +702,7 @@ def paste_objects(doc: Document, clip: Clipboard, dx: float, dy: float, dz: floa
     def mutate(model: Model):
         for table in DEFINITION_TABLES:
             for n in add[table]:
-                getattr(model, table)[n] = copy.deepcopy(clip.definitions[table][n])
+                _definition_table(model, table)[n] = copy.deepcopy(clip.definitions[table][n])
         added = [f"{CONFLICT_WORDS.get(t, t)} {n}" for t in DEFINITION_TABLES for n in add[t]]
         if added:
             notes.append("Paste added the definitions the objects use: " + ", ".join(added))
@@ -2243,7 +2343,7 @@ ASSIGN_FIELDS = {
     "frame": ("section", "angle", "releases_i", "releases_j", "fixity_i_trans", "fixity_i_rot", "fixity_j_trans",
               "fixity_j_rot", "end_offset_i", "end_offset_j", "rigid_factor", "auto_end_offsets", "cardinal_point",
               "display_cardinal", "joint_offset_i", "joint_offset_j", "joint_offset_local", "offsets_in_analysis", "modifiers", "mass_per_length",
-              "tension_limit", "compression_limit", "auto_mesh", "mesh_at_intersections", "mesh_at_floor",
+              "tension_limit", "compression_limit", "auto_mesh", "mesh_segments", "mesh_at_intersections", "mesh_at_floor",
               "max_station_spacing", "min_stations", "pier", "spandrel", "reinforcement", "foundation", "nonlinear",
               "hinges"),
     "area": ("section", "diaphragm", "angle", "modifiers", "lateral_modifiers", "mass_per_area", "auto_mesh",
@@ -2394,6 +2494,10 @@ def paste_assigns(doc: Document, clip: AssignClipboard, names: Sequence[str], lo
         raise ModelError("UNKNOWN_DATA", "Paste Assigns blocked. Replacing assignments could erase "
                          "data this version cannot read. Use a version that understands these fields.")
     said = notes if notes is not None else []
+    if clip.kind == "frame" and vals.get("reinforcement"):
+        if clip.source is None or any(_mark_table(doc.model.frames[n]) != _mark_table(clip.source) for n in names):
+            raise ModelError("REBAR_MARK_KIND", "Paste Assigns blocked. Beam and column reinforcement sets "
+                             "are not interchangeable. Select members of the same kind as the source.")
     pack, add, conflicts = _resolve_paste(doc.model, clip.package(loads), on_conflict)
     copied_loads, ground = clip.loads, clip.ground
     if conflicts and on_conflict == "rename":
@@ -2407,7 +2511,7 @@ def paste_assigns(doc: Document, clip: AssignClipboard, names: Sequence[str], lo
     def mutate(m: Model):
         for key in DEFINITION_TABLES:
             for name in add[key]:
-                getattr(m, key)[name] = copy.deepcopy(pack.definitions[key][name])
+                _definition_table(m, key)[name] = copy.deepcopy(pack.definitions[key][name])
         objs = getattr(m, table)
         for x in names:
             for k, v in vals.items():

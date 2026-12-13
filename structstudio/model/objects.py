@@ -17,6 +17,8 @@ Vec3 = Tuple[float, float, float]
 Six = Tuple[float, float, float, float, float, float]
 SixBool = Tuple[bool, bool, bool, bool, bool, bool]
 
+MAX_FRAME_MESH_SEGMENTS = 10_000
+
 DOF_NAMES = ("UX", "UY", "UZ", "RX", "RY", "RZ")
 LOCAL_DOF_NAMES = ("U1", "U2", "U3", "R1", "R2", "R3")
 FIXED: SixBool = (True, True, True, True, True, True)
@@ -219,6 +221,9 @@ class Frame:
     # a beam's bars (2026-12-09): those of the whole span it is in, along this frame (start: the
     # support at its I end) - model.beam_rebar.SpanRebar; None = to be designed
     rebar: Optional[object] = None
+    # Equal analysis subdivisions of this object, independent of output stations.
+    # One leaves the discretisation to the existing joint and intersection rules.
+    mesh_segments: int = 1
 
     def __post_init__(self):
         # keep dataclass annotations light: import here to avoid cycles

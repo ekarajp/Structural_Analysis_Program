@@ -712,6 +712,14 @@ class FrameInfoDialog(ObjectInfoDialog):
             self._row_edit(g, f"Additional mass / length ({m.units.shown('mass_per_length')})", "mass_per_length",
                            fr.mass_per_length)
             self._row_edit(g, "Auto mesh", "auto_mesh", fr.auto_mesh, "bool")
+            from ..model.objects import MAX_FRAME_MESH_SEGMENTS
+            parts = QtWidgets.QSpinBox()
+            parts.setRange(1, MAX_FRAME_MESH_SEGMENTS)
+            parts.setValue(fr.mesh_segments)
+            parts.setToolTip("Used when Auto mesh is enabled. 1 adds no equal divisions. "
+                             "Output stations do not divide the analysis model.")
+            parts.valueChanged.connect(lambda count: self._edit("mesh_segments", count))
+            g.addRow("Equal divisions with Auto mesh", parts)
             self._row_edit(g, "Mesh at intersections", "mesh_at_intersections", fr.mesh_at_intersections, "bool")
             sa = QtWidgets.QScrollArea()
             sa.setWidgetResizable(True)

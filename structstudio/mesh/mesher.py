@@ -23,7 +23,7 @@ from . import polygon2d as pg
 
 from ..model import Model, ModelError
 from ..model.loads import LoadPattern, MassSource
-from ..model.objects import Area, Frame, Point
+from ..model.objects import MAX_FRAME_MESH_SEGMENTS, Area, Frame, Point
 from ..model.properties import FrameModifiers, FrameSection, ShellModifiers, ShellSection
 from ..units import UnitSystem
 from . import tendons as TD
@@ -220,6 +220,19 @@ class Mesher:
                     R = node.local_axes  # stored in the joint local axes
                     vec = np.concatenate([R @ vec[:3], R @ vec[3:]])
                 node.ground_disp[gd.pattern] = node.ground_disp.get(gd.pattern, np.zeros(6)) + vec
+
+        # Validate before allocating the uniform cuts, including values loaded
+        # directly from project files or set via the Python API.
+        extra_nodes = 0
+        for f in m.frames.values():
+            n = f.mesh_segments
+            if type(n) is not int or not 1 <= n <= MAX_FRAME_MESH_SEGMENTS:
+                raise ModelError("FRAME_MESH_SEGMENTS", f"Frame {f.name}: mesh_segments must be an integer "
+                                 f"from 1 to {MAX_FRAME_MESH_SEGMENTS}", f"frames.{f.name}")
+            if f.auto_mesh and f.type not in ("Null", "Rigid"):
+                extra_nodes += n - 1
+        if extra_nodes > 500_000:
+            raise ModelError("FRAME_MESH_SEGMENTS", "Frame mesh_segments request more than 500000 extra nodes")
 
         # 2. frame geometry & cuts at points / intersections
         # a beam whose insertion offsets are in the analysis is meshed on its true axis
@@ -971,9 +984,14 @@ class Mesher:
         if any(f.releases_j[1:3]) or any(f.releases_j[4:6]):
             rigid_j = end_off_j
 
-        # split parameters (nonprismatic members: segment ends and subdivisions)
+        # Merge analysis subdivisions with existing joints, intersections
+        # and nonprismatic cuts, keeping the original frame and end releases.
         np_segs = self._nonprismatic(f, L)
-        extra = []
+        segments = f.mesh_segments if f.auto_mesh else 1
+        if segments > 1 and L / segments <= 2.0 * self.tol:
+            raise ModelError("FRAME_MESH_SEGMENTS", f"Frame {f.name}: mesh_segments is too fine for the "
+                             "joint merge tolerance", f"frames.{f.name}")
+        extra = [k / segments for k in range(1, segments)]
         if np_segs:
             n = self.NONPRISMATIC_SUBDIVISIONS
             for r0, r1, *_ in np_segs:
@@ -1010,6 +1028,9 @@ class Mesher:
             if keep[-1] != 1.0:
                 keep[-1] = 1.0
             params = keep
+        if segments > 1 and len(params) - 1 < segments:
+            am.warnings.append(f"Frame {f.name}: requested {segments} mesh segments, created {len(params)-1} "
+                               "after merging cuts or excluding rigid end zones")
         node_ids = []
         joint_cuts = self._joint_cuts.get(f.name, {})
         for k, t in enumerate(params):

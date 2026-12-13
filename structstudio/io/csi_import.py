@@ -32,6 +32,7 @@ from ..model import (Area, Diaphragm, Frame, FrameModifiers, FrameSection, LoadP
                      Point, ShellModifiers, ShellSection)
 from ..model.loads import (ComboItem, LinearStaticCase, LoadCombination, ModalCase, PDeltaCase, ResponseSpectrumCase,
                            ResponseSpectrumFunction, SpectrumLoad)
+from ..model.objects import MAX_FRAME_MESH_SEGMENTS
 from ..model.objects import AreaLoad, FrameLoad, GridLine, GridSystem, GroundDisplacement, Group, PointLoad, Story
 from ..units import UnitSystem
 from . import csi_tables as _ct
@@ -1474,11 +1475,30 @@ class CsiImporter:
                 if v is not None:
                     setattr(mods, k, v)
             f.modifiers = mods
+        mesh_assigned = set()
         for f, row, t in self._frame_rows("frame auto mesh assignments", "frame automesh",
                                           "frame assignments - frame auto mesh"):
             f.auto_mesh = to_bool(get(row, "AutoMesh"), f.auto_mesh)
             f.mesh_at_intersections = to_bool(get(row, "AtFrames", "AtIntersections", "AtIntersect"), False) or \
                 to_bool(get(row, "AtJoints", "AtIntJoints"), False)
+            if self.family == "sap":
+                if f.name in mesh_assigned:
+                    raise ImportRefused(f"Frame {f.name}: duplicate Frame Auto Mesh Assignments")
+                mesh_assigned.add(f.name)
+                if f.auto_mesh:
+                    # SAP2000 NumSegments is an analysis mesh count. Zero means
+                    # no uniform cuts, e.g. when only AtJoints is requested.
+                    raw = get(row, "NumSegments", default=0)
+                    count = to_float(raw, field_name="NumSegments")
+                    if (isinstance(raw, bool) or count is None or not count.is_integer()
+                            or not 0 <= count <= MAX_FRAME_MESH_SEGMENTS):
+                        raise ImportRefused(f"Frame {f.name}: NumSegments must be an integer from 0 to "
+                                            f"{MAX_FRAME_MESH_SEGMENTS}, got {raw!r}")
+                    f.mesh_segments = max(1, int(count))
+                    for key in ("MaxLength", "MaxDegrees"):
+                        value = to_float(get(row, key, default=0), field_name=key)
+                        if value != 0:
+                            self._loss("Frame mesh", t, f"Frame {f.name}: {key} auto-mesh is not supported")
         for f, row, t in self._frame_rows("frame assignments - frame floor meshing"):
             opt = norm(gets(row, "MeshOption", default="") or "")
             f.mesh_at_floor = not opt.startswith(("donot", "no", "exclude"))
