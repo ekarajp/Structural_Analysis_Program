@@ -880,11 +880,25 @@ def fit_problems(model, r, sections, positions=None) -> List[str]:
                 out.append(f"{sec}: {n}-{r.bar_size} around - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm "
                            f"({rule})")
             continue
+        fits, need = True, 0.0
         for n, w, face in ((r.bars_2, shape["h"], "local 2 faces"), (r.bars_3, shape["b"], "local 3 faces")):
             ok, gap, need = bar_fit(w, cover, td, n, db, "Column", r.aggregate * L)
             if not ok:
+                fits = False
                 out.append(f"{sec}: {face} {n}-{r.bar_size} - clear gap {_mm(max(gap, 0))} mm < {_mm(need)} mm "
                            f"({rule})")
+        if fits and need > 0:
+            # the bars as they are placed (the drawings' and the 3-D bars' layout): a corner bar
+            # rests in the tie's bend, a little in from where the even spacing along the face
+            # has it, and is closer to the next bar than that spacing says (DS05: 37.1 mm where
+            # the faces' check read 40)
+            got = _column_layout(model, r, sec)
+            pat = got[0][:got[1]] if got is not None else []
+            real = min((math.hypot(a[0] - b[0], a[1] - b[1]) - (a[3] + b[3]) / 2
+                        for i, a in enumerate(pat) for b in pat[i + 1:]), default=None)
+            if real is not None and real < need - 1e-6:
+                out.append(f"{sec}: clear gap {max(real, 0) * 1000:.1f} mm < {_mm(need)} mm between a corner bar "
+                           f"and the next (the corner bars rest in the ties' bends) ({rule})")
         if r.tie_legs_2 > r.bars_3 or r.tie_legs_3 > r.bars_2:  # (a leg needs a bar to hold)
             out.append(f"{sec}: ties {r.tie_legs_2} x {r.tie_legs_3} legs - more legs than bars to hold "
                        f"({r.bars_3} x {r.bars_2} bars on the faces)")

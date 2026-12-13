@@ -16,7 +16,8 @@ turned into the floor with a standard hook; their ties at the closer spacing ove
 their hooks staggered from tie to tie, cross ties with a 135 and a 90-degree hook alternated
 end for end, circular hoops lapped 150 mm with a 90-degree hook at each end.  Every bend at its least inside diameter and every hook with its
 extension by ACI 318-19 Tables 25.3.1 / 25.3.2 (or the values given by hand in Project
-Settings), each bar its own diameter.  Not drawn: the bars of a footing, cranks at laps."""
+Settings), each bar its own diameter.  Not drawn: the bars of a footing, cranks at laps of columns of one
+size (a column of another size above: bars bent over at 1 in 6, or stopped with dowels)."""
 from __future__ import annotations
 
 import math
@@ -561,6 +562,24 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     joint = column_joint(m, name, above) if (above is not None and up_sp["kind"] == "mechanical") else None
     sleeved = {i for i, _j in joint["pairs"]} if joint is not None else None
     bars = column_bars(m, r, sec)
+    # The column above of another size (the two on one axis; ACI 318-19 10.7.4, as the notes of
+    # the splice say it): its faces set back less than 75 mm - the bars are bent over to it at
+    # 1 in 6 under the floor; 75 mm or more, or the column above larger - the bars stop in the
+    # floor and separate dowels, on the lines of the bars above, lap with them.  (DS03: the bars
+    # went straight up, 50 mm outside a column 600 -> 400.)  Circular columns: as before.
+    step, k2, k3 = None, 1.0, 1.0
+    f_up = m.frames.get(above) if above is not None else None
+    sec_up = m.frame_sections.get(f_up.section) if f_up is not None else None
+    if up_sp["kind"] == "lap" and sec_up is not None and sec_up.t3 and not circular \
+            and not (sec_up.shape or "").lower().startswith("circ"):
+        u2, u3 = sec_up.t3 * L, (sec_up.t2 or sec_up.t3) * L
+        s2, s3 = (d2 - u2) / 2, (d3 - u3) / 2  # (how far the faces above are set back; m)
+        if max(abs(s2), abs(s3)) > 1e-6:
+            step = "dowel" if (max(s2, s3) >= 0.075 - 1e-6 or min(s2, s3) < -1e-6) else "bend"
+            e2 = max([abs(b[0]) for b in bars] or [0.0])
+            e3 = max([abs(b[1]) for b in bars] or [0.0])
+            k2 = (e2 - s2) / e2 if e2 > 1e-9 else 1.0  # (the cage drawn in to the column above)
+            k3 = (e3 - s3) / e3 if e3 > 1e-9 else 1.0
     if bars:
         for i_bar, (y2, y3, size_b) in enumerate(bars):
             db = diam.get(size_b, 0.0)
@@ -570,7 +589,20 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
             R = (hk["bend"] + db) / 2 / L
             p0 = pl.at(t_bot, y2 / L, y3 / L) + axis * min(lap_lo, length)
             p1 = pl.at(t_top, y2 / L, y3 / L)
-            if up_sp["kind"] == "lap":  # (lapped into the column above)
+            if up_sp["kind"] == "lap" and step == "bend":
+                q1 = pl.at(t_top, k2 * y2 / L, k3 * y3 / L)  # (its place in the column above)
+                rise = 6.0 * float(np.linalg.norm(q1 - p1))
+                low = p1 - axis * min(rise, max(length - min(lap_lo, length) - 1e-9, 0.0))
+                pts = np.array([p0, low, q1, q1 + axis * ((up_sp["start"] + up_sp["length"]) / L)]) \
+                    if rise > 1e-9 else np.array([p0, p1 + axis * ((up_sp["start"] + up_sp["length"]) / L)])
+            elif up_sp["kind"] == "lap" and step == "dowel":
+                # (the bar stops under the floor's top bars, turned inwards; the dowels: below)
+                top = p1 - axis * ((cover + 2 * db) / L)
+                inward = (-np.sign(y2) * pl.ax[1]) if abs(y2) >= abs(y3) else (-np.sign(y3) * pl.ax[2])
+                if not np.any(inward):
+                    inward = -pl.ax[1]
+                pts = fillet([p0, top, top + inward * (hk["ext90"] / L + R)], R)
+            elif up_sp["kind"] == "lap":  # (lapped into the column above)
                 pts = np.array([p0, p1 + axis * ((up_sp["start"] + up_sp["length"]) / L)])
             elif up_sp["kind"] in ("mechanical", "none"):
                 # (no lap permitted - a mechanical / welded splice at the floor, a sleeve on
@@ -586,6 +618,25 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
                     inward = -pl.ax[1]
                 pts = fillet([p0, top, top + inward * (hk["ext90"] / L + R)], R)
             out.long.append((pts, db, name, size_b))
+    if step == "dowel":
+        # dowels for the bars of the column above (they are its bars' continuation: its own, by
+        # name): from a lap length down in this column to the end of the lap above
+        r_up = own_bars(f_up)
+        try:
+            pu = _Place(m, above) if r_up is not None else None
+        except (ValueError, KeyError):
+            pu = None
+        if pu is not None:
+            t0 = 0.0 if pu.b[2] >= pu.a[2] else 1.0  # (the foot of the column above)
+            ax_u = _unit(pu.b - pu.a) * (1.0 if pu.b[2] >= pu.a[2] else -1.0)
+            down = min(up_sp["length"] / L, length)
+            for y2, y3, size_b in column_bars(m, r_up, sec_up):
+                dbu = diam.get(size_b, 0.0)
+                if dbu <= 0:
+                    continue
+                foot = pu.at(t0, y2 / L, y3 / L)
+                out.long.append((np.array([foot - ax_u * down, foot + ax_u * ((up_sp["start"] + up_sp["length"]) / L)]),
+                                 dbu, above, size_b))
     db = diam.get(r.bar_size, 0.0)
     if td <= 0 or not (r.tie_spacing or 0) > 0:
         return
@@ -598,9 +649,18 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     while st <= last + 1e-9 and guard < 5000:
         guard += 1
         sts.append(st)
-        in_end = se > 0 and (st < lb - 1e-9 or st > length - lt + 1e-9)
+        top0 = length - lt  # (where the closer ties of the top end begin)
+        in_end = se > 0 and (st < lb - 1e-9 or st > top0 - 1e-9)
         in_lap = lapped and lap_lo - s_mid < st < lap_hi + 1e-9
-        st += se if (in_end or in_lap) else s_mid
+        if in_end or in_lap:
+            st += se
+        elif se > 0 and lt > 1e-9 and st + s_mid > top0 + 1e-9:
+            # the next space would reach into the top end at the wider spacing (DS04: 120 mm in
+            # a zone of 100): a tie where the zone begins - or, within one closer space of it,
+            # the closer space from here
+            st = top0 if top0 - st > se + 1e-9 else st + se
+        else:
+            st += s_mid
     if sts and last - sts[-1] > 1e-6:
         sts.append(last)
     hk = hooks_of(m, r.tie_size, td)

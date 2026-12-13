@@ -157,9 +157,12 @@ def face_setbacks(model, below_sec: str, above_sec: str) -> Tuple[float, float]:
         return 0.0, 0.0
 
     def sides(s):
+        """(the side along local 2, the side along local 3): t3 is the depth - along local 2 -
+        and t2 the width, along local 3 (DS07: they were given the other way round, and a
+        column 600 -> 400 deep was said to step back along local 3)."""
         if s.shape == "Circular":
             return (s.t3 or 0.0) * L, (s.t3 or 0.0) * L
-        return (s.t2 or 0.0) * L, (s.t3 or 0.0) * L
+        return (s.t3 or 0.0) * L, (s.t2 or 0.0) * L
     (a2, a3), (b2, b3) = sides(a), sides(b)
     return (a2 - b2) / 2, (a3 - b3) / 2
 

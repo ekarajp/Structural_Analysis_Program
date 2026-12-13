@@ -11,6 +11,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from .base import at_most
+
 # (the standards offered, and what in the program uses each now)
 CODES = {
     "concrete_code": (["ACI 318-19"], "rebar detailing checks (fit, legs, seismic spacing, ld, laps)"),
@@ -276,7 +278,7 @@ def default_material(model, key: str) -> str:
 def standard_hook(db: float) -> Dict[str, float]:
     """Table 25.3.1 - a longitudinal bar's standard hook (m): the bend's least inside diameter,
     the straight extension of a 90-degree and of a 180-degree hook."""
-    bend = 6 * db if db <= 0.0255 else 8 * db if db <= 0.0365 else 10 * db
+    bend = 6 * db if at_most(db, 0.0255) else 8 * db if at_most(db, 0.0365) else 10 * db
     return {"bend": bend, "ext90": 12 * db, "ext180": max(4 * db, 0.065)}
 
 
@@ -285,7 +287,7 @@ def tie_hook(db: float) -> Dict[str, float]:
     diameter (4 db to No. 16, 6 db No. 19 to No. 25), the straight extension of a 90-degree hook
     (the greater of 6 db and 75 mm to No. 16, 12 db above) and of a 135-degree hook (the greater
     of 6 db and 75 mm; also a seismic hook, 25.3.4)."""
-    small = db <= 0.0165  # (No. 16 and smaller)
+    small = at_most(db, 0.0165)  # (No. 16 and smaller)
     return {"bend": (4 if small else 6) * db, "ext90": max(6 * db, 0.075) if small else 12 * db,
             "ext135": max(6 * db, 0.075)}
 
@@ -294,14 +296,17 @@ def hooked_development(db: float, fy: float, fc: float, lam: float = 1.0, code: 
     """25.4.3.1 - the development length of a hooked bar in tension (m; ``fy`` / ``fc`` MPa):
     (fy psi_e psi_r psi_o psi_c / (23 lambda sqrt(f'c))) db^1.5, at least 8 db and 150 mm -
     uncoated (psi_e 1), no confining ties taken (psi_r 1.6), not taken as in a column core
-    (psi_o 1.25), psi_c = f'c/105 + 0.6 below 40 MPa; sqrt(f'c) <= 8.3 MPa (25.4.1.4).
+    (psi_o 1.25), psi_c = f'c/105 + 0.6 below 42 MPa and 1.0 from there (ACI 318M-19 Table
+    25.4.3.2, read 13 Dec 2026; the two meet at 42 MPa - it was cut at 40 MPa, where the value
+    jumped from 0.981 to 1.0 and a change of units moved f'c = 40 MPa across the jump: DS01);
+    sqrt(f'c) <= 8.3 MPa (25.4.1.4).
     ACI 318-14 25.4.3.1: (0.24 fy psi_e psi_c psi_r / (lambda sqrt(f'c))) db, the 25.4.3.2
     factors taken as 1.0 (no side cover or ties counted on), at least 8 db and 150 mm."""
     if not (db > 0 and fy > 0 and fc > 0):
         return 0.0
     if code == "ACI 318-14":
         return max(0.24 * fy / (lam * min(math.sqrt(fc), 8.3)) * db, 8 * db, 0.150)
-    psi_c = fc / 105 + 0.6 if fc < 40 else 1.0
+    psi_c = min(fc / 105 + 0.6, 1.0)  # (f'c/105 + 0.6 below 42 MPa, 1.0 from 42 MPa)
     l_mm = fy * 1.0 * 1.6 * 1.25 * psi_c / (23 * lam * min(math.sqrt(fc), 8.3)) * (db * 1000) ** 1.5
     return max(l_mm / 1000, 8 * db, 0.150)
 

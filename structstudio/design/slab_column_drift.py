@@ -52,7 +52,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ..model.base import ModelError
+from ..model.base import ModelError, at_least
 from ..model.design import SLAB_COLUMN_CODES, SlabColumnDriftPrefs
 from ..model.loads import LinearStaticCase, ResponseSpectrumCase
 
@@ -719,15 +719,31 @@ class _Checker:
                            + ("; a brace in the floor is not a beam of the slab" if flat else ""))
         # slabs of several thicknesses at the column: the smallest d (every side is at least that deep)
         # ... and of several concretes: the smallest f'c (every side is at least that strong).
-        # The slab named is the one of smallest d, then of smallest f'c - never the first by name.
+        # The slab named is the one of smallest d, then of smallest f'c, then of least prestress
+        # (none before any, then the smallest fpc) - never the first by name.
         def fc_of(section):
             mt = self.dm.materials.get(section.material) or self.m.materials.get(section.material)
             return float(mt.fc) if (mt is not None and mt.fc) else None
         cands = sorted(((self._slab_d(fl), fl) for fl in fls),
                        key=lambda t: (t[0][0], t[0][1], fc_of(t[0][2]) if fc_of(t[0][2]) is not None else -1.0,
-                                      t[1][2], t[1][3]))
+                                      1 if t[0][3] else 0, min(t[0][4], t[0][5]) if t[0][3] else 0.0,
+                                      (t[0][4] + t[0][5]) if t[0][3] else 0.0, t[1][2], t[1][3]))
         (d, h, sec, pt_slab, fpc1, fpc2), fl = cands[0]
         sec_name = fl[2]
+        # ... and of several prestresses: the benefit of prestress only where every slab at the
+        # column is prestressed, with the smallest fpc of each direction (E12-01: two slabs alike
+        # but for fpc gave "Required" or "Not required" by which name came first)
+        if len(cands) > 1:
+            every = all(t[0][3] for t in cands)
+            if pt_slab and not every:
+                c.notes.append("a slab that is not post-tensioned (or without fpc1 / fpc2) meets at the "
+                               "column: designed as nonprestressed")
+            pt_slab = every
+            if every:
+                f1, f2 = min(t[0][4] for t in cands), min(t[0][5] for t in cands)
+                if any(round((t[0][4] - f1) * 1e6) or round((t[0][5] - f2) * 1e6) for t in cands):
+                    c.notes.append("slabs of several fpc meet at the column: the smallest of each direction used")
+                fpc1, fpc2 = f1, f2
         fcs = [fc_of(t[0][2]) for t in cands]
         if len({round(t[0][0] * 1e6) for t in cands}) > 1:
             c.notes.append("slabs of d = " + " / ".join(f"{v / 1e3:.0f}" for v in sorted({round(t[0][0] * 1e6) for t in cands}))
@@ -779,9 +795,9 @@ class _Checker:
             c.notes.append("slab thickness changes near the column (drop panel?): only the section at the "
                            "column face is checked")
         # prestress
-        meets = pt_slab and min(fpc1, fpc2) >= FPC_MIN
+        meets = pt_slab and at_least(min(fpc1, fpc2), FPC_MIN)  # (0.9 MPa in any units: DS08)
         interior_pt = meets and all(e is None or e > 4.0 * h for e in edges)  # 22.6.5.4(b)
-        if sec.post_tensioned and not pt_slab:
+        if sec.post_tensioned and not pt_slab and not any("nonprestressed" in t for t in c.notes):
             c.notes.append("post-tensioned slab without fpc1 / fpc2: designed as nonprestressed")
         elif pt_slab and not meets:
             c.notes.append(f"fpc {min(fpc1, fpc2):.2f} MPa < 0.9 MPa (8.6.2.1): designed as nonprestressed")

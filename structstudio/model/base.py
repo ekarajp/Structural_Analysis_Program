@@ -51,6 +51,18 @@ HIDDEN = ("_unknown_fields", "_uid")
 _UIDS = itertools.count(1)
 
 
+def at_most(x: float, limit: float, rel: float = 1e-9) -> bool:
+    """``x <= limit`` for a limit of a code or a rule: a value that is the limit but for the last
+    digits a change of units leaves (40 MPa as 39.99999999999999) is the limit - the answer
+    must not change with the units of the model (QA Recheck-1853 DS01 / DS02 / DS08)."""
+    return x <= limit + rel * abs(limit)
+
+
+def at_least(x: float, limit: float, rel: float = 1e-9) -> bool:
+    """``x >= limit``, the limit taken as in :func:`at_most`."""
+    return x >= limit - rel * abs(limit)
+
+
 def identity(obj) -> Optional[int]:
     """Which object this is, apart from its name: a number of its own, kept through edits,
     undo / redo and a change of units, never written to a file.  An object that was deleted

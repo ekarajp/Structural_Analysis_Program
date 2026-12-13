@@ -76,6 +76,18 @@ def _mm(v: float) -> str:
     return f"{v * 1000:.0f}"
 
 
+def _over(value: float, limit: float) -> str:
+    """'75 > 74.75' (mm): a value above its limit, with the fewest decimals at which the two
+    read as different - never '75 > 75' (DS06: a limit of 74.75 mm was shown as 75)."""
+    a = b = ""
+    for nd in (0, 1, 2, 3):
+        a, b = f"{value * 1000:.{nd}f}", f"{limit * 1000:.{nd}f}"
+        if float(a) > float(b):
+            break
+    trim = lambda t: t.rstrip("0").rstrip(".") if "." in t else t  # noqa: E731  ("75.0" -> "75")
+    return f"{trim(a)} > {trim(b)}"
+
+
 # ---------------------------------------------------------------- beams
 def beam_zone_limits(model, r, section: str, zk: str):
     """(limit m, clause) for the stirrups of zone ``zk`` of span bars ``r`` in ``section`` (a
@@ -116,7 +128,7 @@ def span_seismic_problems(model, span, r, section: str, keys=None) -> List[str]:
         s, clause = lim
         if z.stirrup_spacing * L > s + 1e-6:
             where = "cantilever" if span.kind == "cantilever" else ZONE_TITLES[zk].lower()
-            out.append(f"{section}: {where} stirrups @{_mm(z.stirrup_spacing * L)} > {_mm(s)} mm ({clause})")
+            out.append(f"{section}: {where} stirrups @{_over(z.stirrup_spacing * L, s)} mm ({clause})")
     return out
 
 
@@ -174,11 +186,11 @@ def column_seismic_problems(model, frame: str, r) -> List[str]:
     se, lb, lt = column_end_ties(model, frame, r)
     out = []
     if se * L > s_end + 1e-6:
-        out.append(f"ties at the ends @{_mm(se * L)} > {_mm(s_end)} mm ({c_end})")
+        out.append(f"ties at the ends @{_over(se * L, s_end)} mm ({c_end})")
     clause = "ACI 318-19 18.4.3.3" if frame_kind(model) == "intermediate" else "ACI 318-19 18.7.5.1"
     for where, le in (("bottom", lb), ("top", lt)):
         if le + 1e-9 < lo:
             out.append(f"closer ties at the {where} over {_mm(le * L)} < lo {_mm(lo * L)} mm ({clause})")
     if mid is not None and r.tie_spacing * L > mid[0] + 1e-6:
-        out.append(f"ties @{_mm(r.tie_spacing * L)} > {_mm(mid[0])} mm beyond lo ({mid[1]})")
+        out.append(f"ties @{_over(r.tie_spacing * L, mid[0])} mm beyond lo ({mid[1]})")
     return out
