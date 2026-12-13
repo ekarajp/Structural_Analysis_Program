@@ -71,7 +71,7 @@ class RecordPlot(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.raw = self.used = None
-        self.setMinimumSize(300, 130)
+        self.setMinimumSize(300, 170)
 
     def set_series(self, raw, used):
         self.raw, self.used = raw, used
@@ -117,6 +117,9 @@ class RecordPlot(QtWidgets.QWidget):
         if self.used is not self.raw:
             p.setPen(QtGui.QPen(QtGui.QColor("#1f6fb2"), 1))
             p.drawPolyline(pts(self.used))
+            p.drawText(W - R - 44, T + 24, "used")  # (which line is which: said in words too)
+            p.setPen(QtGui.QPen(QtGui.QColor("#7a7a7a"), 1))
+            p.drawText(W - R - 44, T + 10, "file")
 
 
 class RecordDialog(QtWidgets.QDialog):
@@ -133,14 +136,16 @@ class RecordDialog(QtWidgets.QDialog):
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setTabKeyNavigation(False)  # (read only: Tab goes on to the next field, the arrows move in it)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setMaximumHeight(120)
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)  # (all four in sight)
+        self.table.setMaximumHeight(110)
         lay.addWidget(self.table)
         row = QtWidgets.QHBoxLayout()
         self.read_btn = QtWidgets.QPushButton("Read File...")
         self.delete_btn = QtWidgets.QPushButton("Delete")
         self.file_label = QtWidgets.QLabel("No file")
         self.file_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        # (a long path does not widen the form: it is cut on the screen and whole in the tooltip)
+        self.file_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         row.addWidget(self.read_btn)
         row.addWidget(self.delete_btn)
         row.addWidget(self.file_label, 1)
@@ -168,7 +173,7 @@ class RecordDialog(QtWidgets.QDialog):
         self.plot = RecordPlot()
         lay.addWidget(self.plot, 1)
         outer = QtWidgets.QVBoxLayout(self)
-        outer.addWidget(fit.scroll_page(page), 1)
+        outer.addWidget(fit.scroll_page(page, horizontal=False), 1)  # (lines wrap; no sideways scrolling)
         row = QtWidgets.QHBoxLayout()
         self.add_btn = QtWidgets.QPushButton("Add Function")
         self.add_btn.setEnabled(False)
@@ -186,6 +191,7 @@ class RecordDialog(QtWidgets.QDialog):
         self.dt.editingFinished.connect(self.refresh)
         self.skip.valueChanged.connect(self.refresh)
         self._fill()
+        self.resize(680, 660)  # (room for the four columns, the lines of the check and the graph)
         fit.install(self, grow=False)
 
     # ------------------------------------------------------------ the model's functions
