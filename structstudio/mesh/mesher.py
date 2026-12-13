@@ -1305,6 +1305,11 @@ class Mesher:
                     el.loads.append(ElementLoad(ld.pattern, "point", "Force", xs, xs, fl, fl.copy()))
                     el.loads.append(ElementLoad(ld.pattern, "point", "Moment", xs, xs, ml, ml.copy()))
                     continue
+                # The uniform load acts at the interval centroid. Clipping at an
+                # element end or uneven tendon spacing can move it away from xs.
+                # Keep the moment of the original force at the tendon point.
+                center = 0.5 * (a_ + b_)
+                ml = el.axes @ np.cross(X[k] - (pa + center * e1), F[k])
                 w = 1.0 / (b_ - a_)
                 el.loads.append(ElementLoad(ld.pattern, "distributed", "Force", a_, b_, fl * w, fl * w))
                 if np.any(ml):
