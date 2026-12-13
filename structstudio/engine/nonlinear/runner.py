@@ -859,7 +859,7 @@ class NonlinearRunner:
         P = np.zeros((n + 1, m))
         for g in ground:
             r = asm.influence_vector_full(g.direction)
-            r = asm.without_restrained(r)
+            r = asm.without_restrained(r, M)  # (CA04: with the masses, as the spectrum's)
             gam = phi.T @ (M * r)
             ag = np.array([g(tt) for tt in t])
             P -= np.outer(ag, gam)
@@ -897,7 +897,8 @@ class NonlinearRunner:
         dist_m = np.zeros((m, 6))  # distributed supports (frame foundations) of each mode
         for k in range(m):
             react, ef, _, _ = eng._recover(phi[:, k], {}, np.zeros(asm.dofs.n_full), K_full,
-                                           slack=eng._pdelta_slack.get(stiff) if stiff else None)
+                                           slack=eng._pdelta_slack.get(stiff) if stiff else None,
+                                           geo=eng._geo_of(stiff))
             ef_m[k] = ef
             for nid, r in react.items():
                 rm.setdefault(nid, np.zeros((m, 6)))[k] = r
@@ -937,7 +938,8 @@ class NonlinearRunner:
                     u_red[dofs.free] = sol
                     u_c = T @ u_red
                 react_p, ef_p, el_p, _ = eng._recover(u_c, {tl.pattern: 1.0}, F_full, K_full,
-                                                      slack=eng._pdelta_slack.get(stiff) if stiff else None)
+                                                      slack=eng._pdelta_slack.get(stiff) if stiff else None,
+                                                      geo=eng._geo_of(stiff))
                 fac = np.array([tl(tt) for tt in t])
                 if eng._last_distributed is not None:
                     DIST = DIST + np.outer(fac, eng._last_distributed)
@@ -982,6 +984,7 @@ class NonlinearRunner:
                 "modal_damping": z}
         react_end = {nid: r[-1] for nid, r in RE.items()}
         res = CaseResult(case.name, "LinearModalTimeHistory", U6[-1], react_end, EF[-1], final_loads, {})
+        res.geo_axial = eng._geo_of(getattr(self.model.load_cases.get(case.modal_case), "stiffness_from", None))
         res.distributed_reaction = DIST[-1] if np.any(DIST) else None
         res.diagnostics["end_forces_exact"] = True
         res.history = hist

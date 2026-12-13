@@ -536,7 +536,7 @@ class _Checker:
         elems = self.res.am.object_to_frames.get(frame, [])
         if not elems:
             raise ModelError("NO_ELEMENTS", f"Frame {frame} is not in the analysis model")
-        from ..results import _exact_end
+        from ..results import _exact_end, _geo
         at_i = f.point_i == at_point
         eid = elems[0] if at_i else elems[-1]
         fe = self.res.engine.asm.frames[eid]
@@ -546,7 +546,8 @@ class _Checker:
 
         def val(r):
             u = np.asarray(r.displacements, float).reshape(-1)[d]
-            return float(ez @ fe.internal_forces(u, r.frame_loads.get(eid, []), x, _exact_end(r, eid))[0][:3])
+            return float(ez @ fe.internal_forces(u, r.frame_loads.get(eid, []), x, _exact_end(r, eid),
+                                                 _geo(r, eid))[0][:3])
 
         return val
 

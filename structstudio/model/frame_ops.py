@@ -61,7 +61,9 @@ def reversed_load(ld: FrameLoad, L: float) -> FrameLoad:
 
 
 def reverse_frame(f: Frame, L: float) -> None:
-    """Swap ends I and J of ``f`` (points, end conditions, loads, hinges, local axes)."""
+    """Swap ends I and J of ``f`` (points, end conditions, loads, hinges, local axes, a beam's
+    bars).  Other beams whose bars are "the same as" a zone of this one: see
+    :func:`refer_reversed`."""
     f.point_i, f.point_j = f.point_j, f.point_i
     f.releases_i, f.releases_j = f.releases_j, f.releases_i
     f.fixity_i_trans, f.fixity_j_trans = f.fixity_j_trans, f.fixity_i_trans
@@ -79,6 +81,26 @@ def reverse_frame(f: Frame, L: float) -> None:
     for h in f.hinges:
         if hasattr(h, "relative_distance"):
             h.relative_distance = 1.0 - h.relative_distance
+    # (2026-12-13, WF02) the bars stay where they are: a beam's start / end support bars, their
+    # kinds and reaches swap names with the ends (before, 4-DB16 at one support went to the other)
+    flipped = getattr(getattr(f, "rebar", None), "flipped", None)
+    if callable(flipped):
+        f.rebar = flipped()
+
+
+def refer_reversed(model, names) -> None:
+    """After frames ``names`` were reversed: the beams whose bars are the same as a zone of one of
+    them ("frame:zone", the zone named as that frame's own) name its other end."""
+    flip = {"start": "end", "end": "start"}
+    names = set(names)
+    for g in model.frames.values():
+        same = getattr(getattr(g, "rebar", None), "same_as", None)
+        if not same:
+            continue
+        for k, ref in list(same.items()):
+            frame, _, zone = str(ref).rpartition(":")
+            if frame in names and zone in flip:
+                same[k] = f"{frame}:{flip[zone]}"
 
 
 def piece_loads(loads: List[FrameLoad], L: float, x0: float, x1: float, last: bool) -> List[FrameLoad]:

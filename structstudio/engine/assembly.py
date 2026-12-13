@@ -786,11 +786,18 @@ class Assembler:
         keep = np.where(self.dofs.reduced_of_full >= 0)[0]
         return r_full[keep]
 
-    def without_restrained(self, r_full: np.ndarray) -> np.ndarray:
+    def without_restrained(self, r_full: np.ndarray, M_full: Optional[np.ndarray] = None) -> np.ndarray:
         """``r_full`` (global components at every node) without its part along the
         restrained directions - the mass that can move.  A joint with local axes is
         restrained along ITS axes: the part along those is taken out, never the global
-        component of the same number (a roller on a turned track kept no mass)."""
+        component of the same number (a roller on a turned track kept no mass).
+
+        ``M_full`` (the lumped masses, global): at a joint with local axes the part kept is
+        then the one the masses themselves leave it - the motion along the free axes whose
+        inertia is that of the whole (2026-12-13, CA04).  With the same mass along X and Y the
+        two are one; with 4 t along X and none along Y on a track at 45 degrees the plain
+        projection halved the load of the mode (1.485 mm, both directions, where a spectrum
+        along X gives 2.970 mm and one along Y nothing)."""
         r = np.array(r_full, float)
         mask = np.zeros(len(r), bool)
         mask[self.dofs.restrained_full] = True
@@ -801,9 +808,15 @@ class Assembler:
             held = mask[b:b + 6].copy()
             if held.any():
                 T = node_transform(node)
-                loc = T @ r[b:b + 6]
-                loc[held] = 0.0
-                r[b:b + 6] = T.T @ loc
+                m = None if M_full is None else np.asarray(M_full[b:b + 6], float)
+                if m is None or np.allclose(m[:3], m[0]) and np.allclose(m[3:], m[3]):
+                    loc = T @ r[b:b + 6]
+                    loc[held] = 0.0
+                    r[b:b + 6] = T.T @ loc
+                else:
+                    V = T.T[:, ~held]  # (global components of the free local axes)
+                    A = V.T @ (m[:, None] * V)
+                    r[b:b + 6] = V @ (np.linalg.pinv(A) @ (V.T @ (m * r[b:b + 6])))
             mask[b:b + 6] = False
         r[mask] = 0.0
         return r

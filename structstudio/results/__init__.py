@@ -29,6 +29,13 @@ def _exact_end(r: CaseResult, eid: int):
     return None
 
 
+def _geo(r, eid: int) -> float:
+    """The axial force of the geometric stiffness case result ``r`` was solved with, for frame
+    element ``eid`` (0: none) - passed to the member force recovery (2026-12-13, ENG01)."""
+    g = getattr(r, "geo_axial", None)
+    return float(g[eid]) if g is not None else 0.0
+
+
 _DOFS = ("UX", "UY", "UZ", "RX", "RY", "RZ")
 
 
@@ -641,7 +648,7 @@ class Results:
                 else:
                     d = self.engine.asm._element_dofs(fe.el.nodes)
                     u = r.displacements.reshape(-1)[d]
-                    f = fe.internal_forces(u, r.frame_loads.get(eid, []), xs, _exact_end(r, eid))
+                    f = fe.internal_forces(u, r.frame_loads.get(eid, []), xs, _exact_end(r, eid), _geo(r, eid))
                     forces.append(f)
                     forces_min.append(f)  # (one value: its own minimum)
                 stations.append(x_obj)
@@ -705,7 +712,7 @@ class Results:
                         d = self.engine.asm._element_dofs(fe.el.nodes)
                         u = r.displacements.reshape(-1)[d]
                         out[k] = fe.internal_forces(u, r.frame_loads.get(eid, []), np.array([xl]),
-                                                    _exact_end(r, eid))[0] * ff
+                                                    _exact_end(r, eid), _geo(r, eid))[0] * ff
                         if out_min is not None:
                             out_min[k] = out[k]
                     break
@@ -753,11 +760,11 @@ class Results:
         sf = getattr(self.model.load_cases.get(getattr(case, "modal_case", None)), "stiffness_from", None)
         if sf and fe.el.id in (getattr(self.engine, "_pdelta_slack", {}) or {}).get(sf, ()):
             def val(u):
-                f = fe.internal_forces(u[d], [], xs).copy()
+                f = fe.internal_forces(u[d], [], xs, geo=_geo(r, fe.el.id)).copy()
                 f[:, 0] = 0.0
                 return f
             return self._rs_combine(r, val)
-        return self._rs_combine(r, lambda u: fe.internal_forces(u[d], [], xs))
+        return self._rs_combine(r, lambda u: fe.internal_forces(u[d], [], xs, geo=_geo(r, fe.el.id)))
 
     def frame_end_forces(self, frame: str, case: str) -> np.ndarray:
         """Forces at the two ends of the object (first element I, last element J)
@@ -1243,7 +1250,8 @@ class Results:
                 if r is None:
                     f = fe.internal_forces(u_full[d], [], x)[0, :3]
                 else:
-                    f = fe.internal_forces(u_full[d], r.frame_loads.get(eid, []), x, _exact_end(r, eid))[0, :3]
+                    f = fe.internal_forces(u_full[d], r.frame_loads.get(eid, []), x, _exact_end(r, eid),
+                                           _geo(r, eid))[0, :3]
                 # section force on the +1 face = force of the J side on the I side; we want
                 # the force from below to above: flip when I is above
                 sign = 1.0 if za < zb else -1.0
@@ -1300,7 +1308,8 @@ class Results:
             return Envelope(f, -f)
         d = self.engine.asm._element_dofs(fe.el.nodes)
         u = r.displacements.reshape(-1)[d]
-        return Envelope.single(fe.internal_forces(u, r.frame_loads.get(eid, []), x, _exact_end(r, eid)))
+        return Envelope.single(fe.internal_forces(u, r.frame_loads.get(eid, []), x, _exact_end(r, eid),
+                                                  _geo(r, eid)))
 
     # ------------------------------------------------------ centre of mass
     def diaphragm_center_of_mass(self, diaphragm: str, story: str) -> np.ndarray:

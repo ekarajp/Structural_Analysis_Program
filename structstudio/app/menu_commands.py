@@ -2166,7 +2166,10 @@ class MenuCommandsMixin:
             return self._need(clip.kind)
         v = ask(self, "Paste Assigns", [("loads", "Include loads", True)])
         if v:
-            C.paste_assigns(self.doc, clip, names, loads=v["loads"])
+            notes = []
+            C.paste_assigns(self.doc, clip, names, loads=v["loads"], notes=notes)
+            if notes:
+                QtWidgets.QMessageBox.information(self, "Paste Assigns", "\n".join(dict.fromkeys(notes)))
 
     # ------------------------------------------------------------ Analyze
     def analyze_dof(self):

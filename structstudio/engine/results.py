@@ -112,6 +112,10 @@ class CaseResult:
     distributed_reaction: Optional[np.ndarray] = None
     # nonlinear / time history cases: step or time histories (see engine.nonlinear.runner)
     history: Optional[dict] = None
+    # (2026-12-13) the axial force (per frame element, tension positive) of the geometric
+    # stiffness the case was solved with - a P-Delta case, or a case on its stiffness; None
+    # without.  The member forces at the stations take it (P-delta in the moments).
+    geo_axial: Optional[np.ndarray] = None
 
     def base_reaction(self) -> np.ndarray:
         """Sum of reactions (forces only, moments not transferred)."""

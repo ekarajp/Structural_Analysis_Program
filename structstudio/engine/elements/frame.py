@@ -493,26 +493,72 @@ class FrameFormulation:
         k = self.kin
         return k.T_off.T @ k.R12.T @ fc, f_local
 
+    def load_vector_geometric(self, loads: List[ElementLoad], axial_force: float) -> Optional[np.ndarray]:
+        """(2026-12-13, CA03) What the load vector of a member with released ends lacks when its
+        geometric stiffness is on (global, 12): its loads are carried to the joints through the
+        whole stiffness (elastic + geometric), as the stiffness itself is condensed - before, the
+        fixed-end forces went through the elastic part alone, and a member pinned at an end with a
+        load on its span answered 0.7 - 2 % off the same member on a joint free to turn.  None when
+        there is nothing to add (no release, no load, no axial force)."""
+        if not axial_force or not loads or self._releases()[0].size == 0:
+            return None
+        f_local = self.fixed_end_load_vector(loads)
+        if not np.any(f_local):
+            return None
+        Ke = self.local_stiffness_unreleased()
+        d = self.condense(Ke + self.geometric_local(axial_force), f_local)[1] - self.condense(Ke, f_local)[1]
+        k = self.kin
+        return k.T_off.T @ k.R12.T @ d
+
     # ------------------------------------------------------------ recovery
-    def end_forces_local(self, u_global: np.ndarray, loads: List[ElementLoad]) -> np.ndarray:
+    def end_forces_local(self, u_global: np.ndarray, loads: List[ElementLoad], geo: float = 0.0) -> np.ndarray:
         """Forces the nodes apply to the element at its ends, in local axes
-        (12,).  Includes the fixed-end actions of the element loads."""
+        (12,).  Includes the fixed-end actions of the element loads.
+
+        ``geo`` (2026-12-13, ENG01): the axial force (tension positive) of the geometric
+        stiffness the displacements were found with (a P-Delta case, or a case on its
+        stiffness).  The end forces are then those of the whole stiffness - they balance the
+        joints: a free end has no moment, the shears add up to the loads applied.  Before they
+        were the elastic part alone: a cantilever column under 2200 kN and 8 kN sideways had
+        16.6 kN-m at its free end and a shear of 35 kN."""
         k = self.kin
         u_end = k.R12 @ k.T_off @ u_global  # local displacements at the element ends (node side)
         Kl = self.local_stiffness_unreleased()
+        if geo:
+            Kl = Kl + self.geometric_local(geo)
         f_local = self.fixed_end_load_vector(loads)
         Kc, fc, recovery = self.condense(Kl, f_local)
         # forces from the condensed system: f_nodes = Kc u - fc
         return Kc @ u_end - fc
 
+    def _lateral_at(self, u_global: np.ndarray, loads: List[ElementLoad], x: np.ndarray, geo: float):
+        """(v, w): the member's deflection along local 2 and 3 at stations ``x``, less that at the
+        face of end I - on the flexible span (the rigid end zones stay straight), from the
+        element's own end displacements (a released end turns by itself)."""
+        k = self.kin
+        u_end = self.element_end_displacements(u_global, loads, geo)
+        u_face = k.T_rigid @ u_end if (self.el.rigid_i or self.el.rigid_j) else u_end
+        N2, _, N3, _, _ = self._flex_shapes(np.concatenate([[0.0], np.atleast_1d(x)]))
+        v = N2 @ u_face[_PLANE12]
+        w = N3 @ (_SIGN13 * u_face[_PLANE13])
+        return v[1:] - v[0], w[1:] - w[0]
+
     def internal_forces(self, u_global: np.ndarray, loads: List[ElementLoad], x: np.ndarray,
-                        end_forces: Optional[np.ndarray] = None) -> np.ndarray:
+                        end_forces: Optional[np.ndarray] = None, geo: float = 0.0) -> np.ndarray:
         """Section forces [P, V2, V3, T, M2, M3] at stations x (0..L from
         end I along the centroidal axis), CSI sign convention.  ``end_forces``:
         local end forces from a nonlinear analysis (equilibrium is then used
-        instead of the elastic stiffness)."""
-        fI = (self.end_forces_local(u_global, loads) if end_forces is None else np.asarray(end_forces))[:6]
+        instead of the elastic stiffness).
+
+        ``geo``: the axial force of the geometric stiffness (see :meth:`end_forces_local`).  The
+        forces are along the member's axes as drawn (the shears add up to the loads, storey by
+        storey); the moments are those of the member as it deflects - the axial force times the
+        deflection from end I is in them (P-delta), so they meet the end moments at end J."""
+        fI = (self.end_forces_local(u_global, loads, geo) if end_forces is None else np.asarray(end_forces))[:6]
         x = np.atleast_1d(np.asarray(x, float))
+        dv = dw = None
+        if geo:
+            dv, dw = self._lateral_at(u_global, loads, x, geo)
         out = np.zeros((len(x), 6))
         L = self.kin.L
         span = [ld for ld in loads if ld.kind != "temperature"]
@@ -531,6 +577,8 @@ class FrameFormulation:
                 Fl, Ml = self._foundation_resultant_left(u_end, xs)
                 Fsum += Fl
                 Msum += Ml
+            if dv is not None:  # the axial force at end I, moved sideways from this station
+                Msum += np.array([0.0, geo * dw[n], -geo * dv[n]])
             S = -Fsum
             Ms = -Msum
             # CSI sign convention: M2 is positive for the 1-3 plane "sagging" that
@@ -543,7 +591,8 @@ class FrameFormulation:
         A = self.kin.R12 @ self.kin.T_off
         return A[6] - A[0]
 
-    def element_end_displacements(self, u_global: np.ndarray, loads: Optional[List[ElementLoad]] = None) -> np.ndarray:
+    def element_end_displacements(self, u_global: np.ndarray, loads: Optional[List[ElementLoad]] = None,
+                                  geo: float = 0.0) -> np.ndarray:
         """Local displacements (12,) of the ELEMENT at its ends: those of the joints, but
         at a released DOF the element's own value (the internal DOF of the condensation).
         The deflected shape between the ends - the soil pressure of an elastic foundation -
@@ -553,7 +602,10 @@ class FrameFormulation:
         if self._releases()[0].size == 0:
             return u_end
         f_local = self.fixed_end_load_vector(list(loads or []))
-        _, _, rec = self.condense(self.local_stiffness_unreleased(), f_local)
+        Kl = self.local_stiffness_unreleased()
+        if geo:
+            Kl = Kl + self.geometric_local(geo)
+        _, _, rec = self.condense(Kl, f_local)
         if rec is None:
             return u_end
         Kii_inv, Kni, f_int, _emap, rel = rec
@@ -595,9 +647,9 @@ class FrameFormulation:
         return F, M
 
     # ------------------------------------------------------------ geometric
-    def geometric_stiffness_global(self, axial_force: float) -> np.ndarray:
-        """Consistent geometric stiffness (12x12 global) for axial force P
-        (tension positive), CSI-style initial stress formulation."""
+    def geometric_local(self, axial_force: float) -> np.ndarray:
+        """Consistent geometric stiffness (12x12, local axes, the element's end DOFs before any
+        release is condensed) for axial force P (tension positive) on the flexible span."""
         k = self.kin
         L = k.Lf
         P = axial_force
@@ -616,6 +668,15 @@ class FrameFormulation:
         Kg[np.ix_(_PLANE13, _PLANE13)] += S @ G4 @ S
         if self.el.rigid_i or self.el.rigid_j:
             Kg = k.T_rigid.T @ Kg @ k.T_rigid
+        return Kg
+
+    def geometric_stiffness_global(self, axial_force: float) -> np.ndarray:
+        """Consistent geometric stiffness (12x12 global) for axial force P
+        (tension positive), CSI-style initial stress formulation."""
+        k = self.kin
+        if axial_force == 0.0:
+            return np.zeros((12, 12))
+        Kg = self.geometric_local(axial_force)
         if self._releases()[0].size:
             # a released end: the member's own end rotation is eliminated from the WHOLE
             # stiffness (elastic + geometric), never from the geometric part alone - a

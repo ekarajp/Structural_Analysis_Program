@@ -20,7 +20,7 @@ from ..model import Model, ModelError
 from ..model.objects import Area, Frame, Group, GridLine, Point
 from .document import Document
 from ..model.area_panels import copy_area_panels
-from ..model.frame_ops import joined_loads, reverse_frame, turn_frame, turn_loads
+from ..model.frame_ops import joined_loads, refer_reversed, reverse_frame, turn_frame, turn_loads
 from ..model.point_ops import (clone_assignments, has_assignments, merge_points, plan_map, resolve_merge,
                                turn_assignments, turns_directions)
 
@@ -230,7 +230,43 @@ class Clipboard:
 DEFINITION_TABLES = ("materials", "frame_sections", "shell_sections", "load_patterns", "diaphragms",
                      # nonlinear definitions a copied member names (a plastic hinge pasted without
                      # its property: a model that no longer validates)
-                     "hinge_properties", "frame_nonlinear", "fiber_sections", "nonlinear_materials")
+                     "hinge_properties", "frame_nonlinear", "fiber_sections", "nonlinear_materials",
+                     # (2026-12-13, WF03) the bar sizes a copied member's bars name (their steel is
+                     # in "materials"): pasted into another project without them the bars had no
+                     # size or took the other project's - DB16 of 12 mm, SD40 of 235 MPa
+                     "rebar_sizes")
+REBAR_MATERIAL_FIELDS = ("long_material", "tie_material")
+REBAR_SIZE_FIELDS = ("size", "extra_size", "stirrup_size", "bar_size", "tie_size", "corner_top", "corner_bottom")
+
+
+def rebar_refs(bars, rename: Optional[Callable[[str, str], str]] = None) -> List[Tuple[str, str]]:
+    """[(table, name)] of the bar sizes ("rebar_sizes") and steels ("materials") the bars of a
+    member name, through all their zones, layers and bars placed by hand; with ``rename``
+    (table, name) -> name they are renamed in place."""
+    import dataclasses as _dc
+    out: List[Tuple[str, str]] = []
+
+    def walk(o):
+        if _dc.is_dataclass(o) and not isinstance(o, type):
+            for f in _dc.fields(o):
+                v = getattr(o, f.name)
+                table = ("materials" if f.name in REBAR_MATERIAL_FIELDS else
+                         "rebar_sizes" if f.name in REBAR_SIZE_FIELDS else None)
+                if table and isinstance(v, str):
+                    if v:
+                        out.append((table, v))
+                        if rename is not None:
+                            setattr(o, f.name, rename(table, v))
+                else:
+                    walk(v)
+        elif isinstance(o, dict):
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, (list, tuple)):
+            for v in o:
+                walk(v)
+    walk(bars)
+    return out
 
 
 def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], points: Sequence[Point]) -> Dict[str, dict]:
@@ -251,6 +287,8 @@ def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], p
         for h in getattr(f, "hinges", None) or []:
             take("hinge_properties", h.property)
         take("frame_nonlinear", getattr(f, "nonlinear", None))
+        for table, name in rebar_refs(getattr(f, "rebar", None)):
+            take(table, name)
     for a in areas:
         take("shell_sections", a.section)
         sec = model.shell_sections.get(a.section) if a.section else None
@@ -331,6 +369,8 @@ def _missing_definitions(model: Model, clip: Clipboard) -> Tuple[Dict[str, List[
         for h in getattr(f, "hinges", None) or []:
             need("hinge_properties", h.property, "hinge property")
         need("frame_nonlinear", getattr(f, "nonlinear", None), "frame nonlinear property")
+        for table, name in rebar_refs(getattr(f, "rebar", None)):
+            need(table, name, "rebar material" if table == "materials" else "bar size")
     for n in add["hinge_properties"]:
         need("fiber_sections", getattr(defs["hinge_properties"][n], "fiber_section", None), "fiber section")
     for n in add["frame_nonlinear"]:
@@ -449,6 +489,7 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
             h.property = ren("hinge_properties", h.property)
         if getattr(f, "nonlinear", None):
             f.nonlinear = ren("frame_nonlinear", f.nonlinear)
+        rebar_refs(getattr(f, "rebar", None), ren)
     for a in out.areas:
         if a.section:
             a.section = ren("shell_sections", a.section)
@@ -468,7 +509,7 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
 CONFLICT_WORDS = {"materials": "material", "frame_sections": "frame section", "shell_sections": "shell section",
                   "load_patterns": "load pattern", "diaphragms": "diaphragm", "hinge_properties": "hinge property",
                   "frame_nonlinear": "frame nonlinear property", "fiber_sections": "fiber section",
-                  "nonlinear_materials": "nonlinear material"}
+                  "nonlinear_materials": "nonlinear material", "rebar_sizes": "bar size"}
 
 
 def paste_objects(doc: Document, clip: Clipboard, dx: float, dy: float, dz: float,
@@ -1513,6 +1554,7 @@ def reverse_frames(doc: Document, frames: Sequence[str]) -> int:
             f = model.frames[n]
             L = math.dist(model.points[f.point_i].xyz, model.points[f.point_j].xyz)
             reverse_frame(f, L)
+        refer_reversed(model, names)
 
     if names:
         doc.edit(mutate)
@@ -2161,43 +2203,127 @@ def assign(doc: Document, kind: str, names: Sequence[str], **values) -> int:
 
 
 ASSIGN_FIELDS = {
-    "point": ("restraints", "springs", "rotational_springs", "mass", "rotational_mass", "diaphragm", "panel_zone"),
+    # (2026-12-13, WF04: local axes - springs and restraints are along them; foundation, hinges,
+    # nonlinear behaviour, lateral modifiers)
+    "point": ("restraints", "local_axes", "springs", "rotational_springs", "mass", "rotational_mass", "diaphragm",
+              "panel_zone"),
     "frame": ("section", "angle", "releases_i", "releases_j", "fixity_i_trans", "fixity_i_rot", "fixity_j_trans",
               "fixity_j_rot", "end_offset_i", "end_offset_j", "rigid_factor", "auto_end_offsets", "cardinal_point",
               "display_cardinal", "joint_offset_i", "joint_offset_j", "joint_offset_local", "offsets_in_analysis", "modifiers", "mass_per_length",
               "tension_limit", "compression_limit", "auto_mesh", "mesh_at_intersections", "mesh_at_floor",
-              "max_station_spacing", "min_stations", "pier", "spandrel", "reinforcement"),
-    "area": ("section", "diaphragm", "angle", "modifiers", "mass_per_area", "auto_mesh", "mesh_type",
-             "max_mesh_size", "fine_mesh", "mesh_divisions", "edge_releases", "spring", "pier", "spandrel"),
+              "max_station_spacing", "min_stations", "pier", "spandrel", "reinforcement", "foundation", "nonlinear",
+              "hinges"),
+    "area": ("section", "diaphragm", "angle", "modifiers", "lateral_modifiers", "mass_per_area", "auto_mesh",
+             "mesh_type", "max_mesh_size", "fine_mesh", "mesh_divisions", "edge_releases", "spring", "pier",
+             "spandrel"),
 }
+ASSIGN_TABLES = {"point": "points", "frame": "frames", "area": "areas"}
 
 
 @dataclass
 class AssignClipboard:
+    """*Assign > Copy Assigns*: the assignments and the loads of one object.
+
+    (2026-12-13, WF01) It carries the units they were copied in: what is pasted into a model of
+    other units (the units changed in between, or another project) is put into those units by
+    the model's own converter - every tagged quantity: forces, moments, line and area loads,
+    springs, masses, offsets, temperatures.  Before, the numbers were pasted as they were:
+    10 kN became 10 N."""
+
     kind: str
     values: dict
     loads: list
+    units: object = None
+    source: object = None  # the object copied (a copy), for the conversion of its tagged fields
+    ground: list = field(default_factory=list)  # a joint's ground displacements (loads)
+    # an area's load panels: where each receiver is on the area - ("edge", i) the frame along its
+    # edge i, ("ends", xyz_i, xyz_j) another frame by its ends from the area's first corner
+    receiver_places: list = field(default_factory=list)
+
+    def in_units(self, dst) -> "AssignClipboard":
+        """The clipboard in other units (itself when they are its own)."""
+        src = self.units
+        if src is None or dst is None or src == dst:
+            return self
+        from ..model.base import convert_dataclass
+        obj = convert_dataclass(copy.deepcopy(self.source), src, dst)
+        vals = {k: copy.deepcopy(getattr(obj, k)) for k in self.values}
+        ratio = src.factor("length") / dst.factor("length")
+        if self.kind == "area":
+            loads = [convert_dataclass(copy.deepcopy(p), src, dst) for p in self.loads]
+        else:
+            loads = copy.deepcopy(obj.loads)
+        places = [[None if q is None else (q if q[0] == "edge" else
+                                           ("ends", tuple(v * ratio for v in q[1]), tuple(v * ratio for v in q[2])))
+                   for q in row] for row in self.receiver_places]
+        return AssignClipboard(self.kind, vals, loads, dst, obj,
+                               copy.deepcopy(getattr(obj, "ground_displacements", [])), places)
+
+
+def _receiver_place(model: Model, area, frame_name: str):
+    """Where frame ``frame_name`` is on ``area``: ("edge", i) along its edge i, else ("ends", the
+    two ends from the area's first corner); None when the frame is not in the model."""
+    f = model.frames.get(frame_name)
+    if f is None:
+        return None
+    n = len(area.points)
+    for i in range(n):
+        if {area.points[i], area.points[(i + 1) % n]} == {f.point_i, f.point_j}:
+            return ("edge", i)
+    o = model.points[area.points[0]].xyz
+    rel = lambda p: tuple(a - b for a, b in zip(model.points[p].xyz, o))
+    return ("ends", rel(f.point_i), rel(f.point_j))
+
+
+def _receiver_at(model: Model, area, place) -> Optional[str]:
+    """The frame of ``model`` at ``place`` of ``area`` (:func:`_receiver_place`), or None."""
+    if place is None:
+        return None
+    if place[0] == "edge":
+        n = len(area.points)
+        if place[1] >= n:
+            return None
+        ends = {area.points[place[1]], area.points[(place[1] + 1) % n]}
+        return next((f.name for f in model.frames.values() if {f.point_i, f.point_j} == ends), None)
+    o = model.points[area.points[0]].xyz
+    tol = max(model.options.merge_tolerance, 1e-9)
+    want = [tuple(a + b for a, b in zip(o, d)) for d in place[1:]]
+    near = lambda p, q: all(abs(a - b) <= tol for a, b in zip(model.points[p].xyz, q))
+    for f in model.frames.values():
+        if (near(f.point_i, want[0]) and near(f.point_j, want[1])) or \
+                (near(f.point_i, want[1]) and near(f.point_j, want[0])):
+            return f.name
+    return None
 
 
 def copy_assigns(model: Model, kind: str, name: str) -> AssignClipboard:
     """*Assign > Copy Assigns* from one object."""
-    obj = getattr(model, {"point": "points", "frame": "frames", "area": "areas"}[kind])[name]
+    obj = getattr(model, ASSIGN_TABLES[kind])[name]
     vals = {k: copy.deepcopy(getattr(obj, k)) for k in ASSIGN_FIELDS[kind] if hasattr(obj, k)}
     loads = copy.deepcopy(obj.loads)
+    places = []
     if kind == "area":  # area loads are the panels made from the area
         loads = [copy.deepcopy(p) for p in model.panel_loads.values() if p.area == name]
-    return AssignClipboard(kind, vals, loads)
+        places = [[_receiver_place(model, obj, r) for r in (p.receivers or [])] for p in loads]
+    return AssignClipboard(kind, vals, loads, model.units, copy.deepcopy(obj),
+                           copy.deepcopy(getattr(obj, "ground_displacements", [])), places)
 
 
-def paste_assigns(doc: Document, clip: AssignClipboard, names: Sequence[str], loads: bool = True) -> int:
+def paste_assigns(doc: Document, clip: AssignClipboard, names: Sequence[str], loads: bool = True,
+                  notes: Optional[list] = None) -> int:
     """*Assign > Paste Assigns* to selected objects of the same kind: the
     assignments and (with ``loads``) the loads in one undo step (function audit
-    FA12)."""
-    table = {"point": "points", "frame": "frames", "area": "areas"}[clip.kind]
+    FA12).  In the units of the model (WF01); with the loads of a joint go its ground
+    displacements (WF04); a load panel's receivers are the frames at the same places of the
+    area pasted to (WF05) - where one is not there, every frame in the panel receives and
+    ``notes`` says so."""
+    table = ASSIGN_TABLES[clip.kind]
     names = [n for n in names if n in getattr(doc.model, table)]
+    clip = clip.in_units(doc.model.units)
     vals = dict(clip.values)
     if not names or not (vals or loads):
         return 0
+    said = notes if notes is not None else []
 
     def mutate(m: Model):
         objs = getattr(m, table)
@@ -2210,13 +2336,24 @@ def paste_assigns(doc: Document, clip: AssignClipboard, names: Sequence[str], lo
             for x in names:
                 for pn in [p.name for p in m.panel_loads.values() if p.area == x]:  # paste replaces
                     del m.panel_loads[pn]
-                for panel in clip.loads:
+                for k_panel, panel in enumerate(clip.loads):
                     q = m.add_area_panel(x, copy.deepcopy(panel.loads), distribution=panel.distribution,
                                          span_dir=panel.span_dir)
-                    q.receivers = panel.receivers
+                    if panel.receivers is None:
+                        continue
+                    places = clip.receiver_places[k_panel] if k_panel < len(clip.receiver_places) else []
+                    got = [_receiver_at(m, objs[x], pl) for pl in places]
+                    if len(got) == len(panel.receivers) and all(got):
+                        q.receivers = got
+                    else:  # (never the frames of the area copied from: they are not under this one)
+                        q.receivers = None
+                        said.append(f"{x}: the receiving frames of the load copied were not all found here - "
+                                    f"every frame in the panel receives")
         else:
             for x in names:
                 objs[x].loads = copy.deepcopy(clip.loads)
+                if clip.kind == "point":
+                    objs[x].ground_displacements = copy.deepcopy(clip.ground)
 
     doc.edit(mutate)
     return len(names)

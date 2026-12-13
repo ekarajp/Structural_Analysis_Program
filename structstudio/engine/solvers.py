@@ -372,11 +372,39 @@ class Engine:
             u_red[dofs.free] += fac.solve(r)
         return dofs.T @ u_red  # full
 
+    def _geo_of(self, pd_case: Optional[str]) -> Optional[np.ndarray]:
+        """The axial forces (per frame element, tension positive) of the geometric stiffness of
+        P-Delta case ``pd_case`` - None without one."""
+        return getattr(self, "_geo_axial_by_case", {}).get(pd_case) if pd_case else None
+
+    def _geo_loads(self, pattern_loads: Dict[str, float], geo: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        """What the load vector of members with released ends lacks under the geometric stiffness
+        ``geo`` (full DOFs; None when nothing): see ``FrameElement.load_vector_geometric``."""
+        if geo is None or not pattern_loads:
+            return None
+        am = self.am
+        out = None
+        for fe in self.asm.frames:
+            P = float(geo[fe.el.id])
+            if not P or fe._releases()[0].size == 0:
+                continue
+            loads = []
+            for pat, sf in pattern_loads.items():
+                for ld in fe.element_loads(pat, am.self_weight.get(pat, 0.0), am.gravity):
+                    loads.append(_scale_load(ld, sf))
+            f = fe.load_vector_geometric(loads, P)
+            if f is not None:
+                out = np.zeros(self.asm.dofs.n_full) if out is None else out
+                out[self.asm._element_dofs(fe.el.nodes)] += f
+        return out
+
     def _recover(self, u_full: np.ndarray, pattern_loads: Dict[str, float], F_full: np.ndarray,
-                 K_full: Optional[sparse.csr_matrix] = None, slack=None):
+                 K_full: Optional[sparse.csr_matrix] = None, slack=None, geo: Optional[np.ndarray] = None):
         """End forces, reactions and element loads for a displacement state.  ``slack``:
         members at their tension / compression limit in the P-Delta case whose stiffness is
-        used - they take no axial force increment (their tangent axial stiffness is 0)."""
+        used - they take no axial force increment (their tangent axial stiffness is 0).
+        ``geo``: the axial forces of the geometric stiffness in ``K_full`` (per frame element) -
+        the members' end forces are then those of the whole stiffness (ENG01, 2026-12-13)."""
         am = self.am
         K_full = self.asm.stiffness_full() if K_full is None else K_full
         residual = K_full @ u_full - F_full
@@ -425,7 +453,8 @@ class Engine:
                 eps = float(fe.elongation_row() @ u_full[d]) / fe.kin.L
                 e = np.array([eps, 0.0, 0.0])
                 loads = loads + [ElementLoad("__slack", "temperature", "Strain", 0.0, fe.kin.L, e, e.copy())]
-            end_forces[fe.el.id] = fe.end_forces_local(u_full[d], loads)
+            end_forces[fe.el.id] = fe.end_forces_local(u_full[d], loads,
+                                                       float(geo[fe.el.id]) if geo is not None else 0.0)
             elem_loads[fe.el.id] = loads
             fr = fe.foundation_reaction_global(u_full[d], loads)
             if fr is not None:
@@ -578,14 +607,20 @@ class Engine:
             # stability check still run, as for any case.
             self._factor_for(case.stiffness_from)
             return self._zero_static(case)
+        geo = self._geo_of(case.stiffness_from)
+        extra = self._geo_loads(case.loads, geo)
+        if extra is not None:
+            F = F + extra
         u = self._solve_static(F, case.stiffness_from, case.loads)
         K = self._pdelta_K.get(case.stiffness_from) if case.stiffness_from else None
         K_full = None
         if K is not None:
             K_full = self._pdelta_K_full[case.stiffness_from]
         reactions, end_forces, elem_loads, shell_res = self._recover(
-            u, case.loads, F, K_full, slack=self._pdelta_slack.get(case.stiffness_from) if case.stiffness_from else None)
+            u, case.loads, F, K_full, slack=self._pdelta_slack.get(case.stiffness_from) if case.stiffness_from else None,
+            geo=geo)
         res = CaseResult(case.name, "LinearStatic", u.reshape(-1, 6), reactions, end_forces, elem_loads, shell_res)
+        res.geo_axial = geo
         res.distributed_reaction = self._last_distributed
         res.diagnostics["pivot_ratio"] = getattr(self._factor, "pivot_ratio", None)
         return res
@@ -645,12 +680,18 @@ class Engine:
             u = self._solve_static(F, loads=case.loads)
         K_full = K0
         converged = False
+        F0 = F
+        geo = None
         for it in range(case.max_iterations):
             Kg = self._geometric_stiffness_full(u, case.loads, capped)
+            geo = self._last_geo
             K_full = (K0 + Kg).tocsr()
             K_red = (dofs.T.T @ K_full @ dofs.T).tocsr()
             fac = self.kernel.factor(self._free_matrix(K_red))
             self._check_definite(fac, f"P-Delta case {case.name!r}")
+            # (CA03) the span loads of members with released ends, through the whole stiffness
+            extra = self._geo_loads(case.loads, geo)
+            F = F0 if extra is None else F0 + extra
             if limited:
                 u_new, strains, _, capped = self._tc_limits(case, F, K_full, capped)
             else:
@@ -681,12 +722,16 @@ class Engine:
             K_pass = sparse.csr_matrix(K_pass)
         self._pdelta_K[case.name] = (dofs.T.T @ K_pass @ dofs.T).tocsr()
         self._pdelta_K_full[case.name] = K_pass
+        if not hasattr(self, "_geo_axial_by_case"):
+            self._geo_axial_by_case = {}
+        self._geo_axial_by_case[case.name] = geo
         loads = case.loads
         if limited:
             loads = dict(case.loads)
             loads[self._strain_loads(case.name, strains, F)] = 1.0
-        reactions, end_forces, elem_loads, shell_res = self._recover(u, loads, F, K_full)
+        reactions, end_forces, elem_loads, shell_res = self._recover(u, loads, F, K_full, geo=geo)
         res = CaseResult(case.name, "PDelta", u.reshape(-1, 6), reactions, end_forces, elem_loads, shell_res)
+        res.geo_axial = geo
         res.distributed_reaction = self._last_distributed
         res.diagnostics["iterations"] = it + 1
         return res
@@ -700,6 +745,7 @@ class Engine:
         n = self.asm.dofs.n_full
         rows, cols, vals = [], [], []
         am = self.am
+        used = self._last_geo = np.zeros(len(am.frames))  # (the axial force of each member's Kg)
         for fe in self.asm.frames:
             d = self.asm._element_dofs(fe.el.nodes)
             loads = []
@@ -712,6 +758,7 @@ class Engine:
             P = 0.5 * (-f[0] + f[6])
             if capped and fe.el.id in capped:  # a member at its tension / compression limit
                 P = capped[fe.el.id]
+            used[fe.el.id] = P
             Kg = fe.geometric_stiffness_global(P)
             r, c = np.meshgrid(d, d, indexing="ij")
             rows.append(r.ravel())
@@ -773,7 +820,7 @@ class Engine:
         for k, d in enumerate(("UX", "UY", "UZ", "RX", "RY", "RZ")):
             r = self.asm.influence_vector_full(d, com)
             # only unrestrained & active mass participates
-            r_act = self.asm.without_restrained(r)
+            r_act = self.asm.without_restrained(r, M_full)
             inactive = ~np.tile(self.am.active_dofs, self.am.n_nodes)
             r_act[inactive] = 0.0
             Mr = M_full * r_act
@@ -849,7 +896,8 @@ class Engine:
         stiff = getattr(self.model.load_cases.get(case.modal_case), "stiffness_from", None)
         u = self._solve_static(F, stiff)
         K_full = self._pdelta_K_full[stiff] if stiff else None
-        reactions, ef, _, _ = self._recover(u, {}, F, K_full, slack=self._pdelta_slack.get(stiff) if stiff else None)
+        reactions, ef, _, _ = self._recover(u, {}, F, K_full, slack=self._pdelta_slack.get(stiff) if stiff else None,
+                                            geo=self._geo_of(stiff))
         base = np.zeros(6)
         for nid, rv in reactions.items():
             base[:3] += rv[:3]
@@ -934,7 +982,7 @@ class Engine:
                                 f"{case.damping}; no damping scaling applied")
             v = dir_vectors[ld.direction]
             r = v[0] * unit_r["UX"] + v[1] * unit_r["UY"] + v[2] * unit_r["UZ"]
-            r = self.asm.without_restrained(r)
+            r = self.asm.without_restrained(r, M_full)
             gamma = phi.T @ (M_full * r)  # (n_modes,)
             tot = float(r @ (M_full * r))
             target = float(getattr(self.model.load_cases.get(case.modal_case), "mass_target", 0.9))
@@ -980,7 +1028,8 @@ class Engine:
             base_m = np.zeros((n_modes, 6))  # total base reaction of each mode, about the global origin
             for n in range(n_modes):
                 reactions, ef, _, _ = self._recover(u_modes[n], {}, np.zeros(dofs.n_full), K_full,
-                                                    slack=self._pdelta_slack.get(sf) if sf else None)
+                                                    slack=self._pdelta_slack.get(sf) if sf else None,
+                                                    geo=self._geo_of(sf))
                 ef_m[n] = ef
                 for nid, rv in reactions.items():
                     react_m.setdefault(nid, np.zeros((n_modes, 6)))[n] = rv
@@ -1017,6 +1066,7 @@ class Engine:
         res = CaseResult(case.name, "ResponseSpectrum", disp.reshape(-1, 6), reactions, ef, {}, {}, is_envelope=True,
                          modal=modal)
         res.spectrum_base = spectrum_base
+        res.geo_axial = self._geo_of(sf)
         res.static_addition = None if ecc is None else ecc[0].reshape(-1, 6)  # accidental torsion response
         res.modal_displacements = np.stack([d.reshape(n_modes, self.am.n_nodes, 6) for d in dir_results]) if dir_results else None
         res.warnings = warnings
