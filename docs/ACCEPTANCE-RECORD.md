@@ -4,31 +4,31 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 
 ## Build and machine
 
-- Build: Structural Studio 0.1.0, build `5c142e0eb39c`
-- Recorded: 2026-12-13T21:53:58+07:00
-- System: Linux 6.18.44-fc-v1607 (x86_64)
-- Python: 3.13.18
-- Solver: SciPy SuperLU (single thread)
+- Build: Structural Studio 0.1.0, build `d22ddbf4239d`
+- Recorded: 2026-12-14T01:21:33+07:00
+- System: Windows 10 (AMD64)
+- Python: 3.12.10
+- Solver: Intel MKL PARDISO (sparse Cholesky, 1 threads)
 
 ## Installation check (`python -m structstudio.app --check`)
 
 ```
-OK     Python: 3.13.18 (/usr/local/bin/python)
-OK     numpy: 2.5.3
+OK     Python: 3.12.10 (G:\Structural Analysis Program\tools\python\Scripts\python.exe)
+OK     numpy: 2.5.5
 OK     scipy: 1.18.1
-OK     PySide6: 6.12.1
+OK     PySide6: 6.12.0
 OK     vtk: 9.7.2
 OK     openpyxl: 3.1.5
-OK     pypdf: 6.17.0
-note   pypardiso: not installed (ModuleNotFoundError): the faster solver; without it the SciPy solver is used
+OK     pypdf: 6.21.4
+OK     pypardiso: 0.4.7
 note   pyodbc: not installed (ModuleNotFoundError): Access databases; other files need nothing
-OK     Program: Structural Studio 0.1.0, build 5c142e0eb39c - /home/claude/studio/structstudio
+OK     Program: Structural Studio 0.1.0, build d22ddbf4239d - G:\Structural Analysis Program\QA-Reports\Codex-Deep-20261214\repo\structstudio
 OK     Program files: whole
 OK     Program folder: all of the program is read from its own folder
 note   Kind of copy: a source folder under version control (a development copy)
-OK     Recovery folder: can be written: /root/.structstudio/recovery
-OK     Temporary folder: can be written: /tmp
-OK     Solver (default): SciPy SuperLU (single thread): cantilever within 0.0e+00 of PL/EA and PL^3/3EI
+OK     Recovery folder: can be written: G:\Structural Analysis Program\QA-Reports\Codex-Deep-20261214\acceptance\runtime\record\LOCALAPPDATA\StructuralStudio\recovery
+OK     Temporary folder: can be written: G:\Structural Analysis Program\QA-Reports\Codex-Deep-20261214\acceptance\runtime\record\TEMP
+OK     Solver (default): Intel MKL PARDISO (sparse Cholesky, 1 threads): cantilever within 3.3e-16 of PL/EA and PL^3/3EI
 OK     Solver (fallback, SciPy): SciPy SuperLU (single thread): cantilever within 0.0e+00 of PL/EA and PL^3/3EI
 OK     PDF sheets: control sheet read: 1 page, 4 lines, 155.222 mm
 Nothing failed on this machine
@@ -37,12 +37,11 @@ This checks this machine; it is not the test of a clean installation.
 
 ## Tests
 
-From `full15.xml`: 2503 passed, 0 failed, 346 skipped (2849 in all, 24.5 min of test time).
+From `result.xml`: 3074 passed, 0 failed, 348 skipped (3422 in all, 31.6 min of test time).
 
 | Folder | Passed | Failed | Skipped |
 |---|---|---|---|
-| `(a file not collected)` | 0 | 0 | 1 |
-| `tests/unit` | 2333 | 0 | 345 |
+| `tests/unit` | 2904 | 0 | 348 |
 | `tests/verification` | 155 | 0 | 0 |
 | `tests/xcheck` | 15 | 0 | 0 |
 
@@ -64,12 +63,10 @@ Skipped, by reason:
 - 13 x runs in the child interpreter (test_sections_in_subprocess)
 - 11 x runs in the child interpreter (test_window_cases_in_subprocess)
 - 7 x runs in the child interpreter (test_wizard_in_subprocess)
-- 4 x could not import 'pypardiso': No module named 'pypardiso'
+- 5 x needs a virtual screen (xvfb-run)
+- 4 x needs a virtual screen of a given size (xvfb-run)
 - 2 x no mass along the track: no mode
-- 1 x collection skipped
-- 1 x MKL PARDISO not available
 - 1 x a Qt application exists in this process
-- 1 x could not import 'ezdxf': No module named 'ezdxf'
 
 Failed:
 
