@@ -246,7 +246,14 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
     for size, d in dict(((lo.bar_size, a), (up.bar_size, b))).items():
         if d.get("lap_not_permitted") and d.get("lap_note"):
             out["problems"].append(f"{size}: lap by hand - {d['lap_note']}")
+    # (2026-12-13) bars placed by hand of other sizes: their lengths too
+    extra = []
+    for r_, frame in ((lo, lower), (up, upper)):
+        for x in set_lengths(model, "Column", r_, [model.frames[frame].section]):
+            if x["size"] != r_.bar_size and x.get("bottom") and x["bottom"].get("ld"):
+                extra.append((x["size"], frame, x["bottom"]))
     barred = [(size, d) for size, d in ((lo.bar_size, a), (up.bar_size, b)) if not d["lap"]]
+    barred += [(size, d) for size, _f, d in extra if not d["lap"]]
     if barred:
         size, d = barred[0]
         out["kind"] = "mechanical"
@@ -270,6 +277,13 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
         out["length"] = max(large["ld"], small["lap"])
         ctl = f"ld of {s_large}" if large["ld"] >= small["lap"] else f"lap of {s_small}"
         out["rule"] = f"{ctl} governs (ACI 318-19 25.5.2.2)"
+    for size, frame, d in extra:
+        # (one lap length for the joint: a bar by hand of another size that needs a longer lap
+        # governs - its own lap, never less than what 25.5.2.2 asks of a pair with it)
+        if d["lap"] > out["length"] + 1e-9:
+            out["length"] = d["lap"]
+            out["governs"] = frame
+            out["rule"] = f"lap of {size} (placed by hand, {frame}) governs"
     if seismic_on(model) and frame_kind(model) == "special":
         half = clear_height(model, upper) * L / 2.0
         out["start"] = max(0.0, half - out["length"] / 2.0)

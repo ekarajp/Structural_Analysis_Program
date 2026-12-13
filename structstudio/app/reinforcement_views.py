@@ -478,36 +478,78 @@ def _crosstie(p, ax, ay, bx, by, ra, rb, R, tail):
     p.restore()
 
 
+def _ccw_from_first(pts) -> list:
+    """``pts`` going round counter-clockwise, still starting at its first point."""
+    n = len(pts)
+    area = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
+    return list(pts) if area > 0 else [pts[0]] + list(reversed(pts[1:]))
+
+
+def _out_normal(a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    d = math.hypot(dx, dy) or 1.0
+    return dy / d, -dx / d  # (outward for a counter-clockwise outline)
+
+
+def _corner(pts, i: int, r: float, arc: int) -> List[tuple]:
+    """The tie's centre line round bar ``i`` of a counter-clockwise outline: an arc where it turns
+    outwards, a mitre where it turns in."""
+    n = len(pts)
+    q = pts[i]
+    n1, n2 = _out_normal(pts[i - 1], q), _out_normal(q, pts[(i + 1) % n])
+    a1, a2 = math.atan2(n1[1], n1[0]), math.atan2(n2[1], n2[0])
+    sweep = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+    if sweep >= 0:
+        return [(q[0] + r * math.cos(a1 + sweep * k / arc), q[1] + r * math.sin(a1 + sweep * k / arc))
+                for k in range(arc + 1)]
+    mx, my = n1[0] + n2[0], n1[1] + n2[1]
+    f = r / max(1.0 + n1[0] * n2[0] + n1[1] * n2[1], 1e-6)
+    return [(q[0] + mx * f, q[1] + my * f)]
+
+
 def hoop_outline(pts, r: float, arc: int = 6) -> List[tuple]:
     """(2026-12-13) A tie round bars drawn by hand: the centre line of a tie wrapped round the bars
     at ``pts`` [(x, y)] (in order) at ``r`` (bar radius + half the tie's) - straight along the outer
-    sides, round each bar where it turns outwards, a mitre where it turns in.  Any unit."""
-    n = len(pts)
-    if n < 3:
+    sides, round each bar where it turns outwards, a mitre where it turns in; closed.  Any unit."""
+    if len(pts) < 3:
         return list(pts)
-    area = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
-    pts = list(pts) if area > 0 else list(reversed(pts))
-
-    def normal(a, b):
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        d = math.hypot(dx, dy) or 1.0
-        return dy / d, -dx / d  # (outward for a counter-clockwise outline)
+    pts = _ccw_from_first(pts)
     out = []
-    for i, q in enumerate(pts):
-        n1, n2 = normal(pts[i - 1], q), normal(q, pts[(i + 1) % n])
-        a1, a2 = math.atan2(n1[1], n1[0]), math.atan2(n2[1], n2[0])
-        sweep = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
-        if sweep >= 0:
-            for k in range(arc + 1):
-                a = a1 + sweep * k / arc
-                out.append((q[0] + r * math.cos(a), q[1] + r * math.sin(a)))
-        else:
-            mx, my = n1[0] + n2[0], n1[1] + n2[1]
-            dot = n1[0] * n2[0] + n1[1] * n2[1]
-            f = r / max(1.0 + dot, 1e-6)
-            out.append((q[0] + mx * f, q[1] + my * f))
+    for i in range(len(pts)):
+        out += _corner(pts, i, r, arc)
     out.append(out[0])
     return out
+
+
+def hoop_with_hooks(pts, r: float, ext: float, arc: int = 6):
+    """The same tie with its two ends at the first bar, each bent 135 degrees round it and run on
+    ``ext`` into the core (a standard tie hook, ACI 318-19 25.3.2): (points from the end of one
+    hook round the bars to the end of the other, the number of points of the closing hook - the
+    3-D tie lifts them by a tie diameter, the two ends side by side).  Closed with no hooks
+    (:func:`hoop_outline`, 0) where the first bar is at a corner turning in."""
+    if len(pts) < 3:
+        return list(pts), 0
+    pts = _ccw_from_first(pts)
+    n = len(pts)
+    q = pts[0]
+    n1, n2 = _out_normal(pts[-1], q), _out_normal(q, pts[1])
+    a1, a2 = math.atan2(n1[1], n1[0]), math.atan2(n2[1], n2[0])
+    sweep = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+    if sweep < 0:
+        return hoop_outline(pts, r, arc), 0
+    turn = math.radians(135.0)
+    b0 = a2 - max(turn, sweep)  # (the opening end: round the bar up to the side it leaves by)
+    start = [(q[0] + r * math.cos(b0 + (a2 - b0) * k / arc), q[1] + r * math.sin(b0 + (a2 - b0) * k / arc))
+             for k in range(arc + 1)]
+    tail0 = (start[0][0] - math.sin(b0) * -ext, start[0][1] + math.cos(b0) * -ext)  # (back along the tangent)
+    out = [tail0] + start
+    for i in range(1, n):
+        out += _corner(pts, i, r, arc)
+    e1 = a1 + max(turn, sweep)  # (the closing end: on round the bar, then into the core)
+    close = [(q[0] + r * math.cos(a1 + (e1 - a1) * k / arc), q[1] + r * math.sin(a1 + (e1 - a1) * k / arc))
+             for k in range(arc + 1)]
+    close.append((close[-1][0] - math.sin(e1) * ext, close[-1][1] + math.cos(e1) * ext))
+    return out + close, len(close)
 
 
 def draw_hand_ties(p, ties, s: float, cx: float, cy: float, td: float, tail: float):
@@ -519,7 +561,7 @@ def draw_hand_ties(p, ties, s: float, cx: float, cy: float, td: float, tail: flo
         px = [(cx + y3 * s, cy - y2 * s) for y2, y3 in pts]
         rr = [(rb + td / 2) * s for rb in radii]
         if closed and len(px) >= 3:
-            out = hoop_outline(px, max(rr))
+            out, _n = hoop_with_hooks(px, max(rr), tail)
             p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in out]))
         else:
             R = max(max(rr), 2.5 * td * s)

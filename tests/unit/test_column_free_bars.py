@@ -370,7 +370,68 @@ def test_hoop_outline_wraps_the_bars_at_their_radius():
     xs, ys = [p[0] for p in out], [p[1] for p in out]
     assert min(xs) == pytest.approx(-0.1) and max(xs) == pytest.approx(1.1) and max(ys) == pytest.approx(1.1)
     assert all(min(math.hypot(x - a, y - b) for a, b in pts) >= 0.1 - 1e-9 for x, y in out)  # (never into a bar)
-    assert hoop_outline(list(reversed(pts)), 0.1)[0] != out[0] or True  # (either direction drawn)
+    back = hoop_outline(list(reversed(pts)), 0.1)  # (drawn the other way round: the same outline)
+    assert min(p[0] for p in back) == pytest.approx(-0.1) and max(p[1] for p in back) == pytest.approx(1.1)
+
+
+def test_a_tie_round_bars_has_its_two_hooks_at_the_first_bar_into_the_core():
+    """135-degree hooks (ACI 318-19 25.3.2): each end goes on round the first bar and ends inside
+    the tie, 'ext' long, at 45 degrees to the sides it leaves."""
+    from structstudio.app.reinforcement_views import hoop_with_hooks
+    pts = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    for order in (pts, [pts[0]] + list(reversed(pts[1:]))):
+        out, n_close = hoop_with_hooks(order, 0.1, 0.3, arc=6)
+        assert n_close == 8 and out[0] != out[-1]
+        for end, nxt in ((out[0], out[1]), (out[-1], out[-2])):
+            assert 0.0 < end[0] < 1.0 and 0.0 < end[1] < 1.0  # (inside the tie)
+            assert math.hypot(end[0] - nxt[0], end[1] - nxt[1]) == pytest.approx(0.3)
+            assert abs(end[0] - nxt[0]) == pytest.approx(abs(end[1] - nxt[1]))  # (45 degrees)
+            assert math.hypot(nxt[0], nxt[1]) == pytest.approx(0.1)  # (leaves the first bar's bend)
+        assert all(min(math.hypot(x - a, y - b) for a, b in pts) >= 0.1 - 1e-9 for x, y in out[1:-1])
+    # the first bar at a corner turning in: closed, no hooks
+    dent = [(0.5, 0.5), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]
+    out, n_close = hoop_with_hooks(dent, 0.05, 0.3)
+    assert n_close == 0 and out[0] == out[-1]
+
+
+def test_3d_hand_tie_round_bars_is_hooked_and_its_closing_end_lifted():
+    from structstudio.app.rebar_3d import _sizes, hand_tie_lines, hooks_of
+    from structstudio.model.column_rebar import FreeBar, FreeTie
+    m = two_storey()
+    r = _bars(m)
+    r.free_bars = [FreeBar(0.06, 0.06, "DB16"), FreeBar(0.06, -0.06, "DB16"), FreeBar(-0.06, -0.06, "DB16"),
+                   FreeBar(-0.06, 0.06, "DB16")]
+    r.free_ties = [FreeTie([0.06, 0.06, -0.06, -0.06], [0.06, -0.06, -0.06, 0.06], True),
+                   FreeTie([0.06, -0.06], [0.06, 0.06], False)]
+    td = _sizes(m)["RB9"]
+    hk = hooks_of(m, "RB9", td)
+    (ring, n_close), (leg, n0) = hand_tie_lines(m, r, m.frame_sections["C40"], td, hk)
+    assert n_close > 0 and n0 == 0
+    for end, nxt in ((ring[0], ring[1]), (ring[-1], ring[-2])):
+        assert abs(end[0]) < 0.06 and abs(end[1]) < 0.06  # (the hooks end inside the four bars)
+        assert math.hypot(*(end - nxt)) == pytest.approx(hk["ext135"])
+    rr = 0.016 / 2 + td / 2
+    assert max(abs(ring[1:-1]).max(axis=0)) == pytest.approx(0.06 + rr)
+
+
+def test_a_bar_by_hand_of_a_larger_size_governs_the_lap():
+    """One lap length for the joint: DB20 laps 1.156 m here; a DB32 placed by hand needs 1.850 m
+    (its own class B lap) - before, the joint kept the DB20 lap."""
+    from structstudio.model.column_rebar import FreeBar, column_splice
+    from structstudio.model.reinforcement import set_lengths
+    m = two_storey()
+    base = column_splice(m, "C0", "U0")
+    assert base["kind"] == "lap" and base["length"] == pytest.approx(1.1561, abs=1e-4)
+    _bars(m).free_bars = [FreeBar(0.0, 0.0, "DB16")]  # (a smaller bar: its lap is shorter - nothing changes)
+    assert column_splice(m, "C0", "U0")["length"] == pytest.approx(base["length"])
+    _bars(m).free_bars = [FreeBar(0.0, 0.0, "DB32")]
+    sp = column_splice(m, "C0", "U0")
+    own = {x["size"]: x["bottom"]["lap"] for x in set_lengths(m, "Column", _bars(m), ["C40"])}
+    assert sp["length"] == pytest.approx(own["DB32"]) and own["DB32"] > own["DB20"]
+    assert sp["rule"] == "lap of DB32 (placed by hand, C0) governs" and sp["governs"] == "C0"
+    _bars(m).free_bars = [FreeBar(0.0, 0.0, "No14")]  # (may not be lapped: 25.5.1.1)
+    sp = column_splice(m, "C0", "U0")
+    assert sp["kind"] == "mechanical" and "No14: ACI 318-19 25.5.1.1" in sp["rule"]
 
 
 def test_editor_draw_ties_by_drag_and_by_clicks(app):

@@ -610,8 +610,11 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     for k_tie, st in enumerate(sts):
         t = st / length if up > 0 else 1.0 - st / length
         turn = k_tie + 2 * level  # (the hooks staggered from one tie to the next, 25.7.2.3.1 / 25.3.5)
-        for leg in hand_ties:  # (2026-12-13: ties drawn by hand, at every tie of the column)
-            out.tie.append((pl.at_many(t, leg[:, 0] / L, leg[:, 1] / L) + axis * (3 * td / L), td, name, r.tie_size))
+        for leg, n_close in hand_ties:  # (2026-12-13: ties drawn by hand, at every tie of the column)
+            line = pl.at_many(t, leg[:, 0] / L, leg[:, 1] / L) + axis * (3 * td / L)
+            if n_close:  # (the closing hook beside the opening one)
+                line[-n_close:] += axis * (td / L)
+            out.tie.append((line, td, name, r.tie_size))
         if circular:
             ring = circular_hoop(pl, t, (d2 / 2 - c) / L, R, hk["tie_ext90"] / L, max(r.bars_total, 0), turn,
                                  axis * (td / L), L)
@@ -649,11 +652,12 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
                 out.tie.append((leg + axis * (2 * td / L), td, name, r.tie_size))
 
 
-def hand_tie_lines(model, r, sec, td: float, hk) -> List[np.ndarray]:
-    """(2026-12-13) The ties drawn by hand of a column in its section: [(n, 2) arrays of (y2, y3)]
-    in m - a tie round bars: its outline round them (no hooks drawn); a cross tie: its leg with a
-    135-degree hook round one bar and a 90-degree hook round the other (:func:`cross_tie_2d`)."""
-    from ..app.reinforcement_views import hoop_outline
+def hand_tie_lines(model, r, sec, td: float, hk) -> List[tuple]:
+    """(2026-12-13) The ties drawn by hand of a column in its section: [((n, 2) array of (y2, y3)
+    in m, the number of points of its closing hook)] - a tie round bars: its outline round them,
+    its ends hooked 135 degrees round the first bar; a cross tie: its leg with a 135-degree hook
+    round one bar and a 90-degree hook round the other (:func:`cross_tie_2d`)."""
+    from ..app.reinforcement_views import hoop_with_hooks
     from ..model.reinforcement import TIE_ON_BAR, column_free_ties
     ties = column_free_ties(r)
     if not ties or td <= 0:
@@ -670,8 +674,8 @@ def hand_tie_lines(model, r, sec, td: float, hk) -> List[np.ndarray]:
         pts = [(a * L, b * L) for a, b in zip(t.y2, t.y3)]
         if t.closed and len(pts) >= 3:
             rr = max(radius(*q) for q in pts) + td / 2
-            ring = hoop_outline([(b, a) for a, b in pts], rr, arc=6)  # (x = local 3, y = local 2)
-            out.append(np.array([(y, x) for x, y in ring]))
+            ring, n_close = hoop_with_hooks([(b, a) for a, b in pts], rr, hk["ext135"], arc=6)  # (x = 3, y = 2)
+            out.append((np.array([(y, x) for x, y in ring]), n_close))
         elif len(pts) == 2:
             (a2, a3), (b2, b3) = pts
             length = math.hypot(b2 - a2, b3 - a3)
@@ -683,7 +687,7 @@ def hand_tie_lines(model, r, sec, td: float, hk) -> List[np.ndarray]:
                                        Rc - max(ra, rb)))
             e = np.array([(b2 - a2) / length, (b3 - a3) / length])  # (A -> B, as (2, 3))
             n = np.array([-e[1], e[0]])
-            out.append(np.array([(a2, a3) + e * v + n * u for u, v in p2]))
+            out.append((np.array([(a2, a3) + e * v + n * u for u, v in p2]), 0))
     return out
 
 
