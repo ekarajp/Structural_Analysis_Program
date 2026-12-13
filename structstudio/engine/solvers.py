@@ -28,7 +28,13 @@ class Engine:
         if getattr(model, "links", None):
             from .nonlinear.builder import NonlinearBuilder
             links = NonlinearBuilder(model, am, None).linear_links()
-        self.asm = Assembler(am, links)
+        # Normal motion of a membrane can enter the geometric stiffness or
+        # the inertia equations. Reduce its private null directions only on
+        # meshes used exclusively for linear static cases.
+        self._linear_only = bool(model.load_cases) and all(
+            isinstance(c, LinearStaticCase) and not c.stiffness_from and not c.acceleration_loads
+            and not getattr(c, "nonlinear", False) for c in model.load_cases.values())
+        self.asm = Assembler(am, links, linear_static=self._linear_only)
         self._links = links
         self._K_red: Optional[sparse.csr_matrix] = None
         self._factor = None
@@ -63,7 +69,8 @@ class Engine:
             am = copy.copy(self.am)  # the same mesh, nodes, constraints: the shells' lateral modifiers
             am.shells = [dataclasses.replace(sh, modifiers=sh.modifiers_lateral) if sh.modifiers_lateral is not None
                          else sh for sh in self.am.shells]
-            state = {"asm": Assembler(am, self._links), "_K_red": None, "_factor": None, "_pdelta_K": {},
+            state = {"asm": Assembler(am, self._links, linear_static=self._linear_only),
+                     "_K_red": None, "_factor": None, "_pdelta_K": {},
                      "_pdelta_K_full": {}, "_mass_cache": None, "_pdelta_slack": {}, "_pdelta_K_elastic_full": {}}
         for k, v in state.items():
             if v is None and k == "_mass_cache":
@@ -356,6 +363,7 @@ class Engine:
         """Solve K u = F on the free DOFs.  Ground displacements of restrained DOFs
         (CSI "ground displacement" load) enter as K_ff u_f = F_f - K_fs u_s."""
         dofs = self.asm.dofs
+        self.asm.check_membrane_load(F_full)
         F_red = dofs.T.T @ F_full
         fac = fac or self._factor_for(stiffness_from)
         u_red = np.zeros(dofs.T.shape[1])

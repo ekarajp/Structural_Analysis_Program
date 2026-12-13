@@ -15,6 +15,7 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 import numpy as np
 from scipy import sparse
+from scipy.linalg.blas import dnrm2
 
 from ...mesh.analysis_model import ElementLoad
 from ..assembly import Assembler, node_transform
@@ -246,7 +247,7 @@ class NonlinearDomain:
         for p, f in self.factors.items():
             Ft += f * self._total_cache[p]
         # reference force for relative convergence tests (span loads of nonlinear members included)
-        self.load_norm = float(np.linalg.norm(Ft))
+        self.load_norm = float(dnrm2(Ft)) if Ft.size else 0.0
         loads: Dict[int, List[ElementLoad]] = {}
         for p, f in self.factors.items():
             for eid, lds in self._elem_loads_cache[p].items():

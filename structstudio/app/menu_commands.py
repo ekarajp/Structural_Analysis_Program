@@ -992,7 +992,12 @@ class MenuCommandsMixin:
             return False
         strips = sorted(self.state.strips)
         panels = self._free_panels()
-        self.state.clipboard = C.copy_objects(self.doc.model, *self._sel(), strips=strips, panels=panels)
+        try:
+            clip = C.copy_objects(self.doc.model, *self._sel(), strips=strips, panels=panels)
+        except ModelError as exc:
+            QtWidgets.QMessageBox.warning(self, "Copy", str(exc))
+            return False
+        self.state.clipboard = clip
         f, a, p = self._sel()
         parts = [f"{len(f)} frame(s)", f"{len(a)} shell(s)", f"{len(p)} joint(s)"]
         if panels:
@@ -1029,10 +1034,18 @@ class MenuCommandsMixin:
             return
         self.state.paste_conflict = None
         clash = C.definition_conflicts(self.doc.model, self.state.clipboard)
+        if clash:
+            choice = self._definition_choice(clash, "Paste")
+            if choice is None:
+                return
+            self.state.paste_conflict = choice
+        self.state.set_tool("paste")
+
+    def _definition_choice(self, clash, title):
         if clash:  # the same name, a different definition (copied from another model)
             names = ", ".join(f"{C.CONFLICT_WORDS[t]} {n}" for t, n in clash)
             box = QtWidgets.QMessageBox(self)
-            box.setWindowTitle("Paste")
+            box.setWindowTitle(title)
             box.setIcon(QtWidgets.QMessageBox.Question)
             box.setText(f"This model has {names} under the same name as the copied objects, but different.")
             box.setInformativeText("Use this model's definitions (the pasted objects take its values), or bring "
@@ -1044,8 +1057,7 @@ class MenuCommandsMixin:
             box.exec()
             if box.clickedButton() not in (use, ren):
                 return
-            self.state.paste_conflict = "existing" if box.clickedButton() is use else "rename"
-        self.state.set_tool("paste")
+            return "existing" if box.clickedButton() is use else "rename"
 
     @property
     def clipboard(self):
@@ -2154,7 +2166,10 @@ class MenuCommandsMixin:
         if len(kinds) != 1:
             return QtWidgets.QMessageBox.information(self, "Copy Assigns", "Select exactly one joint, frame or shell.")
         kind, name = kinds[0]
-        self.assign_clipboard = C.copy_assigns(self.doc.model, kind, name)
+        try:
+            self.assign_clipboard = C.copy_assigns(self.doc.model, kind, name)
+        except ModelError as exc:
+            return QtWidgets.QMessageBox.warning(self, "Copy Assigns", str(exc))
         self._info(f"Copied the assignments of {kind} {name}")
 
     def paste_assigns(self):
@@ -2167,7 +2182,14 @@ class MenuCommandsMixin:
         v = ask(self, "Paste Assigns", [("loads", "Include loads", True)])
         if v:
             notes = []
-            C.paste_assigns(self.doc, clip, names, loads=v["loads"], notes=notes)
+            try:
+                clashes = C.definition_conflicts(self.doc.model, clip.package(v["loads"]))
+                choice = self._definition_choice(clashes, "Paste Assigns") if clashes else None
+                if clashes and choice is None:
+                    return
+                C.paste_assigns(self.doc, clip, names, loads=v["loads"], notes=notes, on_conflict=choice)
+            except ModelError as exc:
+                return QtWidgets.QMessageBox.warning(self, "Paste Assigns", str(exc))
             if notes:
                 QtWidgets.QMessageBox.information(self, "Paste Assigns", "\n".join(dict.fromkeys(notes)))
 

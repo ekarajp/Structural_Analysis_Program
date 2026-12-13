@@ -77,7 +77,7 @@ class DofMap:
 class Assembler:
     """Builds and caches global matrices for an :class:`AnalysisModel`."""
 
-    def __init__(self, am: AnalysisModel, links=None):
+    def __init__(self, am: AnalysisModel, links=None, *, linear_static=False):
         self.am = am
         # links of the linear analyses (linear stiffness + mass); see NonlinearBuilder.linear_links
         self.links = list(links or [])
@@ -88,7 +88,8 @@ class Assembler:
         self._K_full: Optional[sparse.csr_matrix] = None
         self._M_full: Optional[np.ndarray] = None
         self._place_masters_at_center_of_mass()
-        self.dofs = self._number_dofs()
+        self._membrane_normals = None
+        self.dofs = self._number_dofs(linear_static)
 
     def _place_masters_at_center_of_mass(self):
         """Move each rigid-diaphragm master to the centre of lateral mass of
@@ -364,7 +365,126 @@ class Assembler:
                     am.warnings.append(f"Rigid link: supported node {node.point or nid} keeps its support "
                                        f"(the link is not rigid in the supported DOFs)")
 
-    def _number_dofs(self) -> DofMap:
+    def _plane_membrane_dofs(self, defs: Dict[int, List], *, reduce: bool) -> None:
+        """CIV01. Use only in-plane translations at unloaded, massless, internal
+        mesh nodes of a plane membrane in linear statics. Each such node owns
+        an independent null vector along the common element normal. Use its
+        minimum-norm displacement (n.u = 0) via the existing transformation T.
+        Never approximate a fold, modify the full K, or create a support.
+        Independently identify unsupported normal loads for static solves,
+        even if the model also contains cases that prohibit any reduction.
+        """
+        am = self.am
+        if not all(am.active_dofs[:3]) or not any(se.el.model_type == "Membrane" for se in self.shells):
+            return
+        # Never change a master, a slave, or a joint that belongs to other elements.
+        # A constraint on UX, for instance, does not carry a force in UZ.
+        constrained = set(defs)
+        constrained.update(d for terms in defs.values() for d, _ in terms)
+        involved = {d // 6 for d in constrained}
+        excluded = set()
+        for link in self.links:
+            excluded.update(link.nodes)
+        for frame in self.frames:
+            excluded.update(frame.el.nodes)
+        eps = 64 * np.finfo(float).eps
+        normals = {}
+        edges = {}
+        massive = (set(am.area_node_mass) | set(am.area_node_mass_added)) if reduce else set()
+        for shell in self.shells:
+            el = shell.el
+            if el.model_type != "Membrane":
+                excluded.update(el.nodes)
+                continue
+            n = shell.axes[2]
+            inclined = np.count_nonzero(n) > 1
+            for j, i in enumerate(el.nodes):
+                if i in excluded:
+                    continue
+                # Either winding defines the same plane. A difference beyond
+                # round-off leaves the original three equations intact.
+                prev = normals.setdefault(i, n)
+                if prev is not n and max(abs(n - (prev if n @ prev >= 0 else -prev))) > eps:
+                    excluded.add(i)
+                    continue
+                if not reduce or not inclined or i in involved:
+                    continue  # still verify the RHS below
+                if el.mass_per_area:
+                    massive.add(i)
+                ring = edges.setdefault(i, {})
+                for k in (el.nodes[j - 1], el.nodes[(j + 1) % len(el.nodes)]):
+                    ring[k] = ring.get(k, 0) + 1
+
+        for pattern, factor in am.mass_from_loads.items():
+            if factor and edges:
+                massive.update(np.flatnonzero(self._gravity_for_mass(pattern)))
+        check = {}
+        count = 0
+        for i, n in normals.items():
+            if i in excluded:
+                continue
+            node = am.nodes[i]
+            if node.is_master:
+                continue
+            # Only a physical reaction along the normal can equilibrate
+            # a normal load. Restraints and joint springs act in local
+            # axes, except on slave nodes (see _number_dofs below).
+            if i in involved and any(6 * i + k in constrained and n[k] != 0. for k in range(3)):
+                continue
+            local = n
+            if node.local_axes is not None and not any(6 * i + k in defs for k in range(6)):
+                local = np.asarray(node.local_axes) @ n
+            if any((node.restraints[k] or node.springs[k]) and abs(local[k]) > eps for k in range(3)):
+                continue
+            if node.spring_global is not None and np.any(node.spring_global[:, :3] @ n):
+                continue
+            check[i] = n
+            if (not reduce or i in involved or node.local_axes is not None or node.has_springs() or
+                    node.ground_disp or np.any(node.restraints)):
+                continue
+            # All incident edges must have two neighbours. An open edge,
+            # a real joint or any mass must retain its physical coordinates.
+            if (i not in edges or node.point is not None or i in massive or np.any(node.mass) or
+                    len(edges[i]) < 3 or any(k != 2 for k in edges[i].values())):
+                continue
+            p = int(np.argmax(np.abs(n)))
+            # Solve n.u = 0 for the largest component so |coefficient| <= 1.
+            defs[6 * i + p] = [(6 * i + j, float(-n[j] / n[p])) for j in range(3) if j != p and n[j] != 0.]
+            count += 1
+        if check:
+            self._membrane_normals = np.array(list(check)), np.array(list(check.values()))
+        if count:
+            am.info.append(f"Membrane: {count} internal mesh node(s) use in-plane translations only. "
+                           "Normal displacement is undefined and displayed as zero in local coordinates.")
+
+    def check_membrane_load(self, force: np.ndarray) -> None:
+        """An unsupported normal load makes the original equations incompatible."""
+        if self._membrane_normals is None:
+            return
+        ids, normals = self._membrane_normals
+        loads = np.asarray(force.reshape(-1, 6)[ids, :3], dtype=float)
+        if not np.isfinite(loads).all():
+            raise ModelError("MEMBRANE_NORMAL_LOAD",
+                             "Non-finite joint force: cannot verify membrane normal equilibrium.")
+        # Scale *before* the dot product and its absolute error bound. Both
+        # sums can overflow on finite inputs, making inf > inf silently false.
+        # A large load parallel to an axis with n[k] == 0 must not scale
+        # away a small, independent force perpendicular to the membrane.
+        loads[normals == 0.] = 0.
+        scale = np.max(np.abs(loads), axis=1, keepdims=True)
+        np.divide(loads, scale, out=loads, where=scale > 0.)
+        terms = normals * loads
+        # Relative to the dot product's individual terms, never a global
+        # threshold that could conceal a small load at a different joint.
+        bad = np.flatnonzero(np.abs(terms.sum(axis=1)) > 64 * np.finfo(float).eps * np.abs(terms).sum(axis=1))
+        if bad.size:
+            i = int(ids[bad[0]])
+            label = self.am.nodes[i].point or f"mesh node {i}"
+            raise ModelError("MEMBRANE_NORMAL_LOAD",
+                             f"{label}: a force normal to a membrane has no load path. "
+                             "Check the supporting members, loads and shell type.")
+
+    def _number_dofs(self, linear_static=False) -> DofMap:
         am = self.am
         n = am.n_nodes
         n_full = 6 * n
@@ -428,6 +548,7 @@ class Assembler:
                         continue
                     defs[dof] = terms
         self._rigid_link_defs(defs, restrained_nodes)
+        self._plane_membrane_dofs(defs, reduce=linear_static)
         memo: Dict[int, Dict[int, float]] = {}
 
         def expand(dof: int, depth: int = 0) -> Dict[int, float]:

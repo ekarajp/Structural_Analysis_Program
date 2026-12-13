@@ -26,6 +26,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy import sparse
+from scipy.linalg.blas import dnrm2
 from scipy.sparse.linalg import splu
 
 from ...model.base import ModelError
@@ -37,6 +38,27 @@ class StepFailed(Exception):
     pass
 
 
+def _norm(x: np.ndarray) -> float:
+    """A scaled Euclidean norm avoids false convergence by underflow or overflow."""
+    x = np.asarray(x, dtype=float).ravel()
+    value = float(dnrm2(x)) if x.size else 0.0
+    if not math.isfinite(value):
+        raise StepFailed("Non-finite iteration vector or norm overflow")
+    return value
+
+
+def _load_scale(force: np.ndarray, total: float, resistance=None) -> float:
+    """Do not allow max(x, NaN) or a finite + finite overflow to hide imbalance."""
+    if not math.isfinite(total) or total < 0:
+        raise StepFailed("Invalid reference load scale")
+    scale = max(_norm(force), float(total))
+    if resistance is not None:
+        scale += _norm(resistance)
+    if not math.isfinite(scale):
+        raise StepFailed("Force scale overflow")
+    return scale + 1e-300
+
+
 # ============================================================================
 @dataclass
 class ConvergenceTest:
@@ -46,19 +68,25 @@ class ConvergenceTest:
     disp_tol: float = 1e-8  # Relative: |du| / |u step| (and absolute floor)
 
     def check(self, du: np.ndarray, r: np.ndarray, ref_force: float, ref_disp: float) -> Tuple[bool, float]:
+        if not (math.isfinite(ref_force) and math.isfinite(ref_disp)
+                and np.isfinite(du).all() and np.isfinite(r).all()):
+            raise StepFailed("Non-finite displacement, residual or convergence scale")
         k = self.kind.lower()
         if k == "normdispincr":
-            e = float(np.linalg.norm(du))
+            e = _norm(du)
             return e <= self.tol, e
         if k == "normunbalance":
-            e = float(np.linalg.norm(r))
+            e = _norm(r)
             return e <= self.tol, e
         if k == "energyincr":
-            e = 0.5 * abs(float(du @ r))
+            with np.errstate(over="raise", invalid="raise"):
+                e = 0.5 * abs(float(du @ r))
+            if not math.isfinite(e):
+                raise StepFailed("Non-finite work increment")
             return e <= self.tol, e
         # relative: unbalance vs reference force and displacement increment vs step size
-        ef = float(np.linalg.norm(r)) / max(ref_force, 1e-300)
-        ed = float(np.linalg.norm(du)) / max(ref_disp, 1e-300)
+        ef = _norm(r) / max(ref_force, 1e-300)
+        ed = _norm(du) / max(ref_disp, 1e-300)
         return (ef <= self.tol and ed <= max(self.disp_tol, 1e-12)) or ef <= 1e-3 * self.tol, max(ef, ed)
 
 
@@ -222,13 +250,13 @@ class StaticAnalysis:
         fac0 = None
         du = None
         acc = _Anderson() if algorithm == "AcceleratedNewton" else None
-        ref_f = max(float(np.linalg.norm(self._F)), dom.load_norm) + 1e-300
+        ref_f = _load_scale(self._F, dom.load_norm)
         for it in range(self._max_iter(algorithm) + 1):
             need_k = algorithm in ("Newton", "NewtonLineSearch") or fac0 is None
             R, K, _ = dom.resisting(u, tangent=need_k)
             r = self._F - R
             if du is not None:
-                ok, _ = self.test.check(du, r, ref_f + float(np.linalg.norm(R)), float(np.linalg.norm(u - u0)) + 1e-300)
+                ok, _ = self.test.check(du, r, ref_f + _norm(R), _norm(u - u0) + 1e-300)
                 if ok:
                     dom.u = u
                     self.lam = lam
@@ -282,7 +310,7 @@ class StaticAnalysis:
         dom = self.dom
         sign = 1.0 if target >= float(c @ u_before) else -1.0
         last = getattr(self, "_last_du", None)
-        dl = float(np.linalg.norm(last)) if last is not None and np.any(last) else 1e-3
+        dl = _norm(last) if last is not None and np.any(last) else 1e-3
         dl0 = dl
         prev_dir = last.copy() if last is not None else None
         n_it = 0
@@ -302,11 +330,14 @@ class StaticAnalysis:
                     self.log.append("arc-length: softening hinges held on their loading branch")
                 for alg in ("Newton", "AcceleratedNewton"):
                     try:
-                        k, du = self._arc_increment(dl, prev_dir, alg)
+                        with np.errstate(over="raise", invalid="raise"):
+                            k, du = self._arc_increment(dl, prev_dir, alg)
                         n_it += k
                         done = True
                         break
-                    except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError) as exc:
+                    except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError,
+                            OverflowError) as exc:
+                        self.log.append(f"Arc-length {alg}: {type(exc).__name__}: {exc}")
                         dom.revert()
                         self.lam = lam0
                         self._set_lambda(lam0)
@@ -344,7 +375,7 @@ class StaticAnalysis:
         s = 1.0
         if prev_dir is not None and float(prev_dir @ uh) < 0.0:
             s = -1.0
-        dlam = s * dl / max(float(np.linalg.norm(uh)), 1e-300)
+        dlam = s * dl / max(_norm(uh), 1e-300)
         Du = dlam * uh
         lam = self.lam + dlam
         self._set_lambda(lam)
@@ -355,8 +386,8 @@ class StaticAnalysis:
             need_k = algorithm == "Newton"
             R, K, _ = dom.resisting(u, tangent=need_k)
             r = self._F - R
-            ref_f = max(float(np.linalg.norm(self._F)), dom.load_norm) + float(np.linalg.norm(R)) + 1e-300
-            if float(np.linalg.norm(r)) / ref_f <= self.test.tol:
+            ref_f = _load_scale(self._F, dom.load_norm, R)
+            if _norm(r) / ref_f <= self.test.tol:
                 dom.u = u
                 self.lam = lam
                 return it, Du
@@ -399,8 +430,8 @@ class StaticAnalysis:
             R, K, _ = dom.resisting(u, tangent=need_k)
             r = self._F - R
             if du is not None:
-                ref_f = max(float(np.linalg.norm(self._F)), dom.load_norm) + float(np.linalg.norm(R)) + 1e-300
-                ok, _ = self.test.check(du, r, ref_f, float(np.linalg.norm(u - u0)) + 1e-300)
+                ref_f = _load_scale(self._F, dom.load_norm, R)
+                ok, _ = self.test.check(du, r, ref_f, _norm(u - u0) + 1e-300)
                 if ok:
                     dom.u = u
                     self.lam = lam
@@ -450,10 +481,12 @@ class StaticAnalysis:
             for alg in algorithms:
                 lam0 = self.lam
                 try:
-                    n_iter += increment(frac, alg)
+                    with np.errstate(over="raise", invalid="raise"):
+                        n_iter += increment(frac, alg)
                     ok = True
                     break
-                except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError) as exc:
+                except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError,
+                        OverflowError) as exc:
                     self.log.append(f"{alg} failed ({exc}); ")
                     dom.revert()
                     self.lam = lam0
@@ -642,8 +675,8 @@ class TransientAnalysis:
         if self._modal is not None:
             MPhi, cd = self._modal
             r = r - MPhi @ (cd * (MPhi.T @ self.v))
-        scale = max(float(np.linalg.norm(F0)), float(np.linalg.norm(R)), 1e-300)
-        if float(np.linalg.norm(r)) <= 1e-12 * scale:
+        scale = max(_norm(F0), _norm(R), 1e-300)
+        if _norm(r) <= 1e-12 * scale:
             return np.zeros(n)
         M = sparse.csr_matrix(self.M)
         row_mass = np.asarray(abs(M).sum(axis=1)).ravel()
@@ -776,11 +809,13 @@ class TransientAnalysis:
             ok = False
             for alg in self.algorithms:
                 try:
-                    n_it += self._step(dt * frac, alg, target)
+                    with np.errstate(over="raise", invalid="raise"):
+                        n_it += self._step(dt * frac, alg, target)
                     ok = True
                     break
-                except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError) as exc:
-                    self.log.append(f"t={self.t:.4f} {alg}: {exc}")
+                except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError,
+                        OverflowError) as exc:
+                    self.log.append(f"t={self.t:.4f} {alg}: {type(exc).__name__}: {exc}")
                     self.dom.revert()
             if ok:
                 frac_left -= frac
@@ -791,7 +826,7 @@ class TransientAnalysis:
                 level += 1
                 if level > self.max_sub:
                     raise ModelError("NONCONVERGENCE", f"Time step at t={self.t:.5f} s did not converge after "
-                                                       f"{self.max_sub} subdivisions")
+                                                       f"{self.max_sub} subdivisions. Last trial: {self.log[-1]}")
                 frac /= 2.0
         self.iterations.append(n_it)
         return n_it
@@ -816,7 +851,7 @@ class TransientAnalysis:
         u = un.copy()
         fac0 = None
         acc = _Anderson() if algorithm == "AcceleratedNewton" else None
-        ref_f = max(float(np.linalg.norm(F)), dom.load_norm) + float(np.linalg.norm(self.M @ an)) + 1e-300
+        ref_f = _load_scale(F, dom.load_norm, self.M @ an)
 
         def residual(u, tangent):
             """Effective dynamic residual F - M a - C v - R(u) (inertia, Rayleigh, element and
@@ -849,7 +884,7 @@ class TransientAnalysis:
             else:
                 fac = fac0
             if it > 1:
-                ok, _ = self.test.check(du, r, ref_f + float(np.linalg.norm(R)), float(np.linalg.norm(u - un)) + 1e-300)
+                ok, _ = self.test.check(du, r, ref_f + _norm(R), _norm(u - un) + 1e-300)
                 if ok:
                     self._accept(u, v1, a1, t1, F1, K, R if al == 1.0 else None)
                     return it
@@ -866,7 +901,7 @@ class TransientAnalysis:
                 if len(acc.X) >= 2:
                     self.stats["anderson_corrections"] += 1
                     self.stats["anderson_max_change"] = max(self.stats["anderson_max_change"],
-                                                            float(np.linalg.norm(du_acc - du)))
+                                                            _norm(du_acc - du))
                 du = du_acc
             u = u + du
         raise StepFailed(f"time step did not converge with {algorithm}")

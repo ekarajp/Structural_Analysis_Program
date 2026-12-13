@@ -234,29 +234,32 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
     if up is None:
         out["notes"].append(f"{upper} above has no bars: bars end in the floor")
         return out
-    out["sizes"] = (lo.bar_size, up.bar_size)
+    from .reinforcement import longitudinal_sizes
 
-    def row(r, frame):
-        rows = [x for x in set_lengths(model, "Column", r, [model.frames[frame].section]) if x["size"] == r.bar_size]
-        return rows[0]["bottom"] if rows else None
-    a, b = row(lo, lower), row(up, upper)
+    # A hand-only cage can have a saved pattern size which is not used by
+    # any of its bars. Work from the sizes actually present at each end.
     sizes = model.rebar_sizes
-    if a is None or b is None or not a["ld"] or not b["ld"]:
-        out["kind"] = "none"
-        return out
-    da = sizes[lo.bar_size].diameter * L
-    db = sizes[up.bar_size].diameter * L
-    for size, d in dict(((lo.bar_size, a), (up.bar_size, b))).items():
+    primary, extra = [], []
+    for r, frame in ((lo, lower), (up, upper)):
+        names = longitudinal_sizes("Column", r)
+        rows = {x["size"]: x["bottom"] for x in set_lengths(model, "Column", r, [model.frames[frame].section])}
+        if not names or any(s not in rows or not rows[s].get("ld") for s in names):
+            out.update(kind="none", matched=0, paired_lower=[])
+            out["problems"].append(f"Check longitudinal bars, sizes and development data of {frame}. "
+                                   "Splice unresolved. No sleeve shown.")
+            return out
+        name = r.bar_size if r.bar_size in names else max(names, key=lambda s: sizes[s].diameter)
+        primary.append((name, rows[name]))
+        extra.extend((s, frame, rows[s]) for s in names if s != name)
+    (s_lo, a), (s_up, b) = primary
+    out["sizes"] = (s_lo, s_up)
+    da = sizes[s_lo].diameter * L
+    db = sizes[s_up].diameter * L
+    all_sizes = primary + [(s, d) for s, _, d in extra]
+    for size, d in dict(all_sizes).items():
         if d.get("lap_not_permitted") and d.get("lap_note"):
             out["problems"].append(f"{size}: lap by hand - {d['lap_note']}")
-    # (2026-12-13) bars placed by hand of other sizes: their lengths too
-    extra = []
-    for r_, frame in ((lo, lower), (up, upper)):
-        for x in set_lengths(model, "Column", r_, [model.frames[frame].section]):
-            if x["size"] != r_.bar_size and x.get("bottom") and x["bottom"].get("ld"):
-                extra.append((x["size"], frame, x["bottom"]))
-    barred = [(size, d) for size, d in ((lo.bar_size, a), (up.bar_size, b)) if not d["lap"]]
-    barred += [(size, d) for size, _f, d in extra if not d["lap"]]
+    barred = [(size, d) for size, d in all_sizes if not d["lap"]]
     if barred:
         size, d = barred[0]
         out["kind"] = "mechanical"
@@ -280,8 +283,7 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
             out["governs"] = upper if b["lap"] > a["lap"] else lower
             out["rule"] = f"lap of {out['governs']} governs"
     else:
-        (s_small, small), (s_large, large) = ((lo.bar_size, a), (up.bar_size, b)) if da < db else \
-            ((up.bar_size, b), (lo.bar_size, a))
+        (s_small, small), (s_large, large) = primary if da < db else reversed(primary)
         out["length"] = max(large["ld"], small["lap"])
         ctl = f"ld of {s_large}" if large["ld"] >= small["lap"] else f"lap of {s_small}"
         out["rule"] = f"{ctl} governs (ACI 318-19 25.5.2.2)"
@@ -307,21 +309,47 @@ def _match_bars(model, lower: str, upper: str, lo, up, out: dict) -> None:
     really lie - the 3-D bars' own places).  The counts into ``out`` and, where a bar has no
     partner, a problem: its end is to be detailed (CD02, 2026-12-12)."""
     try:
-        from ..app.rebar_3d import column_joint
-    except ImportError:  # (no 3-D geometry in this installation: nothing claimed)
+        from ..app.rebar_3d import JOINT_TOL, column_joint
+    except ImportError:
+        out["problems"].append("Cannot check bar axes. No sleeve shown.")
         return
     j = column_joint(model, lower, upper, r_lower=lo, r_upper=up)
     if j is None:
+        out["problems"].append("Missing joint geometry. No sleeve shown.")
         return
     n_lo, n_up = len(j["lower"]), len(j["upper"])
     out["matched"], out["lower_only"], out["upper_only"] = len(j["pairs"]), len(j["lower_only"]), len(j["upper_only"])
+    out["paired_lower"] = [i for i, _ in j["pairs"]]
     out["notes"].append(f"{len(j['pairs'])} of {n_lo} bars in line with a bar of {upper}")
-    if j["lower_only"]:
-        out["problems"].append(f"{len(j['lower_only'])} of {n_lo} bars of {lower} have no bar above in line: "
-                               "detail where they end")
-    if j["upper_only"]:
-        out["problems"].append(f"{len(j['upper_only'])} of {n_up} bars of {upper} have no bar below in line: "
-                               "detail where they start")
+    problems = out["problems"]
+    if not n_lo or not n_up:
+        problems.append("Missing longitudinal bars at this joint. No sleeve shown.")
+    if j["invalid_sizes"]:
+        problems.append("Undefined bar diameter. No sleeve shown at affected ends.")
+    if j["ambiguous"]:
+        problems.append("Duplicate bar axes are ambiguous. No sleeve shown at affected ends.")
+    if j["inclined"]:
+        out["inclined"] = True
+        out["notes"].append("Inclined bars. Verify splice orientation and clearance.")
+    if not j["parallel"]:
+        problems.append("Bar direction changes at this joint. No straight sleeve shown.")
+    offset = ""
+    gaps = [g for g in j["unpaired_gaps"] if g > 0.]
+    if gaps:
+        lo_mm, hi_mm = min(gaps) * 1000., max(gaps) * 1000.
+        values = f"{lo_mm:.6g}" if f"{lo_mm:.6g}" == f"{hi_mm:.6g}" else f"{lo_mm:.6g} to {hi_mm:.6g}"
+        # A small but real offset used to draw a complete straight joint.
+        what = "Bar end offset" if min(gaps) <= JOINT_TOL else "Nearest bar end gaps"
+        offset = f". {what} {values} mm. No straight sleeve at unmatched ends."
+    for unmatched, total, frame, side, action in (
+            (len(j["lower_only"]), n_lo, lower, "above", "end"),
+            (len(j["upper_only"]), n_up, upper, "below", "start")):
+        if unmatched:
+            noun = "bar" if total == 1 else "bars"
+            verb = "has" if unmatched == 1 else "have"
+            where = f"it {action}s" if unmatched == 1 else f"they {action}"
+            problems.append(f"{unmatched} of {total} {noun} of {frame} {verb} no bar {side} in line: "
+                            f"detail where {where}" + offset)
 
 
 def splice_details(model, lower: str, upper: str) -> Optional[dict]:
@@ -358,6 +386,9 @@ def splice_details(model, lower: str, upper: str) -> Optional[dict]:
                 "steel": getattr(sm, "name", ""), "fy": (sm.fy or 0.0) * to_mpa if sm is not None and sm.fy else 0.0,
                 "size": r.bar_size if r is not None else ""}
     out["materials"] = (mats(lower, lo), mats(upper, up))
+    if sp["kind"] in ("mechanical", "lap"):
+        for material, size in zip(out["materials"], sp["sizes"]):
+            material["size"] = size
     out["room"], out["room_rule"] = None, ""
     if sp["kind"] == "lap" and seismic_on(model) and frame_kind(model) == "special":
         out["room"] = clear_height(model, upper) * L / 2.0
@@ -401,6 +432,10 @@ def splice_detail_lines(d: dict, k: float = 1000.0, unit: str = "mm") -> List[st
     elif d["kind"] == "mechanical":
         lines.append(d["rule"])
     lines += [n for n in d["notes"] if n not in lines and n != d["rule"]]
+    lines += [n for n in d["problems"] if n not in lines]
+    if d["kind"] == "lap":
+        lines.append(f"Lap geometry is schematic. {len(d['in_line'])} nominal axes coincide at the floor. "
+                     "Check bar offsets and clearance throughout the lap.")
     n_pairs = len(d["in_line"])
     if n_pairs or d["lower_alone"] or d["upper_alone"]:
         lines.append(f"bars in line {n_pairs}; alone below {len(d['lower_alone'])}, above {len(d['upper_alone'])}")
@@ -421,7 +456,8 @@ def splice_text(sp: dict, k: float = 1000.0, unit: str = "mm") -> str:
         return text
     if sp["kind"] == "mechanical":
         if "matched" in sp:
-            return f"{sp['rule']}; {sp['matched']} bars in line"
+            n = sp["matched"]
+            return f"{sp['rule']}; {n} {'bar' if n == 1 else 'bars'} in line"
         return sp["rule"]
     return "; ".join(sp["notes"])
 

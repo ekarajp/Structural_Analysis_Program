@@ -28,18 +28,20 @@ class DetailPicture(QtWidgets.QWidget):
         self.kind, self.key = "ld", "ld"
         self.size = ""
         self.manual = set()
+        self.review = False
         self.texts: Dict[str, str] = {}
         # Size the drawing and its labels together at larger UI fonts.
         self._scale = max(1., self.fontMetrics().height() / 17.)
         self.setFixedWidth(math.ceil(260 * self._scale))
         self.setMinimumHeight(math.ceil(240 * self._scale))
 
-    def show_value(self, key: str, size: str, texts: Dict[str, str], manual=()):
+    def show_value(self, key: str, size: str, texts: Dict[str, str], manual=(), *, review=False):
         """The picture of value ``key`` for bar ``size`` (texts: key -> the value as shown)."""
         self.key = key if key in KIND_OF else "ld"
         self.kind = KIND_OF[self.key]
         self.size, self.texts = size, dict(texts)
         self.manual = set(manual)
+        self.review = review
         self.setToolTip("\n".join(self._label(k, k) for k in texts))
         self.update()
 
@@ -104,7 +106,10 @@ class DetailPicture(QtWidgets.QWidget):
         f.setPixelSize(13)
         p.setFont(f)
         p.setPen(self.palette().text().color())
-        title = TITLES[self.kind] + (f" - {self.size}" if self.size else "")
+        title = TITLES[self.kind]
+        if self.review and self.kind in ("hook", "tie"):
+            title = "Review hook (90°)" if self.kind == "hook" else "Review tie (135°)"
+        title += f" - {self.size}" if self.size else ""
         title = p.fontMetrics().elidedText(title, QtCore.Qt.ElideMiddle, W - 12)
         p.drawText(QtCore.QRectF(6, 4, W - 12, 18), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, title)
         p.translate(0, 36)

@@ -1,0 +1,5 @@
+# Supplement the missing input table only for verification. No reference results.
+# Both digests use LF newlines. The E2K also matches its .$et export after LF normalization.
+load_patterns_from = "Example02.e2k"
+tables_sha256 = "102ff4e3c0dd1bc50df9320a024711cc2640bcf72fe6d4f472dc8be4d847aa46"
+source_sha256 = "2de2b96b523a678943db93df461ad2cd58ec7a2f643922a38bdc4d75418598a3"

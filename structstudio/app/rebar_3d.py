@@ -41,6 +41,7 @@ class Bars:
         # (points (2, 3), the sleeve's diameter m, the frame, the bar size)
         self.splice: List[tuple] = []
         self.frames: List[str] = []
+        self.joints: Dict[tuple, dict] = {}  # schematic splices, including those without a sleeve
 
     def count(self) -> int:
         return len(self.long) + len(self.tie)
@@ -472,15 +473,15 @@ def _pattern_xy(model, r, sec) -> List[tuple]:
     return xy
 
 
-# how far apart the axes of a bar below and a bar above may be and still be one line through
-# a mechanical splice: a drawing tolerance of this program (not a value of a standard)
+# The old near-miss band is retained for diagnostic wording only. It is neither
+# a manufacturer's allowable offset nor an acceptance limit for a straight sleeve.
 JOINT_TOL = 0.005  # m
 
 
 def column_joint(model, lower: str, upper: str, r_lower=None, r_upper=None) -> Optional[dict]:
     """The bars of column ``lower`` against those of ``upper`` at the floor between them, by
     where they really lie (section, cover, ties, angle, cardinal point and offsets of each):
-    {"pairs": [(i, j)] - bar i below and bar j above on one line (within JOINT_TOL),
+    {"pairs": [(i, j)] - uniquely coincident bar ends with parallel axes,
      "lower_only": [i] - bars below with no bar above in line, "upper_only": [j],
      "lower": (n, 3) points of the bars below at the floor, "upper": (m, 3), "gap": [m] - how
      far each bar below is from the nearest bar above}.  None when either has no bars or no
@@ -499,24 +500,50 @@ def column_joint(model, lower: str, upper: str, r_lower=None, r_upper=None) -> O
             pl = _Place(m, n)
         except (ValueError, KeyError):
             return None
-        ends.append((pl, column_bar_xy(m, r, sec)))
+        ends.append((pl, column_bars(m, r, sec)))
     L = m.units.factor("length")
-    (pl_lo, xy_lo), (pl_up, xy_up) = ends
-    t_top = 1.0 if pl_lo.b[2] >= pl_lo.a[2] else 0.0
-    t_bot = 0.0 if pl_up.b[2] >= pl_up.a[2] else 1.0
-    lo = np.array([pl_lo.at(t_top, y2 / L, y3 / L) for y2, y3 in xy_lo]).reshape(-1, 3) * L
-    up = np.array([pl_up.at(t_bot, y2 / L, y3 / L) for y2, y3 in xy_up]).reshape(-1, 3) * L
-    pairs, taken = [], set()
-    dist = np.linalg.norm(lo[:, None, :2] - up[None, :, :2], axis=2) if len(lo) and len(up) else np.zeros((len(lo), 0))
-    for i in range(len(lo)):
-        js = [j for j in np.argsort(dist[i]) if j not in taken and dist[i, j] <= JOINT_TOL] if dist.shape[1] else []
-        if js:
-            pairs.append((i, int(js[0])))
-            taken.add(int(js[0]))
-    paired = {i for i, _j in pairs}
-    return {"pairs": pairs, "lower_only": [i for i in range(len(lo)) if i not in paired],
-            "upper_only": [j for j in range(len(up)) if j not in taken], "lower": lo, "upper": up,
-            "gap": [float(dist[i].min()) if dist.shape[1] else float("inf") for i in range(len(lo))]}
+    sizes = _sizes(m)
+
+    def at_floor(pl, bars, below):
+        forward = pl.b[2] >= pl.a[2]
+        origin = pl.b if below == forward else pl.a
+        axis = _unit(pl.b - pl.a) * (1 if forward else -1)
+        rel = np.array([(u - pl.off[0] * L) * pl.ax[1] + (v - pl.off[1] * L) * pl.ax[2]
+                        for u, v, _ in bars]).reshape(-1, 3)
+        ok = np.array([0 < sizes.get(s, 0.) < math.inf for _, _, s in bars], dtype=bool)
+        return origin, rel, axis, ok
+
+    a, x, axis_a, ok_a = at_floor(*ends[0], True)
+    b, y, axis_b, ok_b = at_floor(*ends[1], False)
+    lo, up = a * L + x, b * L + y
+    # Subtract the frame origins first, so shifting a survey origin never
+    # increases the permitted difference between nominal bar coordinates.
+    delta = x[:, None, :] - y[None, :, :] + (a - b) * L
+    dist = np.linalg.norm(delta, axis=2)
+    # Allow only roundoff from unit conversion and local-axis rotation. Exact
+    # coordinates in plan alone cannot establish a straight mechanical splice.
+    eps = 64 * np.finfo(float).eps
+    scale = max(1., np.max(np.abs(x), initial=0.), np.max(np.abs(y), initial=0.))
+    parallel = bool(np.linalg.norm(axis_a - axis_b) <= eps)
+    inclined = bool(max(np.linalg.norm(axis_a[:2]), np.linalg.norm(axis_b[:2])) > eps)
+    mask = (dist <= eps * scale) & parallel & ok_a[:, None] & ok_b
+    rows, cols = mask.sum(axis=1), mask.sum(axis=0)
+    ii, jj = np.nonzero(mask & (rows[:, None] == 1) & (cols == 1))
+    pairs = list(zip(ii.tolist(), jj.tolist()))
+    paired, taken = set(ii.tolist()), set(jj.tolist())
+    lower_only = [i for i in range(len(lo)) if i not in paired]
+    upper_only = [j for j in range(len(up)) if j not in taken]
+    # Nearest gaps of the unpaired ends in either direction, in metres. Zero
+    # may indicate a duplicate or a change of direction. It is never a match
+    # by itself, and an empty cage has no nearest distance.
+    gaps = []
+    if len(lo) and len(up):
+        gaps = dist[lower_only, :].min(axis=1).tolist() + dist[:, upper_only].min(axis=0).tolist()
+    return {"pairs": pairs, "lower_only": lower_only, "upper_only": upper_only,
+            "lower": lo, "upper": up, "parallel": parallel, "unpaired_gaps": gaps,
+            "inclined": inclined, "ambiguous": bool(np.any(rows > 1) or np.any(cols > 1)),
+            "invalid_sizes": not (ok_a.all() and ok_b.all()),
+            "gap": dist.min(axis=1).tolist() if len(up) else [float("inf")] * len(lo)}
 
 
 def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optional[str] = None, level: int = 0):
@@ -558,9 +585,13 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     # a lap in the storey (special frames: about its middle): these bars start where it starts
     lap_lo = dn_sp["start"] / L if dn_sp is not None and dn_sp["kind"] == "lap" else 0.0
     lap_hi = lap_lo + (dn_sp["length"] / L if dn_sp is not None and dn_sp["kind"] == "lap" else 0.0)
-    # a mechanical splice: a sleeve only where a bar above is on the line of the bar below
-    joint = column_joint(m, name, above) if (above is not None and up_sp["kind"] == "mechanical") else None
-    sleeved = {i for i, _j in joint["pairs"]} if joint is not None else None
+    # Use exactly the same verified pairs as the Checks panel. Missing
+    # geometry is never permission to draw all sleeves.
+    if above is not None and (up_sp["kind"] in ("lap", "mechanical") or up_sp["problems"]):
+        out.joints[(name, above)] = up_sp
+    if below is not None and (dn_sp["kind"] in ("lap", "mechanical") or dn_sp["problems"]):
+        out.joints[(below, name)] = dn_sp
+    sleeved = set(up_sp.get("paired_lower", ()))
     bars = column_bars(m, r, sec)
     # The column above of another size (the two on one axis; ACI 318-19 10.7.4, as the notes of
     # the splice say it): its faces set back less than 75 mm - the bars are bent over to it at
@@ -625,7 +656,7 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
                 # (no lap permitted - a mechanical / welded splice at the floor, a sleeve on
                 # each bar; or lengths not known: the bars to the floor)
                 pts = np.array([p0, p1])
-                if up_sp["kind"] == "mechanical" and (sleeved is None or i_bar in sleeved):
+                if up_sp["kind"] == "mechanical" and i_bar in sleeved:
                     half = axis * (2.5 * db / L)
                     out.splice.append((np.array([p1 - half, p1 + half]), 1.6 * db, name, size_b))
             else:  # (nothing to go on with: up to under the floor's top bars, turned inwards)
@@ -850,6 +881,7 @@ def joint_marks(model, lower: str, upper: str) -> Optional[dict]:
     above on its line; "lower_alone" / "upper_alone": bars with no partner; "size": the bar
     diameter below (m); "text": the joint in a line.  None when there is no joint to show."""
     from ..model.column_rebar import own_bars
+    from ..model.reinforcement import longitudinal_sizes
     j = column_joint(model, lower, upper)
     if j is None:
         return None
@@ -857,9 +889,10 @@ def joint_marks(model, lower: str, upper: str) -> Optional[dict]:
     lo, up = j["lower"] / L, j["upper"] / L
     pairs = [i for i, _k in j["pairs"]]
     r = own_bars(model.frames[lower])
-    db = _sizes(model).get(r.bar_size, 0.0) if r is not None else 0.0
+    sizes = _sizes(model)
+    db = max((sizes.get(name, 0.0) for name in longitudinal_sizes("Column", r)), default=0.0)
     n, a, b = len(pairs), len(j["lower_only"]), len(j["upper_only"])
-    text = f"Joint {lower} / {upper}: {n} bars in line"
+    text = f"Joint {lower} / {upper}: {n} {'bar' if n == 1 else 'bars'} in line"
     if a or b:
         text += f"; alone below {a}, above {b} (red)"
     return {"in_line": lo[pairs].reshape(-1, 3), "lower_alone": lo[j["lower_only"]].reshape(-1, 3),

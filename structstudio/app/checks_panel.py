@@ -126,25 +126,36 @@ class ChecksPanel(QtWidgets.QWidget):
             self.table.addTopLevelItem(row)
         warn = [it for it in self.items if it["severity"] == WARNING]
         info = [it for it in self.items if it["severity"] != WARNING]
-        pal = self.palette()
         if warn:
             first = warn[0]
             self.summary.setText(f"{len(warn)} problem{'s' if len(warn) > 1 else ''}"
                                  + (f", {len(info)} note{'s' if len(info) > 1 else ''}" if info else "")
                                  + f" - {first['where']}: {first['text']}")
-            color = QtGui.QColor("#c0392b")
         elif info:
             self.summary.setText(f"No detailing issues found - {len(info)} note{'s' if len(info) > 1 else ''}")
-            color = pal.color(QtGui.QPalette.WindowText)
         else:
             self.summary.setText("No detailing issues found")
-            color = pal.color(QtGui.QPalette.WindowText)
-        self.summary.setStyleSheet(f"color: {color.name()};")
+        self._summary_color()
         self._summary = self.summary.text()
         self.summary.setToolTip(self._summary)
         self._elide()
         self.btn.setIcon(icons[WARNING] if warn else QtGui.QIcon())
         self._fit_height()
+
+    def _summary_color(self):
+        # Only override the ink for warnings. All other text inherits theme
+        # changes from the parent, including changes while the dialog is open.
+        style = ""
+        if any(it["severity"] == WARNING for it in self.items):
+            dark = self.palette().color(QtGui.QPalette.Window).lightness() < 128
+            style = "color: #ffb4ab;" if dark else "color: #9d1b15;"
+        if self.summary.styleSheet() != style:
+            self.summary.setStyleSheet(style)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QtCore.QEvent.PaletteChange and hasattr(self, "items"):
+            self._summary_color()
 
     def summary_text(self) -> str:
         return self._summary

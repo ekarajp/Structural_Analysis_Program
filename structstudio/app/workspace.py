@@ -774,9 +774,13 @@ class ViewportArea(QtWidgets.QWidget):
             return
         try:
             for vp in self.visible_viewports():
-                # Activation/restore timers may both expire while input is
-                # pending. Share the viewport's scheduled frame in that case.
-                vp.request_render()
+                # A delayed activation/restore callback can run just after
+                # the final camera frame in the same Qt event pump. Refresh
+                # idle windows now, without queuing a new navigation frame.
+                if vp.interacting or vp.frame_pending:
+                    vp.request_render()
+                else:
+                    vp.render()
         except RuntimeError:  # being deleted (the program closes)
             self._closing = True
 

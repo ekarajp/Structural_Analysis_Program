@@ -314,9 +314,23 @@ def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], p
     for t in ("frame_sections", "shell_sections"):
         for d in list(out[t].values()):
             take("materials", getattr(d, "material", None))
+            for g in getattr(d, "geometry", None) or []:
+                if isinstance(g, dict):
+                    take("materials", g.get("material"))
     for m in list(out["materials"].values()):  # a material's own stress-strain curve goes with it
         take("nonlinear_materials", getattr(m, "nonlinear", None))
     return out
+
+
+def _require_copyable(model: Model):
+    """An object clipboard cannot represent opaque source fields or lost imports."""
+    keys = list(getattr(model, "unknown_data", {}) or {}) + list(getattr(model, "unknown_fields", []) or [])
+    if keys:
+        raise ModelError("UNKNOWN_DATA", "Copy blocked. This file contains data that cannot be carried to "
+                         f"another model ({', '.join(keys[:5])}). Use a version that understands these fields.")
+    if getattr(model, "import_issues", None):
+        raise ModelError("IMPORT_INCOMPLETE", "Copy blocked. Review the import losses first. Correct the source "
+                         "and import it again, or explicitly accept the missing items before copying.")
 
 
 def copy_objects(model: Model, frames: Sequence[str], areas: Sequence[str], points: Sequence[str],
@@ -324,6 +338,7 @@ def copy_objects(model: Model, frames: Sequence[str], areas: Sequence[str], poin
     """The selection on the clipboard: joints, frames, shells (with their area loads),
     drawn load panels, design strips and the definitions they use."""
     from ..model.area_panels import receiver_ends
+    _require_copyable(model)
     clip = Clipboard(units=model.units)
     clip.strips = [copy.deepcopy(model.design_strips[n]) for n in strips if n in model.design_strips]
     clip.free_panels = [copy.deepcopy(model.panel_loads[n]) for n in panels
@@ -383,7 +398,11 @@ def _missing_definitions(model: Model, clip: Clipboard) -> Tuple[Dict[str, List[
             need("frame_sections", fs.frame_section, "frame section")
     for t in ("frame_sections", "shell_sections"):
         for n in add[t]:
-            need("materials", getattr(clip.definitions[t][n], "material", None), "material")
+            section = clip.definitions[t][n]
+            need("materials", getattr(section, "material", None), "material")
+            for g in getattr(section, "geometry", None) or []:
+                if isinstance(g, dict):
+                    need("materials", g.get("material"), "component material")
     for n in add["materials"]:
         need("nonlinear_materials", getattr(defs["materials"][n], "nonlinear", None), "nonlinear material")
     pats = {ld.pattern for f in clip.frames for ld in f.loads} | {ld.pattern for a in clip.areas for ld in a.loads}
@@ -431,13 +450,22 @@ def definition_conflicts(model: Model, clip: Clipboard) -> List[Tuple[str, str]]
     the same name but different in value (a section B 0.30 deep copied into a model
     whose B is 0.60 deep) - compared in the model's units."""
     clip = clip.in_units(model.units)
+    # A section with an identical name and dimensions may still refer to a
+    # different material. Propagate renames through the definition graph before
+    # showing the choice. Only definitions, never the geometry, are duplicated.
+    probe = Clipboard(definitions=clip.definitions)
     out = []
-    for table in DEFINITION_TABLES:
-        mine = getattr(model, table, {})
-        for name, d in clip.definitions.get(table, {}).items():
-            if name in mine and not _same_definition(mine[name], d):
-                out.append((table, name))
-    return out
+    while True:
+        added = []
+        for table in DEFINITION_TABLES:
+            mine = getattr(model, table, {})
+            for name, d in probe.definitions.get(table, {}).items():
+                if name in mine and not _same_definition(mine[name], d):
+                    added.append((table, name))
+        if not added:
+            return out
+        out.extend(added)
+        probe = renamed_clipboard(model, probe, added)
 
 
 def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, str]]) -> Clipboard:
@@ -512,6 +540,21 @@ CONFLICT_WORDS = {"materials": "material", "frame_sections": "frame section", "s
                   "nonlinear_materials": "nonlinear material", "rebar_sizes": "bar size"}
 
 
+def _resolve_paste(model: Model, clip: Clipboard, on_conflict):
+    conflicts = definition_conflicts(model, clip)
+    if conflicts and on_conflict not in ("existing", "rename"):
+        raise ModelError("DEFINITION_CONFLICT", "Cannot paste: this model has " + ", ".join(
+            f"{CONFLICT_WORDS[t]} {n!r}" for t, n in conflicts) + " under the same name but different - "
+            "choose to use this model's definitions or to bring the copied ones under new names")
+    if conflicts and on_conflict == "rename":
+        clip = renamed_clipboard(model, clip, conflicts)
+    add, lost = _missing_definitions(model, clip)
+    if lost:
+        raise ModelError("MISSING_DEFINITION", "Cannot paste: the copied objects use " + ", ".join(lost) +
+                         ", which this model does not have. Define them first.")
+    return clip, add, conflicts
+
+
 def paste_objects(doc: Document, clip: Clipboard, dx: float, dy: float, dz: float,
                   on_conflict: Optional[str] = None) -> Selection:
     """Paste a clipboard at an offset; returns the new (frames, areas, points).
@@ -553,17 +596,7 @@ def paste_objects(doc: Document, clip: Clipboard, dx: float, dy: float, dz: floa
         for t in dict.fromkeys(notes):
             doc.note(t, "info")
         return out
-    conflicts = definition_conflicts(doc.model, clip)
-    if conflicts and on_conflict not in ("existing", "rename"):
-        raise ModelError("DEFINITION_CONFLICT", "Cannot paste: this model has " + ", ".join(
-            f"{CONFLICT_WORDS[t]} {n!r}" for t, n in conflicts) + " under the same name but different - "
-            "choose to use this model's definitions or to bring the copied ones under new names")
-    if conflicts and on_conflict == "rename":
-        clip = renamed_clipboard(doc.model, clip, conflicts)
-    add, lost = _missing_definitions(doc.model, clip)
-    if lost:
-        raise ModelError("MISSING_DEFINITION", "Cannot paste: the copied objects use " + ", ".join(lost) +
-                         ", which this model does not have. Define them first.")
+    clip, add, conflicts = _resolve_paste(doc.model, clip, on_conflict)
     notes: List[str] = []
 
     def mutate(model: Model):
@@ -2239,6 +2272,30 @@ class AssignClipboard:
     # an area's load panels: where each receiver is on the area - ("edge", i) the frame along its
     # edge i, ("ends", xyz_i, xyz_j) another frame by its ends from the area's first corner
     receiver_places: list = field(default_factory=list)
+    definitions: Dict[str, dict] = field(default_factory=dict)
+
+    def package(self, loads=True) -> Clipboard:
+        """Only references actually assigned, excluding geometry and detailed rebar."""
+        item = copy.deepcopy(self.source)
+        package = Clipboard(units=self.units, definitions=dict(self.definitions))
+        if item is None:
+            return package
+        if not loads:
+            package.definitions.pop("load_patterns", None)
+            item.loads = []
+        if self.kind == "point":
+            if not loads:
+                item.ground_displacements = []
+            package.points[item.name] = item
+        elif self.kind == "frame":
+            item.rebar = None
+            package.frames = [item]
+        else:
+            item.loads = []
+            package.areas = [item]
+            if loads:
+                package.panels[item.name] = self.loads
+        return package
 
     def in_units(self, dst) -> "AssignClipboard":
         """The clipboard in other units (itself when they are its own)."""
@@ -2257,7 +2314,8 @@ class AssignClipboard:
                                            ("ends", tuple(v * ratio for v in q[1]), tuple(v * ratio for v in q[2])))
                    for q in row] for row in self.receiver_places]
         return AssignClipboard(self.kind, vals, loads, dst, obj,
-                               copy.deepcopy(getattr(obj, "ground_displacements", [])), places)
+                               copy.deepcopy(getattr(obj, "ground_displacements", [])), places,
+                               Clipboard(units=src, definitions=self.definitions).in_units(dst).definitions)
 
 
 def _receiver_place(model: Model, area, frame_name: str):
@@ -2298,6 +2356,7 @@ def _receiver_at(model: Model, area, place) -> Optional[str]:
 
 def copy_assigns(model: Model, kind: str, name: str) -> AssignClipboard:
     """*Assign > Copy Assigns* from one object."""
+    _require_copyable(model)
     obj = getattr(model, ASSIGN_TABLES[kind])[name]
     vals = {k: copy.deepcopy(getattr(obj, k)) for k in ASSIGN_FIELDS[kind] if hasattr(obj, k)}
     loads = copy.deepcopy(obj.loads)
@@ -2305,12 +2364,20 @@ def copy_assigns(model: Model, kind: str, name: str) -> AssignClipboard:
     if kind == "area":  # area loads are the panels made from the area
         loads = [copy.deepcopy(p) for p in model.panel_loads.values() if p.area == name]
         places = [[_receiver_place(model, obj, r) for r in (p.receivers or [])] for p in loads]
-    return AssignClipboard(kind, vals, loads, model.units, copy.deepcopy(obj),
+    clip = AssignClipboard(kind, vals, loads, model.units, copy.deepcopy(obj),
                            copy.deepcopy(getattr(obj, "ground_displacements", [])), places)
+    pack = clip.package()
+    clip.definitions = _definitions(model, pack.frames, pack.areas, list(pack.points.values()))
+    if kind == "area":
+        for panel in loads:
+            for ld in panel.loads:
+                if ld.pattern in model.load_patterns:
+                    clip.definitions["load_patterns"][ld.pattern] = copy.deepcopy(model.load_patterns[ld.pattern])
+    return clip
 
 
 def paste_assigns(doc: Document, clip: AssignClipboard, names: Sequence[str], loads: bool = True,
-                  notes: Optional[list] = None) -> int:
+                  notes: Optional[list] = None, *, on_conflict: Optional[str] = None) -> int:
     """*Assign > Paste Assigns* to selected objects of the same kind: the
     assignments and (with ``loads``) the loads in one undo step (function audit
     FA12).  In the units of the model (WF01); with the loads of a joint go its ground
@@ -2323,20 +2390,38 @@ def paste_assigns(doc: Document, clip: AssignClipboard, names: Sequence[str], lo
     vals = dict(clip.values)
     if not names or not (vals or loads):
         return 0
+    if getattr(doc.model, "unknown_fields", None) or getattr(doc.model, "unknown_data", None):
+        raise ModelError("UNKNOWN_DATA", "Paste Assigns blocked. Replacing assignments could erase "
+                         "data this version cannot read. Use a version that understands these fields.")
     said = notes if notes is not None else []
+    pack, add, conflicts = _resolve_paste(doc.model, clip.package(loads), on_conflict)
+    copied_loads, ground = clip.loads, clip.ground
+    if conflicts and on_conflict == "rename":
+        obj = next(iter(pack.points.values())) if pack.points else (pack.frames or pack.areas)[0]
+        vals = {k: getattr(obj, k) for k in clip.values}
+        if loads:
+            copied_loads = pack.panels[obj.name] if pack.areas else obj.loads
+            if clip.kind == "point":
+                ground = obj.ground_displacements
 
     def mutate(m: Model):
+        for key in DEFINITION_TABLES:
+            for name in add[key]:
+                getattr(m, key)[name] = copy.deepcopy(pack.definitions[key][name])
         objs = getattr(m, table)
         for x in names:
             for k, v in vals.items():
-                setattr(objs[x], k, copy.deepcopy(v))
+                # Rebuilding identical objects changes snapshot identity and can
+                # discard Redo. Preserve exact values, including very small loads.
+                if not _same_definition(getattr(objs[x], k), v, rel=0.0):
+                    setattr(objs[x], k, copy.deepcopy(v))
         if not loads:
             return
         if clip.kind == "area":
             for x in names:
                 for pn in [p.name for p in m.panel_loads.values() if p.area == x]:  # paste replaces
                     del m.panel_loads[pn]
-                for k_panel, panel in enumerate(clip.loads):
+                for k_panel, panel in enumerate(copied_loads):
                     q = m.add_area_panel(x, copy.deepcopy(panel.loads), distribution=panel.distribution,
                                          span_dir=panel.span_dir)
                     if panel.receivers is None:
@@ -2351,11 +2436,19 @@ def paste_assigns(doc: Document, clip: AssignClipboard, names: Sequence[str], lo
                                     f"every frame in the panel receives")
         else:
             for x in names:
-                objs[x].loads = copy.deepcopy(clip.loads)
-                if clip.kind == "point":
-                    objs[x].ground_displacements = copy.deepcopy(clip.ground)
+                if not _same_definition(objs[x].loads, copied_loads, rel=0.0):
+                    objs[x].loads = copy.deepcopy(copied_loads)
+                if clip.kind == "point" and not _same_definition(objs[x].ground_displacements, ground, rel=0.0):
+                    objs[x].ground_displacements = copy.deepcopy(ground)
 
     doc.edit(mutate)
+    added = [f"{CONFLICT_WORDS[key]} {n}" for key in DEFINITION_TABLES for n in add[key]]
+    if added:
+        said.append("Added definitions: " + ", ".join(added))
+    if add["load_patterns"]:
+        said.append("New load patterns have no load case assigned automatically. Check the load cases before analysis.")
+    if conflicts and on_conflict == "existing":
+        said.append("Used the destination definitions for " + ", ".join(n for _, n in conflicts))
     return len(names)
 
 

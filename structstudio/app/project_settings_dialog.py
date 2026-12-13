@@ -34,6 +34,8 @@ CODE_TITLES = {"concrete_code": "Concrete", "steel_code": "Steel", "cold_formed_
                "wind_code": "Wind loads", "seismic_code": "Seismic loads"}
 DETAIL_COLS = ("Bar", "db") + tuple(t for _k, t in DETAIL_KEYS)
 OWN_COLOR = QtGui.QColor(0, 90, 200)
+_HOOK_FIELDS = {"hook_bend": "hook_status", "ext90": "hook_status", "tie_bend": "tie_status",
+                "ext135": "tie_status"}
 
 
 def _grey(text: str) -> QtWidgets.QLabel:
@@ -217,13 +219,18 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         top.addWidget(self.detail_basis, 1)
         self.reset_own = QtWidgets.QPushButton("Reset all")
         self.reset_own.setAutoDefault(False)
-        self.reset_own.setToolTip("Restore all sizes to code values. Clear a single cell to reset only that value.")
+        self.reset_own.setToolTip("Restore default values for all sizes. Clear a single cell to reset only that value.")
         self.reset_own.clicked.connect(self._reset_own)
         top.addWidget(self.reset_own)
         self.show_pic = QtWidgets.QCheckBox("Picture")
         self.show_pic.setChecked(True)
         top.addWidget(self.show_pic)
         bv.addLayout(top)
+        self.hook_note = QtWidgets.QLabel()
+        self.hook_note.setTextFormat(QtCore.Qt.PlainText)
+        self.hook_note.setWordWrap(True)
+        self.hook_note.setAccessibleName("Hook size and review")
+        bv.addWidget(self.hook_note)
         mid = QtWidgets.QHBoxLayout()
         self.detail = QtWidgets.QTableWidget(0, len(DETAIL_COLS))
         self.detail.setHorizontalHeaderLabels(list(DETAIL_COLS))
@@ -418,14 +425,19 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             self.detail_basis.setText("f'c or fy not given")
         clause = ("ld 25.4.2.2 · ldh 25.4.3.1 (factors 1.0)" if code == "ACI 318-14"
                   else "ld 25.4.2.3 · ldh 25.4.3.1 (ψr 1.6, ψo 1.25)")
-        self.detail_note.setText(f"{code}: {clause} · lap B 25.5.2 · hooks Tables 25.3.1, 25.3.2.  "
-                                 "Blue: typed by hand, used for every member (double-click to type; "
-                                 "empty = the code's).")
+        self.detail_note.setText(f"{code}: {clause} · lap B 25.5.2.  "
+                                 "Review flagged hooks before use. Double-click to enter a checked dimension "
+                                 "for all members. Blue bold = by hand. Clear to restore the default.")
         self.detail.blockSignals(True)
         self.detail.setRowCount(len(rows))
+        # Keep the actual diameter and hook dimensions visible. Whole mm hid
+        # the difference between e.g. 25.500 and 25.501 mm (DS02).
         for i, r in enumerate(rows):
-            for j, text in enumerate([r["size"], self._fmt(r["db"])] +
-                                     [(self._fmt_own if key in r["own"] else self._fmt)(r[key]) for key, _t in DETAIL_KEYS]):
+            cells = [r["size"], self._fmt_own(r["db"])]
+            for key, _ in DETAIL_KEYS:
+                fmt = self._fmt_own if key in r["own"] or key in _HOOK_FIELDS else self._fmt
+                cells.append(fmt(r[key]))
+            for j, text in enumerate(cells):
                 # Keep indexes and the active editor intact. A queued rebuild that
                 # reselected the previous cell moved the next keystroke back onto it.
                 it = self.detail.item(i, j)
@@ -439,7 +451,9 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                     key = DETAIL_KEYS[j - 2][0]
                     if key in r["own"]:
-                        it.setForeground(OWN_COLOR)
+                        # Keep manual values legible in the Windows dark palette.
+                        it.setForeground(QtGui.QColor("#79bfff") if self.palette().base().color().lightness() < 128
+                                         else OWN_COLOR)
                         f = it.font()
                         f.setBold(True)
                         it.setFont(f)
@@ -448,6 +462,15 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
                         it.setForeground(QtGui.QBrush())
                         it.setFont(self.detail.font())
                         it.setToolTip(code)
+                    if key in _HOOK_FIELDS:
+                        status = r[_HOOK_FIELDS[key]]
+                        label = self._hook_label(r, key)
+                        it.setToolTip(label)
+                        it.setData(QtCore.Qt.AccessibleDescriptionRole, label)
+                        # One marker per affected hook, plus any short extension.
+                        mark = status["review"] and (key.endswith("_bend") or key in status["below"])
+                        it.setIcon(self.style().standardIcon(QtWidgets.QStyle.SP_MessageBoxWarning)
+                                   if mark else QtGui.QIcon())
         count = sum(map(len, self.own.values()))
         self.reset_own.setText(f"Reset all ({count})")
         self.reset_own.setEnabled(bool(count))
@@ -472,16 +495,43 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         self.detail.blockSignals(False)
         self._picture(max(0, self.detail.currentRow()), max(2, self.detail.currentColumn()))
 
+    def _hook_label(self, row, key):
+        """The same size and source in the visible message and cell's tooltip."""
+        group = _HOOK_FIELDS.get(key, "hook_status")
+        tie = group == "tie_status"
+        status = row[group]
+        bend = "tie_bend" if tie else "hook_bend"
+        db = row["db"]
+        geometry = "Tie" if tie else "Hook"
+        parts = [f"{row['size']} ({db * 1000:.12g} mm)"]
+        if status["number"] is not None:
+            parts.append(f"ACI 318M-19 No. {status['number']}")
+        if status["note"]:
+            parts.append(status["note"].rstrip("."))
+        if bend not in status["manual"] and db > 0:
+            assumed = status["number"] is None or (tie and status["number"] > 25)
+            source = "by diameter only" if assumed else "Table 25.3.2" if tie else "Table 25.3.1"
+            parts.append(f"{geometry} bend {row[bend] / db:g}db ({source})")
+        if status["manual"]:
+            parts.append("Set by hand: " + ", ".join(dict(DETAIL_KEYS)[k] for k in status["manual"]))
+            if status["below"]:
+                parts.extend(f"{dict(DETAIL_KEYS)[k]} minimum {self._fmt_own(row['code'][k])} {self._unit}"
+                             for k in status["below"])
+        return " · ".join(parts)
+
     def _picture(self, row: int, col: int):
         if not self._rows or row < 0 or row >= len(self._rows):
+            self.hook_note.clear()
             return
         r = self._rows[row]
         key = DETAIL_KEYS[max(0, col - 2)][0] if col >= 2 else "ld"
         values = {k: self.detail.item(row, j).text() for j, (k, _) in enumerate(DETAIL_KEYS, start=2)}
-        self.picture.show_value(key, r["size"], values, r["own"])
+        status = r[_HOOK_FIELDS.get(key, "hook_status")]
+        self.hook_note.setText(self._hook_label(r, key))
+        self.picture.show_value(key, r["size"], values, r["own"], review=status["review"])
 
     def _typed(self, item: QtWidgets.QTableWidgetItem):
-        """A value typed over the code's: the bar size's own (m); empty, "-" or 0: the code's."""
+        """A value typed over the code's: the bar size's own (m); empty, "-" or 0: restore the default."""
         row, col = item.row(), item.column()
         if col < 2 or row >= len(self._rows):
             return
@@ -506,12 +556,14 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             title = DETAIL_KEYS[col - 2][1] if len(DETAIL_KEYS[col - 2]) > 1 else key
             self._fill_detail()
             self.detail_error.setText(f"{size}, {title}: {raw!r} is not a length - the value was kept. "
-                                      "Type a number > 0, or leave it empty for the code's.")
+                                      "Type a number > 0, or leave it empty for the default.")
             self.detail_error.show()
             return
         self.detail_error.hide()
         mine = self.own.setdefault(size, {})
-        if v > 0 and abs(v - self._rows[row]["code"][key]) > 1e-9:
+        # A manual hook dimension stays explicit even if it happens to
+        # match the estimate. Clearing the cell restores automatic sizing.
+        if v > 0 and (key in _HOOK_FIELDS or abs(v - self._rows[row]["code"][key]) > 1e-9):
             mine[key] = v
         else:
             mine.pop(key, None)
@@ -530,7 +582,7 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             names = ", ".join(list(self.own)[:6]) + ("…" if len(self.own) > 6 else "")
             answer = QtWidgets.QMessageBox.question(
                 self, "Reset all manual lengths?",
-                f"Replace {count} values with code values for {names}?\n"
+                f"Replace {count} values with defaults for {names}?\n"
                 "To reset just one value, clear that cell instead.",
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
             if answer != QtWidgets.QMessageBox.Yes:

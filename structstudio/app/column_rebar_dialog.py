@@ -159,6 +159,11 @@ class _ColumnTab(QtWidgets.QWidget):
         self.joint.setVisible(False)
         self.joint.clicked.connect(lambda on: dialog._joint_pressed(self, on))
         left.addWidget(self.joint)
+        self.joint_review = QtWidgets.QLabel()
+        self.joint_review.setTextFormat(QtCore.Qt.PlainText)
+        self.joint_review.setWordWrap(True)
+        self.joint_review.hide()
+        left.addWidget(self.joint_review)
         left.addStretch(1)
         lay.addLayout(left, 3)
         self.view = ColumnSectionView()
@@ -826,11 +831,28 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             t.joint_item = None
             if d is None or d["kind"] not in ("lap", "mechanical"):
                 t.joint.setVisible(False)
+                if d and d["problems"]:
+                    t.joint_review.setText("Joint unresolved. Check bar sizes and development data in Checks.")
+                    t.joint_review.setToolTip("\n".join(d["problems"]))
+                    t.joint_review.show()
+                else:
+                    t.joint_review.hide()
                 continue
             t.joint_item = {"joint": (b_, n), "data": d, "detail": splice_detail_lines(d, kk, self.ulen)}
             t.joint.setText(f"Joint with {b_}: {splice_text(d, kk, self.ulen)}")
             t.joint.setToolTip("\n".join(t.joint_item["detail"] + ["Click: show its bars in both sections"]))
             t.joint.setVisible(True)
+            if d["kind"] == "lap":
+                review = "Lap is schematic. Verify offsets and clearance between the bars."
+            elif d["problems"]:
+                review = "No sleeve at unmatched ends. See Checks for the joint."
+            else:
+                review = "Alignment only. Verify splice size, strength and location."
+            if d.get("inclined"):
+                review += " Inclined bars. Check orientation and clearance."
+            t.joint_review.setText(review)
+            t.joint_review.setToolTip("\n".join(t.joint_item["detail"]))
+            t.joint_review.show()
             if marked == (b_, n):
                 again = t.joint_item
         if marked is not None:
@@ -897,9 +919,9 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                     joint = {"joint": (b_, n), "detail": splice_detail_lines(sp, kk, self.ulen), "data": sp}
                     for p in sp["problems"]:
                         out.append(dict(check_item(where, f"splice with {b_} below: {p}", n), **joint))
-                    if sp["kind"] == "mechanical" or (sp["kind"] == "lap" and (below.bar_size != r.bar_size
+                    if sp["kind"] == "mechanical" or (sp["kind"] == "lap" and (sp["sizes"][0] != sp["sizes"][1]
                                                                             or sp.get("governs"))):
-                        out.append(dict(check_item(where, f"{below.bar_size} below, {r.bar_size} here: "
+                        out.append(dict(check_item(where, f"{sp['sizes'][0]} below, {sp['sizes'][1]} here: "
                                                           f"{splice_text(sp, kk, self.ulen)}", n, INFO), **joint))
             if i + 1 < len(self.stack):
                 up_ = self.stack[i + 1]

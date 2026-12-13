@@ -138,7 +138,7 @@ class ViewCube:
             mat.SetElement(r, 2, normal[r] * s)
             mat.SetElement(r, 3, origin[r] - (right[r] * (b[0] + w / 2) + upv[r] * (b[2] + h / 2)) * s)
         tf.SetMatrix(mat)
-        tp = vtk.vtkTransformPolyDataFilter()
+        tp = vtk.vtkTransformFilter()
         tp.SetTransform(tf)
         tp.SetInputConnection(vt.GetOutputPort())
         m = vtk.vtkPolyDataMapper()

@@ -33,22 +33,23 @@ def _tubes(polys, ids, L: float, sides: int = 8, tubes: bool = True):
     ``tubes`` False: the centre lines themselves (a very large picture: its ties as lines -
     a tube round each would be millions of faces)."""
     from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
-    from vtkmodules.vtkCommonCore import vtkIntArray
+    from vtkmodules.vtkCommonCore import vtkIntArray, vtkIdTypeArray
     from vtkmodules.vtkFiltersCore import vtkTubeFilter
     keep = [(p, i) for p, i in zip(polys, ids) if len(p[0]) >= 2]
     if not keep:
         return None
     xyz = np.vstack([p[0] for p, _i in keep]).astype(float)
     rad = np.concatenate([np.full(len(p[0]), p[1] / 2 / L) for p, _i in keep])
-    conn, start = [], 0
-    for p, _i in keep:
-        n = len(p[0])
-        conn.append(np.concatenate([[n], np.arange(start, start + n)]))
-        start += n
+    # Modern vtkCellArray stores offsets separately from point indices. Use
+    # the VTK build's ID width and retain one cell for each non-empty polyline.
+    dtype = np.int64 if vtkIdTypeArray().GetDataTypeSize() == 8 else np.int32
+    offsets = np.zeros(len(keep) + 1, dtype=dtype)
+    offsets[1:] = np.cumsum([len(p[0]) for p, _ in keep])
+    conn = np.arange(len(xyz), dtype=dtype)
     pts = vtk.vtkPoints()
     pts.SetData(numpy_to_vtk(xyz, deep=True))
     cells = vtk.vtkCellArray()
-    cells.SetCells(len(keep), numpy_to_vtkIdTypeArray(np.concatenate(conn).astype(np.int64), deep=True))
+    cells.SetData(numpy_to_vtkIdTypeArray(offsets, deep=True), numpy_to_vtkIdTypeArray(conn, deep=True))
     pd = vtk.vtkPolyData()
     pd.SetPoints(pts)
     pd.SetLines(cells)
@@ -125,6 +126,14 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.info.setToolTip("Right drag: turn. Middle drag: pan. Wheel: zoom. Click a bar: its name.")
         self.info.setEnabled(False)
         lay.addWidget(self.info)
+        # Keep these limitations visible when the user identifies a bar or
+        # switches from a 3-D view to a plan or a joint highlight.
+        self.splice_status = QtWidgets.QLabel()
+        self.splice_status.setTextFormat(QtCore.Qt.PlainText)
+        self.splice_status.setWordWrap(True)
+        self.splice_status.setMinimumWidth(0)
+        self.splice_status.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        lay.addWidget(self.splice_status)
         # the picture is of an older model (it waits for Refresh): said on its own line,
         # which the text of a picked bar never replaces - and no bar is read from it
         self.stale_label = QtWidgets.QLabel("Old picture: the model changed. Refresh to read its bars.")
@@ -263,12 +272,15 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.area_actor = self._concrete_actor(asolid, 0.6) if asolid is not None else None
         self.bar_actors = {}
         self._shown = {}
+        hook_sizes = set()
         for kind, polys, color in (("long", b.long, LONG_COLOR), ("tie", b.tie, TIE_COLOR),
                                    ("splice", b.splice, SPLICE_COLOR)):
             ids = [i for i, p in enumerate(polys) if self._in(p, frames)]
             if not ids:
                 continue
             self._shown[kind] = polys
+            if kind != "splice":
+                hook_sizes.update((polys[i][3], kind == "tie") for i in ids)
             as_lines = kind == "tie" and sum(len(polys[i][0]) for i in ids) > LINES_ABOVE
             pd = _tubes([polys[i] for i in ids], ids, L, 6 if kind == "tie" else 8, tubes=not as_lines)
             if pd is None:
@@ -285,6 +297,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
             a._kind = kind
             self.bar_actors[kind] = a
             self.ren.AddActor(a)
+        self._joint_status(frames, hook_sizes)
         # _rescale_camera moved the eye before these new (possibly rescaled)
         # actors existed. Update depth against the geometry actually drawn.
         self.ren.ResetCameraClippingRange()
@@ -295,11 +308,45 @@ class Rebar3DWindow(QtWidgets.QDialog):
         n_tie = len([p for p in b.tie if self._in(p, frames)])
         n_sp = len([p for p in b.splice if self._in(p, frames)])
         self.info.setText(f"{len(frames)} members with bars · {n_long} bars · {n_tie} stirrups / ties"
-                          + (f" · {n_sp} mechanical splices" if n_sp else "") + " · click a bar to name it"
+                          + (f" · {n_sp} mechanical splice{'s' if n_sp != 1 else ''}" if n_sp else "") + " · click a bar to name it"
                           if frames else
                           "No members with bars: give them bars in Add/Edit Beam / Column Rebar.")
         if marked:  # (a joint was shown: shown again in the new picture)
             self.mark_joint(marked[0], marked[1])
+
+    def _joint_status(self, frames, hook_sizes):
+        from ..model.project_settings import hook_status, own_lengths
+        m = self.doc.model
+        joints = [sp for (lo, up), sp in self.bars.joints.items() if lo in frames or up in frames]
+        mechanical = [sp for sp in joints if sp["kind"] == "mechanical"]
+        issues = [p for sp in mechanical for p in sp["problems"]]
+        notes, tips = [], []
+        if any(sp["kind"] == "none" for sp in joints):
+            notes.append("Unresolved joint. Check bar sizes and development data in Column Rebar.")
+        if mechanical:
+            count = sum(sp.get("lower_only", 0) + sp.get("upper_only", 0) for sp in mechanical)
+            if count:
+                if count == 1:
+                    notes.append("1 unmatched bar end. No sleeve there. Check Column Rebar.")
+                else:
+                    notes.append(f"{count} unmatched bar ends. No sleeve at these ends. Check Column Rebar.")
+            elif issues:
+                notes.append("Incomplete bar geometry. Check Column Rebar.")
+            else:
+                notes.append("Sleeves show alignment only. Verify size, strength and location.")
+            if any(sp.get("inclined") for sp in mechanical):
+                notes.append("Inclined bars. Verify splice orientation and clearance.")
+            tips.extend(issues[:8])
+        if any(sp["kind"] == "lap" for sp in joints):
+            notes.append("Laps are schematic. Bar axes may overlap. Check offsets and clearance.")
+        own = own_lengths(m)
+        review = sorted({size for size, tie in hook_sizes if hook_status(m, size, tie, own=own)["review"]})
+        if review:
+            notes.append("Check hook sizes in Project Settings > Rebar.")
+            tips.append("Hook sizes to review: " + ", ".join(review))
+        self.splice_status.setText("  ".join(notes))
+        self.splice_status.setToolTip("\n".join(notes + tips))
+        self.splice_status.setVisible(bool(notes))
 
     # ------------------------------------------------------------------ naming a bar
     # ------------------------------------------------------------------ navigation
@@ -451,7 +498,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
     def bar_text(self, kind: str, i: int) -> str:
         pts, db, owner, size = self._shown.get(kind, getattr(self.bars, kind, self.bars.long))[i]
         if kind == "splice":
-            return f"{size} mechanical or welded splice of {owner} (no lap above No. 36)"
+            return f"{size} mechanical or welded splice of {owner} (alignment symbol only)"
         # (the points are in the units the picture was drawn in - not the model's of now)
         run = float(np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1))) * self._L
         what = "bar" if kind == "long" else "stirrup / tie"

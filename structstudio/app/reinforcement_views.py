@@ -49,6 +49,32 @@ def length_text(shown: float, unit: str, typed: bool = False) -> str:
     return decimals_text(shown, n, typed)
 
 
+def _overlay(ink: QtGui.QColor, background: QtGui.QColor) -> QtGui.QColor:
+    """Opaque colour of a translucent pen or selected-storey band over its base."""
+    a = ink.alphaF()
+    return QtGui.QColor(*(round(a * x + (1 - a) * y)
+                          for x, y in zip(ink.getRgb()[:3], background.getRgb()[:3])))
+
+
+def _readable(ink: QtGui.QColor, background: QtGui.QColor, minimum: float = 4.5) -> QtGui.QColor:
+    """Keep the tag hue, adjusting its lightness only where it lacks contrast."""
+    def luminance(colour):
+        rgb = colour.getRgbF()[:3]
+        linear = (v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in rgb)
+        return sum(c * w for c, w in zip(linear, (.2126, .7152, .0722)))
+
+    base = luminance(background) + .05
+    target = 255 if 1.05 / base > base / .05 else 0
+    colour = _overlay(ink, background)
+    channels = colour.getRgb()[:3]
+    for step in range(1, 17):
+        value = luminance(colour) + .05
+        if max(value / base, base / value) >= minimum:
+            break
+        colour = QtGui.QColor(*(round(c + (target - c) * step / 16) for c in channels))
+    return colour
+
+
 def _pen(color, w=1.0, style=QtCore.Qt.SolidLine):
     p = QtGui.QPen(QtGui.QColor(color))
     p.setWidthF(w)
@@ -247,7 +273,7 @@ class BeamSectionView(_View):
                    length_text(h * self.k, self.unit, True))
         p.restore()
         if self.problem:
-            p.setPen(QtGui.QColor("#c0392b"))
+            p.setPen(_readable(QtGui.QColor("#c0392b"), bg))
             p.drawText(QtCore.QRectF(r.left(), Y(h) + 18, r.width(), text_h), QtCore.Qt.AlignCenter |
                        QtCore.Qt.TextWordWrap, self.problem)
         # (2026-12-09: no line under the section otherwise - the cover and the legs are in their
@@ -449,7 +475,7 @@ class ColumnSectionView(_View):
         title_y = cy + H * s / 2 + 6
         p.drawText(QtCore.QRectF(r.left(), title_y, r.width(), title_h), flags, txt)
         if self.problem:
-            p.setPen(QtGui.QColor("#c0392b"))
+            p.setPen(_readable(QtGui.QColor("#c0392b"), bg))
             p.drawText(QtCore.QRectF(r.left(), title_y + title_h, r.width(), problem_h),
                        flags, self.problem)
 
@@ -1190,9 +1216,11 @@ class ColumnStackView(_View):
         dim = QtGui.QColor(fg)
         dim.setAlpha(120)
         # the picked storey's band
+        selected_bg = bg
         if 0 <= self.current < len(self.storeys):
             band = QtGui.QColor(self.palette().color(QtGui.QPalette.Highlight))
             band.setAlpha(45)
+            selected_bg = _overlay(band, bg)
             p.fillRect(QtCore.QRectF(r.left(), ys[self.current + 1], r.width(), ys[self.current] - ys[self.current + 1]),
                        band)
         # the ground at the base
@@ -1218,8 +1246,11 @@ class ColumnStackView(_View):
             p.drawLine(rect.topLeft(), rect.bottomLeft())
             p.drawLine(rect.topRight(), rect.bottomRight())
             # the bars: inside each face at the cover, on through the floor above (a lap)
-            c = QtGui.QColor(col)
-            c.setAlpha(alpha)
+            backdrop = selected_bg if i == self.current else bg
+            col.setAlpha(alpha)
+            ink = _readable(col, backdrop)
+            title_ink = _readable(fg if s["mine"] else dim, backdrop)
+            c = _readable(col, _overlay(fill, backdrop), minimum=3.0)
             off = min((s["cover"] + s.get("tie_d", 0.0) + s["db"] / 2) * sx, w / 3)  # (to the bar's axis)
             lap = 0.0 if i == len(self.storeys) - 1 else min(18.0, (ys[i + 1] - ys[i + 2]) * 0.25)
             up = self.storeys[i + 1] if i + 1 < len(self.storeys) else None
@@ -1270,7 +1301,7 @@ class ColumnStackView(_View):
                     p.drawLine(QtCore.QPointF(xc - w / 2 + off - 2, y), QtCore.QPointF(xc + w / 2 - off + 2, y))
                 if se > 0:  # (the closer zones' lengths: a dimension beside each end)
                     xd = xc + w / 2 + 6  # (right of the column: the levels are written on the left)
-                    p.setPen(_pen(c, 0.9))
+                    p.setPen(_pen(ink, 0.9))
                     for y0, y1, ln in ((ya, ya - le * pxm, le), (yb_ + lt * pxm, yb_, lt)):
                         p.drawLine(QtCore.QPointF(xd, y0), QtCore.QPointF(xd, y1))
                         for yy in (y0, y1):
@@ -1307,7 +1338,7 @@ class ColumnStackView(_View):
                 f = p.font()
                 f.setBold(bold)
                 p.setFont(f)
-                p.setPen(c if not bold else (fg if s["mine"] else dim))
+                p.setPen(title_ink if bold else ink)
                 p.drawText(QtCore.QPointF(x0, y), fm.elidedText(t, QtCore.Qt.ElideRight, int(r.right() - x0 - 4)))
                 y += fm.height() + 1
             f = p.font()
@@ -1334,7 +1365,7 @@ class ColumnStackView(_View):
             tw = fm.horizontalAdvance(t)
             p.drawText(QtCore.QRectF(xh - tw - 6, (ya + yb_) / 2 - 7, tw + 2, 14),
                        QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, t)
-        p.setPen(dim)
+        p.setPen(_readable(dim, bg))
         p.drawText(QtCore.QRectF(r.left() + 4, r.bottom() - 16, r.width() - 8, 14), QtCore.Qt.AlignLeft,
                    f"[{self.unit}]")
         # the spots a check found wrong: a red ring at the storey's end / middle / over it

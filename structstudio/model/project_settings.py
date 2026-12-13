@@ -275,15 +275,68 @@ def default_material(model, key: str) -> str:
 
 
 # ---------------------------------------------------------------- hooks and development (ACI 318-19)
+# ACI 318M-19 Appendix B. The No. is a designation, not a diameter
+# boundary. Require both the catalog identity and its listed diameter.
+_ASTM_HOOK_SIZES = {
+    "#3": (10, 9.5), "#4": (13, 12.7), "#5": (16, 15.9), "#6": (19, 19.1),
+    "#7": (22, 22.2), "#8": (25, 25.4), "#9": (29, 28.7), "#10": (32, 32.3),
+    "#11": (36, 35.8), "#14": (43, 43.0), "#18": (57, 57.3),
+}
+
+
+def hook_status(model, size: str, tie: bool = False, *, code: Optional[str] = None,
+                own: Optional[Dict[str, Dict[str, float]]] = None) -> dict:
+    """Review of a hook's bar-size mapping and the project's editable dimensions.
+
+    Geometry stays available for old models and 3-D previews. A drawing based on
+    diameter alone cannot establish a code designation. This does not certify
+    material, fit, development, seismic or placement requirements.
+    """
+    from .base import at_least
+
+    rs = model.rebar_sizes.get(size)
+    code = code or detailing_code(model)
+    number = None
+    note = ""
+    if rs is None or not _is_length(rs.diameter):
+        return dict(number=None, review=True, note="Review missing or invalid bar size.", below=(), manual=())
+    db = rs.diameter * model.units.factor("length")
+    nominal = _ASTM_HOOK_SIZES.get(size)
+    if code != "ACI 318-19":
+        note = f"Review bar size against {code}."
+    elif nominal and rs.standard == "ASTM A615" and rs.name == size:
+        if at_most(db * 1000, nominal[1]) and at_least(db * 1000, nominal[1]):
+            number = nominal[0]
+            if tie and number > 25:
+                note = "Review tie size. Table 25.3.2 stops at No. 25."
+        else:
+            note = f"Review diameter. No. {nominal[0]} is {nominal[1]:g} mm in Appendix B."
+    else:
+        note = "Review bar size. No confirmed ACI 318M-19 designation."
+
+    own = (own_lengths(model) if own is None else own).get(size) or {}
+    h = tie_hook(db) if tie else standard_hook(db)
+    limits = {"tie_bend": h["bend"], "ext135": h["ext135"]} if tie else \
+        {"hook_bend": h["bend"], "ext90": h["ext90"]}
+    manual = tuple(k for k in limits if _is_length(own.get(k)))
+    below = ()
+    if not note:
+        below = tuple(k for k in manual if not at_least(float(own[k]), limits[k]))
+        if below:
+            note = "Review values below the table minimum: " + ", ".join(dict(DETAIL_KEYS)[k] for k in below) + "."
+    return dict(number=number, review=bool(note), note=note, below=below, manual=manual)
+
+
 def standard_hook(db: float) -> Dict[str, float]:
-    """Table 25.3.1 - a longitudinal bar's standard hook (m): the bend's least inside diameter,
-    the straight extension of a 90-degree and of a 180-degree hook."""
+    """Longitudinal hook geometry (m) using legacy diameter bands for drawing.
+    See hook_status for actual Table 25.3.1 applicability and manual lengths."""
     bend = 6 * db if at_most(db, 0.0255) else 8 * db if at_most(db, 0.0365) else 10 * db
     return {"bend": bend, "ext90": 12 * db, "ext180": max(4 * db, 0.065)}
 
 
 def tie_hook(db: float) -> Dict[str, float]:
-    """ACI 318M-19 Table 25.3.2 - a stirrup's / tie's hook (m): the bend's least inside
+    """Stirrup / tie hook geometry for drawing. See hook_status for actual
+    Table 25.3.2 applicability. Values in metres include the least inside
     diameter (4 db to No. 16, 6 db No. 19 to No. 25), the straight extension of a 90-degree hook
     (the greater of 6 db and 75 mm to No. 16, 12 db above) and of a 135-degree hook (the greater
     of 6 db and 75 mm; also a seismic hook, 25.3.4)."""
@@ -369,7 +422,8 @@ def detailing_rows(model, concrete: str = None, rebar: str = None, code: str = N
     "fc", "fy", "code": the values by ``code``, "own": the keys given by hand}; the values given
     by hand (``own``, else the project's) in place of the code's; lengths 0 where f'c or fy is
     not given.  ``concrete`` / ``rebar`` / ``code`` / ``own``: other than the project's (the
-    window, before its choice is kept)."""
+    window, before its choice is kept). See hook_status and tie_status in each row for size
+    and manual-value warnings before using nominal geometry."""
     from .reinforcement import development
     L = model.units.factor("length")
     S = model.units.factor("stress") / 1e6
@@ -390,6 +444,8 @@ def detailing_rows(model, concrete: str = None, rebar: str = None, code: str = N
         mine = {k: v for k, v in (own.get(n) or {}).items() if k in code_vals and v and v > 0}
         vals = dict(code_vals, **mine)
         rows.append(dict(vals, size=n, db=db, code=code_vals, own=set(mine), fc=fc, fy=fy,
+                         hook_status=hook_status(model, n, code=code, own=own),
+                         tie_status=hook_status(model, n, tie=True, code=code, own=own),
                          hook=dict(h, bend=vals["hook_bend"], ext90=vals["ext90"]),
                          tie=dict(t, bend=vals["tie_bend"], ext135=vals["ext135"])))
     return rows
