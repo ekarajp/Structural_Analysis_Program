@@ -4,8 +4,8 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 
 ## Build and machine
 
-- Build: Structural Studio 0.1.0, build `d17f6676a45f`
-- Recorded: 2026-12-14T03:27:50+07:00
+- Build: Structural Studio 0.1.0, build `7dc45ddf94e1`
+- Recorded: 2026-12-14T04:52:39+07:00
 - System: Windows 10 (AMD64)
 - Python: 3.12.10
 - Solver: Intel MKL PARDISO (sparse Cholesky, 1 threads)
@@ -22,12 +22,12 @@ OK     openpyxl: 3.1.5
 OK     pypdf: 6.21.4
 OK     pypardiso: 0.4.7
 note   pyodbc: not installed (ModuleNotFoundError): Access databases; other files need nothing
-OK     Program: Structural Studio 0.1.0, build d17f6676a45f - G:\Structural Analysis Program\QA-Reports\Codex-Followup-20261214\repo\structstudio
+OK     Program: Structural Studio 0.1.0, build 7dc45ddf94e1 - G:\Structural Analysis Program\QA-Reports\Codex-Rebar-20261214\repo\structstudio
 OK     Program files: whole
 OK     Program folder: all of the program is read from its own folder
 note   Kind of copy: a source folder under version control (a development copy)
-OK     Recovery folder: can be written: G:\Structural Analysis Program\QA-Reports\Codex-Followup-20261214\acceptance\runtime\record\LOCALAPPDATA\StructuralStudio\recovery
-OK     Temporary folder: can be written: G:\Structural Analysis Program\QA-Reports\Codex-Followup-20261214\acceptance\runtime\record\TEMP
+OK     Recovery folder: can be written: G:\Structural Analysis Program\QA-Reports\Codex-Rebar-20261214\acceptance\runtime\record\LOCALAPPDATA\StructuralStudio\recovery
+OK     Temporary folder: can be written: G:\Structural Analysis Program\QA-Reports\Codex-Rebar-20261214\acceptance\runtime\record\TEMP
 OK     Solver (default): Intel MKL PARDISO (sparse Cholesky, 1 threads): cantilever within 3.3e-16 of PL/EA and PL^3/3EI
 OK     Solver (fallback, SciPy): SciPy SuperLU (single thread): cantilever within 0.0e+00 of PL/EA and PL^3/3EI
 OK     PDF sheets: control sheet read: 1 page, 4 lines, 155.222 mm
@@ -37,11 +37,11 @@ This checks this machine; it is not the test of a clean installation.
 
 ## Tests
 
-From `result.xml`: 3353 passed, 0 failed, 348 skipped (3701 in all, 25.9 min of test time).
+From `result.xml`: 3487 passed, 0 failed, 348 skipped (3835 in all, 25.4 min of test time).
 
 | Folder | Passed | Failed | Skipped |
 |---|---|---|---|
-| `tests/unit` | 3183 | 0 | 348 |
+| `tests/unit` | 3317 | 0 | 348 |
 | `tests/verification` | 155 | 0 | 0 |
 | `tests/xcheck` | 15 | 0 | 0 |
 
