@@ -2864,7 +2864,7 @@ def trace_lines(model: Model, trace: dict, scale: Optional[float] = None) -> Lis
     the shape is magnified."""
     k, unit = display_length(model)
     cu = model.units.length
-    where = trace["point"] or "mesh node at (" + ", ".join(f"{v:.4g}" for v in trace["xyz"]) + f") {cu}"
+    where = trace["point"] or "mesh node at (" + ", ".join(f"{v:.15g}" for v in trace["xyz"]) + f") {cu}"
     ux, uy, uz = (v * k for v in trace["components"])
     lines = [f"{trace['value'] * k:.4g} {unit} at {where}" + (" - upper bound" if trace["bound"] else ""),
              f"UX {ux:+.4g}, UY {uy:+.4g}, UZ {uz:+.4g} {unit}",
@@ -2890,7 +2890,7 @@ def value_trace_lines(model: Model, trace: dict) -> List[str]:
     cu = model.units.length
     if trace["what"] == "shell":
         unit, k = du.per_length(trace["quantity"])
-        where = (f"{trace['area']}, mesh node at (" + ", ".join(f"{v:.4g}" for v in trace["xyz"]) + f") {cu}")
+        where = (f"{trace['area']}, mesh node at (" + ", ".join(f"{v:.15g}" for v in trace["xyz"]) + f") {cu}")
     else:
         unit, k = du.label(trace["quantity"]), du.factor(trace["quantity"])
         where = f"{trace['frame']} at {trace['station']:.4g} {cu} from end I"

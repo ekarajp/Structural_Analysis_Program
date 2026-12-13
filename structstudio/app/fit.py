@@ -123,6 +123,11 @@ class FitToScreen(QtCore.QObject):
                 # dialog shown for the first time is centred on its parent by Qt after this)
                 self._fit(move=self.dialog.testAttribute(QtCore.Qt.WA_Moved))
                 QtCore.QTimer.singleShot(0, self._fit)  # ... and again once the frame is known
+            elif t in (QtCore.QEvent.Type.DevicePixelRatioChange, QtCore.QEvent.Type.ScreenChangeInternal):
+                # Windows can rescale a stationary window after a monitor or
+                # display-setting change. Wait for the new frame margins.
+                if self._shown and self.dialog.isVisible():
+                    QtCore.QTimer.singleShot(0, self._fit)
             elif t == QtCore.QEvent.Move:
                 s = screen_of(self.dialog)
                 if s is not self._screen and self._screen is not None:

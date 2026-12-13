@@ -15,6 +15,8 @@ checked against the area and moment of inertia computed from its dimensions.
 Units: dimensions mm, A cm2, I and J cm4, mass kg/m (rebar: diameter mm, area mm2).
 
 Notes
+
+* ASTM A615 diameters are converted from nominal inches with decimal half-up rounding to 0.1 mm and checked against ACI 318M-19 Appendix B. Areas and masses retain the catalog's conversions from nominal in² and lb/ft. Imported and saved sizes are independent of the shipped catalog.
 * Tapered flanges are drawn with the standard's slope (column `slope`, tan of the
   angle) and the tabulated thickness as the mean thickness at the middle of the
   flange: JIS / TIS channels 5 deg and I-beams 8 deg (from the area formulas of

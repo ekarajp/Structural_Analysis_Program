@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
@@ -41,7 +42,9 @@ def read_drawing(source, page: int = 1) -> Drawing:
                 data = fh.read()
         except OSError as exc:
             raise DxfError(f"The file cannot be read: {exc}") from None
-    return read_pdf(data, page) if is_pdf(data) else read_dxf(data)
+    drawing = read_pdf(data, page) if is_pdf(data) else read_dxf(data)
+    drawing.source_sha256 = hashlib.sha256(data).hexdigest()
+    return drawing
 
 
 def first_drawing(source, page: int = 1, limit: int = 200) -> Drawing:
@@ -1428,7 +1431,8 @@ def set_storage(doc, name: str, link: bool, embed: bool, model_path: Optional[st
     _edit(doc, mutate, "Reference Storage")
 
 
-def relink(doc, name: str, path: str, model_path: Optional[str] = None, choice: Optional[str] = None) -> dict:
+def relink(doc, name: str, path: str, model_path: Optional[str] = None, choice: Optional[str] = None, *,
+           expected_sha256: Optional[str] = None) -> dict:
     """Another file for a reference (its place, layers and look stay).  An embedded copy
     becomes a copy of the new file.  Its unit and scale: as :func:`new_reading` says
     (``choice`` "follow" / "keep" where it asks; None: its default).  Returns the reading."""
@@ -1441,6 +1445,9 @@ def relink(doc, name: str, path: str, model_path: Optional[str] = None, choice: 
             data = fh.read()
     except OSError as exc:
         raise ModelError("REFERENCE_FILE", f"The file cannot be read: {exc}") from None
+    if expected_sha256 is not None and hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ModelError("REFERENCE_CHANGED", "The drawing changed after preview. Choose the file again.")
+    previous = drawing_of(old, doc.model, model_path)[0]
     page = int(getattr(old, "page", 1) or 1)
     try:
         dwg = read_drawing(data, page)
@@ -1457,7 +1464,7 @@ def relink(doc, name: str, path: str, model_path: Optional[str] = None, choice: 
     _remember(path, page, dwg)
 
     # its unit and scale: see new_reading (the old drawing: as it was read, if it can be)
-    reading = new_reading(old, drawing_of(old, doc.model, model_path)[0], dwg, doc.model.units.length)
+    reading = new_reading(old, previous, dwg, doc.model.units.length)
     changes = _changes_of(reading, choice)
 
     def mutate(model: Model):
@@ -1574,7 +1581,9 @@ def relink_check(doc, name: str, path: str, model_path: Optional[str] = None) ->
     except DxfError as exc:
         raise ModelError("REFERENCE_FILE", str(exc)) from None
     old = drawing_of(ref, doc.model, model_path)[0]
-    return new_reading(ref, old, new, doc.model.units.length)
+    reading = new_reading(ref, old, new, doc.model.units.length)
+    reading["sha256"] = new.source_sha256
+    return reading
 
 
 def page_check(doc, name: str, page: int, model_path: Optional[str] = None) -> dict:
@@ -1794,18 +1803,24 @@ def file_fingerprint(path: Optional[str]) -> dict:
     of its SHA-256), "modified"} - {} when it cannot be read.  Two drawings called plan.dxf in
     two folders have the same name and nothing else in common (P-C, 2026-12-12)."""
     import datetime
-    import hashlib
     if not path or not os.path.isfile(path):
         return {}
     try:
         h = hashlib.sha256()
         with open(path, "rb") as fh:
+            start = os.fstat(fh.fileno())
             for block in iter(lambda: fh.read(1 << 20), b""):
                 h.update(block)
+            end = os.fstat(fh.fileno())
         st = os.stat(path)
+        # A new file may have been published under the same name while we
+        # read the old one. Do not combine two revisions in one preview.
+        if any(not os.path.samestat(x, st) or x.st_size != st.st_size
+               or x.st_mtime_ns != st.st_mtime_ns for x in (start, end)):
+            return {}
     except OSError:
         return {}
-    return {"path": os.path.abspath(path), "bytes": st.st_size, "sha": h.hexdigest()[:12],
+    return {"path": os.path.abspath(path), "bytes": st.st_size, "sha": h.hexdigest()[:12], "sha256": h.hexdigest(),
             "modified": datetime.datetime.fromtimestamp(st.st_mtime).isoformat(sep=" ", timespec="seconds")}
 
 
@@ -1816,9 +1831,19 @@ def source_info(ref: CadReference, model: Model, model_path: Optional[str] = Non
     kind, where = source_of(ref, model, model_path)
     out = {"kind": kind, "unit": ref.unit, "scale": float(ref.scale), "other": other_file(ref, model_path),
            "path": where if kind == "file" else None}
+    dwg = drawing_of(ref, model, model_path)[0]
     if kind == "file":
         out.update(file_fingerprint(where))
-    dwg = drawing_of(ref, model, model_path)[0]
+    if dwg is not None and dwg.source_sha256:
+        # The preview can deliberately be older than the file on disk. Do
+        # not label its geometry as though it came from the newer file.
+        if kind == "file" and out.get("sha256") != dwg.source_sha256:
+            out["disk_sha"] = out.get("sha") or "unavailable"
+            out.pop("bytes", None)
+            out.pop("modified", None)
+        out.update(sha=dwg.source_sha256[:12], sha256=dwg.source_sha256)
+        if fallback_of(ref, model, model_path):
+            out["fallback"] = True
     out["size"] = _size(dwg, ref.unit, ref.scale, model.units.length)
     return out
 
@@ -1838,10 +1863,14 @@ def source_text(info: dict, length_unit: str) -> str:
         parts.append(info["modified"])
     if info.get("unit"):
         parts.append(f"unit {info['unit']}")
-    if info.get("scale") not in (None, 1.0):
+    if info.get("scale") is not None:
         parts.append(f"scale {info['scale']:g}")
     if info.get("size"):
         parts.append(f"{info['size'][0]:,.4g} x {info['size'][1]:,.4g} {length_unit}")
+    if info.get("fallback"):
+        parts.append("showing embedded copy")
+    if info.get("disk_sha"):
+        parts.append(f"on disk: {info['disk_sha']} (reload before snapping)")
     return first + ("\n" + " · ".join(parts) if parts else "")
 
 

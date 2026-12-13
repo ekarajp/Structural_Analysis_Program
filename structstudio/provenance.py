@@ -114,8 +114,23 @@ def provenance(model, results=None, *, path: Optional[str] = None, table: str = 
                 warn.append(i.text())
             except Exception:
                 warn.append(str(i))
-        if case and case in getattr(results, "cases", {}):
-            warn += [f"{case}: {w}" for w in (results.cases[case].warnings or [])]
+        cases = getattr(results, "cases", {})
+        selected = set(cases)
+        if case:
+            selected = set()
+            todo, visited = [case], set()
+            while todo:
+                name = todo.pop()
+                if name in visited:
+                    continue
+                visited.add(name)
+                if name in cases:
+                    selected.add(name)
+                elif name in combos:
+                    todo.extend(term.name for term in combos[name].items)
+        for name, item in cases.items():
+            if name in selected:
+                warn.extend(f"{name}: {w}" for w in (getattr(item, "warnings", None) or []))
         src["warnings"] = warn
         out["results"] = src
     elif status:
@@ -138,7 +153,7 @@ def provenance_rows(info: dict, prefix: str = "") -> List[tuple]:
 
 
 def sidecar_path(path: str) -> str:
-    return path + ".meta.json"
+    return os.fspath(path) + ".meta.json"
 
 
 def write_sidecar(path: str, info: dict) -> str:

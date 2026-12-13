@@ -1004,14 +1004,17 @@ class ResultsPanel(QtWidgets.QWidget):
             self.refresh()
 
     def refresh(self):
+        # Hidden panels defer reloading, never invalidation. Export must not
+        # read a stale table after an edit or a switch to another project.
+        self.model_rows.set_rows([])
+        self._rows = []
+        self.export_btn.setEnabled(False)
         if not self.isVisible():
-            self._dirty = True  # filled when the panel is shown
+            self._dirty = True
             return
         self._dirty = False
         res = self.doc.results
         case = self.case_box.currentText()
-        self.model_rows.set_rows([])
-        self._rows = []
         if res is None or not case:
             return
         kind = self.table_box.currentText()
@@ -1022,6 +1025,7 @@ class ResultsPanel(QtWidgets.QWidget):
                 table = UnitsTable.of(self.doc.model, kind, res.table(kind, case))
                 self._rows = table
                 if len(table):
+                    self.export_btn.setEnabled(True)
                     self.model_rows.set_rows(table)
                     self._fit_columns()
                 return
@@ -1033,6 +1037,7 @@ class ResultsPanel(QtWidgets.QWidget):
         self._rows = rows
         if not rows:
             return
+        self.export_btn.setEnabled(True)
         self.model_rows.places = table_places(self.doc.model, kind)
         self.model_rows.set_rows(rows)
         self._fit_columns()
@@ -1050,15 +1055,19 @@ class ResultsPanel(QtWidgets.QWidget):
     def export_table(self):
         if self._dirty:
             self.refresh()
-        if not self._rows:
+        if self.doc.results is None or not self._rows:
             return
+        source, results = self._rows, self.doc.results
         name = self.table_box.currentText().split(" (")[0].replace(" ", "_").lower()
         path, flt = QtWidgets.QFileDialog.getSaveFileName(self, "Export table", f"{name}.csv",
                                                           "CSV (*.csv);;Excel (*.xlsx)")
         if not path:
             return
         from . import file_guard
-        if file_guard.refuse(self, path, "Export Table"):  # (never over the open project)
+        if self._dirty or source is not self._rows or results is not self.doc.results:
+            QtWidgets.QMessageBox.warning(self, "Export Table", "The table changed. Review it before exporting again.")
+            return
+        if file_guard.refuse(self, path, "Export Table", sidecar=not path.lower().endswith(".xlsx")):
             return
         try:
             info = self.export_info()
@@ -1278,7 +1287,7 @@ def export_rows(rows, path: str, cols: Optional[List[str]] = None, info: Optiona
     .csv or .xlsx (openpyxl when available).  ``cols``: the columns (default:
     every column of the rows, in the order they first come).  A row without a column or
     with None in it (a joint with no story): an empty cell; a number that could not be
-    evaluated (NaN): "n/a" - neither is a zero.
+    evaluated (NaN or infinity): "n/a" - neither is a zero.
     ``info`` (structstudio.provenance): what the table is traced back by - a sheet "About" of
     the workbook, a file ``<path>.meta.json`` beside the CSV (which stays a plain table)."""
     from ..provenance import NOT_EVALUATED, provenance_rows, write_sidecar
@@ -1290,7 +1299,7 @@ def export_rows(rows, path: str, cols: Optional[List[str]] = None, info: Optiona
         v = r.get(c)
         if v is None:
             return ""
-        if isinstance(v, float) and v != v:
+        if isinstance(v, (float, np.floating)) and not np.isfinite(v):
             return NOT_EVALUATED
         return v
     if info is not None:

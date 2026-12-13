@@ -81,6 +81,16 @@ def limits() -> List[str]:
     from ..model import Model
     cases = sorted(n[4:-5].replace("_", " ") for n in dir(Model) if n.startswith("add_") and n.endswith("_case"))
     out.append("Analysis cases: " + ", ".join(cases))
+    out.extend([
+        "Membrane floors transfer transverse load to supports by tributary area. "
+        "Use a bending shell to study out-of-plane response and load-position moments.",
+        "Rebar drawings are schematic. A coupler marker identifies a matched pair. "
+        "Check clearances, actual hardware and capacity separately.",
+        "Unlisted bar sizes use estimated hook geometry. Review manual dimensions in Project Settings.",
+        "Envelope extremes can come from different events. A response spectrum peak has no physical sign.",
+        "Time history functions are available here. IDA runs through the API.",
+        "Check skipped items and assumptions after import. Some dynamic case types are unsupported.",
+    ])
     out.append("The program does not certify a design: the engineer of record checks and signs.")
     return out
 
@@ -111,9 +121,13 @@ class FeatureStatusDialog(QtWidgets.QDialog):
         self.show_box = QtWidgets.QComboBox()
         self.show_box.addItems(["All", AVAILABLE, CONTEXT, PLANNED, EXPERIMENTAL])
         self.find = QtWidgets.QLineEdit()
-        self.find.setPlaceholderText("Find")
+        self.find.setPlaceholderText("Find command, shortcut or note")
+        self.find.setAccessibleName("Search commands")
+        self.count_label = QtWidgets.QLabel()
+        self.count_label.setAccessibleName("Matching commands")
         top.addWidget(self.show_box)
         top.addWidget(self.find, 1)
+        top.addWidget(self.count_label)
         lay.addLayout(top)
         self.table = QtWidgets.QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Command", "Status", "Shortcut", "Note"])
@@ -128,9 +142,10 @@ class FeatureStatusDialog(QtWidgets.QDialog):
         self.limits.setMaximumHeight(130)
         lay.addWidget(self.limits)
         note = QtWidgets.QLabel("By context: needs a model, a selection or results.")
-        note.setEnabled(False)
+        note.setWordWrap(True)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         copy = bb.addButton("Copy", QtWidgets.QDialogButtonBox.ActionRole)
+        copy.setToolTip("Copy all commands with their status, shortcuts and limitations")
         copy.clicked.connect(lambda: QtWidgets.QApplication.clipboard().setText(as_text(self.rows)))
         bb.rejected.connect(self.reject)
         bottom = QtWidgets.QHBoxLayout()
@@ -148,17 +163,20 @@ class FeatureStatusDialog(QtWidgets.QDialog):
         kind, word = self.show_box.currentText(), self.find.text().strip().lower()
         def of_kind(r):
             return bool(r.get("note")) if kind == EXPERIMENTAL else (kind == "All" or r["status"] == kind)
-        return [r for r in self.rows if of_kind(r) and word in r["path"].lower()]
+        return [r for r in self.rows if of_kind(r)
+                and any(word in r.get(key, "").lower() for key in ("path", "shortcut", "note"))]
 
     def fill(self, *_):
         rows = self.shown()
         t = self.table
+        self.count_label.setText(f"{len(rows)} / {len(self.rows)}")
         t.setRowCount(len(rows))
-        colors = {PLANNED: QtGui.QColor("#888"), CONTEXT: None, AVAILABLE: None}
+        planned = "#d9ad74" if t.palette().base().color().lightness() < 128 else "#734212"
+        colors = {PLANNED: QtGui.QColor(planned), CONTEXT: None, AVAILABLE: None}
         for i, r in enumerate(rows):
             for j, v in enumerate((r["path"], r["status"], r["shortcut"], r.get("note", ""))):
                 it = QtWidgets.QTableWidgetItem(v)
-                if j == 3 and v:
+                if v:
                     it.setToolTip(v)
                 if colors[r["status"]] is not None:
                     it.setForeground(colors[r["status"]])

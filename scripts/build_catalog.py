@@ -28,6 +28,7 @@ the build.
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal, ROUND_HALF_UP
 import ast
 import csv
 import itertools
@@ -950,7 +951,10 @@ def rebar(tis_dir):
     for no, d, a, w in ((3, .375, .11, .376), (4, .5, .20, .668), (5, .625, .31, 1.043), (6, .75, .44, 1.502),
                         (7, .875, .60, 2.044), (8, 1.0, .79, 2.670), (9, 1.128, 1.00, 3.400), (10, 1.27, 1.27, 4.303),
                         (11, 1.41, 1.56, 5.313), (14, 1.693, 2.25, 7.650), (18, 2.257, 4.00, 13.600)):
-        out.append(dict(standard="ASTM A615", name=f"#{no}", diameter=round(d * IN, 1), area=round(a * 645.16, 1),
+        # Round in decimal, once. 0.75 in is exactly 19.05 mm. Binary
+        # multiplication followed by round() yielded 19.0 instead of 19.1.
+        mm = (Decimal(str(d)) * Decimal("25.4")).quantize(Decimal(".1"), rounding=ROUND_HALF_UP)
+        out.append(dict(standard="ASTM A615", name=f"#{no}", diameter=float(mm), area=round(a * 645.16, 1),
                         mass=round(w * 1.48816, 3)))
     # JIS G3112: nominal diameters; area 0.7854 d^2 (4 significant figures), mass 0.785 S (3 s.f.)
     for nm, d in (("D6", 6.35), ("D10", 9.53), ("D13", 12.7), ("D16", 15.9), ("D19", 19.1), ("D22", 22.2),

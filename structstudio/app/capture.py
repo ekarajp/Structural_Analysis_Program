@@ -130,21 +130,29 @@ def picture_sidecar(parent, path: str, title: str) -> Optional[str]:
     doc = getattr(parent, "doc", None)
     if doc is None:
         return None
-    try:
-        from ..provenance import provenance, write_sidecar
-        status = doc.results_status()[0] if doc.results is not None and hasattr(doc, "results_status") else ""
-        info = provenance(doc.model, doc.results, path=getattr(doc, "path", None), table=title, status=status)
-        shown = getattr(parent, "displacement_trace_text", None)
+    from ..provenance import provenance, write_sidecar
+    status = doc.results_status()[0] if doc.results is not None and hasattr(doc, "results_status") else ""
+    case_box = getattr(parent, "case_box", None)
+    case = case_box.currentText() if case_box is not None and doc.results is not None else ""
+    info = provenance(doc.model, doc.results, path=getattr(doc, "path", None), table=title, status=status, case=case)
+    info["precision"] = "Image of the displayed values. Use a results table for the unrounded numbers."
+    lines = []
+    for method in ("displacement_trace_text", "diagram_trace_text"):
+        shown = getattr(parent, method, None)
         if callable(shown):
-            try:
-                text = shown()
-                if text:
-                    info["shown"] = text
-            except Exception:
-                pass
-        return write_sidecar(path, info)
-    except OSError:
-        return None
+            text = shown()
+            if text:
+                lines.append(text)
+    if lines:
+        info["shown"] = "\n".join(lines)
+    return write_sidecar(path, info)
+
+
+def _source(parent):
+    doc = getattr(parent, "doc", None)
+    case_box = getattr(parent, "case_box", None)
+    return (id(doc), id(getattr(doc, "model", None)), id(getattr(doc, "results", None)),
+            getattr(doc, "revision", None), case_box.currentText() if case_box is not None else "")
 
 
 def save_picture(parent, pm: QtGui.QPixmap, title: str, name: str) -> Optional[str]:
@@ -152,22 +160,32 @@ def save_picture(parent, pm: QtGui.QPixmap, title: str, name: str) -> Optional[s
     written to (folder gone, drive away, no permission) is said, and another one asked for."""
     import os
     start = name
+    source = _source(parent)
     while True:
         path, _ = QtWidgets.QFileDialog.getSaveFileName(parent, title, start, "PNG (*.png);;JPEG (*.jpg)")
         if not path:
             return None
         from . import file_guard
-        if file_guard.refuse(parent, path, "Picture"):  # (never over the open project)
+        if file_guard.refuse(parent, path, "Picture", sidecar=True):
             return None
-        ok = bool(pm.save(path)) and os.path.isfile(path)
-        if ok:
-            picture_sidecar(parent, path, title)
+        if _source(parent) != source:
+            QtWidgets.QMessageBox.warning(parent, title, "The model or result changed. Capture a new picture.")
+            return None
+        try:
+            from ..provenance import atomic_export
+            with atomic_export(path, csv_metadata=True) as temp:
+                if not pm.save(temp) or not os.path.isfile(temp):
+                    raise OSError("the picture could not be written")
+                picture_sidecar(parent, temp, title)
+        except (OSError, ValueError) as exc:
+            reason = str(exc)
+        else:
             if hasattr(parent, "statusBar"):
                 parent.statusBar().showMessage(f"Picture saved: {path}", 6000)
             return path
         B = QtWidgets.QMessageBox
         folder = os.path.dirname(path) or "."
-        why = "the folder does not exist" if not os.path.isdir(folder) else "the file could not be written there"
+        why = "the folder does not exist" if not os.path.isdir(folder) else reason or "the file could not be written there"
         if hasattr(parent, "statusBar"):
             parent.statusBar().showMessage(f"Picture NOT saved: {path}", 8000)
         if B.warning(parent, title, f"The picture was not saved:\n{path}\n\n({why})\n\nChoose another place?",

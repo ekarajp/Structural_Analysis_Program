@@ -4,10 +4,11 @@ from __future__ import annotations
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..results import equilibrium as eq
+from .numbers import format_number
 
 
 def _num(v: float) -> str:
-    return f"{v:.8g}" if abs(v) >= 1e-12 else "0"
+    return format_number(v, ".8g") if v != 0 else "0"
 
 
 def _table(headers, rows, bold_last: int = 0) -> QtWidgets.QTableWidget:
@@ -21,6 +22,10 @@ def _table(headers, rows, bold_last: int = 0) -> QtWidgets.QTableWidget:
             it = QtWidgets.QTableWidgetItem(v if isinstance(v, str) else _num(float(v)))
             if not isinstance(v, str):
                 it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+                it.setData(QtCore.Qt.UserRole, float(v))
+                exact = format_number(v, ".17g")
+                it.setToolTip(exact)
+                it.setData(QtCore.Qt.AccessibleDescriptionRole, exact)
             if i >= len(rows) - bold_last:
                 f = it.font()
                 f.setBold(True)
@@ -51,7 +56,8 @@ class EquilibriumDialog(QtWidgets.QDialog):
         top.addWidget(self.case, 1)
         pl.addLayout(top)
         self.head = QtWidgets.QLabel()
-        self.head.setStyleSheet("color: gray")
+        self.head.setTextFormat(QtCore.Qt.PlainText)
+        self.head.setWordWrap(True)
         pl.addWidget(self.head)
         self.holder = QtWidgets.QVBoxLayout()
         pl.addLayout(self.holder, 1)
@@ -110,7 +116,7 @@ class EquilibriumDialog(QtWidgets.QDialog):
             self.last["reason"] = str(exc)
             return
         self.last = e
-        self.head.setText(f"Global axes. Forces {e['force_unit']}; moments {e['moment_unit']} about (0, 0, 0).")
+        self.head.setText(f"Global axes. Forces {e['force_unit']}; moments {e['moment_unit']} about (0, 0, 0). Hover for full precision.")
         if not e["checked"]:
             self.table = _table(("Item",), [("Not checked",)])
             self.verdict.setText(f"Not checked - {e['reason']}.")

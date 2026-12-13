@@ -91,6 +91,11 @@ class RebarSizesDialog(QtWidgets.QDialog):
                      (self.btn_import, self.import_file), (self.btn_export, self.export_file)):
             b.clicked.connect(f)
             side.addWidget(b)
+        self.btn_nominal = QtWidgets.QPushButton("Review catalog…")
+        self.btn_nominal.setToolTip("Compare a selected size with its original catalog entry")
+        self.btn_nominal.clicked.connect(self._review_catalog)
+        self.table.itemSelectionChanged.connect(self._review_button)
+        side.addWidget(self.btn_nominal)
         side.addStretch(1)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         self.ok_button = bb.button(QtWidgets.QDialogButtonBox.Ok)
@@ -98,6 +103,8 @@ class RebarSizesDialog(QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         side.addWidget(bb)
         lay.addLayout(side)
+        from ..catalog import rebar_catalog
+        self._catalog = {(e.standard, e.name): e for rows in rebar_catalog().values() for e in rows}
         self.refresh()
 
     # -- table
@@ -120,6 +127,13 @@ class RebarSizesDialog(QtWidgets.QDialog):
                     hint = _fmt(s.diameter * self.du.factor("section_dim"), 15)
                 elif j == 3:
                     hint = _fmt(s.area * self.du.factor("section_area"), 15)
+                if j == 2:
+                    replacement = self._catalog_difference(s.name)
+                    it.setIcon(self.style().standardIcon(QtWidgets.QStyle.SP_MessageBoxWarning)
+                               if replacement else QtGui.QIcon())
+                    if replacement:
+                        expected, _ = replacement
+                        hint += f" · Catalog diameter {_fmt(expected.diameter, 12)} mm. Select to review."
                 it.setToolTip(bad[1] if bad else hint)
                 it.setForeground(QtGui.QBrush(QtGui.QColor("#c0392b")) if bad else QtGui.QBrush())
                 it.setData(QtCore.Qt.UserRole, s.name)
@@ -138,6 +152,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
             button.setEnabled(not self._invalid)
         self.btn_delete.setEnabled(bool(self.sizes) and not self._invalid)
         self.btn_export.setEnabled(bool(self.sizes) and not self._invalid)
+        self._review_button()
         if self._invalid:
             self.error.setText(next(iter(self._invalid.values()))[1] + " · Correct the red cells before continuing.")
         self.mass_note.setVisible(any(" *" in (t.item(i, 4).text() if t.item(i, 4) else "") for i in range(t.rowCount())))
@@ -189,6 +204,53 @@ class RebarSizesDialog(QtWidgets.QDialog):
     def selected(self) -> List[str]:
         rows = sorted({i.row() for i in self.table.selectedIndexes()})
         return [self.table.item(r, 0).data(QtCore.Qt.UserRole) for r in rows]
+
+    def _catalog_difference(self, name):
+        """Only offer an explicit, whole entry when the original identity is known."""
+        size = self.sizes.get(name)
+        if not size or self._origin.get(name, name) != name:
+            return None
+        entry = self._catalog.get((size.standard, name))
+        if entry is None:
+            return None
+        nominal = entry.rebar_size(self.model.units)
+        if math.isclose(size.diameter, nominal.diameter, rel_tol=1e-12):
+            return None
+        return entry, nominal
+
+    def _review_button(self):
+        selected = self.selected() if not self._invalid else []
+        self.btn_nominal.setEnabled(len(selected) == 1 and bool(self._catalog_difference(selected[0])))
+
+    def _review_catalog(self):
+        if self._invalid or len(self.selected()) != 1:
+            return
+        name, = self.selected()
+        pair = self._catalog_difference(name)
+        if not pair:
+            return
+        from ..model.reinforcement import rebar_size_users
+        entry, nominal = pair
+        users = rebar_size_users(self.model.design, self.model.frames).get(self._origin.get(name), ())
+        affected = ", ".join(sorted(users)[:6]) if users else "No recorded assignments"
+        if len(users) > 6:
+            affected += f" (+{len(users) - 6})"
+        before = self.sizes[name]
+        mm = self.model.units.factor("length") * 1000
+        text = (f"{name} · {entry.standard}\n"
+                f"Diameter [mm]   {_fmt(before.diameter * mm, 12)} → {_fmt(entry.diameter, 12)}\n"
+                f"Area [mm²]   {_fmt(before.area * mm * mm, 12)} → {_fmt(entry.area, 12)}\n"
+                f"Mass [kg/m]   {_mass_text(before, self.model.units)} → {_mass_text(nominal, self.model.units)}\n"
+                f"Used by: {affected}\n\n"
+                "Use this catalog entry for all references to this size after OK? "
+                "Manual dimensions are retained. Check fit, bends and splice lengths again.")
+        answer = QtWidgets.QMessageBox.question(
+            self, "Review catalog size", text, QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No)
+        if answer == QtWidgets.QMessageBox.Yes:
+            self.sizes[name] = nominal
+            self.error.clear()
+            self.refresh(select=[name])
 
     # -- actions
     def add(self):
@@ -283,7 +345,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
         if not path:
             return
         from . import file_guard
-        if file_guard.refuse(self, path, "Export"):  # (never over the open project)
+        if file_guard.refuse(self, path, "Export", sidecar=True):  # (never over the open project)
             return
         from ..catalog import rebar_csv
         from ..provenance import atomic_export, provenance, write_sidecar

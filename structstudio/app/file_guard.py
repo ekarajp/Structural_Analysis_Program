@@ -60,7 +60,7 @@ def export_refusal(path: str, projects: Optional[Iterable[str]] = None) -> Optio
         if same_file(path, proj):
             return (f"{os.path.basename(path)} is the project that is open. An export is not written over it. "
                     f"Choose another name, e.g. {suggest(proj)}.")
-        if same_file(path, proj + ".bak"):
+        if same_file(path, os.fspath(proj) + ".bak"):
             return (f"{os.path.basename(path)} is the backup of the project that is open. An export is not "
                     f"written over it. Choose another name, e.g. {suggest(proj)}.")
     return None
@@ -75,9 +75,13 @@ def suggest(project: Optional[str], ext: str = ".results.json") -> str:
     return stem + ext
 
 
-def refuse(parent, path: str, title: str = "Export") -> bool:
+def refuse(parent, path: str, title: str = "Export", *, sidecar: bool = False) -> bool:
     """True (and said) when ``path`` must not be written by an export."""
-    why = export_refusal(path)
+    projects = open_projects()
+    why = export_refusal(path, projects)
+    if not why and sidecar:
+        from ..provenance import sidecar_path
+        why = export_refusal(sidecar_path(path), projects)
     if why is None:
         return False
     from PySide6 import QtWidgets

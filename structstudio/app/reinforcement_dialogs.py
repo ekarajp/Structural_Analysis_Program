@@ -2534,6 +2534,12 @@ def export_rebar_table(model, path: str, info: Optional[dict] = None) -> int:
     """The rebar sets table to ``path``: .xlsx (when openpyxl is there) or .csv; rows written.
     ``info`` (structstudio.provenance): a sheet "About" of the workbook / ``<path>.meta.json``
     beside the CSV - the build, the model, the units (P-N)."""
+    from ..provenance import atomic_export
+    with atomic_export(path, csv_metadata=not str(path).lower().endswith(".xlsx")) as temp:
+        return _write_rebar_table(model, temp, info)
+
+
+def _write_rebar_table(model, path: str, info: Optional[dict]) -> int:
     rows = rebar_table_rows(model)
     head = [t for _k, t in TABLE_COLUMNS]
     if path.lower().endswith(".xlsx"):
@@ -2567,7 +2573,14 @@ def export_rebar_table(model, path: str, info: Optional[dict] = None) -> int:
             about.append(["Key", "Value"])
             for k, v in provenance_rows(dict(info, columns=head)):
                 about.append([k, v])
-        wb.save(path)
+                # A name or a warning is text, including "=..." and "#N/A".
+                for cell in about[about.max_row]:
+                    if isinstance(cell.value, str):
+                        cell.data_type = "s"
+        try:
+            wb.save(path)
+        finally:
+            wb.close()
     else:
         import csv
         with open(path, "w", newline="", encoding="utf-8-sig") as fh:
@@ -2653,10 +2666,10 @@ class RebarSetsTableDialog(QtWidgets.QDialog):
         if not path:
             return
         from . import file_guard
-        if file_guard.refuse(self, path, "Export Rebar Table"):  # (never over the open project)
-            return
         if not os.path.splitext(path)[1]:
             path += ".xlsx" if "xlsx" in chosen else ".csv"
+        if file_guard.refuse(self, path, "Export Rebar Table", sidecar=not path.lower().endswith(".xlsx")):
+            return
         try:
             from ..provenance import provenance
             doc = self.window_.doc

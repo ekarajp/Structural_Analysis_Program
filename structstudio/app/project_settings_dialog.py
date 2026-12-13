@@ -24,6 +24,7 @@ from ..model.project_settings import (CODES, DEFAULT_MATERIALS, DETAIL_CODES, DE
                                       LOCAL_LAWS, ProjectSettings, law_details, local_law_provisions,
                                       default_material, detailing_code, detailing_rows, materials_of,
                                       own_lengths, project_units, settings)
+from ..model.reinforcement import LAP_MAX_DB
 from ..model.rebar_defaults import default_cover, follow_project_cover
 from ..model.seismic import FRAMES, frame_kind, seismic_on
 from .fit import install, scroll_page
@@ -468,13 +469,20 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
                         it.setToolTip(label)
                         it.setData(QtCore.Qt.AccessibleDescriptionRole, label)
                         # One marker per affected hook, plus any short extension.
-                        mark = status["review"] and (key.endswith("_bend") or key in status["below"])
+                        mark = (key.endswith("_bend") and status["review"]
+                                or key in status["below"] or key in status["below_estimate"])
                         it.setIcon(self.style().standardIcon(QtWidgets.QStyle.SP_MessageBoxWarning)
                                    if mark else QtGui.QIcon())
+                    elif key in ("lap", "lap_top"):
+                        alert = self._lap_alert(r)
+                        it.setIcon(self.style().standardIcon(QtWidgets.QStyle.SP_MessageBoxWarning)
+                                   if alert else QtGui.QIcon())
+                        if alert:
+                            it.setToolTip(it.toolTip() + "\n" + alert)
+                        it.setData(QtCore.Qt.AccessibleDescriptionRole, it.toolTip())
         count = sum(map(len, self.own.values()))
         self.reset_own.setText(f"Reset all ({count})")
         self.reset_own.setEnabled(bool(count))
-        from ..model.reinforcement import LAP_MAX_DB
         barred = [r["size"] for r in rows if r["db"] > LAP_MAX_DB + 1e-9 and ({"lap", "lap_top"} & set(r["own"]))]
         self.lap_warn.setText("Lap by hand: " + ", ".join(barred) + " - no lap above No. 36 "
                               "(ACI 318-19 25.5.1.1). Use a mechanical or welded splice." if barred else "")
@@ -486,14 +494,14 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         elif any("ld" in r["own"] and {"ld_top", "lap", "lap_top"}.intersection(r["own"]) for r in rows):
             self.detail_error.setText("Manual lengths are independent. Changing ld does not update other manual values.")
             self.detail_error.show()
-        for i, r in enumerate(rows):
-            if r["size"] in barred:
-                for j, (key, _t) in enumerate(DETAIL_KEYS, start=2):
-                    if key in ("lap", "lap_top") and key in r["own"] and self.detail.item(i, j) is not None:
-                        self.detail.item(i, j).setToolTip(self.detail.item(i, j).toolTip() +
-                                                          "\nNo lap above No. 36 (ACI 318-19 25.5.1.1)")
         self.detail.blockSignals(False)
         self._picture(max(0, self.detail.currentRow()), max(2, self.detail.currentColumn()))
+
+    @staticmethod
+    def _lap_alert(row):
+        if row["db"] > LAP_MAX_DB + 1e-9:
+            return "No lap above No. 36 (ACI 318-19 25.5.1.1). Review any manual tension lap."
+        return ""
 
     def _hook_label(self, row, key):
         """The same size and source in the visible message and cell's tooltip."""
@@ -506,6 +514,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         parts = [f"{row['size']} ({db * 1000:.12g} mm)"]
         if status["number"] is not None:
             parts.append(f"ACI 318M-19 No. {status['number']}")
+        if key in ("lap", "lap_top") and self._lap_alert(row):
+            parts.append(self._lap_alert(row))
         if status["note"]:
             parts.append(status["note"].rstrip("."))
         if bend not in status["manual"] and db > 0:
@@ -517,6 +527,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
             if status["below"]:
                 parts.extend(f"{dict(DETAIL_KEYS)[k]} minimum {self._fmt_own(row['code'][k])} {self._unit}"
                              for k in status["below"])
+            parts.extend(f"{dict(DETAIL_KEYS)[k]} estimate {self._fmt_own(row['code'][k])} {self._unit}"
+                         for k in status["below_estimate"])
         return " · ".join(parts)
 
     def _picture(self, row: int, col: int):

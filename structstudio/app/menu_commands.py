@@ -2088,6 +2088,7 @@ class MenuCommandsMixin:
             if mode == "auto" and m.options.use_fine_mesh and m.options.fine_mesh_factor:
                 mode = "fine"  # (models saved with the earlier whole-model fine mesh)
             dlg = AreaMeshDialog(kind, m, mode, a.max_mesh_size, self.check_mesh, self)
+            dlg.preview_input = lambda: (self.doc.model, self._of_kind(self._sel()[1], kind))
             bb = dlg.findChild(QtWidgets.QDialogButtonBox)
             if bb is not None:
                 bb.hide()

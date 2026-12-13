@@ -16,16 +16,36 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..seismic.records import RecordError, inspect_record, read_peer_at2
 from . import fit
+from .numbers import format_number, parse_number
 
 UNITS = ("g", "m/s2", "cm/s2", "gal")
 COLUMNS = (("Auto", None), ("Time, acceleration", "time-acceleration"), ("Acceleration only", "acceleration"))
 WAYS = (("Finest step", "finest"), ("Median step", "median"))
 
 
+def _n(v):
+    return format_number(v, ".6g")
+
+
 def _line(s: dict) -> str:
-    step = f"{s['dt_min']:.6g} s" if abs(s["dt_max"] - s["dt_min"]) <= 1e-6 * max(s["dt_max"], 1e-30) \
-        else f"{s['dt_min']:.6g} to {s['dt_max']:.6g} s"
-    return f"{s['npts']} points, step {step}, {s['duration']:.6g} s, peak {s['pga']:.6g} g"
+    lo, hi = s["dt_min"], s["dt_max"]
+    step = f"{_n(lo)} s" if abs(hi - lo) <= 1e-6 * max(hi, 1e-30) else f"{_n(lo)} to {_n(hi)} s"
+    return f"{s['npts']} points, step {step}, {_n(s['duration'])} s, peak {_n(s['pga'])} g"
+
+
+def _plot_samples(t, a, width):
+    """Keep real time coordinates of both extrema, endpoints and any partial final block."""
+    if len(t) <= 4 * max(width, 1):
+        return t, a
+    n = len(t) // (2 * max(width, 1)) + 1
+    k = len(t) // n * n
+    blocks = a[:k].reshape(-1, n)
+    start = np.arange(0, k, n)
+    take = [0, len(t) - 1]
+    if k < len(t):
+        take.extend((k + int(a[k:].argmin()), k + int(a[k:].argmax())))
+    indices = np.unique(np.concatenate((start + blocks.argmin(1), start + blocks.argmax(1), take)))
+    return t[indices], a[indices]
 
 
 def record_view(path: str, units: str = "g", columns: Optional[str] = None, dt: Optional[float] = None,
@@ -60,7 +80,7 @@ def record_view(path: str, units: str = "g", columns: Optional[str] = None, dt: 
         lines.append("Time step constant: used as it is")
     else:
         lines.append(f"Resampled ({resample} step): {_line(a)}")
-        lines.append(f"Peak change: {round(100 * out['change'], 2) + 0.0:+.2f} %")  # (never "-0.00")
+        lines.append("Peak change: " + format_number(round(100 * out["change"], 2) + 0., "+.2f") + " %")  # (never "-0.00")
     out["text"] = lines
     return out
 
@@ -94,13 +114,7 @@ class RecordPlot(QtWidgets.QWidget):
 
         def pts(series):
             t, a = np.asarray(series[0], float), np.asarray(series[1], float)
-            if len(t) > 4 * max(W, 1):  # (more points than pixels: the envelope of each column is kept)
-                n = len(t) // (2 * max(W - L - R, 1)) + 1
-                k = (len(t) // n) * n
-                tt = t[:k].reshape(-1, n)
-                aa = a[:k].reshape(-1, n)
-                t = np.column_stack([tt[:, 0], tt[:, -1]]).ravel()
-                a = np.column_stack([aa.max(axis=1), aa.min(axis=1)]).ravel()
+            t, a = _plot_samples(t, a, W - L - R)
             x = L + (W - L - R) * (t - t0) / max(t1 - t0, 1e-30)
             y = mid - (H - T - B) / 2 * a / peak
             return QtGui.QPolygonF([QtCore.QPointF(float(u), float(v)) for u, v in zip(x, y)])
@@ -108,10 +122,10 @@ class RecordPlot(QtWidgets.QWidget):
         f = p.font()
         f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
         p.setFont(f)
-        p.drawText(2, T + 10, f"{peak:.3g} g")
-        p.drawText(2, H - B, f"-{peak:.3g}")
-        p.drawText(L, H - 6, f"{t0:.3g}")
-        p.drawText(W - R - 60, H - 6, f"{t1:.4g} s")
+        p.drawText(2, T + 10, f"{format_number(peak, '.3g')} g")
+        p.drawText(2, H - B, f"-{format_number(peak, '.3g')}")
+        p.drawText(L, H - 6, f"{format_number(t0, '.3g')}")
+        p.drawText(W - R - 60, H - 6, f"{format_number(t1, '.4g')} s")
         p.setPen(QtGui.QPen(QtGui.QColor("#9a9a9a"), 1))
         p.drawPolyline(pts(self.raw))
         if self.used is not self.raw:
@@ -144,7 +158,7 @@ class RecordDialog(QtWidgets.QDialog):
         self.delete_btn = QtWidgets.QPushButton("Delete")
         self.file_label = QtWidgets.QLabel("No file")
         self.file_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        # (a long path does not widen the form: it is cut on the screen and whole in the tooltip)
+        # Show the file name even for deep paths. Keep the full path in the tooltip.
         self.file_label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         row.addWidget(self.read_btn)
         row.addWidget(self.delete_btn)
@@ -167,6 +181,7 @@ class RecordDialog(QtWidgets.QDialog):
             form.addRow(label, w)
         lay.addLayout(form)
         self.info = QtWidgets.QLabel("")
+        self.info.setTextFormat(QtCore.Qt.PlainText)
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         lay.addWidget(self.info)
@@ -203,8 +218,8 @@ class RecordDialog(QtWidgets.QDialog):
         self.table.setRowCount(len(fns))
         for r, (n, f) in enumerate(fns.items()):
             v = np.asarray(f.values, float)
-            cells = (n, str(len(f.values)), f"{(f.times[-1] - f.times[0]) if f.times else 0.0:.6g}",
-                     f"{float(np.abs(v).max()) if len(v) else 0.0:.6g}")
+            cells = (n, str(len(f.values)), _n((f.times[-1] - f.times[0]) if f.times else 0.0),
+                     _n(float(np.abs(v).max()) if len(v) else 0.0))
             for c, text in enumerate(cells):
                 self.table.setItem(r, c, QtWidgets.QTableWidgetItem(text))
 
@@ -232,7 +247,9 @@ class RecordDialog(QtWidgets.QDialog):
 
     def set_file(self, path: str):
         self.path = path
-        self.file_label.setText(path)
+        self.file_label.setTextFormat(QtCore.Qt.PlainText)
+        self.file_label.setText(os.path.basename(path))
+        self.file_label.setAccessibleDescription(path)
         self.file_label.setToolTip(path)
         self.name.setText(self._free_name(os.path.splitext(os.path.basename(path))[0]))
         self.refresh()
@@ -249,7 +266,7 @@ class RecordDialog(QtWidgets.QDialog):
         if not text:
             return None
         try:
-            return float(text)
+            return parse_number(text)
         except ValueError:
             return float("nan")
 
@@ -286,6 +303,18 @@ class RecordDialog(QtWidgets.QDialog):
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
             if choice != QtWidgets.QMessageBox.Yes:
                 return
+        # A file or a control may have changed while the confirmation was open.
+        # Never commit bytes for a different preview (even when the peaks agree).
+        self.refresh()
+        current = self.view
+        if ("error" in current or current["format"] != v["format"]
+                or any(not np.array_equal(a, b) for key in ("raw", "used")
+                       for a, b in zip(v[key], current[key]))):
+            self.info.setText("Record changed. Review the new preview before adding.\n" + self.info.text())
+            return
+        if name != self.name.text().strip() or name in self.doc.model.functions:
+            self.info.setText("Function name changed or is already used. Check it before adding.")
+            return
         t, a = v["used"]
         t0 = float(t[0]) if len(t) else 0.0
         self.doc.edit(lambda m: m.add_time_history_function(name, [float(x) - t0 for x in t], [float(x) for x in a]),

@@ -429,7 +429,8 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 if not self._loading and n not in self.edited:
                     self.edited.add(n)
                     self.redraw()  # (its bars drawn now: the change was drawn before this)
-            watch_edits(t, edit, skip=(t.section, t.new_section_btn))
+            # Reviewing a joint must not opt a storey into common edits.
+            watch_edits(t, edit, skip=(t.section, t.new_section_btn, t.joint))
         body.addWidget(self.tabs, 5)
         # (2026-12-09) the checks: what is wrong, where, and the clause - one line folded
         store = getattr(parent, "settings_store", None)
@@ -456,6 +457,13 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         self.checks.toggled.connect(fit_checks)
         self.checks.height_changed.connect(fit_checks)
         lay.addWidget(split, 1)
+        self.joint_details = QtWidgets.QPlainTextEdit()
+        self.joint_details.setAccessibleName("Joint details")
+        self.joint_details.setReadOnly(True)
+        self.joint_details.setTabChangesFocus(True)
+        self.joint_details.setFixedHeight(5 * self.joint_details.fontMetrics().height() + 12)
+        self.joint_details.hide()
+        lay.addWidget(self.joint_details)
         foot = QtWidgets.QLabel(f"{NO_CHECK[0].upper()}{NO_CHECK[1:]}.")
         foot.setEnabled(False)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -743,6 +751,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
     def redraw(self, *_):
         if self._loading:
             return
+        from .rebar_3d import _pattern_xy
         m = self.model
         pm = self.section_model()  # (the sections chosen here: lo and the ties follow them)
         L = m.units.factor("length")
@@ -806,8 +815,9 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                                          if (b.size or r.bar_size) in sizes else 0.0) for b in r.free_bars],
                             next(iter(column_layout_problems(m, r, secname)), "").split(": ", 1)[-1],
                             self._hand_ties(r, secname))
+            centres = _pattern_xy(m, r, s) if shape and r.pattern else []
             t.view.set_data(shape, r.bars_2, r.bars_3, r.bars_total, db, td, r.cover * L, r.tie_legs_2, r.tie_legs_3,
-                            kk, self.ulen)
+                            kk, self.ulen, pattern_xy=centres)
             for w in (t.bars_2, t.bars_3, t.bars_total):  # (face bars off: the counts are not used)
                 w.setEnabled(w.isEnabled() and r.pattern)
             t.laps.setText("ld / lap class B (ACI 318-19 25.4, 25.5): " +
@@ -829,23 +839,23 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             d = splice_details(pm, b_, n) if (b_ is not None and self.gets_bars(n)
                                               and own_bars(pm.frames[b_]) is not None) else None
             t.joint_item = None
-            if d is None or d["kind"] not in ("lap", "mechanical"):
-                t.joint.setVisible(False)
-                if d and d["problems"]:
-                    t.joint_review.setText("Joint unresolved. Check bar sizes and development data in Checks.")
-                    t.joint_review.setToolTip("\n".join(d["problems"]))
-                    t.joint_review.show()
-                else:
-                    t.joint_review.hide()
+            if d is None or (d["kind"] not in ("lap", "mechanical") and not d["problems"]):
+                t.joint.hide()
+                t.joint.setChecked(False)
+                t.joint_review.hide()
                 continue
             t.joint_item = {"joint": (b_, n), "data": d, "detail": splice_detail_lines(d, kk, self.ulen)}
-            t.joint.setText(f"Joint with {b_}: {splice_text(d, kk, self.ulen)}")
+            summary = splice_text(d, kk, self.ulen) if d["kind"] != "none" else "unresolved"
+            t.joint.setText(f"Joint with {b_}: {summary}")
             t.joint.setToolTip("\n".join(t.joint_item["detail"] + ["Click: show its bars in both sections"]))
             t.joint.setVisible(True)
-            if d["kind"] == "lap":
+            if d["kind"] == "none":
+                review = "Joint unresolved. Check bar sizes and development data in Checks."
+            elif d["kind"] == "lap":
                 review = "Lap is schematic. Verify offsets and clearance between the bars."
             elif d["problems"]:
-                review = "No sleeve at unmatched ends. See Checks for the joint."
+                review = (f"Unmatched ends: {len(d['lower_alone'])} below, {len(d['upper_alone'])} above. "
+                          "No sleeve at unmatched ends. See Checks for the joint.")
             else:
                 review = "Alignment only. Verify splice size, strength and location."
             if d.get("inclined"):
@@ -945,18 +955,36 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         the sections of both storeys, a cross on each bar that has no partner (P-I)."""
         joint = (item or {}).get("joint")
         self._marked = joint
+        self.joint_details.setVisible(bool(joint))
         for t in self.tab_of.values():
             t.view.set_marks([])
+            t.joint.setChecked(bool(joint and t.frame == joint[1]))
         w3 = getattr(self.parent(), "_rebar_3d", None) if self.parent() is not None else None
-        try:  # (an open Rebar 3D window shows the same joint - of the model as it is saved)
-            if w3 is not None:
-                w3.mark_joint(*(joint or (None, None)))
-        except RuntimeError:  # (the window was closed)
-            pass
+        pending = False
+        if w3 is not None:
+            try:
+                # The section preview is live. Never mark a previous design
+                # in a separate 3-D view as if it showed the pending edits.
+                pending = bool(joint and item["data"] != splice_details(self.model, *joint))
+                w3.mark_joint(*(joint if joint and not pending else (None, None)))
+            except RuntimeError:  # (the 3-D window has closed)
+                pending = False
         if not joint:
+            self.joint_details.clear()
             return
         d = item["data"]
         lower, upper = joint
+        caption = (f"{lower} / {upper}   |   {len(d['in_line'])} in line   |   "
+                   f"Unpaired (x): {len(d['lower_alone'])} below, {len(d['upper_alone'])} above")
+        if pending:
+            caption += "   |   Preview only. Rebar 3D shows the model before edits."
+        lines = item["detail"]
+        # Put the governing length and room first. Keep the complete,
+        # selectable record accessible without hovering a tooltip.
+        first = [s for s in lines if "before rounding" in s or s.startswith("room ")]
+        text = "\n".join([caption] + first + [s for s in lines if s not in first])
+        if self.joint_details.toPlainText() != text:
+            self.joint_details.setPlainText(text)
         marks = {lower: [(a[0], a[1], "paired") for a, _b in d["in_line"]] + [(y2, y3, "alone") for y2, y3 in d["lower_alone"]],
                  upper: [(b[0], b[1], "paired") for _a, b in d["in_line"]] + [(y2, y3, "alone") for y2, y3 in d["upper_alone"]]}
         for n, other in ((lower, upper), (upper, lower)):
@@ -970,6 +998,8 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         return [it for it in self.checks.items if it.get("joint")]
 
     def done(self, r):
+        if getattr(self, "_marked", None):
+            self._mark_joint(None)
         if self._store is not None:
             self._store.setValue("column_rebar/checks_open", bool(self.checks.is_open()))
         super().done(r)

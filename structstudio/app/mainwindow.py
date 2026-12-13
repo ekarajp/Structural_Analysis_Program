@@ -119,11 +119,6 @@ def _beside_backup(path: str) -> str:
     return f"{stem}-from-backup.ssj.json"
 
 
-def file_guard_refuse(parent, path: str, title: str) -> bool:
-    from . import file_guard
-    return file_guard.refuse(parent, path, title)
-
-
 _ABANDONED: list = []  # import threads of windows that closed while they ran (kept until they end)
 
 
@@ -173,6 +168,48 @@ class AnalysisWorker(QtCore.QThread):
             tb = traceback.format_exc()
             self.failed.emit(tb, [dg.Issue("error", "Internal error - please report it: "
                                            + tb.strip().splitlines()[-1])])
+
+
+class ImportLossReview(QtWidgets.QDialog):
+    """Review all omissions, including items beyond the short text report."""
+    def __init__(self, parent, path, losses, counts):
+        super().__init__(parent)
+        self.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        self.setWindowTitle(f"Not imported - {os.path.basename(path)}")
+        self.resize(720, 510)
+        layout = QtWidgets.QVBoxLayout(self)
+        if counts:
+            self.counts = table = QtWidgets.QTableWidget(len(counts), 5)
+            table.setHorizontalHeaderLabels(["Kind", "In file", "Read", "Skipped", "Rejected"])
+            table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+            table.verticalHeader().hide()
+            for i, (kind, c) in enumerate(counts.items()):
+                values = [kind] + [str(c.get(k, 0)) for k in ("source", "read", "skipped", "rejected")]
+                for j, value in enumerate(values):
+                    table.setItem(i, j, QtWidgets.QTableWidgetItem(value))
+            table.resizeColumnsToContents()
+            table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+            layout.addWidget(table, 1)
+        self.search = QtWidgets.QLineEdit()
+        self.search.setPlaceholderText(f"Find by object name or reason ({len(losses)} items)")
+        self.search.setClearButtonEnabled(True)
+        layout.addWidget(self.search)
+        self.items = QtWidgets.QListView()
+        source = QtCore.QStringListModel(losses, self)
+        filtered = QtCore.QSortFilterProxyModel(self)
+        filtered.setSourceModel(source)
+        filtered.setFilterCaseSensitivity(QtCore.Qt.CaseInsensitive)
+        self.items.setModel(filtered)
+        self.items.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.items.setUniformItemSizes(True)
+        self.items.setTextElideMode(QtCore.Qt.ElideNone)
+        self.items.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        self.search.textChanged.connect(filtered.setFilterFixedString)
+        layout.addWidget(self.items, 2)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.search.setFocus()
 
 
 class ImportWorker(QtCore.QThread):
@@ -3061,13 +3098,27 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         for vp in self.views.viewports:
             vp.apply_camera()
         self._sync_grid_mode()
-        if res.warnings or res.skipped:
+        losses = list(getattr(res, "losses", None) or getattr(res.model, "import_issues", None) or [])
+        if res.warnings or res.skipped or losses:
             box = QtWidgets.QMessageBox(self)
             box.setIcon(QtWidgets.QMessageBox.Information)
             box.setWindowTitle("Import report")
+            box.setTextFormat(QtCore.Qt.PlainText)
             src = f"{res.program} {res.version}".strip() or "CSI"
+            omitted = (f"{len(losses)} item(s) not imported" if losses else
+                       f"{sum(res.skipped.values())} item(s) not supported yet")
             box.setText(f"Imported {os.path.basename(path)} ({src}).\n{len(res.warnings)} warning(s), "
-                        f"{sum(res.skipped.values())} item(s) not supported yet - see details.")
+                        f"{omitted} - see details.")
+            if losses:
+                counts = getattr(res, "counts", None)
+
+                def review():
+                    self._import_review = ImportLossReview(self, path, losses, counts)
+                    self._import_review.open()
+
+                box.addButton("Review omissions...", QtWidgets.QMessageBox.ActionRole).clicked.connect(review)
+                box.setStandardButtons(QtWidgets.QMessageBox.Ok)
+                box.setDefaultButton(QtWidgets.QMessageBox.Ok)
             box.setDetailedText(res.report)
             box.open()
             self._import_box = box
@@ -3139,6 +3190,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         if self.doc.results is None:
             QtWidgets.QMessageBox.information(self, "No results", "Run the analysis first.")
             return
+        # Native save dialogs run a nested event loop. A completed import,
+        # analysis, unit change or edit can supersede this export meanwhile.
+        source, results = self._doc_key(), self.doc.results
         from .forms import ask
         n_sh = len(self.doc.results.am.shells)
         v = ask(self, "Export Results (JSON)",
@@ -3158,19 +3212,18 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         if path and file_guard.refuse(self, path, "Export Results"):
             return  # (the open project or its backup: not written, whatever the form asked)
         if path:
-            tmp = f"{path}.{os.getpid()}.tmp"
+            if source != self._doc_key() or results is not self.doc.results:
+                QtWidgets.QMessageBox.warning(self, "Export Results",
+                                              "The model or results changed. Review them before exporting again.")
+                return
             try:
-                data = self.doc.results.to_dict(combinations=v["combos"], shells=v["shells"])
-                from ..provenance import provenance  # (what the file is traced back by - P-N)
-                data = {"provenance": provenance(self.doc.model, self.doc.results, path=self.doc.path,
+                from ..provenance import atomic_export, provenance
+                data = results.to_dict(combinations=v["combos"], shells=v["shells"])
+                data = {"provenance": provenance(self.doc.model, results, path=self.doc.path,
                                                  status=self.doc.results_status()[0]), **data}
-                try:  # (complete, then in place: a failure part way leaves the file that was there)
-                    with open(tmp, "w", encoding="utf-8") as fh:
-                        json.dump(data, fh, indent=1)
-                    os.replace(tmp, path)
-                finally:
-                    if os.path.exists(tmp):
-                        os.remove(tmp)
+                with atomic_export(path) as temp:
+                    with open(temp, "w", encoding="utf-8") as fh:
+                        json.dump(data, fh, indent=1, allow_nan=False)
             except (OSError, ValueError) as exc:
                 QtWidgets.QMessageBox.warning(self, "Export Results", f"The results could not be written to\n{path}"
                                               f"\n\n{exc}")
@@ -3180,10 +3233,16 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
 
     def screenshot(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save screenshot", "view.png", "PNG (*.png)")
-        if path and file_guard_refuse(self, path, "Screenshot"):
+        from . import capture, file_guard
+        if not path or file_guard.refuse(self, path, "Screenshot", sidecar=True):
             return
-        if path:
-            self.views.active.screenshot(path)
+        try:
+            from ..provenance import atomic_export
+            with atomic_export(path, csv_metadata=True) as temp:
+                self.views.active.screenshot(temp)
+                capture.picture_sidecar(self, temp, "Viewport screenshot")
+        except (OSError, ValueError) as exc:
+            QtWidgets.QMessageBox.warning(self, "Screenshot", f"The picture could not be saved.\n{exc}")
 
     # ------------------------------------------------------------ analysis
     def model_check_issues(self):

@@ -299,6 +299,7 @@ class ColumnSectionView(_View):
         # from the section's centre - a ring on each, a cross too on one with no partner
         self.marks: List[tuple] = []
         self.marks_note = ""
+        self.pattern_xy = None  # actual pattern centres from rebar_3d, when available
         # (2026-12-13) the pattern on / off and the bars placed by hand: [(y2, y3, db)] in m
         self.pattern = True
         self.free: List[tuple] = []
@@ -317,7 +318,8 @@ class ColumnSectionView(_View):
         self._fit_labels()
         self.update()
 
-    def set_data(self, shape, n2, n3, n_round, db, tie_d, cover, legs2, legs3, k, unit):
+    def set_data(self, shape, n2, n3, n_round, db, tie_d, cover, legs2, legs3, k, unit, *, pattern_xy=None):
+        self.pattern_xy = pattern_xy
         self.shape, self.n2, self.n3, self.n_round = shape, n2, n3, n_round
         self.db, self.tie_d, self.cover, self.legs2, self.legs3 = db, tie_d, cover, legs2, legs3
         self.k, self.unit = k, unit
@@ -423,8 +425,9 @@ class ColumnSectionView(_View):
             x0, y0 = b / 2 - c - td - db / 2, h / 2 - c - td - db / 2
             R, tail = (db / 2 + td / 2) * s, _tail_px(td, s)
             _hoop_hook(p, x_l + rcol, y_t + rcol, rcol, tail)
-            xs = [-x0 + 2 * x0 * i / (self.n3 - 1) for i in range(self.n3)]  # along local 3 (width)
-            ys = [-y0 + 2 * y0 * i / (self.n2 - 1) for i in range(self.n2)]  # along local 2 (depth)
+            valid = self.n2 >= 2 and self.n3 >= 2
+            xs = [-x0 + 2 * x0 * i / (self.n3 - 1) for i in range(self.n3)] if valid else []
+            ys = [-y0 + 2 * y0 * i / (self.n2 - 1) for i in range(self.n2)] if valid else []
             pts = set()
             for x in xs:
                 pts |= {(round(x, 9), round(-y0, 9)), (round(x, 9), round(y0, 9))}
@@ -433,10 +436,10 @@ class ColumnSectionView(_View):
             bars = [(cx + x * s, cy + y * s) for x, y in sorted(pts)] if self.pattern else []
             # inner tie legs: crossties hooked 135 degrees around a bar on each face, placed
             # symmetrically (spread_legs) - on the pattern's bars only
-            for i in (_inner(self.n3, self.legs2) if self.pattern else []):  # legs across the depth, at bars along the width
+            for i in (_inner(self.n3, self.legs2) if self.pattern and valid else []):  # legs across the depth, at bars along the width
                 x = cx + xs[i] * s
                 _crosstie(p, x, cy - y0 * s, x, cy + y0 * s, R, R, rcol, tail)
-            for i in (_inner(self.n2, self.legs3) if self.pattern else []):  # legs across the width
+            for i in (_inner(self.n2, self.legs3) if self.pattern and valid else []):  # legs across the width
                 y = cy + ys[i] * s
                 _crosstie(p, cx - x0 * s, y, cx + x0 * s, y, R, R, rcol, tail)
         if not circle:  # the local axes: 2 up the depth, 3 across the width
@@ -449,6 +452,10 @@ class ColumnSectionView(_View):
         p.setPen(_pen(fg, 0.8))
         p.setBrush(QtGui.QColor("#c0392b"))
         rad = max(2.0, db * s / 2)
+        if self.pattern_xy is not None:
+            # The tie bend can move a corner bar inward. Draw it at the
+            # same coordinates as the 3-D bar and its joint ring.
+            bars = [(cx + y3 * s, cy - y2 * s) for y2, y3 in self.pattern_xy] if self.pattern else []
         for x, y in bars:
             p.drawEllipse(QtCore.QPointF(x, y), rad, rad)
         if self.hand_ties:  # (ties drawn by hand, under the bars)
@@ -461,8 +468,9 @@ class ColumnSectionView(_View):
             r_ = max(2.0, d * s / 2)
             p.drawEllipse(QtCore.QPointF(cx + y3 * s, cy - y2 * s), r_, r_)
         p.setBrush(QtCore.Qt.NoBrush)
+        free_radii = {(y2, y3): max(2., d * s / 2) for y2, y3, d in self.free}
         for y2, y3, kind in self.marks:  # (local 3 across, local 2 up)
-            mx, my, mr = cx + y3 * s, cy - y2 * s, rad + 4.0
+            mx, my, mr = cx + y3 * s, cy - y2 * s, free_radii.get((y2, y3), rad) + 4.0
             p.setPen(_pen("#1e8449" if kind == "paired" else "#c0392b", 2.0))
             p.drawEllipse(QtCore.QPointF(mx, my), mr, mr)
             if kind != "paired":  # (not by colour alone: a cross on a bar with no partner)

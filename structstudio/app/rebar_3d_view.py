@@ -72,6 +72,35 @@ def _tubes(polys, ids, L: float, sides: int = 8, tubes: bool = True):
     return tube.GetOutput()
 
 
+def _end_markers(points, length):
+    """One unpickable actor for the unpaired ends, independent of the sleeve geometry."""
+    if not points:
+        return None
+    from vtkmodules.util.numpy_support import numpy_to_vtk
+    xyz = vtk.vtkPoints()
+    xyz.SetData(numpy_to_vtk(np.asarray([p for p, _, _ in points], dtype=float), deep=True))
+    sizes = numpy_to_vtk(np.array([max(.022, 1.7 * db) / length for _, db, _ in points]), deep=True)
+    sizes.SetName("marker radius")
+    cloud = vtk.vtkPolyData()
+    cloud.SetPoints(xyz)
+    cloud.GetPointData().SetScalars(sizes)
+    diamond = vtk.vtkPlatonicSolidSource()
+    diamond.SetSolidTypeToOctahedron()
+    mapper = vtk.vtkGlyph3DMapper()
+    mapper.SetInputData(cloud)
+    mapper.SetSourceConnection(diamond.GetOutputPort())
+    mapper.SetScaleArray("marker radius")
+    mapper.SetScaleModeToScaleByMagnitude()
+    mapper.ScalingOn()
+    mapper.ScalarVisibilityOff()
+    marker = vtk.vtkActor()
+    marker.SetMapper(mapper)
+    marker.GetProperty().SetColor(.98, .04, .15)
+    marker.GetProperty().SetAmbient(.45)
+    marker.SetPickable(False)
+    return marker
+
+
 class Rebar3DWindow(QtWidgets.QDialog):
     def __init__(self, doc, frames: Optional[Sequence[str]] = None, parent=None):
         super().__init__(parent)
@@ -123,6 +152,9 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.vtk = QVTKRenderWindowInteractor(self)
         lay.addWidget(self.vtk, 1)
         self.info = QtWidgets.QLabel()
+        self.info.setTextFormat(QtCore.Qt.PlainText)
+        self.info.setWordWrap(True)
+        self.info.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         self.info.setToolTip("Right drag: turn. Middle drag: pan. Wheel: zoom. Click a bar: its name.")
         self.info.setEnabled(False)
         lay.addWidget(self.info)
@@ -134,6 +166,26 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.splice_status.setMinimumWidth(0)
         self.splice_status.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         lay.addWidget(self.splice_status)
+        self.joint_tools = QtWidgets.QWidget()
+        controls = QtWidgets.QHBoxLayout(self.joint_tools)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.addWidget(QtWidgets.QLabel("Column joint"))
+        self.joint_choice = QtWidgets.QComboBox()
+        self.joint_choice.setAccessibleName("Column joint to review")
+        self.joint_choice.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.joint_choice.activated.connect(self._choose_joint)
+        controls.addWidget(self.joint_choice, 1)
+        self.locate_joint = QtWidgets.QToolButton()
+        self.locate_joint.setText("Locate joint")
+        self.locate_joint.setToolTip("Zoom to this joint. Green marks mean aligned axes only.")
+        self.locate_joint.clicked.connect(self._focus_joint)
+        controls.addWidget(self.locate_joint)
+        self.clear_joint = QtWidgets.QToolButton()
+        self.clear_joint.setText("Clear marks")
+        self.clear_joint.setToolTip("Clear the selected joint. Unmatched ends stay visible.")
+        self.clear_joint.clicked.connect(lambda: self.mark_joint())
+        controls.addWidget(self.clear_joint)
+        lay.addWidget(self.joint_tools)
         # the picture is of an older model (it waits for Refresh): said on its own line,
         # which the text of a picked bar never replaces - and no bar is read from it
         self.stale_label = QtWidgets.QLabel("Old picture: the model changed. Refresh to read its bars.")
@@ -197,6 +249,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
             if self._stale:
                 return
             self._stale = True
+            self.joint_tools.setEnabled(False)
             if len(self.bars.frames) > AUTO_REFRESH_FRAMES:
                 self.refresh_btn.show()
                 self.info.setText("The model changed - Refresh draws its bars as they are now.")
@@ -297,6 +350,11 @@ class Rebar3DWindow(QtWidgets.QDialog):
             a._kind = kind
             self.bar_actors[kind] = a
             self.ren.AddActor(a)
+        self.end_actor = None
+        if self.show_long.isChecked() and self.show_cols.isChecked():
+            self.end_actor = _end_markers([p for p in b.unmatched if p[2] in frames], L)
+            if self.end_actor is not None:
+                self.ren.AddActor(self.end_actor)
         self._joint_status(frames, hook_sizes)
         # _rescale_camera moved the eye before these new (possibly rescaled)
         # actors existed. Update depth against the geometry actually drawn.
@@ -311,13 +369,29 @@ class Rebar3DWindow(QtWidgets.QDialog):
                           + (f" · {n_sp} mechanical splice{'s' if n_sp != 1 else ''}" if n_sp else "") + " · click a bar to name it"
                           if frames else
                           "No members with bars: give them bars in Add/Edit Beam / Column Rebar.")
+        self._overview = self.info.text()
+        self.clear_joint.setEnabled(False)
         if marked:  # (a joint was shown: shown again in the new picture)
             self.mark_joint(marked[0], marked[1])
 
     def _joint_status(self, frames, hook_sizes):
         from ..model.project_settings import hook_status, own_lengths
         m = self.doc.model
-        joints = [sp for (lo, up), sp in self.bars.joints.items() if lo in frames or up in frames]
+        visible = {key: sp for key, sp in self.bars.joints.items() if frames.intersection(key)}
+        last = self.joint_choice.currentData()
+        self.joint_choice.clear()
+        # Unresolved connections come first. Keep the current selection on refresh.
+        for key, sp in sorted(visible.items(), key=lambda row: (not row[1]["problems"], row[0])):
+            n = sp.get("lower_only", 0) + sp.get("upper_only", 0)
+            status = "unresolved" if sp["kind"] == "none" else sp["kind"]
+            if n:
+                status += f" · {n} unmatched"
+            self.joint_choice.addItem(f"{key[0]} / {key[1]} · {status}", key)
+            if key == last:
+                self.joint_choice.setCurrentIndex(self.joint_choice.count() - 1)
+        self.joint_tools.setVisible(bool(visible))
+        self.joint_tools.setEnabled(not self._stale and self.show_long.isChecked())
+        joints = list(visible.values())
         mechanical = [sp for sp in joints if sp["kind"] == "mechanical"]
         issues = [p for sp in mechanical for p in sp["problems"]]
         notes, tips = [], []
@@ -337,6 +411,12 @@ class Rebar3DWindow(QtWidgets.QDialog):
             if any(sp.get("inclined") for sp in mechanical):
                 notes.append("Inclined bars. Verify splice orientation and clearance.")
             tips.extend(issues[:8])
+        if self.end_actor is not None:
+            notes.append("Red markers indicate unpaired ends.")
+        if mechanical and issues:
+            notes.append("Symbols indicate alignment only. Check splice strength and location.")
+        if any(sp.get("size_conflicts") for sp in mechanical):
+            notes.append("Different diameters. Specify the transition.")
         if any(sp["kind"] == "lap" for sp in joints):
             notes.append("Laps are schematic. Bar axes may overlap. Check offsets and clearance.")
         own = own_lengths(m)
@@ -456,6 +536,21 @@ class Rebar3DWindow(QtWidgets.QDialog):
         return text
 
     # ------------------------------------------------------------------ a joint (P-I)
+    def _choose_joint(self, index: int):
+        key = self.joint_choice.itemData(index)
+        if key:
+            self.mark_joint(*key)
+
+    def _focus_joint(self):
+        key = self.joint_choice.currentData()
+        if not key or not self.mark_joint(*key) or not self.joint_actors:
+            return
+        boxes = np.asarray([actor.GetBounds() for actor in self.joint_actors]).reshape(-1, 3, 2)
+        bounds = np.column_stack((boxes[:, :, 0].min(axis=0), boxes[:, :, 1].max(axis=0)))
+        self.ren.ResetCamera(bounds.ravel().tolist())
+        self.ren.ResetCameraClippingRange()
+        self._render()
+
     def mark_joint(self, lower: Optional[str] = None, upper: Optional[str] = None) -> str:
         """Show the joint of column ``lower`` with ``upper``: a ball on every bar at the floor -
         green where a bar above is on the line of the bar below, red (and larger) on a bar
@@ -464,7 +559,11 @@ class Rebar3DWindow(QtWidgets.QDialog):
         for a in getattr(self, "joint_actors", []):
             self.ren.RemoveActor(a)
         self.joint_actors, self.joint = [], None
-        if not lower or not upper or getattr(self, "_stale", False):
+        self.clear_joint.setEnabled(False)
+        if not self._stale:
+            self.info.setText(self._overview)
+        if (not lower or not upper or self._stale or not self.show_long.isChecked()
+                or not self.show_cols.isChecked() or (lower, upper) not in self.bars.joints):
             self._render()
             return ""
         from .rebar_3d import joint_marks
@@ -474,10 +573,12 @@ class Rebar3DWindow(QtWidgets.QDialog):
             return ""
         k = self.doc.model.units.factor("length") / self._L  # (the picture's units may be older than the model's)
         r = max(d["size"], 0.012) / self._L
+        from vtkmodules.vtkCommonExecutionModel import vtkAlgorithm
         for pts, color, scale in ((d["in_line"], (0.10, 0.70, 0.25), 1.1),
-                                  (np.vstack([d["lower_alone"], d["upper_alone"]]), (0.90, 0.10, 0.10), 1.6)):
+                                  (np.vstack([d["lower_alone"], d["upper_alone"]]), (0.90, 0.10, 0.10), 1.85)):
             for x, y, z in np.asarray(pts, float).reshape(-1, 3) * k:
                 src = vtk.vtkSphereSource()
+                src.SetOutputPointsPrecision(vtkAlgorithm.DOUBLE_PRECISION)
                 src.SetCenter(float(x), float(y), float(z))
                 src.SetRadius(r * scale)
                 src.SetThetaResolution(12)
@@ -492,6 +593,12 @@ class Rebar3DWindow(QtWidgets.QDialog):
                 self.joint_actors.append(a)
         self.joint = (lower, upper, len(d["in_line"]), len(d["lower_alone"]) + len(d["upper_alone"]))
         self.info.setText(d["text"])
+        self.clear_joint.setEnabled(True)
+        for i in range(self.joint_choice.count()):
+            if self.joint_choice.itemData(i) == (lower, upper):
+                self.joint_choice.setCurrentIndex(i)
+                break
+        self.ren.ResetCameraClippingRange()
         self._render()
         return d["text"]
 

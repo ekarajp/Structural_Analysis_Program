@@ -92,12 +92,25 @@ def write_bundle(path: str, model, results=None, *, project_path: Optional[str] 
     """Write the bundle to ``path`` (.zip).  Returns {"path", "files", "hidden"}.  ``checks``:
     rows of selfcheck.run_checks() (run here when None); ``note``: what the user wrote."""
     from . import selfcheck
-    from .provenance import provenance
+    from .provenance import atomic_export, provenance
     places = _places(project_path) if hide_customer else []
     info = provenance(model, results, path=project_path, status=status, hide_customer=hide_customer, now=now)
     data = model.to_dict()
     hidden: List[str] = []
     if hide_customer:
+        # Removing project fields from the model does not remove repetitions
+        # in diagnostics, file paths or user notes. Keep the longest match first.
+        for key in ("name", "engineer", "owner", "checker", "location", "license_no", "company", "number", "logo"):
+            value = getattr(model.info, key, "")
+            if isinstance(value, str) and value and value != "Untitled":
+                places.append((value, "<project detail>"))
+        for ref in model.references.values():
+            for value in (ref.path, ref.rel_path, ref.source_label()):
+                if value:
+                    places.append((value, "<drawing>"))
+        places.sort(key=lambda pair: len(pair[0]), reverse=True)
+        if "warnings" in info.get("results", {}):
+            info["results"]["warnings"] = [scrub_text(warning, places) for warning in info["results"]["warnings"]]
         data, hidden = scrub_model(data)
         hidden += ["the project file's name and folder", "the user's folders in the texts"]
     rows = selfcheck.run_checks() if checks is None else checks
@@ -124,13 +137,8 @@ def write_bundle(path: str, model, results=None, *, project_path: Optional[str] 
         readme += ["Customer data is IN this bundle (project information, file names, drawings)."]
     readme += ["", "Nothing was sent anywhere: this file is where its maker saved it."]
     files["README.txt"] = "\n".join(readme) + "\n"
-    tmp = f"{path}.{os.getpid()}.tmp"
-    try:
+    with atomic_export(path) as tmp:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
             for name in sorted(files):
                 z.writestr(name, files[name])
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
     return {"path": path, "files": sorted(files), "hidden": hidden}

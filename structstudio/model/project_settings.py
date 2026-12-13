@@ -299,7 +299,8 @@ def hook_status(model, size: str, tie: bool = False, *, code: Optional[str] = No
     number = None
     note = ""
     if rs is None or not _is_length(rs.diameter):
-        return dict(number=None, review=True, note="Review missing or invalid bar size.", below=(), manual=())
+        return dict(number=None, review=True, note="Review missing or invalid bar size.", below=(),
+                    below_estimate=(), manual=())
     db = rs.diameter * model.units.factor("length")
     nominal = _ASTM_HOOK_SIZES.get(size)
     if code != "ACI 318-19":
@@ -319,12 +320,18 @@ def hook_status(model, size: str, tie: bool = False, *, code: Optional[str] = No
     limits = {"tie_bend": h["bend"], "ext135": h["ext135"]} if tie else \
         {"hook_bend": h["bend"], "ext90": h["ext90"]}
     manual = tuple(k for k in limits if _is_length(own.get(k)))
-    below = ()
-    if not note:
-        below = tuple(k for k in manual if not at_least(float(own[k]), limits[k]))
-        if below:
-            note = "Review values below the table minimum: " + ", ".join(dict(DETAIL_KEYS)[k] for k in below) + "."
-    return dict(number=number, review=bool(note), note=note, below=below, manual=manual)
+    short = tuple(k for k in manual if not at_least(float(own[k]), limits[k]))
+    # A review flag for an unlisted size must not hide a second condition.
+    # Only describe a table minimum when the table actually covers this bar.
+    below, estimate = ((), short) if note else (short, ())
+    if short:
+        fields = ", ".join(dict(DETAIL_KEYS)[k] for k in short)
+        if estimate:
+            note += f" Below drawing estimate: {fields}."
+        else:
+            note = f"Review values below the table minimum: {fields}."
+    return dict(number=number, review=bool(note), note=note, below=below,
+                below_estimate=estimate, manual=manual)
 
 
 def standard_hook(db: float) -> Dict[str, float]:

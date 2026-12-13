@@ -26,6 +26,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import socket
 import uuid
 from typing import List, Optional
@@ -54,6 +55,21 @@ def _sha(path: str) -> str:
         for block in iter(lambda: fh.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+_INDEX = re.compile(r"([0-9]+-[0-9a-f]{10})\.meta\.json")
+
+
+def _own_files(folder: str, identifier: str):
+    # Never use a wildcard taken from recovery data. A recovery directory may
+    # contain unrelated exports and valid points from several sessions.
+    if not _INDEX.fullmatch(identifier + ".meta.json"):
+        return
+    key = re.escape(identifier)
+    own = re.compile(rf"(?:{key}\.[0-9]+\.ssj\.json|\.{key}\.(?:[0-9]+\.ssj|meta)\.json\.[0-9]+\.tmp)")
+    for f in os.listdir(folder):
+        if own.fullmatch(f):
+            yield os.path.join(folder, f)
 
 
 class RecoveryPoint:
@@ -128,12 +144,20 @@ class RecoveryPoint:
         """The work is in its file (saved) or given up knowingly (closed): no point is left."""
         folder = self._dir(create=False)
         if self._n and os.path.isdir(folder):  # (a window that never wrote one has nothing there)
-            for f in glob.glob(os.path.join(glob.escape(folder), f"{self.id}.*")) + \
-                    glob.glob(os.path.join(glob.escape(folder), f".{self.id}.*")):
-                try:
-                    os.remove(f)
-                except OSError:
-                    pass
+            try:
+                os.remove(self.meta_file)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return  # do not invalidate a point whose index is still present
+            try:
+                for f in _own_files(folder, self.id):
+                    try:
+                        os.remove(f)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
         self._written, self._file = None, None
 
 
@@ -144,36 +168,57 @@ def found(folder: Optional[str] = None) -> List[dict]:
     folder = folder or recovery_dir(create=False)
     out = []
     for mf in glob.glob(os.path.join(glob.escape(folder), "*.meta.json")):
+        match = _INDEX.fullmatch(os.path.basename(mf))
+        if not match:
+            continue
+        identifier = match.group(1)
         try:
-            with open(mf, "r", encoding="utf-8") as fh:
-                meta = json.load(fh)
+            with open(mf, "rb") as fh:
+                raw = fh.read()
+            meta = json.loads(raw)
             if not isinstance(meta, dict):
                 raise ValueError("not a recovery point")
         except (OSError, ValueError):
             continue  # (being written, or not ours)
         pid = meta.get("pid")
-        if meta.get("host") == socket.gethostname() and isinstance(pid, int) and _process_alive(pid):
+        if meta.get("host") == socket.gethostname() and type(pid) is int and 0 < pid <= 0x7fffffff and _process_alive(pid):
             continue
-        path = os.path.join(folder, os.path.basename(str(meta.get("file") or "")))
+        filename = meta.get("file")
         damaged = ""
-        try:
-            if _sha(path) != meta.get("sha256"):
-                damaged = "the saved copy is incomplete"
-        except OSError:
-            damaged = "the saved copy is missing"
-        out.append({**meta, "path": path, "meta_path": mf, "damaged": damaged})
+        path = ""
+        if (meta.get("id") != identifier or not isinstance(filename, str) or
+                not re.fullmatch(re.escape(identifier) + r"\.[0-9]+\.ssj\.json", filename) or
+                not isinstance(meta.get("counts"), dict) or
+                not isinstance(meta.get("project") or "", str)):
+            damaged = "invalid recovery index"
+        else:
+            path = os.path.join(folder, filename)
+            try:
+                if os.path.islink(path) or _sha(path) != meta.get("sha256"):
+                    damaged = "the saved copy is incomplete"
+            except OSError:
+                damaged = "the saved copy is missing"
+        out.append({**meta, "path": path, "meta_path": mf, "damaged": damaged,
+                    "index_sha256": hashlib.sha256(raw).hexdigest()})
     out.sort(key=lambda e: str(e.get("time") or ""), reverse=True)
     return out
 
 
 def preview(entry: dict) -> str:
     """One point in a few words: the project, when, what is in it."""
-    c = entry.get("counts") or {}
+    c = entry["counts"] if isinstance(entry.get("counts"), dict) else {}
     what = ", ".join(f"{v} {k}" for k, v in c.items() if v)
     proj = entry.get("project") or "not saved yet"
     when = str(entry.get("time") or "").replace("T", " ")[:19]
     bad = f" - {entry['damaged']}" if entry.get("damaged") else ""
     return f"{entry.get('name') or 'Untitled'} ({proj})\n{when}; {what or 'empty'}{bad}"
+
+
+def _same_index(entry: dict) -> bool:
+    try:
+        return _sha(entry["meta_path"]) == entry["index_sha256"]
+    except (OSError, KeyError):
+        return False
 
 
 def recover(entry: dict) -> Model:
@@ -182,6 +227,8 @@ def recover(entry: dict) -> Model:
     from ..model import ModelError
     if entry.get("damaged"):
         raise ModelError("RECOVERY_DAMAGED", f"This recovery point cannot be read: {entry['damaged']}")
+    if "index_sha256" in entry and not _same_index(entry):
+        raise ModelError("RECOVERY_DAMAGED", "The recovery index changed. Refresh the list before opening it.")
     # The selected point can have changed since the list was built. Parse the
     # exact bytes checked here, even if the file is replaced during recovery.
     with open(entry["path"], "rb") as fh:
@@ -201,15 +248,19 @@ def suggested_name(entry: dict) -> str:
     return "recovered.ssj.json"
 
 
-def discard(entry: dict) -> None:
-    """Remove a recovery point (after it was recovered and saved, or given up)."""
-    folder, pid = os.path.dirname(entry["meta_path"]), str(entry.get("id") or "")
-    files = [entry["meta_path"], entry["path"]]
-    if pid:
-        files += glob.glob(os.path.join(glob.escape(folder), f"{pid}.*"))
-        files += glob.glob(os.path.join(glob.escape(folder), f".{pid}.*"))
-    for f in set(files):
-        try:
-            os.remove(f)
-        except OSError:
-            pass
+def discard(entry: dict) -> bool:
+    """Discard only this exact checkpoint. Never trust file names in its payload."""
+    folder, name = os.path.split(entry["meta_path"])
+    match = _INDEX.fullmatch(name)
+    if not match or not _same_index(entry):
+        return False
+    try:
+        os.remove(entry["meta_path"])
+        for f in _own_files(folder, match.group(1)):
+            try:
+                os.remove(f)
+            except FileNotFoundError:
+                pass
+    except OSError:
+        return False
+    return True

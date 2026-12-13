@@ -74,8 +74,11 @@ class RecoveryDialog(QtWidgets.QDialog):
         if B.question(self, "Discard", "Remove this recovery point? It cannot be brought back.",
                       B.Yes | B.No, B.No) != B.Yes:
             return
-        recovery.discard(e)
-        self.entries.remove(e)
+        if not recovery.discard(e):
+            B.warning(self, "Discard", "The recovery point changed or could not be removed. Check the list again.")
+            self.entries = recovery.found()
+        else:
+            self.entries.remove(e)
         self._fill()
         if not self.entries:
             self.reject()

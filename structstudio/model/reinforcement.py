@@ -577,7 +577,10 @@ def missing_data(kind: str, r, materials=None) -> List[str]:
                 not (getattr(materials[m], "type", "") or "").startswith("Rebar"):
             out.append(f"{what} ({m} is not a Rebar material)")
     if kind == "Column":
-        if not r.bar_size:
+        # A hand-only cage does not use its saved pattern size unless
+        # a manually placed bar inherits that size.
+        free = column_free_bars(r)
+        if not r.bar_size and (column_pattern_on(r) or not free or any(not b.size for b in free)):
             out.append("size of the longitudinal bars")
         if not r.tie_size:
             out.append("size of the ties")

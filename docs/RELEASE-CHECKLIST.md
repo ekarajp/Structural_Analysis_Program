@@ -38,7 +38,9 @@ development session (files can be written there, not deleted or renamed): it was
 few lines that start nothing and can be deleted by hand. The earlier program itself and its files
 were not touched.
 
-To check on the installed machine (**Pending** - cannot be run from the development session):
+See [Windows runtime checks](WINDOWS-RUNTIME.md) for the launcher and offline checks.
+
+Still to check on each target machine (**Pending**):
 
 - [ ] each entry point (the `.cmd`, the Start-menu entry, a desktop icon) shows the same build in Help > About
 - [ ] a `.ssj.json` file dropped on the `.cmd` opens; one with a Thai name and spaces in its folder opens
@@ -97,6 +99,12 @@ python -m structstudio.app --version
 run (`pytest ... --junit-xml=run.xml`): build, machine, libraries, solver, installation check,
 counts by folder and by verification file, the reasons for skipping, the failures.
 
+For an internal inventory run
+`python scripts/review_evidence.py --junit run.xml --out review.json` with a new output name.
+It checks suite counts, records the report hash, direct dependency metadata and catalog hashes.
+A skip, failure or error makes its exit status nonzero. Compare the tested snapshot with the
+build at collection and review the pending items separately.
+
 Record with each run: the build line, the operating system, Python and library versions
 (`docs/THIRD-PARTY.md`, `scripts/list_licenses.py`), the solver used, the counts passed / skipped /
 failed and the names of the skipped tests.
@@ -105,12 +113,12 @@ failed and the names of the skipped tests.
 |---|---|---|---|
 | Linear static, modal, response spectrum, combinations: frames and walls of the CSI verification examples | Verified | `tests/verification` (155 tests): item by item against results exported from the reference program with the same assumptions; differences in `docs/CONVENTIONS.md` | examples 3, 10-14 in part (see that table) |
 | Cross-check of the engine against an open-source solver | Verified | `tests/xcheck` (15 tests) | small models; not a claim that one solver is better than the other |
-| Equilibrium of every case (applied = reactions, three directions and three moments) | Verified | Analyze > Equilibrium Check, `tests/unit/test_fix60_round2.py` | statics only |
+| Static equilibrium for tested cases | Limited | Analyze > Equilibrium Check, `tests/unit/test_fix60_round2.py` | Membrane tributary transfer: check all force components, applied versus carried, and warnings. Use ShellThick for moments about the original load position. |
 | Mesh and results independent of the place of the model (survey coordinates) | Verified | `tests/unit/test_fix60_round5.py::test_ph_*`: 72 cases | mesh-size convergence is not a part of this check |
 | Rebar detailing geometry (bars inside the concrete, laps, mechanical splices) | Limited | `tests/unit/test_fix60_round5.py` (CD01, CD02, RD02-RD04), earlier rounds | detailing checks of ACI 318-19 named in the program; no strength design, no bar schedule for fabrication |
 | Imports of text and table model files | Limited | `tests/unit/test_fix60_round3.py`, `test_fix60_round7.py` (every importer counts and lists) | what a file holds and the program does not take is listed and blocks the analysis until accepted |
 | Nonlinear static, time history, IDA functions | Limited | `tests/unit/test_fix60_round4.py`, `tests/unit/test_fix60_round7.py` (record screen), `tests/xcheck` | records are checked on screen before they are taken; IDA itself is API only |
-| Windows behaviour: file locking on a shared folder, crash recovery, display scaling on real monitors | Pending | - | tested on Linux and virtual screens only |
+| Windows behaviour: file locking on a shared folder, crash recovery, display scaling on real monitors | Pending | - | local Windows checks do not cover real network shares or mixed-DPI monitor changes |
 | Steel, cold-formed, wind and seismic load generation by code | Unsupported | `docs/FEATURE-STATUS.md` ("not used yet") | - |
 | The 225 planned commands | Unsupported | `docs/FEATURE-STATUS.md` | - |
 
@@ -121,6 +129,6 @@ of fitness for design is made.
 Rights - **Pending** review by the publisher:
 
 - libraries: `docs/THIRD-PARTY.md` lists what the packages themselves declare; the licence texts of the shipped versions must be read (PySide6 in particular: LGPL / GPL / commercial)
-- section and bar catalogs (`structstudio/catalog/data`): the source and the right to redistribute each table are not recorded in the repository
+- section and bar catalogs (`structstudio/catalog/data`): review SOURCES.md and verify redistribution rights for each table
 - standards: the program names clauses of standards; it ships no text of a standard. Values taken from a standard must be traceable to the page read
 - reference results exported from a commercial program are used for tests; whether they may be redistributed with the product is not established

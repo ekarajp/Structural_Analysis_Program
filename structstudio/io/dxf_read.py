@@ -135,6 +135,7 @@ class Drawing:
     plot_scale: Optional[float] = None  # 1 : n as the PDF states it; None: it does not say
     plot_scales: list = field(default_factory=list)  # every scale the page states (several viewports)
     serial: int = field(default_factory=lambda: next(_SERIAL))  # (one number per drawing read, for caches)
+    source_sha256: str = ""  # original bytes behind a cached reference, even after an external change
 
     @property
     def extents(self) -> Optional[Tuple[float, float, float, float]]:

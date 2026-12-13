@@ -18,6 +18,12 @@ Commands: 561 - available 334, by context 2, planned 225
 - Seismic: ASCE 7-16, DPT 1301/1302-61 - not used yet (seismic loads are set in their load patterns)
 - Rebar detailing: ACI 318-19, ACI 318-14
 - Analysis cases: linear static, modal, nonlinear static, pdelta, response spectrum, time history
+- Membrane floors transfer transverse load to supports by tributary area. Use a bending shell to study out-of-plane response and load-position moments.
+- Rebar drawings are schematic. A coupler marker identifies a matched pair. Check clearances, actual hardware and capacity separately.
+- Unlisted bar sizes use estimated hook geometry. Review manual dimensions in Project Settings.
+- Envelope extremes can come from different events. A response spectrum peak has no physical sign.
+- Time history functions are available here. IDA runs through the API.
+- Check skipped items and assumptions after import. Some dynamic case types are unsupported.
 - The program does not certify a design: the engineer of record checks and signs.
 
 ## Experimental (1)

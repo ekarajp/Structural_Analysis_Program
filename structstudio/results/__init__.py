@@ -406,6 +406,7 @@ class Results:
             if sub.get("steps"):
                 out["steps"] = sub["steps"]
             out["notes"] += [f"{name}: {sub['kind']}"] if "kind" in sub and name not in combos else []
+            out["notes"].extend(sub["notes"])
 
     def shell_trace(self, case: str, component: str, areas: Optional[Iterable[str]] = None,
                     average: bool = True) -> dict:
@@ -471,10 +472,15 @@ class Results:
             for col in cols:
                 i = int(np.argmax(np.abs(col)))
                 if best is None or abs(col[i]) > abs(best[0]):
-                    best = (float(col[i]), name, float(ff.station[i]), float(ff.station[-1] - ff.station[0]))
+                    best = (float(col[i]), name, float(ff.station[i]), float(ff.station[-1] - ff.station[0]),
+                            i, ff.station)
         if best is None:
             raise ModelError("NOT_AVAILABLE", f"Frame forces of {case!r} are not available")
-        value, name, station, length = best
+        value, name, station, length, index, stations = best
+        # At a point load or a cut the same station occurs on both sides.
+        # Keep the occurrence, not just the distance from end I.
+        coincident = np.flatnonzero(np.asarray(stations) == station)
+        occurrence = int(np.count_nonzero(coincident < index))
         out = {"what": "frame", "case": case, "component": component, "value": value,
                "quantity": "moment" if component in ("T", "M2", "M3") else "force", "frame": name,
                "station": station, "length": length, "two": bool(self.two_valued(case)), "kind": "load case",
@@ -483,9 +489,18 @@ class Results:
         if out["two"]:
             out["notes"].append("of its maximum and minimum, the one of larger size")
 
+        if len(coincident) > 1:
+            out["notes"].append(f"At this station: value {occurrence + 1} of {len(coincident)} from end I")
+
         def value_of(item):
             ff = self.frame_forces(name, item)
-            i = int(np.argmin(np.abs(ff.station - station)))
+            same = np.flatnonzero(np.asarray(ff.station) == station)
+            if len(same) == len(coincident):
+                i = int(same[occurrence])
+            elif len(same) == 1:
+                i = int(same[0])
+            else:
+                raise ValueError("Ambiguous or missing station in envelope item")
             cols = [ff.forces[i, j]] + ([ff.forces_min[i, j]] if ff.forces_min is not None else [])
             return max(cols, key=abs)
         self._trace_chain(case, value_of, out)

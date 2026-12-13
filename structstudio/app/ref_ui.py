@@ -62,11 +62,20 @@ def confirm_source(parent, name: str, now: dict, path: str, reading: dict, unit:
     size in the model - and the person says yes.  The same file chosen again (a reload): no
     question."""
     new = cadref.file_fingerprint(path)
-    if now.get("sha") and now.get("sha") == new.get("sha") and now.get("bytes") == new.get("bytes"):
+    if (now.get("path") and os.path.normcase(os.path.abspath(now["path"])) == os.path.normcase(os.path.abspath(path))
+            and now.get("sha256") and now["sha256"] == new.get("sha256") and not now.get("disk_sha")):
         return True
-    after = (reading or {}).get("sizes", {}).get((reading or {}).get("default", "follow"))
+    if not new or (reading and reading.get("sha256") and reading["sha256"] != new["sha256"]):
+        QtWidgets.QMessageBox.warning(parent, "Choose File", "Drawing missing or changed. Choose it again.")
+        return False
+    reading = reading or {}
+    which = reading.get("default", "follow")
+    after = reading.get("sizes", {}).get(which)
+    settings = reading.get(which) or {}
+    new.update(unit=settings.get("unit", now.get("unit")), scale=settings.get("scale", now.get("scale")))
     B = QtWidgets.QMessageBox
     box = B(B.Question, "Choose File", f"Reference {name}: use another drawing?", B.NoButton, parent)
+    box.setTextFormat(QtCore.Qt.PlainText)
     box.setInformativeText("Now: " + cadref.source_text(now, unit) + "\n\nNew: "
                            + cadref.source_text({**new, "size": after}, unit))
     yes = box.addButton("Use This File", B.AcceptRole)
@@ -1251,6 +1260,11 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         f = QtWidgets.QFormLayout(self.props)
         self.c_visible = QtWidgets.QCheckBox("Shown")
         self.c_snap = QtWidgets.QCheckBox("Snap to it")
+        self.source_details = QtWidgets.QPlainTextEdit()
+        self.source_details.setReadOnly(True)
+        self.source_details.setTabChangesFocus(True)
+        self.source_details.setAccessibleName("Selected drawing source, units and check code")
+        self.source_details.setFixedHeight(4 * self.source_details.fontMetrics().lineSpacing() + 12)
         self.c_top = QtWidgets.QCheckBox("Drawn over the model (not hidden by extruded sections)")
         self.c_texts = QtWidgets.QCheckBox("Its texts are drawn")
         self.color = QtWidgets.QComboBox()
@@ -1264,6 +1278,7 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         self.c_embed = QtWidgets.QCheckBox("Embedded (a copy in the model file)")
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
+        f.addRow(self.source_details)
         for w in (self.c_visible, self.c_snap, self.c_top, self.c_texts):
             f.addRow(w)
         f.addRow("Colour", self.color)
@@ -1275,7 +1290,7 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         lay.addWidget(self.props, 2)
 
         self.c_visible.clicked.connect(lambda on: self._set(visible=bool(on)))
-        self.c_snap.clicked.connect(lambda on: self._set(snap=bool(on)))
+        self.c_snap.clicked.connect(self._toggle_snap)
         self.c_top.clicked.connect(lambda on: self._set(on_top=bool(on)))
         self.c_texts.clicked.connect(lambda on: self._set(texts=bool(on)))
         self.color.activated.connect(self._color)
@@ -1336,7 +1351,9 @@ class ManageReferencesDialog(QtWidgets.QDialog):
                     mp = getattr(self.doc, "path", None)
                     kind, where = cadref.source_of(ref, m, mp)
                     # (which file it is, not only its name: path, size, check code, unit, size - P-C)
-                    tip = cadref.source_text(cadref.source_info(ref, m, mp), m.units.length) if kind != "missing" \
+                    info = cadref.source_info(ref, m, mp)
+                    it.setData(QtCore.Qt.UserRole, self._identity(info))
+                    tip = cadref.source_text(info, m.units.length) if kind != "missing" \
                         else f"(not found: {ref.path or ref.rel_path})"
                     other = cadref.other_file(ref, mp)
                     if other:
@@ -1366,10 +1383,13 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         if not on:
             self.status.setText("")
             self.size.setText("")
+            self.source_details.clear()
             self._preview_of = None
             self.preview.set_drawing(None)
             return
         m = self.doc.model
+        source = self.table.item(self.table.currentRow(), 1)
+        self.source_details.setPlainText(source.toolTip())
         self.c_visible.setChecked(ref.visible)
         self.c_snap.setChecked(ref.snap)
         self.c_top.setChecked(ref.on_top)
@@ -1439,6 +1459,26 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         if name:
             self._try(lambda: cadref.change_reference(self.doc, name, "Reference", **changes))
             self.refresh(name)
+
+    @staticmethod
+    def _identity(info):
+        return (info.get("kind"), info.get("path"), info.get("sha256"), info.get("unit"), info.get("scale"))
+
+    def _toggle_snap(self, on):
+        ref = self._ref()
+        if not ref:
+            return
+        if on:
+            info = cadref.source_info(ref, self.doc.model, getattr(self.doc, "path", None))
+            prior = self.table.item(self.table.currentRow(), 1).data(QtCore.Qt.UserRole)
+            if (info.get("kind") == "missing" or info.get("disk_sha") or not info.get("sha256")
+                    or self._identity(info) != tuple(prior or ())):
+                self.refresh(ref.name)
+                QtWidgets.QMessageBox.warning(self, "Snap to it",
+                                              "The source is missing or changed. Reload and check the drawing "
+                                              "before enabling snap.")
+                return
+        self._set(snap=bool(on))
 
     def _strength_key(self):
         if not self.strength.isSliderDown():
@@ -1532,7 +1572,8 @@ class ManageReferencesDialog(QtWidgets.QDialog):
         choice = ask_reading(self, self.windowTitle(), name, got["r"], lu)
         if choice is None:
             return
-        if self._try(lambda: cadref.relink(self.doc, name, path, mp, choice)):
+        if self._try(lambda: cadref.relink(self.doc, name, path, mp, choice,
+                                            expected_sha256=got["r"]["sha256"])):
             self._note = reading_note(name, got["r"], choice, lu)
             self.window_.references_redraw()
             self.refresh(name)

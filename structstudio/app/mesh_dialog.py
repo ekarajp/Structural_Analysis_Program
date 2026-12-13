@@ -20,6 +20,7 @@ from typing import Callable, Optional
 from PySide6 import QtCore, QtWidgets
 
 from ..model import Model
+from .numbers import format_number, get_number, set_number
 
 AUTO_MESH_HELP = (
     "<b>Auto mesh</b><br><br>"
@@ -130,17 +131,19 @@ class AreaMeshDialog(QtWidgets.QDialog):
             self.group.addButton(b, i)
         # Auto mesh  [Default = max 0.5 m]  ?
         gl.addWidget(self.auto, 0, 0)
-        self.default = QtWidgets.QLineEdit(f"Default = max {default_max_size(model, kind):.4g} {u}")
+        self.default = QtWidgets.QLineEdit(f"Default = max {format_number(default_max_size(model, kind), '.4g')} {u}")
         self.default.setReadOnly(True)
         self.default.setFocusPolicy(QtCore.Qt.NoFocus)
         self.default.setToolTip("Largest element of the automatic mesh (Analyze > Automatic Mesh Settings); "
                                 "a membrane floor in a rigid diaphragm is not meshed (see ?)")
-        self.default.setStyleSheet("QLineEdit { background: palette(window); color: palette(mid); }")
+        self.default.setStyleSheet("QLineEdit { background: palette(window); color: palette(text); }")
         gl.addWidget(self.default, 0, 1, 1, 2)
         gl.addWidget(help_button(AUTO_MESH_HELP, "Auto mesh", self), 0, 3)
         # Manual maximum mesh size  [ 0.5 ] m
         gl.addWidget(self.manual, 1, 0)
-        self.size = QtWidgets.QLineEdit("" if max_size is None else f"{max_size:g}")
+        self.size = QtWidgets.QLineEdit()
+        if max_size is not None:
+            set_number(self.size, max_size, ".12g")
         self.size.setPlaceholderText("maximum size")
         gl.addWidget(self.size, 1, 1)
         gl.addWidget(QtWidgets.QLabel(u), 1, 2)
@@ -172,6 +175,23 @@ class AreaMeshDialog(QtWidgets.QDialog):
         row.addStretch(1)
         gl.addLayout(row, 4, 0, 1, 4)
         gl.addWidget(self.none, 5, 0, 1, 4)
+        self.preview_input = None
+        self.preview_button = QtWidgets.QPushButton("Preview counts")
+        self.preview_button.setAutoDefault(False)
+        self.preview_button.setToolTip("Build the proposed mesh on a copy without solving or changing this model")
+        self.preview_label = QtWidgets.QLabel()
+        self.preview_label.setWordWrap(True)
+        self.preview_label.setTextFormat(QtCore.Qt.PlainText)
+        self.preview_label.setAccessibleName("Proposed mesh counts")
+        self.preview_button.clicked.connect(self._preview)
+        self.size.textChanged.connect(self._clear_preview)
+        self.group.idToggled.connect(self._clear_preview)
+        gl.addWidget(self.preview_button, 6, 0)
+        gl.addWidget(self.preview_label, 7, 0, 1, 4)
+        fm = self.preview_label.fontMetrics()
+        self.preview_label.setMinimumHeight(4 * fm.lineSpacing() + 6)
+        self.preview_label.setMinimumWidth(fm.horizontalAdvance("0" * 48))
+        self.preview_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         gl.setColumnStretch(1, 1)
         lay.addWidget(g)
 
@@ -182,6 +202,72 @@ class AreaMeshDialog(QtWidgets.QDialog):
         {"auto": self.auto, "manual": self.manual, "fine": self.fine}.get(mode, self.none).setChecked(True)
         self.group.idToggled.connect(lambda *_: self._enable())
         self.refresh()
+
+    @staticmethod
+    def _check_preview_cost(draft):
+        """Bound synchronous previews only. Never change the submitted mesh or solver."""
+        import math
+        from ..mesh.area_mesh import DEFAULT_MAX_SIZE
+        total = 0
+        for a in draft.areas.values():
+            if a.is_opening or not a.auto_mesh:
+                continue
+            if a.mesh_divisions is not None and len(a.points) == 4:
+                total += math.prod(a.mesh_divisions)
+            else:
+                kind = "Wall" if a.type == "Wall" else "Floor"
+                size = a.max_mesh_size or default_max_size(draft, kind)
+                if a.fine_mesh and draft.options.fine_mesh_factor:
+                    size = min(size, DEFAULT_MAX_SIZE / draft.units.factor("length")) * min(
+                        draft.options.fine_mesh_factor, 1.)
+                if not math.isfinite(size) or size <= 0:
+                    raise ValueError("Invalid element size for preview.")
+                points = [draft.points[p] for p in a.points]
+                spans = []
+                for axis in "xyz":
+                    coords = [getattr(p, axis) for p in points]
+                    spans.append(max(1, math.ceil((max(coords) - min(coords)) / size)))
+                total += math.prod(sorted(spans)[-2:])
+            if total > 12000:
+                raise ValueError("Large mesh estimate (bounding boxes over 12,000 cells). "
+                                 "Use a coarser size for preview. The analysis settings are unchanged.")
+
+    def _preview(self):
+        from copy import deepcopy
+        from ..mesh.mesher import build_analysis_model
+        app = QtWidgets.QApplication
+        app.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            values = self.values()
+            source, names = self.preview_input() if self.preview_input else (self.model, [])
+            names = list(names)
+            if not names:
+                raise ValueError("Select areas of this type first.")
+            draft = deepcopy(source)
+            if draft.options.use_fine_mesh:
+                for area in draft.areas.values():
+                    if area.auto_mesh and not area.max_mesh_size:
+                        area.fine_mesh = True
+                draft.options.use_fine_mesh = False
+            for name in names:
+                area = draft.areas[name]
+                area.auto_mesh = values["auto"]
+                area.max_mesh_size = values["size"]
+                area.fine_mesh = values["fine"]
+            self._check_preview_cost(draft)
+            am = build_analysis_model(draft)
+            self.preview_label.setText(
+                f"Preview · {len(names)} selected. Whole model: {len(am.nodes)} nodes, "
+                f"{len(am.frames)} frames, {len(am.shells)} shells. Recheck after a change.")
+        except Exception as exc:
+            self.preview_label.setText(f"Preview not available: {exc}")
+        finally:
+            self.preview_label.setToolTip(self.preview_label.text())
+            app.restoreOverrideCursor()
+
+    def _clear_preview(self, *_):
+        self.preview_label.clear()
+        self.preview_label.setToolTip("")
 
     def _find(self):
         self.apply_tolerance()  # Find uses the allowed error shown
@@ -210,6 +296,7 @@ class AreaMeshDialog(QtWidgets.QDialog):
 
     def refresh(self, *_):
         """After Find Fine Mesh: the size found; Fine mesh can be chosen."""
+        self._clear_preview()
         o = self.model.options
         have = bool(o.fine_mesh_factor)
         self.find.setEnabled(True)
@@ -243,7 +330,7 @@ class AreaMeshDialog(QtWidgets.QDialog):
             t = self.size.text().strip()
             import math
             try:
-                size = float(t)
+                size = get_number(self.size)
             except ValueError:
                 raise ValueError(f"Manual maximum mesh size: enter a positive number, not {t!r}") from None
             if not math.isfinite(size) or size <= 0:
