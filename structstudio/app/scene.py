@@ -3056,9 +3056,13 @@ def build_diagram_actors(model: Model, results, case: str, component: str = "M3"
             # end values where they are not zero (a pin shows none)
             hi = np.asarray(st.forces[:, comp_index], float)
             lo = np.asarray(st.forces_min[:, comp_index], float) if st.forces_min is not None else hi
-            k_pos = int(np.argmax(hi)) if float(hi.max()) > 0 else None
-            k_neg = int(np.argmin(lo)) if float(lo.min()) < 0 else None
-            ref = max(abs(float(hi.max())), abs(float(lo.min())), 1e-30)
+            # The caption describes the complete diagram. A free end can
+            # govern even though zero and small labels are hidden below.
+            highest, lowest = float(hi.max()), float(lo.min())
+            ext_vals.extend((highest, lowest))
+            k_pos = int(np.argmax(hi)) if highest > 0 else None
+            k_neg = int(np.argmin(lo)) if lowest < 0 else None
+            ref = max(abs(highest), abs(lowest), 1e-30)
             kinds = {}
             if k_pos is not None:
                 kinds.setdefault(k_pos, []).append(float(hi[k_pos]))
@@ -3079,11 +3083,11 @@ def build_diagram_actors(model: Model, results, case: str, component: str = "M3"
                 for v in dict.fromkeys(vs):  # distinct values at a station
                     if abs(v) < 1e-9 * max(vmax, 1e-30):
                         continue
-                    ext = (k == k_pos and abs(v - float(hi[k])) < 1e-12) or (k == k_neg and abs(v - float(lo[k])) < 1e-12)
+                    peak = ((k == k_pos and abs(v - float(hi[k])) < 1e-12)
+                            or (k == k_neg and abs(v - float(lo[k])) < 1e-12))
                     lab_pts.append(a + v1 * float(x[k]) + direction * v * scale)
                     lab_txt.append(_du.text(v * k_disp, _item))  # (2026-12-11: the item's decimals)
-                    lab_pri.append((2.0 if ext else 1.0) + abs(v) / max(vmax, 1e-30))
-                    ext_vals.append(v)
+                    lab_pri.append((2.0 if peak else 1.0) + abs(v) / max(vmax, 1e-30))
     actors = []
     for blocks, color in ((pos_blocks, COLORS["moment_pos"]), (neg_blocks, COLORS["moment_neg"])):
         Q = np.concatenate(blocks).reshape(-1, 3) if blocks else np.zeros((0, 3))
