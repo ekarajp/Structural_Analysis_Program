@@ -113,6 +113,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
         t.blockSignals(True)
         t.setRowCount(len(self.sizes))
         for i, s in enumerate(self.sizes.values()):
+            differences = self._catalog_fields(s.name)
             vals = (s.name, s.standard or "(user)", _fmt(s.diameter * self.du.factor("section_dim")),
                     _fmt(s.area * self.du.factor("section_area"), 6), _mass_text(s, self.model.units))
             for j, v in enumerate(vals):
@@ -127,13 +128,12 @@ class RebarSizesDialog(QtWidgets.QDialog):
                     hint = _fmt(s.diameter * self.du.factor("section_dim"), 15)
                 elif j == 3:
                     hint = _fmt(s.area * self.du.factor("section_area"), 15)
-                if j == 2:
-                    replacement = self._catalog_difference(s.name)
+                if j >= 2:
+                    warning = differences.get(j)
                     it.setIcon(self.style().standardIcon(QtWidgets.QStyle.SP_MessageBoxWarning)
-                               if replacement else QtGui.QIcon())
-                    if replacement:
-                        expected, _ = replacement
-                        hint += f" · Catalog diameter {_fmt(expected.diameter, 12)} mm. Select to review."
+                               if warning else QtGui.QIcon())
+                    if warning:
+                        hint += f" · Catalog {warning}. Select to review."
                 it.setToolTip(bad[1] if bad else hint)
                 it.setForeground(QtGui.QBrush(QtGui.QColor("#c0392b")) if bad else QtGui.QBrush())
                 it.setData(QtCore.Qt.UserRole, s.name)
@@ -205,20 +205,31 @@ class RebarSizesDialog(QtWidgets.QDialog):
         rows = sorted({i.row() for i in self.table.selectedIndexes()})
         return [self.table.item(r, 0).data(QtCore.Qt.UserRole) for r in rows]
 
-    def _catalog_difference(self, name):
-        """Only offer an explicit, whole entry when the original identity is known."""
+    def _catalog_fields(self, name):
+        """Differences indexed by the field that would change after consent."""
         size = self.sizes.get(name)
         if not size or self._origin.get(name, name) != name:
-            return None
+            return {}
         entry = self._catalog.get((size.standard, name))
         if entry is None:
-            return None
+            return {}
         nominal = entry.rebar_size(self.model.units)
-        # (14 Dec 2026: the area too - ASTM A615 #5 was 200.0 mm2, 199 in the SI table)
-        if math.isclose(size.diameter, nominal.diameter, rel_tol=1e-12) and \
-                math.isclose(size.area, nominal.area, rel_tol=1e-9):
+        fields = {}
+        if not math.isclose(size.diameter, nominal.diameter, rel_tol=1e-12):
+            fields[2] = f"diameter {_fmt(entry.diameter, 12)} mm"
+        if not math.isclose(size.area, nominal.area, rel_tol=1e-9):
+            fields[3] = f"area {_fmt(entry.area, 12)} mm²"
+        # Nominal kg/m is independent of the project's units. An estimate
+        # derived from area is not interchangeable with a published mass.
+        if size.mass != nominal.mass:
+            fields[4] = f"mass {_mass_text(nominal, self.model.units)} kg/m"
+        return fields
+
+    def _catalog_difference(self, name):
+        if not self._catalog_fields(name):
             return None
-        return entry, nominal
+        entry = self._catalog[(self.sizes[name].standard, name)]
+        return entry, entry.rebar_size(self.model.units)
 
     def _review_button(self):
         selected = self.selected() if not self._invalid else []
