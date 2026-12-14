@@ -261,6 +261,8 @@ class RebarSizesDialog(QtWidgets.QDialog):
             self, "Review catalog size", text, QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
             QtWidgets.QMessageBox.No)
         if answer == QtWidgets.QMessageBox.Yes:
+            # Only the catalog fields shown in the confirmation are replaced.
+            nominal.notes = before.notes
             self.sizes[name] = nominal
             self.error.clear()
             self.refresh(select=[name])

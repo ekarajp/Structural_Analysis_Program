@@ -75,3 +75,22 @@ def test_an_area_change_marks_area_instead_of_diameter(app):
     finally:
         dlg.reject()
         dlg.deleteLater()
+
+
+def test_confirming_catalog_dimensions_preserves_project_notes(app):
+    from PySide6.QtWidgets import QMessageBox as Msg
+    size = five()
+    size.notes = "Project-specific mark 17"
+    size.area = .0002
+    doc, dlg = review(size, "kN m")
+    try:
+        with patch.object(Msg, "question", return_value=Msg.Yes):
+            dlg.btn_nominal.click()
+        dlg.ok_button.click()
+        saved = Model.from_json(doc.model.to_json()).rebar_sizes["#5"]
+        assert saved.area * 1e6 == pytest.approx(199)
+        assert saved.notes == "Project-specific mark 17"
+        assert doc.undo() and doc.model.rebar_sizes["#5"].notes == saved.notes
+    finally:
+        dlg.reject()
+        dlg.deleteLater()
