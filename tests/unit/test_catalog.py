@@ -154,7 +154,11 @@ def test_rebar_catalog():
     rb = {e.name: e for e in cat["TIS 20 (round, SR24)"]}
     assert rb["RB9"].area == 63.6 and rb["RB6"].diameter == 6
     us = {e.name: e for e in cat["ASTM A615"]}
-    assert us["#5"].area == pytest.approx(0.31 * 645.16, abs=0.1)
+    # (changed on purpose 14 Dec 2026: the default is the SI table, ACI 318M-25 Appendix D -
+    # #5 is 199 mm2 there; the converted 0.31 in2 = 200.0 mm2 is now the inch-pound table's)
+    assert us["#5"].area == 199.0
+    inch = {e.name: e for e in cat["ASTM A615 (inch-pound)"]}
+    assert inch["#5 (in)"].area == pytest.approx(0.31 * 645.16, abs=0.01)
     jis = {e.name: e for e in cat["JIS G3112"]}
     assert jis["D25"].area == pytest.approx(506.7) and jis["D10"].diameter == 9.53
     assert "EN 10080" in cat

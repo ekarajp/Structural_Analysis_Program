@@ -10,13 +10,13 @@ checked against the area and moment of inertia computed from its dimensions.
 | `steel_gb.csv` | H (HW, HM, HN, HT: GB/T 11263-2017); I-beams, channels, equal / unequal angles (GB/T 706-2016) | GB/T 706-2016 full text (A, Ix, Iy of the I-beams and channels); dimensions and areas as reproduced on mechtool.cn, xycost.com and 164580.com; every row checked against the area from its dimensions (the standards' area formulas), misprints taken from the second source or corrected to the formula |
 | `steel_aisc.csv` | W, HP, S, M, C, MC, L, HSS (rect / round), Pipe | AISC Shapes Database values as bundled in the `steelpy` package (Apache-2.0) |
 | `steel_en.csv` | IPE, HE A / B / M, IPN, UPN, UPE, L | Section geometry from `structuralcodes` (fib-international, Apache-2.0); A and I computed with the fillets |
-| `rebar.csv` | RB (TIS 20-2559), DB (TIS 24-2559), ASTM A615 #3-#18, JIS G3112 D6-D51, GB 1499 6-50 mm, EN 10080 6-50 mm | TISI full texts; ASTM A615 nominal dimensions; JIS G3112 nominal diameters (area 0.7854 d^2, 4 s.f.); EN 10080 nominal diameters |
+| `rebar.csv` | RB (TIS 20-2559), DB (TIS 24-2559), ASTM A615 #3-#18 (SI, default) and #3 (in)-#18 (in) (inch-pound), JIS G3112 D6-D51, GB 1499 6-50 mm, EN 10080 6-50 mm | TISI full texts; ASTM A615 nominal dimensions; JIS G3112 nominal diameters (area 0.7854 d^2, 4 s.f.); EN 10080 nominal diameters |
 
 Units: dimensions mm, A cm2, I and J cm4, mass kg/m (rebar: diameter mm, area mm2).
 
 Notes
 
-* ASTM A615 diameters are converted from nominal inches with decimal half-up rounding to 0.1 mm and checked against ACI 318M-19 Appendix B. Areas and masses retain the catalog's conversions from nominal in² and lb/ft. Imported and saved sizes are independent of the shipped catalog.
+* ASTM A615 (default): diameter, area and mass of each bar as printed in the SI table of ACI CODE-318M-25 Appendix D, which cites ASTM A615/A615M-24 (the same values as ACI 318M-19 Appendix B). ASTM A615/A615M-26 is the current edition; its text was not available to check, so the -24 values are used. ASTM A615 (inch-pound): the inch-pound nominal values of ACI 318-14 Appendix A converted exactly (1 in = 25.4 mm, 1 in² = 645.16 mm², 1 lb/ft = 1.4881639 kg/m; area to 0.01 mm², mass to 0.0001 kg/m); the names carry " (in)". The standard keeps the two systems apart, so a model should use one of them. Imported and saved sizes are independent of the shipped catalog; Review catalog size offers the catalog values only after the user confirms.
 * Tapered flanges are drawn with the standard's slope (column `slope`, tan of the
   angle) and the tabulated thickness as the mean thickness at the middle of the
   flange: JIS / TIS channels 5 deg and I-beams 8 deg (from the area formulas of

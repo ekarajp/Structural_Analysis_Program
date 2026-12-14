@@ -282,6 +282,12 @@ _ASTM_HOOK_SIZES = {
     "#7": (22, 22.2), "#8": (25, 25.4), "#9": (29, 28.7), "#10": (32, 32.3),
     "#11": (36, 35.8), "#14": (43, 43.0), "#18": (57, 57.3),
 }
+# (14 Dec 2026) the same bars of the inch-pound standard: nominal diameter, in (ACI 318-14
+# Appendix A) - the catalog's "ASTM A615 (inch-pound)" sizes are these exactly in mm
+_ASTM_HOOK_INCHES = {
+    "#3": 0.375, "#4": 0.500, "#5": 0.625, "#6": 0.750, "#7": 0.875, "#8": 1.000, "#9": 1.128,
+    "#10": 1.270, "#11": 1.410, "#14": 1.693, "#18": 2.257,
+}
 
 
 def hook_status(model, size: str, tie: bool = False, *, code: Optional[str] = None,
@@ -302,14 +308,20 @@ def hook_status(model, size: str, tie: bool = False, *, code: Optional[str] = No
         return dict(number=None, review=True, note="Review missing or invalid bar size.", below=(),
                     below_estimate=(), manual=())
     db = rs.diameter * model.units.factor("length")
-    nominal = _ASTM_HOOK_SIZES.get(size)
+    inch_name = size[:-5] if size.endswith(" (in)") else None  # ("#6 (in)": the inch-pound #6)
+    nominal = _ASTM_HOOK_SIZES.get(inch_name or size)
     if code != "ACI 318-19":
         note = f"Review bar size against {code}."
-    elif nominal and rs.standard == "ASTM A615" and rs.name == size:
-        if at_most(db * 1000, nominal[1]) and at_least(db * 1000, nominal[1]):
+    elif nominal and rs.name == size and (rs.standard, bool(inch_name)) in (("ASTM A615", False),
+                                                                             ("ASTM A615 (inch-pound)", True)):
+        inch = bool(inch_name)
+        want = _ASTM_HOOK_INCHES[inch_name] * 25.4 if inch else nominal[1]
+        if at_most(db * 1000, want) and at_least(db * 1000, want):
             number = nominal[0]
             if tie and number > 25:
                 note = "Review tie size. Table 25.3.2 stops at No. 25."
+        elif inch:
+            note = f"Review diameter. {inch_name} is {_ASTM_HOOK_INCHES[inch_name]:.3f} in ({want:g} mm)."
         else:
             note = f"Review diameter. No. {nominal[0]} is {nominal[1]:g} mm in Appendix B."
     else:

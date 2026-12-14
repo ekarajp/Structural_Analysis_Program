@@ -946,16 +946,25 @@ def rebar(tis_dir):
             d, a, w = float(m.group(2)), float(m.group(3).replace(" ", "")), float(m.group(4))
             assert abs(a - math.pi * d * d / 4) < 0.06, (name, a)
             out.append(dict(standard=std, name=name, diameter=d, area=a, mass=w))
-    # ASTM A615 / A706: nominal diameter (in) and area (in2) of the bar designations
-    # and nominal weight (lb/ft)
+    # ASTM A615 / A615M (14 Dec 2026, owner: the latest edition by default, the other system to
+    # choose).  "ASTM A615": the SI designations' nominal diameter (mm), area (mm2) and mass (kg/m)
+    # as ACI CODE-318M-25 Appendix D tabulates them (it cites ASTM A615/A615M-24; the -26 text was
+    # not available to read) - the same values as ACI 318M-19 Appendix B.
+    for no, d, a, w in ((3, 9.5, 71, .560), (4, 12.7, 129, .994), (5, 15.9, 199, 1.552), (6, 19.1, 284, 2.235),
+                        (7, 22.2, 387, 3.042), (8, 25.4, 510, 3.973), (9, 28.7, 645, 5.060), (10, 32.3, 819, 6.404),
+                        (11, 35.8, 1006, 7.907), (14, 43.0, 1452, 11.38), (18, 57.3, 2581, 20.24)):
+        out.append(dict(standard="ASTM A615", name=f"#{no}", diameter=d, area=float(a), mass=w))
+    # "ASTM A615 (inch-pound)": nominal diameter (in), area (in2) and weight (lb/ft) of the
+    # inch-pound designations (ACI 318-14 Appendix A table), converted exactly - the two systems
+    # are separate standards (A615/A615M 1.7); do not mix their values.
     for no, d, a, w in ((3, .375, .11, .376), (4, .5, .20, .668), (5, .625, .31, 1.043), (6, .75, .44, 1.502),
                         (7, .875, .60, 2.044), (8, 1.0, .79, 2.670), (9, 1.128, 1.00, 3.400), (10, 1.27, 1.27, 4.303),
                         (11, 1.41, 1.56, 5.313), (14, 1.693, 2.25, 7.650), (18, 2.257, 4.00, 13.600)):
-        # Round in decimal, once. 0.75 in is exactly 19.05 mm. Binary
-        # multiplication followed by round() yielded 19.0 instead of 19.1.
-        mm = (Decimal(str(d)) * Decimal("25.4")).quantize(Decimal(".1"), rounding=ROUND_HALF_UP)
-        out.append(dict(standard="ASTM A615", name=f"#{no}", diameter=float(mm), area=round(a * 645.16, 1),
-                        mass=round(w * 1.48816, 3)))
+        mm = float(Decimal(str(d)) * Decimal("25.4"))  # (exact: 0.75 in = 19.05 mm)
+        mm2 = float((Decimal(str(a)) * Decimal("645.16")).quantize(Decimal(".01"), rounding=ROUND_HALF_UP))
+        kg = float((Decimal(str(w)) * Decimal("1.4881639")).quantize(Decimal(".0001"), rounding=ROUND_HALF_UP))
+        # (names "#5 (in)": a size name is one size in a model - the SI "#5" is the default)
+        out.append(dict(standard="ASTM A615 (inch-pound)", name=f"#{no} (in)", diameter=mm, area=mm2, mass=kg))
     # JIS G3112: nominal diameters; area 0.7854 d^2 (4 significant figures), mass 0.785 S (3 s.f.)
     for nm, d in (("D6", 6.35), ("D10", 9.53), ("D13", 12.7), ("D16", 15.9), ("D19", 19.1), ("D22", 22.2),
                   ("D25", 25.4), ("D29", 28.6), ("D32", 31.8), ("D35", 34.9), ("D38", 38.1), ("D41", 41.3),

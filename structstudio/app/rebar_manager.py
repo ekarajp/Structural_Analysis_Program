@@ -80,7 +80,7 @@ class RebarSizesDialog(QtWidgets.QDialog):
         lay.addLayout(left, 1)
         side = QtWidgets.QVBoxLayout()
         self.btn_catalog = QtWidgets.QPushButton("Catalog...")
-        self.btn_catalog.setToolTip("Add sizes from the standards: TIS 20 / 24, ASTM A615, JIS G3112, EN 10080")
+        self.btn_catalog.setToolTip("Add sizes from the standards: TIS 20 / 24, ASTM A615 (SI or inch-pound), JIS G3112, EN 10080")
         self.btn_add = QtWidgets.QPushButton("Add Size")
         self.btn_add.setToolTip("A size of your own (type its name and diameter; area = pi d^2 / 4)")
         self.btn_delete = QtWidgets.QPushButton("Delete")
@@ -214,7 +214,9 @@ class RebarSizesDialog(QtWidgets.QDialog):
         if entry is None:
             return None
         nominal = entry.rebar_size(self.model.units)
-        if math.isclose(size.diameter, nominal.diameter, rel_tol=1e-12):
+        # (14 Dec 2026: the area too - ASTM A615 #5 was 200.0 mm2, 199 in the SI table)
+        if math.isclose(size.diameter, nominal.diameter, rel_tol=1e-12) and \
+                math.isclose(size.area, nominal.area, rel_tol=1e-9):
             return None
         return entry, nominal
 
