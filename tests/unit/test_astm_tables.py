@@ -102,3 +102,26 @@ def test_old_area_is_offered_only_with_consent(app, units):
         assert doc.undo() and doc.model.to_json() == before
     finally:
         w.reject()
+
+
+@pytest.mark.parametrize("units", ["kN m", "N mm", "kip in"])
+def test_ok_without_review_leaves_an_old_model_as_it_was(app, units):
+    """(review of 8095319) An old model whose #5 differs from the catalog in area and mass and
+    carries notes: opening the sizes and pressing OK, with no Review, changes nothing."""
+    from structstudio.app.document import Document
+    from structstudio.app.rebar_manager import RebarSizesDialog
+    m = _model("ASTM A615", {"#5", "#6"})
+    old = m.rebar_sizes["#5"]
+    old.area, old.mass, old.notes = 200.0 / 1e6 / m.units.factor("length") ** 2, None, "mark 17"
+    doc = Document(Model.from_json(m.convert_units(units).to_json()))
+    before = doc.model.to_json()
+    w = RebarSizesDialog(doc)
+    try:
+        w.table.selectRow(list(w.sizes).index("#5"))
+        assert w.btn_nominal.isEnabled()
+        icons = [j for j in range(5) if not w.table.item(list(w.sizes).index("#5"), j).icon().isNull()]
+        assert icons == [3, 4]
+        w.ok_button.click()
+        assert doc.model.to_json() == before and not doc.dirty and not doc.undo()
+    finally:
+        w.reject()
