@@ -4,31 +4,31 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 
 ## Build and machine
 
-- Build: Structural Studio 0.1.0, build `7dc45ddf94e1`
-- Recorded: 2026-12-14T04:52:39+07:00
-- System: Windows 10 (AMD64)
-- Python: 3.12.10
-- Solver: Intel MKL PARDISO (sparse Cholesky, 1 threads)
+- Build: Structural Studio 0.1.0, build `0fe6efd7fbb9`
+- Recorded: 2026-12-14T18:20:20+07:00
+- System: Linux 6.18.44-fc-v1607 (x86_64)
+- Python: 3.13.18
+- Solver: SciPy SuperLU (single thread)
 
 ## Installation check (`python -m structstudio.app --check`)
 
 ```
-OK     Python: 3.12.10 (G:\Structural Analysis Program\tools\python\Scripts\python.exe)
-OK     numpy: 2.5.5
+OK     Python: 3.13.18 (/usr/local/bin/python)
+OK     numpy: 2.5.3
 OK     scipy: 1.18.1
-OK     PySide6: 6.12.0
+OK     PySide6: 6.12.1
 OK     vtk: 9.7.2
 OK     openpyxl: 3.1.5
-OK     pypdf: 6.21.4
-OK     pypardiso: 0.4.7
+OK     pypdf: 6.17.0
+note   pypardiso: not installed (ModuleNotFoundError): the faster solver; without it the SciPy solver is used
 note   pyodbc: not installed (ModuleNotFoundError): Access databases; other files need nothing
-OK     Program: Structural Studio 0.1.0, build 7dc45ddf94e1 - G:\Structural Analysis Program\QA-Reports\Codex-Rebar-20261214\repo\structstudio
+OK     Program: Structural Studio 0.1.0, build 0fe6efd7fbb9 - /home/claude/studio/structstudio
 OK     Program files: whole
 OK     Program folder: all of the program is read from its own folder
 note   Kind of copy: a source folder under version control (a development copy)
-OK     Recovery folder: can be written: G:\Structural Analysis Program\QA-Reports\Codex-Rebar-20261214\acceptance\runtime\record\LOCALAPPDATA\StructuralStudio\recovery
-OK     Temporary folder: can be written: G:\Structural Analysis Program\QA-Reports\Codex-Rebar-20261214\acceptance\runtime\record\TEMP
-OK     Solver (default): Intel MKL PARDISO (sparse Cholesky, 1 threads): cantilever within 3.3e-16 of PL/EA and PL^3/3EI
+OK     Recovery folder: can be written: /root/.structstudio/recovery
+OK     Temporary folder: can be written: /tmp
+OK     Solver (default): SciPy SuperLU (single thread): cantilever within 0.0e+00 of PL/EA and PL^3/3EI
 OK     Solver (fallback, SciPy): SciPy SuperLU (single thread): cantilever within 0.0e+00 of PL/EA and PL^3/3EI
 OK     PDF sheets: control sheet read: 1 page, 4 lines, 155.222 mm
 Nothing failed on this machine
@@ -37,12 +37,13 @@ This checks this machine; it is not the test of a clean installation.
 
 ## Tests
 
-From `result.xml`: 3487 passed, 0 failed, 348 skipped (3835 in all, 25.4 min of test time).
+From `full17.xml`: 3447 passed, 0 failed, 351 skipped (3798 in all, 21.8 min of test time).
 
 | Folder | Passed | Failed | Skipped |
 |---|---|---|---|
-| `tests/unit` | 3317 | 0 | 348 |
-| `tests/verification` | 155 | 0 | 0 |
+| `(a file not collected)` | 0 | 0 | 1 |
+| `tests/unit` | 3282 | 0 | 345 |
+| `tests/verification` | 150 | 0 | 5 |
 | `tests/xcheck` | 15 | 0 | 0 |
 
 Verification and cross-check sets, by file:
@@ -51,7 +52,7 @@ Verification and cross-check sets, by file:
 |---|---|---|
 | `tests/verification/test_csi_examples.py` | Acceptance tests against the CSI ETABS verification manual. | 6 passed, 0 failed, 0 skipped |
 | `tests/verification/test_csi_tables_examples.py` | Real CSI files converted by the installed programs (scripts/Export-CsiSamples.cmd): | 102 passed, 0 failed, 0 skipped |
-| `tests/verification/test_etabs_e2k_examples.py` | CSI ETABS verification suite (Analysis Examples 2, 5, 6, 7, 8, 9, 15) run from the ETABS text model files exported by scripts/Export-VerificationModels.cmd. | 47 passed, 0 failed, 0 skipped |
+| `tests/verification/test_etabs_e2k_examples.py` | CSI ETABS verification suite (Analysis Examples 2, 5, 6, 7, 8, 9, 15) run from the ETABS text model files exported by scripts/Export-VerificationModels.cmd. | 42 passed, 0 failed, 5 skipped |
 | `tests/xcheck/test_nonlinear_xcheck.py` | Nonlinear cross-checks against OpenSees (skipped without openseespy). | 14 passed, 0 failed, 0 skipped |
 | `tests/xcheck/test_opensees_xcheck.py` | Cross-check against OpenSeesPy on random structures (skipped without openseespy). | 1 passed, 0 failed, 0 skipped |
 
@@ -63,10 +64,17 @@ Skipped, by reason:
 - 13 x runs in the child interpreter (test_sections_in_subprocess)
 - 11 x runs in the child interpreter (test_window_cases_in_subprocess)
 - 7 x runs in the child interpreter (test_wizard_in_subprocess)
-- 5 x needs a virtual screen (xvfb-run)
-- 4 x needs a virtual screen of a given size (xvfb-run)
+- 4 x could not import 'pypardiso': No module named 'pypardiso'
 - 2 x no mass along the track: no mode
+- 1 x collection skipped
+- 1 x MKL PARDISO not available
 - 1 x a Qt application exists in this process
+- 1 x could not import 'ezdxf': No module named 'ezdxf'
+- 1 x reference file not in this copy: Example15d2.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
+- 1 x reference file not in this copy: Example15e1.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
+- 1 x reference file not in this copy: Example15e2.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
+- 1 x reference file not in this copy: Example15f1.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
+- 1 x reference file not in this copy: Example15f2.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
 
 Failed:
 

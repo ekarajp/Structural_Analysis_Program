@@ -172,16 +172,18 @@ def test_rb07_inactive_pattern_cannot_shorten_a_mixed_hand_cage_lap(unit, revers
     r.free_bars[3].size = "DB32"
     if reverse:
         r.free_bars.reverse()
-    # Existing project convention for extra bars placed by hand: the common
-    # lap must cover their own individual laps. No single pattern is active.
-    expected = 1.3 * 400 * .032 / (1.7 * 28 ** .5)
+    # Changed on purpose, 14 Dec 2026 (owner): bars placed by hand lap as ACI 318-19
+    # 25.5.2.2 asks of the bars that meet - DB32 below meets DB16 above: the greater of
+    # ld DB32 = 400 x 32 / (1.7 sqrt 28) = 1422.925 and the lap of DB16 = 1.3 x 400 x 16 /
+    # (2.1 sqrt 28) = 748.730 mm.  (It was each hand bar's own lap, 1.3 ld DB32 = 1849.803.)
+    expected = max(400 * .032 / (1.7 * 28 ** .5), 1.3 * 400 * .016 / (2.1 * 28 ** .5))
     for dormant in ("DB16", "DB32", "INACTIVE", ""):
         r.bar_size = dormant
         z = Model.from_json(m.convert_units(unit).to_json())
         d = splice_details(z, "C0", "U0")
         assert d["kind"] == "lap" and d["exact"] == pytest.approx(expected, abs=1e-9)
         assert d["sizes"] == ("DB32", "DB16")
-        assert "DB32" in d["rule"] and "1850 mm" in schedule(z)
+        assert "ld of DB32" in d["rule"] and "25.5.2.2" in d["rule"] and "1423 mm" in schedule(z)
         assert not model_bars(z, ["C0", "U0"]).splice
 
 
@@ -197,3 +199,33 @@ def test_rb07_a_rotated_transition_does_not_add_a_false_offset(angle):
     assert len(model_bars(m, ["C0", "U0"]).splice) == 2
     assert "Bar end offset 1 mm." in schedule(m)
     assert all("Bar end offset 1 mm." in p for p in sp["problems"] if "Bar end offset" in p)
+
+
+@pytest.mark.parametrize("unit", ["kN m", "N mm"])
+def test_rb07_hand_laps_follow_the_bars_that_meet(unit):
+    """14 Dec 2026 (owner): ACI 318-19 25.5.2.2 for each pair of bars placed by hand that meet.
+    f'c 28, fy 400: lap DB16 = 1.3 x 400 x 16 / (2.1 sqrt 28) = 748.730, ld DB32 = 400 x 32 /
+    (1.7 sqrt 28) = 1422.925, lap DB32 = 1.3 x 1422.925 = 1849.803 mm."""
+    lap16 = 1.3 * 400 * .016 / (2.1 * 28 ** .5)
+    ld32 = 400 * .032 / (1.7 * 28 ** .5)
+    m = manual()
+    for name in ("C0", "U0"):
+        for bar in m.frames[name].rebar.free_bars:
+            bar.size = "DB16"
+    for name in ("C0", "U0"):  # (DB32 in line with DB32: the DB32 lap)
+        m.frames[name].rebar.free_bars[3].size = "DB32"
+    z = Model.from_json(m.convert_units(unit).to_json())
+    assert splice_details(z, "C0", "U0")["exact"] == pytest.approx(1.3 * ld32, abs=1e-9)
+    m.frames["U0"].rebar.free_bars[3].size = "DB16"  # (DB32 meets DB16: 25.5.2.2)
+    z = Model.from_json(m.convert_units(unit).to_json())
+    assert splice_details(z, "C0", "U0")["exact"] == pytest.approx(ld32, abs=1e-9)
+    m.frames["C0"].rebar.free_bars[3].size = "DB16"  # (all DB16)
+    z = Model.from_json(m.convert_units(unit).to_json())
+    assert splice_details(z, "C0", "U0")["exact"] == pytest.approx(lap16, abs=1e-9)
+    for bar in m.frames["U0"].rebar.free_bars:  # (bars above not in line: still the lap, never ld)
+        bar.y2 += 0.02
+    z = Model.from_json(m.convert_units(unit).to_json())
+    assert splice_details(z, "C0", "U0")["exact"] == pytest.approx(lap16, abs=1e-9)
+    m.frames["C0"].rebar.free_bars[0].size = "DB32"  # (a DB32 with no bar in line: with DB16 above)
+    z = Model.from_json(m.convert_units(unit).to_json())
+    assert splice_details(z, "C0", "U0")["exact"] == pytest.approx(ld32, abs=1e-9)

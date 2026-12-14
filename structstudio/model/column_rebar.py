@@ -285,7 +285,7 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
     # A hand-only cage can have a saved pattern size which is not used by
     # any of its bars. Work from the sizes actually present at each end.
     sizes = model.rebar_sizes
-    primary, extra = [], []
+    primary, extra, table = [], [], {}
     for r, frame in ((lo, lower), (up, upper)):
         data = _splice_data(model, frame, r)
         if data is None:
@@ -295,6 +295,7 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
                                    "Splice unresolved. No sleeve shown.")
             return out
         names, rows = data
+        table[frame] = rows
         # An inactive pattern is not a primary bar. An empty manual size
         # has already inherited r.bar_size in column_bar_counts. Otherwise
         # changing that hidden field must never change the joint length.
@@ -343,13 +344,19 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
         out["length"] = max(large["ld"], small["lap"])
         ctl = f"ld of {s_large}" if large["ld"] >= small["lap"] else f"lap of {s_small}"
         out["rule"] = f"{ctl} governs (ACI 318-19 25.5.2.2)"
-    for size, frame, d in extra:
-        # (one lap length for the joint: a bar by hand of another size that needs a longer lap
-        # governs - its own lap, never less than what 25.5.2.2 asks of a pair with it)
-        if d["lap"] > out["length"] + 1e-9:
-            out["length"] = d["lap"]
-            out["governs"] = frame
-            out["rule"] = f"lap of {size} (placed by hand, {frame}) governs"
+    if extra:
+        # Bars placed by hand (14 Dec 2026): each lap as ACI 318-19 25.5.2.2 asks of the two bars
+        # that meet - one size: its lap; two sizes: the greater of ld of the larger and the lap of
+        # the smaller.  A bar with no bar in line on the other side is taken with the longest of
+        # the bars there.  (It was each hand bar's own lap: DB32 to DB16 1,849.8 mm for 1,422.9.)
+        need = _hand_laps(model, lower, upper, lo, up, table)
+        if need is not None:
+            length, rule, governs = need
+            out["length"], out["rule"] = length, rule
+            if governs:
+                out["governs"] = governs
+            else:
+                out.pop("governs", None)
     if seismic_on(model) and frame_kind(model) == "special":
         half = clear_height(model, upper) * L / 2.0
         out["start"] = max(0.0, half - out["length"] / 2.0)
@@ -358,6 +365,57 @@ def column_splice(model, lower: str, upper: Optional[str], r_lower=None, r_upper
             out["problems"].append(f"lap {out['length'] * 1000:.0f} > half the clear height {half * 1000:.0f} mm "
                                    "(ACI 318-19 18.7.4.4)")
     return out
+
+
+def _pair_lap(model, a, b):
+    """The lap of two bars that meet, ``a`` / ``b`` = (size, development row, frame): one size -
+    the longer of their laps; two sizes - the greater of ld of the larger and the lap of the
+    smaller (ACI 318-19 25.5.2.2).  (length, rule, frame whose length governs or None)."""
+    D = model.rebar_sizes
+    (s1, d1, f1), (s2, d2, f2) = a, b
+    if abs(D[s1].diameter - D[s2].diameter) < 1e-12:
+        (s, d, f) = a if d1["lap"] >= d2["lap"] else b
+        if abs(d1["lap"] - d2["lap"]) > 1e-6:  # (one size, two concretes or steels: whose lap)
+            return d["lap"], f"lap of {s} ({f}) governs", f
+        return d["lap"], f"lap of {s}", None
+    (sl, large, fl), (ss, small, fs) = (a, b) if D[s1].diameter > D[s2].diameter else (b, a)
+    if large["ld"] >= small["lap"]:
+        return large["ld"], f"ld of {sl} governs (ACI 318-19 25.5.2.2)", fl
+    return small["lap"], f"lap of {ss} governs (ACI 318-19 25.5.2.2)", fs
+
+
+def _hand_laps(model, lower: str, upper: str, lo, up, table: dict):
+    """The joint's lap with bars placed by hand: the longest that a pair of bars meeting there
+    asks (``_pair_lap``).  Pairs are the bars on one line (as the 3-D bars place them, sizes
+    alike or not); a bar with no bar in line is taken with each size on the other side (the
+    longest of those).  None when the bars' places are not known (the caller keeps its own)."""
+    try:
+        from ..app.rebar_3d import column_bars, column_joint
+    except ImportError:
+        return None
+    secs = [model.frame_sections.get(model.frames[n].section) for n in (lower, upper)]
+    if any(sec is None for sec in secs):
+        return None
+    bars = [[s for _, _, s in column_bars(model, r, sec)] for r, sec in ((lo, secs[0]), (up, secs[1]))]
+    if not bars[0] or not bars[1] or any(s not in table[f] for f, b in zip((lower, upper), bars) for s in b):
+        return None
+    j = column_joint(model, lower, upper, r_lower=lo, r_upper=up, mechanical=False)
+    met = []
+    if j is not None:
+        met = list(j["pairs"]) + list(j["size_conflicts"])
+    seen_lo = {i for i, _ in met}
+    seen_up = {k for _, k in met}
+    combos = {(bars[0][i], bars[1][k]) for i, k in met}
+    combos |= {(bars[0][i], t) for i in range(len(bars[0])) if i not in seen_lo for t in set(bars[1])}
+    combos |= {(s, bars[1][k]) for k in range(len(bars[1])) if k not in seen_up for s in set(bars[0])}
+    best = None
+    for s, t in sorted(combos):
+        got = _pair_lap(model, (s, table[lower][s], lower), (t, table[upper][t], upper))
+        if best is None or got[0] > best[0] + 1e-12:
+            best = got
+    if best is None:
+        return None
+    return best
 
 
 def _match_bars(model, lower: str, upper: str, lo, up, out: dict) -> None:

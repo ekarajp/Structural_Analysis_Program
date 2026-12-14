@@ -415,8 +415,10 @@ def test_3d_hand_tie_round_bars_is_hooked_and_its_closing_end_lifted():
 
 
 def test_a_bar_by_hand_of_a_larger_size_governs_the_lap():
-    """One lap length for the joint: DB20 laps 1.156 m here; a DB32 placed by hand needs 1.850 m
-    (its own class B lap) - before, the joint kept the DB20 lap."""
+    """One lap length for the joint: DB20 laps 1.156 m here; a DB32 placed by hand (no bar in line
+    above, so taken with the DB20 there) needs the greater of ld DB32 = 1.423 m and the lap of
+    DB20 (ACI 318-19 25.5.2.2) - before 13 Dec the joint kept the DB20 lap.  Changed on purpose,
+    14 Dec 2026 (owner): it was the DB32's own class B lap, 1.850 m."""
     from structstudio.model.column_rebar import FreeBar, column_splice
     from structstudio.model.reinforcement import set_lengths
     m = two_storey()
@@ -426,9 +428,11 @@ def test_a_bar_by_hand_of_a_larger_size_governs_the_lap():
     assert column_splice(m, "C0", "U0")["length"] == pytest.approx(base["length"])
     _bars(m).free_bars = [FreeBar(0.0, 0.0, "DB32")]
     sp = column_splice(m, "C0", "U0")
-    own = {x["size"]: x["bottom"]["lap"] for x in set_lengths(m, "Column", _bars(m), ["C40"])}
-    assert sp["length"] == pytest.approx(own["DB32"]) and own["DB32"] > own["DB20"]
-    assert sp["rule"] == "lap of DB32 (placed by hand, C0) governs" and sp["governs"] == "C0"
+    rows = {x["size"]: x["bottom"] for x in set_lengths(m, "Column", _bars(m), ["C40"])}
+    assert sp["length"] == pytest.approx(max(rows["DB32"]["ld"], rows["DB20"]["lap"]))
+    assert sp["length"] == pytest.approx(400 * 0.032 / (1.7 * math.sqrt(28)), rel=1e-9)  # (f'c 28, fy 400)
+    assert sp["length"] < rows["DB32"]["lap"]
+    assert sp["rule"] == "ld of DB32 governs (ACI 318-19 25.5.2.2)" and sp["governs"] == "C0"
     _bars(m).free_bars = [FreeBar(0.0, 0.0, "No14")]  # (may not be lapped: 25.5.1.1)
     sp = column_splice(m, "C0", "U0")
     assert sp["kind"] == "mechanical" and "No14: ACI 318-19 25.5.1.1" in sp["rule"]

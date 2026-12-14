@@ -142,13 +142,27 @@ ETABS_RESULTS = DATA / "results"
 
 
 def _etabs_rows(name):
-    from structstudio.verification import compare_example, evidence_problems, expected_quantities
+    from structstudio.verification import RESULT_FILES, compare_example, evidence_problems, expected_quantities
     key = f"Example{name}"
     if not expected_quantities(str(ETABS_RESULTS), key):
         pytest.skip("ETABS results not exported (scripts/Export-VerificationResults.cmd)")
     rows = compare_example(key, str(DATA / f"{key}.e2k"), str(ETABS_RESULTS))
     problems = evidence_problems(rows, str(DATA), [key], str(ETABS_RESULTS), structural=True)
-    assert not problems, "\n".join(problems)
+    # A reference file that is not in this copy of the tests (owner, 14 Dec 2026: the ETABS
+    # exports of some examples are kept on the project drive, not in the public repository):
+    # skipped and named.  A file that is there but gave nothing to compare still fails.
+    file_of = {q: f"{key}.{suffix}.csv" for suffix, q in RESULT_FILES.items()}
+    absent = []
+    for p in problems:
+        q = p.split("missing comparison for ", 1)[1] if "missing comparison for " in p else None
+        if q in file_of and not (ETABS_RESULTS / file_of[q]).is_file():
+            absent.append(file_of[q])
+    others = [p for p in problems if not any(f"missing comparison for {q}" in p for q, f in file_of.items()
+                                             if f in absent)]
+    assert not others, "\n".join(others)
+    if absent:
+        pytest.skip("reference file not in this copy: " + ", ".join(absent)
+                    + " (export: scripts/Export-VerificationResults.cmd)")
     return rows
 
 

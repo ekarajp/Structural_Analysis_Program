@@ -60,7 +60,7 @@ def inventory(root):
     packages = {}
     for group, specs in groups.items():
         for spec in specs:
-            key = re.split(r"[<>=!~ ;\[]", spec, 1)[0]
+            key = re.split(r"[<>=!~ ;\[]", spec, maxsplit=1)[0]
             if key not in packages:
                 rec = packages[key] = {"groups": [], "declared": spec, "review": "Pending"}
                 try:
