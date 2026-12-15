@@ -276,6 +276,9 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set], cols_at: Option
         if r is None or not sp.frames or sp.frames[0] not in places:
             continue
         out.frames.extend(f for f in sp.frames if f not in out.frames)
+        from ..model.reinforcement import hand_only_section
+        if any(hand_only_section(m, m.frames[f].section) for f in sp.frames if f in m.frames):
+            continue  # (2026-12-15: a Section Designer section - its bars and stirrups placed by hand, below)
         owner = sp.frames[0]
         width = width_over(g.start, g.end)  # (the span's least width: its through bars fit every frame)
         ends = end_info(m, sp, r)
@@ -442,11 +445,13 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set], cols_at: Option
         if line2 is None:
             continue
         ring2, n_close = line2
+        from ..model.reinforcement import hand_only_section
+        centroid = hand_only_section(m, m.frames[sp.frames[0]].section)
         for st in tie_stations(e["a"], e["b"], tie.spacing):
             pl, t = where(st)
             if pl is None:
                 continue
-            vmid = (pl.hi[0] + pl.lo[0]) / 2
+            vmid = 0.0 if centroid else (pl.hi[0] + pl.lo[0]) / 2
             ring = pl.at_many(t, vmid + ring2[:, 0] / L, ring2[:, 1] / L)
             if n_close:
                 ring[-n_close:] += pl.ax[0] * (td / L)  # (the closing hook beside the first)
@@ -464,7 +469,12 @@ def hand_bar_points(model, e: dict, where, run, L: float) -> Optional[np.ndarray
     db = _sizes(model).get(bar.size, 0.0)
     if db <= 0 or e["b"] - e["a"] <= 1e-9:
         return None
-    pts = run(e["a"], e["b"], lambda pl: (pl.hi[0] + pl.lo[0]) / 2 + bar.y2, bar.y3)
+    from ..model.reinforcement import hand_only_section
+    sec0 = model.frames[e["span"].frames[0]].section if e["span"].frames else ""
+    if hand_only_section(model, sec0):  # (2026-12-15: a Section Designer section - from its centroid)
+        pts = run(e["a"], e["b"], lambda pl: bar.y2, bar.y3)
+    else:
+        pts = run(e["a"], e["b"], lambda pl: (pl.hi[0] + pl.lo[0]) / 2 + bar.y2, bar.y3)
     if len(pts) < 2:
         return None
     hk = hooks_of(model, bar.size, db)
@@ -522,9 +532,10 @@ def column_bar_xy(model, r, sec) -> List[tuple]:
 def column_bars(model, r, sec) -> List[tuple]:
     """[(y2, y3, size)] of every longitudinal bar of a column (m from the section's centre): the
     pattern (when on), then the bars placed by hand (2026-12-13), each with its size."""
-    from ..model.reinforcement import column_free_bars, column_pattern_on
+    from ..model.reinforcement import column_free_bars, column_pattern_on, hand_only_section
     L = model.units.factor("length")
-    out = [(y2, y3, r.bar_size) for y2, y3 in (_pattern_xy(model, r, sec) if column_pattern_on(r) else [])]
+    on = column_pattern_on(r) and not (sec is not None and hand_only_section(model, sec.name))
+    out = [(y2, y3, r.bar_size) for y2, y3 in (_pattern_xy(model, r, sec) if on else [])]
     out += [(b.y2 * L, b.y3 * L, b.size or r.bar_size) for b in column_free_bars(r)]
     return out
 
@@ -828,6 +839,8 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     R = _col_tie_R(m, r, td, db) / L
     c = (cover + td / 2)
     hand_ties = hand_tie_lines(m, r, sec, td, hk)
+    from ..model.reinforcement import hand_only_section
+    hand_only = hand_only_section(m, sec.name)
     for k_tie, st in enumerate(sts):
         t = st / length if up > 0 else 1.0 - st / length
         turn = k_tie + 2 * level  # (the hooks staggered from one tie to the next, 25.7.2.3.1 / 25.3.5)
@@ -836,6 +849,8 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
             if n_close:  # (the closing hook beside the opening one)
                 line[-n_close:] += axis * (td / L)
             out.tie.append((line, td, name, r.tie_size))
+        if hand_only:  # (2026-12-15: a Section Designer section - the ties drawn by hand only)
+            continue
         if circular:
             ring = circular_hoop(pl, t, (d2 / 2 - c) / L, R, hk["tie_ext90"] / L, max(r.bars_total, 0), turn,
                                  axis * (td / L), L)

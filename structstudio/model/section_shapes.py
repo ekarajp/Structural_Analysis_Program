@@ -1336,7 +1336,7 @@ def designer_parts(geometry) -> Dict[Optional[str], Tuple[List[np.ndarray], List
             by[k] = []
             order.append(k)
         by[k].append(g)
-    hole_polys = designer_polygons(holes)[0] if holes else []
+    hole_polys = designer_polygons(holes)[1] if holes else []  # (2026-12-15: the holes - were dropped)
     out = {}
     for i, k in enumerate(order):
         sol = designer_polygons(by[k])[0]

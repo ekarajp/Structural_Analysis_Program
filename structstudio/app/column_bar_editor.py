@@ -25,7 +25,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.column_rebar import ColumnRebar, FreeBar, FreeTie
 from ..model.reinforcement import (TIE_ON_BAR, clear_need, column_layout_problems, column_steel_area,
-                                   column_unheld_bars, section_shape)
+                                   column_unheld_bars, outline_clearance, section_shape)
 from .reinforcement_dialogs import sizes_by_diameter
 from .reinforcement_views import draw_hand_ties
 
@@ -144,8 +144,8 @@ class BarCanvas(QtWidgets.QWidget):
         r = self.rect().adjusted(30, 24, -30, -30)
         if not self.shape:
             return 1.0, r.center().x(), r.center().y()
-        w = self.shape.get("d") or self.shape["b"]
-        h = self.shape.get("d") or self.shape["h"]
+        w = self.shape.get("d") or self.shape["b"] + 2 * abs(self.shape.get("c3", 0.0))
+        h = self.shape.get("d") or self.shape["h"] + 2 * abs(self.shape.get("c2", 0.0))
         s = min(r.width() / w, r.height() / h)
         return s, r.center().x(), r.center().y()
 
@@ -192,7 +192,7 @@ class BarCanvas(QtWidgets.QWidget):
                 cands += [(b[0] if axis == "2" else b[1], "align") for b in others]
             if self.snap_edges:
                 cands += [(0.0, "axis")]
-                if "d" not in (self.shape or {}):
+                if "d" not in (self.shape or {}) and "outline" not in (self.shape or {}):
                     cands += [(edge, "edge"), (-edge, "edge")]
             for c, kind in cands:
                 d = abs(v - c)
@@ -460,10 +460,14 @@ class BarCanvas(QtWidgets.QWidget):
             return
         s, cx, cy = self._frame()
         circle = "d" in self.shape
+        drawn = "outline" in self.shape  # (2026-12-15: a Section Designer outline)
         concrete = QtGui.QColor("#4a4f57" if dark else "#e3e3e0")
         p.setPen(QtGui.QPen(fg, 1.2))
         p.setBrush(concrete)
-        if circle:
+        if drawn:
+            clip = outline_path(self.shape, s, cx, cy)
+            p.drawPath(clip)
+        elif circle:
             R = self.shape["d"] / 2 * s
             p.drawEllipse(QtCore.QPointF(cx, cy), R, R)
             clip = QtGui.QPainterPath()
@@ -481,7 +485,8 @@ class BarCanvas(QtWidgets.QWidget):
             gc = QtGui.QColor(fg)
             gc.setAlpha(40)
             p.setPen(QtGui.QPen(gc, 1))
-            half = (self.shape.get("d") or max(self.shape["b"], self.shape["h"])) / 2
+            half = (self.shape.get("d") or max(self.shape["b"], self.shape["h"])) / 2 + \
+                max(abs(self.shape.get("c2", 0.0)), abs(self.shape.get("c3", 0.0)))
             n = int(half / self.grid_step) + 1
             for i in range(-n, n + 1):
                 x = cx + i * self.grid_step * s
@@ -494,7 +499,8 @@ class BarCanvas(QtWidgets.QWidget):
         ac.setAlpha(110)
         pen = QtGui.QPen(ac, 1, QtCore.Qt.DashDotLine)
         p.setPen(pen)
-        ext = (self.shape.get("d") or max(self.shape["b"], self.shape["h"])) / 2 * s + 14
+        ext = ((self.shape.get("d") or max(self.shape["b"], self.shape["h"])) / 2 +
+               max(abs(self.shape.get("c2", 0.0)), abs(self.shape.get("c3", 0.0)))) * s + 14
         p.drawLine(QtCore.QPointF(cx - ext, cy), QtCore.QPointF(cx + ext, cy))
         p.drawLine(QtCore.QPointF(cx, cy - ext), QtCore.QPointF(cx, cy + ext))
         p.setPen(fg)
@@ -505,7 +511,12 @@ class BarCanvas(QtWidgets.QWidget):
         p.setBrush(QtCore.Qt.NoBrush)
         p.setPen(QtGui.QPen(tie, max(1.0, self.tie_d * s)))
         c = self.cover + self.tie_d / 2
-        if circle:
+        if drawn:  # (no ties of its own: those drawn by hand only - the cover dashed)
+            lim = QtGui.QColor(tie)
+            lim.setAlpha(120)
+            p.setPen(QtGui.QPen(lim, 1, QtCore.Qt.DashLine))
+            p.drawText(QtCore.QPointF(6, self.height() - 8), f"cover {self.cover * 1000:.0f} mm from each face")
+        elif circle:
             rr = (self.shape["d"] / 2 - c) * s
             p.drawEllipse(QtCore.QPointF(cx, cy), rr, rr)
         else:
@@ -515,7 +526,9 @@ class BarCanvas(QtWidgets.QWidget):
         lim = QtGui.QColor(tie)
         lim.setAlpha(120)
         p.setPen(QtGui.QPen(lim, 1, QtCore.Qt.DashLine))
-        if circle:
+        if drawn:
+            pass
+        elif circle:
             p.drawEllipse(QtCore.QPointF(cx, cy), e2 * s, e2 * s)
         elif e2 > 0 and e3 > 0:
             p.drawRect(QtCore.QRectF(cx - e3 * s, cy - e2 * s, 2 * e3 * s, 2 * e2 * s))
@@ -592,6 +605,19 @@ class BarCanvas(QtWidgets.QWidget):
             band.setAlpha(30)
             p.setBrush(band)
             p.drawRect(self._band)
+
+
+def outline_path(shape: dict, s: float, cx: float, cy: float) -> QtGui.QPainterPath:
+    """(2026-12-15) The concrete of a Section Designer outline (:func:`designer_outline`) as a
+    path at scale ``s`` px/m about (cx, cy): its solids less its holes."""
+    path = QtGui.QPainterPath()
+    path.setFillRule(QtCore.Qt.OddEvenFill)
+    for P in list(shape.get("outline") or []) + list(shape.get("holes") or []):
+        if len(P) < 3:
+            continue
+        path.addPolygon(QtGui.QPolygonF([QtCore.QPointF(cx + y3 * s, cy - y2 * s) for y2, y3 in P] +
+                                        [QtCore.QPointF(cx + P[0][1] * s, cy - P[0][0] * s)]))
+    return path
 
 
 def _seg_dist(p: QtCore.QPointF, a: QtCore.QPointF, b: QtCore.QPointF) -> float:
@@ -743,6 +769,11 @@ class ColumnBarEditor(QtWidgets.QDialog):
         pl.addWidget(self.pattern_on)
         pl.addWidget(self.make_free)
         side.addWidget(pg)
+        from ..model.reinforcement import hand_only_section
+        self.hand_only = hand_only_section(model, section)  # (2026-12-15: a Section Designer section)
+        if self.hand_only:
+            pg.setEnabled(False)
+            pg.setToolTip("Section Designer section: bars placed by hand only")
         body.addLayout(side, 2)
         lay.addLayout(body, 1)
         self.cursor = QtWidgets.QLabel(" ")
@@ -766,7 +797,7 @@ class ColumnBarEditor(QtWidgets.QDialog):
         cv.diam = diam
         cv.k, cv.unit, cv.places = k, unit, places
         cv.pattern_bars = [(y2, y3, diam(sz)) for y2, y3, sz in pattern_bars]
-        cv.pattern_on = bool(getattr(r, "pattern", True))
+        cv.pattern_on = bool(getattr(r, "pattern", True)) and not self.hand_only
         cv.bars = [{"y2": b.y2 * L, "y3": b.y3 * L, "size": b.size or r.bar_size}
                    for b in getattr(r, "free_bars", [])]
         cv.ties = []
@@ -908,7 +939,10 @@ class ColumnBarEditor(QtWidgets.QDialog):
         for i, b in enumerate(cv.bars):
             db = self.diam(b["size"])
             e2, e3 = cv.reach(db)
-            if cv.shape and "d" in cv.shape:
+            if cv.shape and "outline" in cv.shape:
+                if outline_clearance(cv.shape, b["y2"], b["y3"]) < cv.cover + cv.tie_d + db / 2 - 1e-4:
+                    out.add(i)
+            elif cv.shape and "d" in cv.shape:
                 if math.hypot(b["y2"], b["y3"]) > e2 + 1e-4:
                     out.add(i)
             elif abs(b["y2"]) > e2 + 1e-4 or abs(b["y3"]) > e3 + 1e-4:

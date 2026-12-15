@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence
 
 from .base import q
 
@@ -408,7 +408,9 @@ def column_layout_problems(model, r, section: str) -> List[str]:
         y2, y3, sz, db = bars[i]
         if not db:
             continue  # (a size not defined: said by the size check)
-        if "d" in shape:
+        if "outline" in shape:  # (2026-12-15: a Section Designer outline - from its nearest face)
+            beyond = (c + td + db / 2) - outline_clearance(shape, y2, y3)
+        elif "d" in shape:
             beyond = math.hypot(y2, y3) - (shape["d"] / 2 - c - td - db / 2)
         else:
             beyond = max(abs(y2) - (shape["h"] / 2 - c - td - db / 2), abs(y3) - (shape["b"] / 2 - c - td - db / 2))
@@ -789,12 +791,111 @@ def ring_fit(d: float, cover: float, tie_d: float, n: int, db: float, aggregate:
     return gap >= need - 1e-9, gap, need
 
 
+# ------------------------------------------------------- Section Designer: bars placed by hand
+# (2026-12-15) A Section Designer section with concrete in it takes reinforcing bars only when
+# its "Rebar placed by hand" option is on (``params["rebar"]``) - and then only bars and ties
+# placed by hand (no layers or pattern): its outline is drawn and the fit checked against it.
+def _designer_has_concrete(model, s) -> bool:
+    mats = model.materials
+
+    def concrete(name):
+        return (getattr(mats.get(name), "type", "") or "").startswith("Concrete")
+    if concrete(s.material) and any(not g.get("hole") and not g.get("material") for g in s.geometry or []):
+        return True
+    return any(not g.get("hole") and g.get("material") and concrete(g["material"]) for g in s.geometry or [])
+
+
+def designer_rebar_allowed(model, section: str) -> bool:
+    """A Section Designer section with concrete in it and "Rebar placed by hand" on."""
+    s = model.frame_sections.get(section)
+    return (s is not None and s.shape == "Section Designer" and bool((s.params or {}).get("rebar"))
+            and _designer_has_concrete(model, s))
+
+
+def hand_only_section(model, section: str) -> bool:
+    """Bars placed by hand only (no layers, pattern or stirrups / ties of the section's own):
+    a Section Designer section that takes bars."""
+    return designer_rebar_allowed(model, section)
+
+
+def designer_outline(model, section: str) -> Optional[dict]:
+    """{"b", "h", "c2", "c3", "outline": [[(y2, y3)] each solid], "holes": [[(y2, y3)]]} in m
+    about the centroid (y2 up, y3 across - local 2 and 3) of a Section Designer section's
+    concrete: its size (b across, h up) and the middle of that from the centroid (c2, c3); None
+    when it has none.  Bars placed by hand in it are placed from the centroid."""
+    s = model.frame_sections.get(section)
+    if s is None or not s.geometry:
+        return None
+    from .section_shapes import designer_parts, designer_properties
+    L = model.units.factor("length")
+    try:
+        p, _mesh = designer_properties(s.geometry, False)
+        parts = designer_parts(s.geometry)
+    except Exception:  # (a drawing that cannot be read: nothing to place bars in)
+        return None
+    mats = model.materials
+    solids, holes = [], []
+    for mat, (sol, hol) in parts.items():
+        name = mat or s.material
+        if not (getattr(mats.get(name), "type", "") or "").startswith("Concrete"):
+            holes += [P for P in sol]  # (steel in the concrete: no bars there)
+            continue
+        solids += list(sol)
+        holes += list(hol)
+    if not solids:
+        return None
+
+    def loc(P):
+        return [((float(y) - p.yc) * L, (float(x) - p.xc) * L) for x, y in P]
+    out = {"outline": [loc(P) for P in solids], "holes": [loc(P) for P in holes]}
+    ys = [q[0] for P in out["outline"] for q in P]
+    xs = [q[1] for P in out["outline"] for q in P]
+    # its size, and the middle of it from the centroid (the bars' places are from the centroid)
+    out["h"], out["b"] = max(ys) - min(ys), max(xs) - min(xs)
+    out["c2"], out["c3"] = (max(ys) + min(ys)) / 2, (max(xs) + min(xs)) / 2
+    return out
+
+
+def _seg_distance(py, px, ay, ax, by, bx) -> float:
+    dy, dx = by - ay, bx - ax
+    n2 = dy * dy + dx * dx
+    t = 0.0 if n2 <= 0 else max(0.0, min(1.0, ((py - ay) * dy + (px - ax) * dx) / n2))
+    return math.hypot(py - (ay + t * dy), px - (ax + t * dx))
+
+
+def _inside(P, y2, y3) -> bool:
+    inside = False
+    n = len(P)
+    for i in range(n):
+        (ay, ax), (by, bx) = P[i], P[(i + 1) % n]
+        if (ay > y2) != (by > y2):
+            x = ax + (y2 - ay) * (bx - ax) / (by - ay)
+            if y3 < x:
+                inside = not inside
+    return inside
+
+
+def outline_clearance(shape: dict, y2: float, y3: float) -> float:
+    """How far (m) a point (y2, y3) is inside the concrete of an outline (:func:`designer_outline`)
+    from its nearest face (a hole's edge too); negative outside it."""
+    loops = list(shape.get("outline") or []) + list(shape.get("holes") or [])
+    d = min((_seg_distance(y2, y3, *P[i], *P[(i + 1) % len(P)]) for P in loops for i in range(len(P))),
+            default=0.0)
+    inside = any(_inside(P, y2, y3) for P in shape.get("outline") or []) and \
+        not any(_inside(P, y2, y3) for P in shape.get("holes") or [])
+    return d if inside else -d
+
+
 def section_shape(model, section: str):
     """The size of a concrete section in metres for the fit of the bars: {"b", "h"} (b the web
-    width of a T) or {"d"} for a circle; None when it has no size."""
+    width of a T) or {"d"} for a circle; a Section Designer section that takes bars (by hand):
+    its outline too (:func:`designer_outline`), one that does not - None; None when it has no
+    size."""
     s = model.frame_sections.get(section)
     if s is None or not s.t3:
         return None
+    if s.shape == "Section Designer":
+        return designer_outline(model, section) if designer_rebar_allowed(model, section) else None
     L = model.units.factor("length")
     if s.shape == "Circular":
         return {"d": s.t3 * L}
@@ -1896,6 +1997,8 @@ def is_concrete_frame(model, name: str) -> bool:
     if f is None:
         return False
     sec = model.frame_sections.get(f.section)
+    if sec is not None and sec.shape == "Section Designer":  # (2026-12-15: with "Rebar placed by hand" on)
+        return designer_rebar_allowed(model, f.section)
     mat = model.materials.get(sec.material) if sec is not None else None
     return (getattr(mat, "type", "") or "").startswith("Concrete")
 
@@ -1908,6 +2011,10 @@ def not_concrete_reason(model, name: str) -> str:
         return ""
     f = model.frames.get(name)
     sec = model.frame_sections.get(f.section) if f is not None else None
+    if sec is not None and sec.shape == "Section Designer":
+        if not _designer_has_concrete(model, sec):
+            return f"no concrete in Section Designer section {sec.name}"
+        return f"Section Designer section {sec.name}: rebar not allowed (Rebar placed by hand off)"
     mat = model.materials.get(sec.material) if sec is not None else None
     if mat is None:
         return "not concrete (no material)"

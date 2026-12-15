@@ -1635,6 +1635,12 @@ class SectionDesignerDialog(QtWidgets.QDialog):
         mb = QtWidgets.QPushButton("Property Modifiers...")
         mb.clicked.connect(self._modifiers)
         side.addWidget(mb)
+        # (2026-12-15) concrete in it: bars may be placed by hand in the Beam / Column Rebar windows
+        self.rebar_box = QtWidgets.QCheckBox("Rebar placed by hand")
+        self.rebar_box.setChecked(bool((sec.params or {}).get("rebar")))
+        self.rebar_box.setToolTip("Beams and columns of this section take bars and stirrups / ties placed by hand "
+                                  "(Manual Rebar / Edit Bars) - no automatic layers. Off: no rebar. Needs concrete.")
+        side.addWidget(self.rebar_box)
         mid.addLayout(side, 3)
         outer.addLayout(mid, 1)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
@@ -1783,9 +1789,18 @@ class SectionDesignerDialog(QtWidgets.QDialog):
         if hasattr(self, "_timer"):
             self._timer.start()
 
+    def _has_concrete(self) -> bool:
+        mats = self.model.materials
+
+        def concrete(name):
+            return (getattr(mats.get(name), "type", "") or "").startswith("Concrete")
+        return any(not g.get("hole") and concrete(g.get("material") or self.material.currentText())
+                   for g in self.canvas.shapes or [])
+
     def _recompute(self):
         shapes = self.canvas.shapes
         warn = []
+        self.rebar_box.setEnabled(self._has_concrete())
         if not shapes:
             self.props.setRowCount(0)
             self.warn.setText("Draw the section: rectangle, polygon or circle (or insert a shape).")
@@ -1946,6 +1961,12 @@ class SectionDesignerDialog(QtWidgets.QDialog):
         sec = copy.deepcopy(self.sec)
         sec.name, sec.material, sec.shape = name, self.material.currentText(), "Section Designer"
         sec.geometry = copy.deepcopy(shapes)
+        params = dict(sec.params or {})
+        if self.rebar_box.isChecked() and self._has_concrete():
+            params["rebar"] = True
+        else:
+            params.pop("rebar", None)
+        sec.params = params
         if not sec.update_properties(True, self.model.materials):
             self.error.setText("The drawing has no material area")
             return

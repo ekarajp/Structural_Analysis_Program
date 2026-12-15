@@ -659,6 +659,9 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         elif not r.cover_own and (n not in self.had or not r.cover):
             r.cover = self._project_cover
         self.tab_of[n].read(r)
+        from ..model.reinforcement import hand_only_section
+        if hand_only_section(self.model, self._section_of(n)):  # (2026-12-15: by hand only - no face bars)
+            r.pattern = False
         return r
 
     # ------------------------------------------------------------------- section
@@ -776,9 +779,12 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         r = self.column_value(t.frame)
         sec_name = self._section_of(t.frame)
         sec = self.model.frame_sections.get(sec_name)
-        if sec is None or not sec.t3 or sec.shape not in ("Rectangular", "Circular"):
+        from ..model.reinforcement import hand_only_section
+        hand_only = sec is not None and hand_only_section(self.model, sec_name)
+        if sec is None or not sec.t3 or (sec.shape not in ("Rectangular", "Circular") and not hand_only):
             QtWidgets.QMessageBox.information(self, self.windowTitle(), "Bars by hand need a rectangular or circular "
-                                                                        "section")
+                                                                        "section, or a Section Designer section "
+                                                                        "with Rebar placed by hand on")
             return
         pat = copy.deepcopy(r)
         pat.pattern, pat.free_bars, pat.free_ties = True, [], []
@@ -855,9 +861,13 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             shape = None
             if s is not None and s.t3:
                 shape = {"d": s.t3 * L} if s.shape == "Circular" else {"b": (s.t2 or 0) * L, "h": s.t3 * L}
+            from ..model.reinforcement import hand_only_section, section_shape
+            hand_only = s is not None and hand_only_section(m, secname)
+            if hand_only:  # (2026-12-15: a Section Designer outline - bars and ties by hand only)
+                shape = section_shape(m, secname)
             circular = shape is not None and "d" in shape
             for w in (t.bars_2, t.bars_3, t.legs_2, t.legs_3):
-                w.setEnabled(not circular)
+                w.setEnabled(not circular and not hand_only)
             t.bars_total.setEnabled(circular or shape is None)
             t._form_bars.setRowVisible(t.bars_total, circular or shape is None)  # (only for a circle)
             t.total.setText(str(r.bar_count(circular)))

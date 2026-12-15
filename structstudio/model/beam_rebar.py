@@ -1159,6 +1159,16 @@ def line_hand_bars(model, line, values: Optional[Dict[tuple, SpanRebar]] = None)
     return out
 
 
+def mid_depth_offset(model, span: Span) -> float:
+    """(2026-12-15) How far (m) mid-depth is above the point the span's bars placed by hand are
+    placed from: 0, but a Section Designer section's (from its centroid) - its c2."""
+    from .reinforcement import section_shape
+    if not span.frames or span.frames[0] not in model.frames:
+        return 0.0
+    shape = section_shape(model, model.frames[span.frames[0]].section) or {}
+    return shape.get("c2", 0.0)
+
+
 def support_faces(model, span: Span) -> Tuple[float, float]:
     """The half widths (line units) of the supports at the two ends of ``span`` along its line
     (0 at a restraint or none)."""
@@ -1307,9 +1317,9 @@ def pattern_points(model, r: SpanRebar, zone: BeamZone, section: str, top: bool)
     """The bars of a section's layers - top or bottom - in the section: [(y2 m up from
     mid-depth, y3 m across, db m, size)], as they are drawn (equal clear gaps, layers at their
     least gaps, a smaller bar on the stirrup side)."""
-    from .reinforcement import layer_gap, layer_xs, section_shape
+    from .reinforcement import hand_only_section, layer_gap, layer_xs, section_shape
     shape = section_shape(model, section)
-    if not shape or "b" not in shape:
+    if not shape or "b" not in shape or hand_only_section(model, section):
         return []
     L = model.units.factor("length")
     sizes = model.rebar_sizes
@@ -1396,7 +1406,7 @@ def hand_bar_problems(model, line, values: Optional[Dict[tuple, SpanRebar]] = No
     another bar than ACI 318-19 25.2.1 allows (or on it), a hook that does not fit in the beam
     (where it is not in a support)."""
     from .project_settings import standard_hook
-    from .reinforcement import clear_need, clear_rule, section_shape
+    from .reinforcement import clear_need, clear_rule, outline_clearance, section_shape
     L = model.units.factor("length")
     sizes = model.rebar_sizes
     hands = line_hand_bars(model, line, values)
@@ -1440,6 +1450,14 @@ def hand_bar_problems(model, line, values: Optional[Dict[tuple, SpanRebar]] = No
             shape = section_shape(model, cut["section"])
             rr = cut["r"] or r
             if not shape or "b" not in shape:
+                continue
+            if "outline" in shape:  # (2026-12-15: a Section Designer outline - the stirrups placed by hand)
+                td_ = max([d(t.size) for t in getattr(rr, "hand_ties", None) or []] or [d(cut["tie"])])
+                need = rr.cover * L + td_ + db / 2
+                got = outline_clearance(shape, y2, y3)
+                if got < need - 1e-6:
+                    say(e, f"outside the stirrups in {span_title(model, Span(line, k))} (its centre "
+                           f"{max(got, 0.0) * 1000:.0f} mm from the nearest face, {need * 1000:.0f} mm needed)")
                 continue
             inner = rr.cover * L + d(cut["tie"]) + db / 2
             e2, e3 = shape["h"] / 2 - inner, shape["b"] / 2 - inner

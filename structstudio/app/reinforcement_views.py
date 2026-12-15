@@ -207,15 +207,20 @@ class BeamSectionView(_View):
             return top + y * s
         # concrete
         path = QtGui.QPainterPath()
-        if tf and bf > b:
+        if "outline" in self.shape:  # (2026-12-15: a Section Designer outline, about its centroid)
+            from .column_bar_editor import outline_path
+            path = outline_path(self.shape, s, *self._origin(X, Y, h))
+            pts = []
+        elif tf and bf > b:
             pts = [(-bf / 2, 0), (bf / 2, 0), (bf / 2, tf), (b / 2, tf), (b / 2, h), (-b / 2, h), (-b / 2, tf),
                    (-bf / 2, tf)]
         else:
             pts = [(-b / 2, 0), (b / 2, 0), (b / 2, h), (-b / 2, h)]
-        path.moveTo(X(pts[0][0]), Y(pts[0][1]))
-        for x, y in pts[1:]:
-            path.lineTo(X(x), Y(y))
-        path.closeSubpath()
+        if pts:
+            path.moveTo(X(pts[0][0]), Y(pts[0][1]))
+            for x, y in pts[1:]:
+                path.lineTo(X(x), Y(y))
+            path.closeSubpath()
         p.fillPath(path, concrete)
         p.setPen(_pen(fg, 1.2))
         p.drawPath(path)
@@ -228,6 +233,9 @@ class BeamSectionView(_View):
         self._paint_dims(p, fg, bg, r, X, Y, s, b, h, W, bf, tf, text_h)
 
     def _paint_bars(self, p, fg, bg, X, Y, s, b, h):
+        if "outline" in (self.shape or {}):  # (2026-12-15: placed by hand only - no layers or stirrup)
+            self._paint_hand(p, fg, X, Y, s, h)
+            return
         # stirrup
         c, td = self.cover, self.tie_d
         p.setPen(_pen("#555" if bg.lightness() > 128 else "#bbb", max(1.0, td * s)))
@@ -271,18 +279,29 @@ class BeamSectionView(_View):
                 rad = max(2.0, dd * s / 2)
                 yy = y + ((db - dd) / 2 if side == "top" else -(db - dd) / 2)  # (a smaller bar sits on the stirrup side)
                 p.drawEllipse(QtCore.QPointF(X(x), Y(yy)), rad, rad)
+        self._paint_hand(p, fg, X, Y, s, h)
+
+    def _origin(self, X, Y, h):
+        """px of the point the bars placed by hand are placed from: mid-depth on the web's centre
+        line; a Section Designer outline's centroid (its middle c2, c3 from it)."""
+        c2, c3 = (self.shape or {}).get("c2", 0.0), (self.shape or {}).get("c3", 0.0)
+        return X(-c3), Y(h / 2 + c2)
+
+    def _paint_hand(self, p, fg, X, Y, s, h):
+        p.setPen(_pen(fg, 0.8))
+        ox, oy = self._origin(X, Y, h)
         if self.hand:  # (2026-12-15) the bars placed by hand: from mid-depth, in their own colour
             from .beam_elevation import HAND_COLOR
             p.setBrush(QtGui.QColor(HAND_COLOR))
             for y2, y3, dd in self.hand:
                 rad = max(2.0, dd * s / 2)
-                p.drawEllipse(QtCore.QPointF(X(y3), Y(h / 2 - y2)), rad, rad)
+                p.drawEllipse(QtCore.QPointF(ox + y3 * s, oy - y2 * s), rad, rad)
         p.setBrush(QtCore.Qt.NoBrush)
         if self.hand_ties:  # (2026-12-15) the stirrups placed by hand there
             from .beam_elevation import HAND_COLOR
             for pts, closed, radii, td_ in self.hand_ties:
                 p.setPen(_pen(HAND_COLOR, max(1.2, td_ * s)))
-                draw_hand_ties(p, [(pts, closed, radii)], s, X(0.0), Y(h / 2), td_, _tail_px(td_, s))
+                draw_hand_ties(p, [(pts, closed, radii)], s, ox, oy, td_, _tail_px(td_, s))
 
     def _paint_dims(self, p, fg, bg, r, X, Y, s, b, h, W, bf, tf, text_h):
         f = p.font()
@@ -388,7 +407,7 @@ class ColumnSectionView(_View):
             return ""
         if getattr(self, "free_problem", ""):
             return self.free_problem
-        if not getattr(self, "pattern", True):
+        if not getattr(self, "pattern", True) or "outline" in self.shape:
             return ""
         rule = clear_rule("Column", self.agg)
         if "d" in self.shape:  # (the straight gap between neighbouring bars: as the model check)
@@ -430,7 +449,12 @@ class ColumnSectionView(_View):
         p.setBrush(concrete)
         tie_pen = _pen("#555" if bg.lightness() > 128 else "#bbb", max(1.0, td * s))
         bars = []
-        if circle:
+        if "outline" in self.shape:  # (2026-12-15: a Section Designer outline - by hand only)
+            from .column_bar_editor import outline_path
+            cx, cy = cx - self.shape.get("c3", 0.0) * s, cy + self.shape.get("c2", 0.0) * s  # (the centroid)
+            p.drawPath(outline_path(self.shape, s, cx, cy))
+            p.setBrush(QtCore.Qt.NoBrush)
+        elif circle:
             p.drawEllipse(QtCore.QPointF(cx, cy), W * s / 2, W * s / 2)
             p.setBrush(QtCore.Qt.NoBrush)
             p.setPen(tie_pen)

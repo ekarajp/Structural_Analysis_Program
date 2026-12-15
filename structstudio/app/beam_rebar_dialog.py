@@ -221,6 +221,11 @@ class _SpanTab(QtWidgets.QWidget):
         row.addWidget(self.length_btn)
         self.section_note = QtWidgets.QLabel("")
         row.addWidget(self.section_note)
+        self.hand_note = QtWidgets.QLabel("By hand only")
+        self.hand_note.setToolTip("Section Designer section: bars and stirrups placed by hand (Manual Rebar...)")
+        self.hand_note.setStyleSheet("color: #8e44ad; font-weight: bold;")
+        self.hand_note.setVisible(False)
+        row.addWidget(self.hand_note)
         row.addSpacing(18)
         row.addWidget(QtWidgets.QLabel("Tag"))
         self.tag = QtWidgets.QLineEdit(r.label or "")
@@ -782,9 +787,32 @@ class BeamRebarDialog(QtWidgets.QDialog):
         r.hand_bars = self.hand_of(sp.key())
         r.hand_ties = copy.deepcopy(self.hand_ties.get(sp.key(), []))
         r.corners = self.corners.get(sp.key(), True)
+        if self.hand_only(sp):  # (2026-12-15: a Section Designer section - bars and stirrups by hand only)
+            r.zones = {zk: BeamZone() for zk in zone_keys(sp)}
+            r.corners = False
         if not r.corners:
             r.corner_top = r.corner_bottom = ""
         return r
+
+    def hand_only(self, sp: Span) -> bool:
+        """(2026-12-15) A span of a Section Designer section (as chosen here): its bars and stirrups
+        placed by hand only."""
+        from ..model.reinforcement import hand_only_section
+        return any(hand_only_section(self.model, self._section_of(f)) for f in sp.frames if f in self.model.frames)
+
+    def _show_hand_only(self, t):
+        """The cards of a span placed by hand only: their layers and stirrups off (Edit Bars and
+        the picture kept), said beside the section."""
+        on = self.hand_only(t.span)
+        if not on and not getattr(t, "_hand_only", False):  # (left as the cards set themselves)
+            return
+        t._hand_only = on
+        for pn in t.panels.values():
+            for w in pn.findChildren(QtWidgets.QWidget, options=QtCore.Qt.FindDirectChildrenOnly):
+                if w in (pn.hand_btn, pn.view, pn.title_label):
+                    continue
+                w.setEnabled(not on)
+        t.hand_note.setVisible(on)
 
     # ------------------------------------------------------------------- bars placed by hand
     def hand_of(self, key) -> list:
@@ -1150,6 +1178,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
             def where(zk):
                 n = self.numbers.get((sp.key(), zk))
                 return f"{name} · {n}" if n else name
+            if self.hand_only(sp):  # (2026-12-15: placed by hand only - the bars' own checks, below)
+                continue
             for zk in zone_keys(sp):
                 for sec in secs:
                     pre = f"{sec}: "
@@ -1163,7 +1193,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
                 shp = self._shape(secs[0]) if secs else None
                 g = sp.segment
                 faces = (half.get(round(g.start, 9), 0.0), half.get(round(g.end, 9), 0.0))
-                if seismic_on(m) and shp:  # (the closer stirrups over at least 2h)
+                if seismic_on(m) and shp and not self.hand_only(sp):  # (the closer stirrups over at least 2h)
                     h2 = 2 * shp["h"] / L
                     for zk, a, b in stirrup_layout(m, sp, r, faces, ends):
                         face = faces[0] if zk == "start" else faces[1] if zk == "end" else None
@@ -1222,6 +1252,9 @@ class BeamRebarDialog(QtWidgets.QDialog):
         s = self.model.frame_sections.get(section)
         if s is None or not s.t3:
             return None
+        if s.shape == "Section Designer":  # (2026-12-15: its outline, when it takes bars)
+            from ..model.reinforcement import section_shape
+            return section_shape(self.model, section)
         L = self.model.units.factor("length")
         if s.shape == "Concrete Tee" and s.tw:
             return {"b": s.tw * L, "h": s.t3 * L, "bf": (s.t2 or s.tw) * L, "tf": (s.tf or 0) * L}
@@ -1272,6 +1305,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
             r = values[sp.key()]
             ends = self.ends[sp.key()]
             g = sp.segment
+            self._show_hand_only(t)
             t.ends.setText("Ends: " + " · ".join(KIND_TITLES[e["kind"]] for e in ends))
             t.ends.setToolTip("From the model:\n" + "\n".join(
                 f"{'start' if i == 0 else 'end'} {KIND_TITLES[e['kind']]} ({e['why']})" for i, e in enumerate(ends)))

@@ -242,7 +242,7 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
                                     "key": (sp.key(), zk)})
     # (2026-12-15) the bars placed by hand: each at its height, from its start to its end, its
     # hooks (90 / 180 degrees down or up; "in" - across: a mark at its end)
-    from ..model.beam_rebar import line_hand_bars
+    from ..model.beam_rebar import line_hand_bars, mid_depth_offset
     shown_values = {k: values.get(k) for k in keys}
     out["hand"] = []
     for e in line_hand_bars(m, line, shown_values):
@@ -253,7 +253,8 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
         if dbs <= 0:
             continue
         hk = hooks_of(m, bar.size, dbs)
-        out["hand"].append({"a": e["a"], "b": e["b"], "y2": bar.y2 * L, "db": dbs, "mine": e["span"].key() in keys,
+        off = mid_depth_offset(m, e["span"])  # (a Section Designer section: placed from its centroid)
+        out["hand"].append({"a": e["a"], "b": e["b"], "y2": bar.y2 * L - off, "db": dbs, "mine": e["span"].key() in keys,
                             "R": (hk["bend"] + dbs) / 2, "ext": hk["ext90"], "ext180": hk["ext180"],
                             "hooks": [(bar.start_hook, bar.hook_dir(0)), (bar.end_hook, bar.hook_dir(1))],
                             "key": (e["span"].key(), e["i"])})
@@ -267,8 +268,9 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
         dt = diam.get(tie.size, 0.0)
         if dt <= 0 or len(tie.y2) < 2:
             continue
+        off = mid_depth_offset(m, e["span"])
         out["hand_ties"].append({"stations": tie_stations(e["a"], e["b"], tie.spacing), "dt": dt,
-                                 "y_hi": max(tie.y2) * L, "y_lo": min(tie.y2) * L,
+                                 "y_hi": max(tie.y2) * L - off, "y_lo": min(tie.y2) * L - off,
                                  "mine": e["span"].key() in keys, "key": (e["span"].key(), e["i"])})
     # the dimension chains: the top bars' reaches, the spans, the bottom bars, the stirrups
     def chain(bounds, where, color):

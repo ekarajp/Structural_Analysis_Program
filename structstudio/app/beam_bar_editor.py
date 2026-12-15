@@ -28,8 +28,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.beam_rebar import (BeamBar, BeamTie, Span, ZONE_TITLES, CANTILEVER_TITLE, add_corners, bottom_layout,
                                 corner_hold_problems, corner_spots, drop_corners, end_info, hand_bar_problems,
-                                hand_extent, hand_tie_problems, line_hand_bars, line_hand_ties, section_at,
-                                tie_extent, tie_stations, ties_at, zone_keys, zone_layout)
+                                hand_extent, hand_tie_problems, line_hand_bars, line_hand_ties, mid_depth_offset,
+                                section_at, tie_extent, tie_stations, ties_at, zone_keys, zone_layout)
 from ..model.reinforcement import section_shape
 from .beam_elevation import HAND_COLOR
 from .column_bar_editor import BarCanvas
@@ -714,6 +714,15 @@ class BeamBarEditor(QtWidgets.QDialog):
         self._corners_were = self.corners_on
         self.corners_box.setChecked(self.corners_on)
         self.corners_box.toggled.connect(self._corners_toggled)
+        # (2026-12-15) a Section Designer section: bars and stirrups placed by hand only
+        from ..model.reinforcement import hand_only_section
+        self.hand_only = any(hand_only_section(m, dialog._section_of(f)) for f in span.frames)
+        if self.hand_only:
+            self.corners_on = False
+            self.corners_box.setChecked(False)
+            for w in (self.corners_box, self.free_corners_btn):
+                w.setEnabled(False)
+                w.setToolTip("Section Designer section: bars placed by hand only")
         self.free_corners_btn.clicked.connect(self.make_corner_bars_free)
         self._grid_changed()
         self._selected: set = set()
@@ -1424,12 +1433,12 @@ class BeamBarEditor(QtWidgets.QDialog):
         cv = self.canvas
         shape = section_shape(m, cut["section"])
         if shape and "b" in shape:
-            cv.shape = {"b": shape["b"], "h": shape["h"]}
+            cv.shape = {k_: v for k_, v in shape.items() if k_ in ("b", "h", "outline", "holes")}
         else:
             cv.shape = None
         rr = cut["r"] or r
         cv.cover = rr.cover * L
-        cv.tie_d = self.diam(cut["tie"])
+        cv.tie_d = self.diam(cut["tie"]) or (self.diam(self.tie_size.currentData()) if self.hand_only else 0.0)
         cv.aggregate = rr.aggregate * L
         mine = [e for e in cut["hand"] if e["span"].key() == self.key]
         others = [e for e in cut["hand"] if e["span"].key() != self.key]
@@ -1493,19 +1502,20 @@ class BeamBarEditor(QtWidgets.QDialog):
         tops = zone_layout(m, sp, r, ends)
         bots = bottom_layout(m, sp, r, ends)
         inner = r.cover * L + 0.012
+        off = mid_depth_offset(m, sp)  # (a Section Designer section: bars from its centroid)
         d = {"range": (lo, hi), "h": h, "cut": self._cut,
              "spans": [(s.start, s.end, k == sp.index) for k, s in enumerate(segs) if s.end > lo and s.start < hi],
              "supports": [(st, (w / 2 / L) if kind != "restraint" else 0.0)
                           for st, (kind, w, _gd) in self.dialog.supports.items()],
              "ticks_top": sorted({round(x, 9) for _k, a, b in tops for x in (a, b)}),
              "ticks_bottom": sorted({round(x, 9) for _k, a, b in bots for x in (a, b)}),
-             "pattern": [(g.start, g.end, h / 2 - inner), (g.start, g.end, -h / 2 + inner)],
+             "pattern": [] if self.hand_only else [(g.start, g.end, h / 2 - inner), (g.start, g.end, -h / 2 + inner)],
              "bars": [], "snaps": []}
         for e in hands:
             if e["b"] < lo or e["a"] > hi:
                 continue
             b = e["bar"]
-            d["bars"].append({"a": e["a"], "b": e["b"], "y2": b.y2 * L,
+            d["bars"].append({"a": e["a"], "b": e["b"], "y2": b.y2 * L - mid_depth_offset(m, e["span"]),
                               "own": e["i"] if e["span"].key() == self.key else None,
                               "hooks": [(b.start_hook, b.hook_dir(0)), (b.end_hook, b.hook_dir(1))]})
         d["ties"] = []
@@ -1514,7 +1524,7 @@ class BeamBarEditor(QtWidgets.QDialog):
             if len(t.y2) < 2:
                 continue
             d["ties"].append({"a": e["a"], "b": e["b"], "row": k, "stations": tie_stations(e["a"], e["b"], t.spacing),
-                              "y_hi": max(t.y2) * L, "y_lo": min(t.y2) * L,
+                              "y_hi": max(t.y2) * L - off, "y_lo": min(t.y2) * L - off,
                               "own": e["i"] if e["span"].key() == self.key else None})
         snaps = {g.start, g.end, (g.start + g.end) / 2}
         for st, w in d["supports"]:
