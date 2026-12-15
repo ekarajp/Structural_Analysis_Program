@@ -979,6 +979,9 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 out.append(check_item(where, f"do not fit - {p}", n))
             for p in column_seismic_problems(m, n, r):  # (seismic detailing: the spacing, lo)
                 out.append(check_item(where, p, n))
+            from ..model.reinforcement import composite_column_problems
+            for p in composite_column_problems(m, r, m.frames[n].section):  # (2026-12-16: AISC 360)
+                out.append(check_item(where, p, n))
             unheld = column_unheld_bars(m, r, m.frames[n].section) if r.free_bars else []
             if unheld:  # (2026-12-13: bars by hand at no corner of a tie drawn by hand)
                 out.append(check_item(where, f"bars by hand at no tie: {', '.join(map(str, unheld[:10]))}" +

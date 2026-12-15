@@ -31,7 +31,8 @@ from .fit import install, scroll_page
 from .reinforcement_dialogs import LengthBox
 
 PAGES = ("Project", "Units", "Standards", "Materials", "Rebar", "Seismic")
-CODE_TITLES = {"concrete_code": "Concrete", "steel_code": "Steel", "cold_formed_code": "Cold-formed steel",
+CODE_TITLES = {"concrete_code": "Concrete", "steel_code": "Steel", "composite_code": "Composite (steel-concrete)",
+               "cold_formed_code": "Cold-formed steel",
                "wind_code": "Wind loads", "seismic_code": "Seismic loads"}
 DETAIL_COLS = ("Bar", "db") + tuple(t for _k, t in DETAIL_KEYS)
 OWN_COLOR = QtGui.QColor(0, 90, 200)

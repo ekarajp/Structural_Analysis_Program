@@ -655,6 +655,9 @@ def column_problems(model) -> List[tuple]:
         from .seismic import column_seismic_problems
         for p in column_seismic_problems(model, n, r):
             out.append(("warning", "REBAR_SEISMIC_SPACING", f"Column {n}: {p}", [n]))
+        from .reinforcement import composite_column_problems  # (2026-12-16: encased composite, AISC 360)
+        for p in composite_column_problems(model, r, f.section):
+            out.append(("warning", "REBAR_COMPOSITE", f"Column {n}: {p}", [n]))
     above = {}
     for g in column_stacks(model):
         above.update(zip(g, g[1:]))

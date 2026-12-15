@@ -493,6 +493,118 @@ def column_tie_legs(model, r, section: str) -> List[tuple]:
     return out
 
 
+# (2026-12-16) Encased composite (steel-reinforced concrete) columns: the limits of the AISC 360
+# edition of Project Settings > Standards > Composite, read from the editions' own text (SI as
+# printed there): I1.3 materials (for the available strength); I2.1a (a) steel core >= 1 % of the
+# composite section, (b) ties: at least a No. 3 (10 mm) bar at most 300 mm apart or a No. 4
+# (13 mm) bar or larger at most 400 mm apart, and at most 0.5 x the smaller column dimension, (c)
+# rho_sr >= 0.004 of the gross area, (d - 360-22 only) rho_sr at most as ACI 318 (ACI 318-19
+# 10.6.1.1: 0.08 Ag); I2.1e (a) clear spacing from the steel core to the bars >= 1.5 db and
+# 38 mm, (b) two or more steel shapes interconnected.  360-10 numbers the items (1), (2)...
+# and prints 305 / 406 mm, f'c up to 70 MPa, and 525 MPa for the bars too.  Lightweight concrete
+# (f'c 21 to 41 / 42 MPa) is not told apart: the normal-weight limits are used.
+COMPOSITE_EDITIONS = {
+    "AISC 360-22": {"items": "abcd", "tie_small": (0.010, 0.300), "tie_big": (0.013, 0.400), "rho_max_aci": True,
+                    "fc": (21.0, 69.0), "fy_steel": 525.0, "fy_bar": 550.0},
+    "AISC 360-16": {"items": "abc", "tie_small": (0.010, 0.300), "tie_big": (0.013, 0.400), "rho_max_aci": False,
+                    "fc": (21.0, 69.0), "fy_steel": 525.0, "fy_bar": 550.0},
+    "AISC 360-10": {"items": "123", "tie_small": (0.010, 0.305), "tie_big": (0.013, 0.406), "rho_max_aci": False,
+                    "fc": (21.0, 70.0), "fy_steel": 525.0, "fy_bar": 525.0},
+}
+COMPOSITE_RHO_MIN = 0.004  # (I2-1, all three editions)
+COMPOSITE_CORE_MIN = 0.01  # (I2.1a first item, all three editions)
+ACI_RHO_MAX = 0.08  # (ACI 318-19 10.6.1.1)
+
+
+def composite_code(model) -> str:
+    """The AISC 360 edition of Project Settings for composite members (360-22 by default)."""
+    from .project_settings import settings
+    c = getattr(settings(model), "composite_code", "") or "AISC 360-22"
+    return c if c in COMPOSITE_EDITIONS else "AISC 360-22"
+
+
+def _item(code: str, k: int) -> str:
+    return COMPOSITE_EDITIONS[code]["items"][k]
+
+
+def _area(P) -> float:
+    return abs(sum(P[i][0] * P[(i + 1) % len(P)][1] - P[(i + 1) % len(P)][0] * P[i][1] for i in range(len(P)))) / 2
+
+
+def composite_steel_clear(model) -> tuple:
+    """(times db, at least m) - the clear spacing from the steel core to the bars (I2.1e)."""
+    return 1.5, 0.038
+
+
+def composite_column_problems(model, r, section: str) -> List[str]:
+    """(2026-12-16) The AISC 360 limits of an encased composite column (``section`` from the
+    composite form) other than the places of its bars (those: :func:`column_steel_problems`):
+    the steel core's share, the ties' size and spacing, rho_sr, the materials (for strength)."""
+    sec = model.frame_sections.get(section)
+    steel = composite_steel(model, section)
+    if sec is None or not steel or not sec.t3:
+        return []
+    code = composite_code(model)
+    ed = COMPOSITE_EDITIONS[code]
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    shape = section_shape(model, section) or {}
+    Ag = math.pi * shape["d"] ** 2 / 4 if "d" in shape else shape.get("b", 0.0) * shape.get("h", 0.0)
+    if Ag <= 0:
+        return []
+    least = shape["d"] if "d" in shape else min(shape["b"], shape["h"])
+    out = []
+    a_core = sum(_area(P) for P in steel)
+    if a_core < COMPOSITE_CORE_MIN * Ag - 1e-12:
+        out.append(f"{section}: steel core {a_core / Ag * 100:.2f} % of the section < 1 % ({code} I2.1a({_item(code, 0)}))")
+    # ties
+    td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
+    s_tie = (r.tie_spacing or 0.0) * L
+    rule = f"{code} I2.1a({_item(code, 1)})"
+    if td > 0:
+        (d_small, s_small), (d_big, s_big) = ed["tie_small"], ed["tie_big"]
+        if td < d_small - 1e-6:
+            out.append(f"{section}: ties {r.tie_size} smaller than No. 3 ({d_small * 1000:.0f} mm) ({rule})")
+        elif s_tie > 0:
+            limit = s_big if td >= d_big - 1e-6 else s_small
+            if s_tie > limit + 1e-6:
+                out.append(f"{section}: ties {r.tie_size} @ {s_tie * 1000:.0f} mm > {limit * 1000:.0f} mm "
+                           f"(No. {'4 or larger' if td >= d_big - 1e-6 else '3'}, {rule})")
+    if s_tie > 0.5 * least + 1e-6:
+        out.append(f"{section}: ties @ {s_tie * 1000:.0f} mm > 0.5 x {least * 1000:.0f} = {least * 500:.0f} mm ({rule})")
+    # longitudinal bars
+    got = _column_layout(model, r, section)
+    if got is not None:
+        bars, _k = got
+        a_sr = sum(math.pi * db * db / 4 for _y2, _y3, _sz, db in bars)
+        rho = a_sr / Ag
+        if rho < COMPOSITE_RHO_MIN - 1e-12:
+            out.append(f"{section}: rho_sr {rho * 100:.2f} % < 0.4 % ({code} I2.1a({_item(code, 2)}), Eq. I2-1)")
+        if ed["rho_max_aci"] and rho > ACI_RHO_MAX + 1e-12:
+            out.append(f"{section}: rho_sr {rho * 100:.2f} % > 8 % ({code} I2.1a(d) - ACI 318-19 10.6.1.1)")
+    if len(steel) > 1:
+        out.append(f"{section}: {len(steel)} steel shapes - interconnect them (lacing, tie plates) "
+                   f"({code} I2.1e(b))")
+    # materials (for the available strength, I1.3)
+    S = model.units.factor("stress") / 1e6  # (-> MPa)
+    mats = model.materials
+    conc = mats.get(sec.material)
+    fc = (getattr(conc, "fc", None) or 0.0) * S
+    lo, hi = ed["fc"]
+    if fc and not (lo - 1e-6 <= fc <= hi + 1e-6):
+        out.append(f"{section}: f'c {fc:.0f} MPa outside {lo:.0f} to {hi:.0f} MPa for strength ({code} I1.3)")
+    for g in sec.geometry or []:
+        mt = mats.get(g.get("material") or "")
+        fy = (getattr(mt, "fy", None) or 0.0) * S
+        if mt is not None and fy > ed["fy_steel"] + 1e-6:
+            out.append(f"{section}: steel {mt.name} Fy {fy:.0f} MPa > {ed['fy_steel']:.0f} MPa for strength ({code} I1.3)")
+    bar_mat = mats.get(getattr(r, "long_material", "") or "")
+    fyb = (getattr(bar_mat, "fy", None) or 0.0) * S
+    if bar_mat is not None and fyb > ed["fy_bar"] + 1e-6:
+        out.append(f"{section}: bars {bar_mat.name} fy {fyb:.0f} MPa > {ed['fy_bar']:.0f} MPa for strength ({code} I1.3)")
+    return out
+
+
 def column_steel_problems(model, r, section: str) -> List[str]:
     """(2026-12-16) The bars and ties of a column that run into the steel of its composite
     section (:func:`steel_problems`); each tie's legs said once."""
@@ -507,7 +619,9 @@ def column_steel_problems(model, r, section: str) -> List[str]:
     L = model.units.factor("length")
     sizes = model.rebar_sizes
     td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
-    msgs = steel_problems(steel, named, column_tie_legs(model, r, section), td)
+    code = composite_code(model)
+    msgs = steel_problems(steel, named, column_tie_legs(model, r, section), td,
+                          clear=composite_steel_clear(model), rule=f"{code} I2.1e(a)")
     seen, out = set(), []
     for msg in msgs:
         if msg not in seen:
@@ -1021,11 +1135,11 @@ def _segments_cross(a, b, c, d) -> bool:
     return (d1 > 0) != (d2 > 0) and (d3 > 0) != (d4 > 0) and d1 * d2 < 0 and d3 * d4 < 0
 
 
-def steel_problems(steel: List[list], bars, ties, td: float) -> List[str]:
+def steel_problems(steel: List[list], bars, ties, td: float, clear=None, rule: str = "") -> List[str]:
     """(2026-12-16) What runs into the steel of a composite section: a bar [(y2, y3, size, db, name)]
-    in it or touching it; a tie's leg [(name, (y2, y3), (y2, y3))] (from bar centre to bar centre)
-    through it or touching it (td the tie's diameter).  Geometry only - the clear distance the
-    standard asks between the steel and the bars is not checked here."""
+    in it, touching it, or nearer than ``clear`` = (times db, at least m) clear of it (``rule``);
+    a tie's leg [(name, (y2, y3), (y2, y3))] (from bar centre to bar centre) through it or
+    touching it (td the tie's diameter)."""
     out = []
     if not steel:
         return out
@@ -1035,6 +1149,11 @@ def steel_problems(steel: List[list], bars, ties, td: float) -> List[str]:
             out.append(f"{name} ({sz}) is in the steel section")
         elif got < db / 2 - 1e-6:
             out.append(f"{name} ({sz}) runs into the steel section")
+        elif clear is not None and db > 0:
+            need = max(clear[0] * db, clear[1])
+            if got - db / 2 < need - 1e-6:
+                out.append(f"{name} ({sz}) {(got - db / 2) * 1000:.0f} mm clear of the steel < {need * 1000:.0f} mm "
+                           f"(max {clear[0]:g} db, {clear[1] * 1000:.0f} mm; {rule})")
     for name, a, b in ties:
         if segment_steel_gap(steel, a, b) < td / 2 - 1e-6:
             out.append(f"{name} passes through the steel section (a tie cannot go through it)")

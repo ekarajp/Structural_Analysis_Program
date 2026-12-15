@@ -117,3 +117,91 @@ def test_drawn_in_the_column_window_and_the_editor(app):
     n = sum(1 for x in range(0, img.width(), 2) for y in range(0, img.height(), 2)
             if (img.pixelColor(x, y).red(), img.pixelColor(x, y).green(), img.pixelColor(x, y).blue()) in steel)
     assert n > 20
+
+
+# ------------------------------------------------------------------ AISC 360 (2026-12-16, read from
+# AISC 360-22 / 360-16 / 360-10 I1.3, I2.1a, I2.1e and ACI 318M-19 10.6.1.1)
+def _code(m, code):
+    from structstudio.model.project_settings import settings
+    m.design.project = settings(m)
+    m.design.project.composite_code = code
+
+
+def _probs(m, r):
+    from structstudio.model.reinforcement import composite_column_problems
+    return composite_column_problems(m, r, "SRC1")
+
+
+def test_composite_edition_default_and_a_good_column():
+    from structstudio.model.reinforcement import composite_code
+    m = _src()
+    assert composite_code(m) == "AISC 360-22"
+    # steel 2 x 300 x 15 + 270 x 10 = 11 700 mm2 of 360 000 (3.25 %); 12 DB20 = 3 770 mm2 (1.05 %);
+    # RB10 @ 150
+    assert _probs(m, _bars(long_material="SD40")) == []
+
+
+def test_composite_ties_by_edition():
+    m = _src()
+    assert _probs(m, _bars(tie_size="RB9")) == ["SRC1: ties RB9 smaller than No. 3 (10 mm) (AISC 360-22 I2.1a(b))"]
+    assert _probs(m, _bars(tie_spacing=0.30)) == []
+    assert _probs(m, _bars(tie_spacing=0.305)) == [
+        "SRC1: ties RB10 @ 305 mm > 300 mm (No. 3, AISC 360-22 I2.1a(b))",
+        "SRC1: ties @ 305 mm > 0.5 x 600 = 300 mm (AISC 360-22 I2.1a(b))"]
+    # (DB12 is under 13 mm: No. 3's 300 mm; DB16 is No. 4 or larger: 400 mm, but 0.5 x 600 = 300 governs)
+    assert any("ties DB12 @ 350 mm > 300 mm (No. 3" in p for p in _probs(m, _bars(tie_size="DB12", tie_spacing=0.35)))
+    got = _probs(m, _bars(tie_size="DB16", tie_spacing=0.35))
+    assert got == ["SRC1: ties @ 350 mm > 0.5 x 600 = 300 mm (AISC 360-22 I2.1a(b))"]
+    # 360-10 prints 305 mm and numbers the items (1), (2)...
+    _code(m, "AISC 360-10")
+    assert _probs(m, _bars(tie_spacing=0.29)) == []
+    assert _probs(m, _bars(tie_size="RB9")) == ["SRC1: ties RB9 smaller than No. 3 (10 mm) (AISC 360-10 I2.1a(2))"]
+
+
+def test_composite_bar_ratio_and_core_share():
+    m = _src()
+    # 4 DB12 = 452 mm2 of 360 000: 0.13 % < 0.4 %
+    r = _bars(bar_size="DB12", bars_2=2, bars_3=2)
+    assert _probs(m, r) == ["SRC1: rho_sr 0.13 % < 0.4 % (AISC 360-22 I2.1a(c), Eq. I2-1)"]
+    # 12 DB20 + 80 DB20 by hand (where does not matter here) = 28 903 mm2: 8.03 % > 8 % - 360-22 only
+    many = [FreeBar(0.24, 0.0, "DB20")] * 80
+    r = _bars(free_bars=many)
+    assert _probs(m, r) == ["SRC1: rho_sr 8.03 % > 8 % (AISC 360-22 I2.1a(d) - ACI 318-19 10.6.1.1)"]
+    _code(m, "AISC 360-16")
+    assert _probs(m, r) == []
+    # a small steel core: H100x100x6x8 in 600 x 600 = 2 x 800 + 84 x 6 = 2 104 mm2: 0.58 % < 1 %
+    from structstudio.app.section_manager import composite_geometry
+    small = composite_geometry("rect", {"t3": 0.6, "t2": 0.6}, {"t3": 0.1, "t2": 0.1, "tf": 0.008, "tw": 0.006, "r": 0.0},
+                               "S275")
+    m.frame_sections["SRC1"].geometry = small
+    assert _probs(m, _bars()) == ["SRC1: steel core 0.58 % of the section < 1 % (AISC 360-16 I2.1a(a))"]
+
+
+def test_composite_clear_of_the_core_and_materials():
+    m = _src()
+    # a DB16 by hand 40 mm from the web's centre line: 40 - 5 - 8 = 27 mm clear < max(1.5 x 16, 38) = 38 mm
+    r = _bars(free_bars=[FreeBar(0.0, 0.04, "DB16")])
+    assert any("bar 1 by hand (DB16) 27 mm clear of the steel < 38 mm (max 1.5 db, 38 mm; AISC 360-22 I2.1e(a))"
+               in p for p in column_layout_problems(m, r, "SRC1"))
+    # materials for strength: f'c 75 MPa > 69; S275 at 550 MPa > 525; SD40 at 560 MPa > 550 (360-22), > 525 (360-10)
+    m.materials["C28"].fc = 75000.0
+    m.materials["S275"].fy = 550000.0
+    m.materials["SD40"].fy = 540000.0
+    got = _probs(m, _bars(long_material="SD40"))
+    assert got == ["SRC1: f'c 75 MPa outside 21 to 69 MPa for strength (AISC 360-22 I1.3)",
+                   "SRC1: steel S275 Fy 550 MPa > 525 MPa for strength (AISC 360-22 I1.3)"]
+    _code(m, "AISC 360-10")
+    got = _probs(m, _bars(long_material="SD40"))
+    assert "SRC1: f'c 75 MPa outside 21 to 70 MPa for strength (AISC 360-10 I1.3)" in got
+    assert "SRC1: bars SD40 fy 540 MPa > 525 MPa for strength (AISC 360-10 I1.3)" in got
+
+
+def test_composite_in_the_checks_and_project_settings():
+    from structstudio.model.column_rebar import column_problems
+    from structstudio.model.project_settings import CODES, ProjectSettings
+    assert CODES["composite_code"][0] == ["AISC 360-22", "AISC 360-16", "AISC 360-10"]
+    assert ProjectSettings().composite_code == "AISC 360-22"
+    m = _src()
+    m.frames["C0"].rebar = _bars(tie_size="RB9")
+    assert ("warning", "REBAR_COMPOSITE", "Column C0: SRC1: ties RB9 smaller than No. 3 (10 mm) (AISC 360-22 I2.1a(b))",
+            ["C0"]) in column_problems(m)
