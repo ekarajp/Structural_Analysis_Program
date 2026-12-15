@@ -494,7 +494,7 @@ def column_tie_legs(model, r, section: str) -> List[tuple]:
 
 
 # (2026-12-16) Encased composite (steel-reinforced concrete) columns: the limits of the AISC 360
-# edition of Project Settings > Standards > Composite, read from the editions' own text (SI as
+# edition of Project Settings > Standards > Steel, read from the editions' own text (SI as
 # printed there): I1.3 materials (for the available strength); I2.1a (a) steel core >= 1 % of the
 # composite section, (b) ties: at least a No. 3 (10 mm) bar at most 300 mm apart or a No. 4
 # (13 mm) bar or larger at most 400 mm apart, and at most 0.5 x the smaller column dimension, (c)
@@ -517,10 +517,13 @@ ACI_RHO_MAX = 0.08  # (ACI 318-19 10.6.1.1)
 
 
 def composite_code(model) -> str:
-    """The AISC 360 edition of Project Settings for composite members (360-22 by default)."""
+    """The AISC 360 edition of composite members: that of Project Settings > Standards > Steel
+    (owner's choice, 2026-12-16: no setting of its own) - "AISC 360-22 / EIT 1020" is 360-22; a
+    steel standard that is not one of them (EN 1993, GB 50017 ...): 360-22, the edition ACI 318-19
+    R10.1.1 leads to with the concrete."""
     from .project_settings import settings
-    c = getattr(settings(model), "composite_code", "") or "AISC 360-22"
-    return c if c in COMPOSITE_EDITIONS else "AISC 360-22"
+    c = getattr(settings(model), "steel_code", "") or ""
+    return next((k for k in COMPOSITE_EDITIONS if k in c), "AISC 360-22")
 
 
 def _item(code: str, k: int) -> str:

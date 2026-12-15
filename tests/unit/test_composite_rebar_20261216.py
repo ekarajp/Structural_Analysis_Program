@@ -124,7 +124,7 @@ def test_drawn_in_the_column_window_and_the_editor(app):
 def _code(m, code):
     from structstudio.model.project_settings import settings
     m.design.project = settings(m)
-    m.design.project.composite_code = code
+    m.design.project.steel_code = code
 
 
 def _probs(m, r):
@@ -199,8 +199,15 @@ def test_composite_clear_of_the_core_and_materials():
 def test_composite_in_the_checks_and_project_settings():
     from structstudio.model.column_rebar import column_problems
     from structstudio.model.project_settings import CODES, ProjectSettings
-    assert CODES["composite_code"][0] == ["AISC 360-22", "AISC 360-16", "AISC 360-10"]
-    assert ProjectSettings().composite_code == "AISC 360-22"
+    # (no setting of its own: the steel standard's edition; 360-22 when it is not an AISC 360 one)
+    assert "composite_code" not in CODES and CODES["steel_code"][0] == ["AISC 360-22", "AISC 360-16", "AISC 360-10"]
+    assert ProjectSettings().steel_code == "AISC 360-22"
+    from structstudio.model.reinforcement import composite_code
+    m0 = _src()
+    _code(m0, "AISC 360-16 / EIT 1020")
+    assert composite_code(m0) == "AISC 360-16"
+    _code(m0, "EN 1993-1-1")
+    assert composite_code(m0) == "AISC 360-22"
     m = _src()
     m.frames["C0"].rebar = _bars(tie_size="RB9")
     assert ("warning", "REBAR_COMPOSITE", "Column C0: SRC1: ties RB9 smaller than No. 3 (10 mm) (AISC 360-22 I2.1a(b))",

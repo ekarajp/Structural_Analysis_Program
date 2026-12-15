@@ -16,10 +16,9 @@ from .base import at_most
 # (the standards offered, and what in the program uses each now)
 CODES = {
     "concrete_code": (["ACI 318-19"], "rebar detailing checks (fit, legs, seismic spacing, ld, laps)"),
-    "steel_code": (["AISC 360-16", "AISC 360-22", "AISC 360-10"], "not used yet (steel frame design to come)"),
-    # (2026-12-16) encased composite (steel-reinforced concrete) columns: their detailing checks
-    "composite_code": (["AISC 360-22", "AISC 360-16", "AISC 360-10"],
-                       "encased composite column checks (I1.3 materials, I2.1a, I2.1e)"),
+    # (2026-12-16) the AISC 360 edition also sets the checks of encased composite columns
+    "steel_code": (["AISC 360-22", "AISC 360-16", "AISC 360-10"],
+                   "encased composite column checks (I1.3, I2.1a, I2.1e); steel frame design to come"),
     "cold_formed_code": (["AISI S100-16"], "not used yet (cold-formed steel design to come)"),
     "wind_code": (["ASCE 7-16", "DPT 1311-50"], "not used yet (wind loads are set in their load patterns)"),
     "seismic_code": (["ASCE 7-16", "DPT 1301/1302-61"], "not used yet (seismic loads are set in their load patterns)"),
@@ -207,8 +206,7 @@ class ProjectSettings:
     ("" - none set: the model's own; ``display_units`` as Model.display_units)."""
 
     concrete_code: str = "ACI 318-19"
-    steel_code: str = "AISC 360-16"
-    composite_code: str = "AISC 360-22"
+    steel_code: str = "AISC 360-22"
     cold_formed_code: str = "AISI S100-16"
     wind_code: str = "ASCE 7-16"
     seismic_code: str = "ASCE 7-16"
