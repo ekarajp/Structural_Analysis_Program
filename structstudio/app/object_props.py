@@ -19,6 +19,7 @@ from .forms import display_units
 from .symbols import pretty
 from .state import ViewState
 from .tools import TOOL_PROPERTIES
+from ..model.reinforcement import is_round  # (2026-12-16)
 
 TOOL_TITLES = {
     "point": "Joint", "beam": "Beam / Column / Brace", "brace": "Brace", "column": "Column",
@@ -902,7 +903,7 @@ def selection_summary(model, frames, areas, points):
                              (f"given (checked{tag}){bars}" if mode == "Check" else f"kept aside: designed anew{tag}")))
                 return title, rows
             if fr.type == "Column" and (own is not None or not fr.reinforcement):
-                circ = getattr(sec, "shape", "") == "Circular"
+                circ = is_round(sec)
                 from ..model.reinforcement import column_bars_text
                 bars = (f"; {column_bars_text(own, circ)}, ties {own.tie_size}" if own is not None else "")
                 tag = f", tag {own.label}" if own is not None and own.label else ""

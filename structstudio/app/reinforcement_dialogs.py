@@ -18,6 +18,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..display_units import DisplayUnits
 from ..model.beam_lines import beam_lines
+from ..model.reinforcement import is_round  # (2026-12-16)
 from ..model.reinforcement import (BEAM_POSITIONS, BEAM_SET_PREFIX, COLUMN_SET_PREFIX, POSITION_TITLES,
                                    SPAN_RATIO_NOTE, BarLayer, BeamReinforcement, BeamZone, ColumnReinforcement,
                                    column_stacks, fit_problems, free_mark, mark_users, section_at,
@@ -1127,7 +1128,7 @@ def support_geometry(model, line) -> dict:
                 if sec is None or not sec.t3:
                     continue
                 if fr.type == "Column" and sp.kind == "column":
-                    if sec.shape == "Circular":
+                    if is_round(sec):
                         w = sec.t3 * L
                     else:  # vertical column: local 2 is X turned by the angle
                         ang = math.radians(fr.angle or 0.0)
@@ -2039,7 +2040,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
         s = self.model.frame_sections.get(self.section_box.currentText())
         shape = None
         if s is not None and s.t3:
-            shape = {"d": s.t3 * L} if s.shape == "Circular" else {"b": (s.t2 or 0) * L, "h": s.t3 * L}
+            shape = {"d": s.t3 * L} if is_round(s) else {"b": (s.t2 or 0) * L, "h": s.t3 * L}
         circular = shape is not None and "d" in shape
         if self.bars_2.isEnabled() or self.bars_total.isEnabled():  # (only the fields of the shape shown)
             for w in (self.bars_2, self.bars_3, self.legs_2, self.legs_3):
@@ -2086,7 +2087,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
             z0, z1 = sorted((a.z * L, b.z * L))
             secname = self._section_of(n)
             sec = m.frame_sections.get(secname)
-            circ = sec is not None and sec.shape == "Circular"
+            circ = sec is not None and is_round(sec)
             width = ((sec.t3 if circ else (sec.t2 or sec.t3)) * L) if sec is not None and sec.t3 else 0.4
             setname = self.set_of(n)
             r = live if setname == self._current and live is not None else self.table.get(setname) if setname else None
@@ -2201,7 +2202,7 @@ class ColumnScheduleDialog(_ScheduleDialog):
         if not n or n not in self.model.frames:
             return
         base = self._section_of(n)
-        key = "Circular" if getattr(self.model.frame_sections.get(base), "shape", "") == "Circular" else "Rectangular"
+        key = "Circular" if is_round(self.model.frame_sections.get(base)) else "Rectangular"
         sec = self._new_section(base, key)
         if not sec:
             return

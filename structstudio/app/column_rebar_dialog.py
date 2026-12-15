@@ -21,6 +21,7 @@ from ..model.rebar_defaults import default_cover
 from .reinforcement_dialogs import cover_warning
 from .checks_panel import INFO, WARNING, ChecksPanel, item as check_item
 from ..model.seismic import column_end_ties, column_limits, column_seismic_problems, round_down, seismic_on
+from ..model.reinforcement import is_round, section_shape  # (2026-12-16)
 from ..model.reinforcement import (column_bars_text, column_layout_problems, column_unheld_bars, fit_problems,
                                    is_concrete_frame, lengths_text, set_lengths)
 from .reinforcement_dialogs import (NO_CHECK, CountBox, LengthBox, SizeBox, _concrete_sections, _fit_to_screen, _natural, _num,
@@ -696,7 +697,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
     def _new_section(self, t: _ColumnTab):
         from .section_manager import new_section_like
         base = self._section_of(t.frame)
-        key = "Circular" if getattr(self.model.frame_sections.get(base), "shape", "") == "Circular" else "Rectangular"
+        key = "Circular" if is_round(self.model.frame_sections.get(base)) else "Rectangular"
         try:
             sec = new_section_like(self.doc, self, base, key)
         except Exception as exc:  # (a locked reference, the analysis running ...)
@@ -781,7 +782,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         sec = self.model.frame_sections.get(sec_name)
         from ..model.reinforcement import hand_only_section
         hand_only = sec is not None and hand_only_section(self.model, sec_name)
-        if sec is None or not sec.t3 or (sec.shape not in ("Rectangular", "Circular") and not hand_only):
+        if sec is None or not sec.t3 or (sec.shape not in ("Rectangular", "Circular", "Composite") and not hand_only):
             QtWidgets.QMessageBox.information(self, self.windowTitle(), "Bars by hand need a rectangular or circular "
                                                                         "section, or a Section Designer section "
                                                                         "with Rebar placed by hand on")
@@ -819,7 +820,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             z0, z1 = sorted((a.z * L, b.z * L))
             secname = self._section_of(n)
             sec = m.frame_sections.get(secname)
-            circ = sec is not None and sec.shape == "Circular"
+            circ = sec is not None and is_round(sec)
             width = ((sec.t3 if circ else (sec.t2 or sec.t3)) * L) if sec is not None and sec.t3 else 0.4
             mine = n in self.tab_of and self.gets_bars(n)  # (a storey shown without bars: N.A)
             r = self.column_value(n) if mine else own_bars(fr)
@@ -860,8 +861,8 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             s = m.frame_sections.get(secname)
             shape = None
             if s is not None and s.t3:
-                shape = {"d": s.t3 * L} if s.shape == "Circular" else {"b": (s.t2 or 0) * L, "h": s.t3 * L}
-            from ..model.reinforcement import hand_only_section, section_shape
+                shape = section_shape(m, secname)  # (2026-12-16: round composites too; the steel in one)
+            from ..model.reinforcement import hand_only_section
             hand_only = s is not None and hand_only_section(m, secname)
             if hand_only:  # (2026-12-15: a Section Designer outline - bars and ties by hand only)
                 shape = section_shape(m, secname)

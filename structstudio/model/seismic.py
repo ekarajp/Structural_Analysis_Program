@@ -160,7 +160,8 @@ def column_limits(model, frame: str, r):
     db = sizes[r.bar_size].diameter * L
     td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
     c = r.cover * L
-    if sec.shape == "Circular":
+    from .reinforcement import is_round
+    if is_round(sec):
         b_min = sec.t3 * L
         hx = 3.14159 * (b_min - 2 * c - 2 * td - db) / max(r.bars_total, 1)
     else:

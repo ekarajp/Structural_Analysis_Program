@@ -19,7 +19,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.beam_rebar import (FREE, MOMENT, Span, bottom_layout, end_info, grid_crossings, read_span,
                                 stirrup_layout, zone_layout)
-from ..model.reinforcement import layer_gap
+from ..model.reinforcement import is_round, layer_gap
 from .reinforcement_views import _fmt, _pen, length_text
 
 ZONE_COLORS = {"start": "#d35400", "mid": "#2471a3", "end": "#c0392b", "cant": "#7d3c98"}
@@ -90,7 +90,7 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
             continue
         top, bot = (f.point_j, f.point_i) if pb.z >= pa.z else (f.point_i, f.point_j)
         sec = m.frame_sections.get(f.section)
-        w = ((sec.t3 if getattr(sec, "shape", "") == "Circular" else (sec.t2 or sec.t3)) or 0.4) * L if sec else 0.4
+        w = ((sec.t3 if is_round(sec) else (sec.t2 or sec.t3)) or 0.4) * L if sec else 0.4
         upper.setdefault(top, w)  # (a column ending here from below)
         lower.setdefault(bot, w)  # (a column starting here, going up)
     walls_above = set()

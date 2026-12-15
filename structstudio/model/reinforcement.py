@@ -382,8 +382,9 @@ def column_layout_problems(model, r, section: str) -> List[str]:
     clear gap of column bars (25.2.3).  Nothing when there are none and the pattern is on."""
     free = column_free_bars(r)
     ties = column_free_ties(r)
+    steel_out = column_steel_problems(model, r, section)  # (2026-12-16: a composite section's steel)
     if not free and not ties and column_pattern_on(r):
-        return []
+        return steel_out
     shape = section_shape(model, section)
     got = _column_layout(model, r, section)
     if shape is None or got is None:
@@ -446,6 +447,72 @@ def column_layout_problems(model, r, section: str) -> List[str]:
             a, b = off[0]
             out.append(f"{section}: tie {n_tie} by hand - a corner at 3 = {b * 1000:.0f}, 2 = {a * 1000:.0f} mm holds "
                        f"no bar")
+    return out + steel_out
+
+
+def column_tie_legs(model, r, section: str) -> List[tuple]:
+    """(2026-12-16) The legs of a column's ties in its section, bar centre to bar centre:
+    [(name, (y2, y3), (y2, y3))] m - the pattern's tie round the faces (a rectangle) and its
+    cross ties (placed as in the 3D drawing), and the ties drawn by hand."""
+    sec = model.frame_sections.get(section)
+    if sec is None or not sec.t3:
+        return []
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
+    db = sizes[r.bar_size].diameter * L if r.bar_size in sizes else 0.0
+    cover = (r.cover or 0.0) * L
+    out = []
+    if column_pattern_on(r) and not is_round(sec) and not hand_only_section(model, section):
+        d2, d3 = sec.t3 * L, (sec.t2 or sec.t3) * L
+        h2, h3 = d2 / 2 - cover - td / 2, d3 / 2 - cover - td / 2
+        corners = [(h2, h3), (h2, -h3), (-h2, -h3), (-h2, h3)]
+        for i in range(4):
+            out.append(("the tie round the faces", corners[i], corners[(i + 1) % 4]))
+        e2b, e3b = d2 / 2 - cover - td - db / 2, d3 / 2 - cover - td - db / 2
+        for legs, n, across in ((r.tie_legs_2, max(r.bars_3, 2), True), (r.tie_legs_3, max(r.bars_2, 2), False)):
+            inner = max(0, (legs or 2) - 2)
+            if inner <= 0 or n < 3:
+                continue
+            e = e3b if across else e2b
+            spots = [-e + 2 * e * j / (n - 1) for j in range(1, n - 1)]
+            for j in range(1, inner + 1):
+                want = -e + 2 * e * j / (inner + 1)
+                x = min(spots, key=lambda s_: abs(s_ - want))
+                if across:  # (a leg along local 2 at y3 = x)
+                    out.append(("a cross tie (along 2)", (e2b, x), (-e2b, x)))
+                else:
+                    out.append(("a cross tie (along 3)", (x, e3b), (x, -e3b)))
+    for n_tie, t in enumerate(column_free_ties(r), 1):
+        pts = [(a * L, b * L) for a, b in zip(t.y2, t.y3)]
+        if len(pts) < 2:
+            continue
+        pairs = list(zip(pts, pts[1:])) + ([(pts[-1], pts[0])] if t.closed and len(pts) >= 3 else [])
+        for a, b in pairs:
+            out.append((f"tie {n_tie} by hand", a, b))
+    return out
+
+
+def column_steel_problems(model, r, section: str) -> List[str]:
+    """(2026-12-16) The bars and ties of a column that run into the steel of its composite
+    section (:func:`steel_problems`); each tie's legs said once."""
+    shape = section_shape(model, section)
+    steel = (shape or {}).get("steel")
+    got = _column_layout(model, r, section) if steel else None
+    if not steel or got is None:
+        return []
+    bars, k = got
+    named = [(y2, y3, sz, db, f"bar {i - k + 1} by hand" if i >= k else f"pattern bar at 3 = {y3 * 1000:.0f}, "
+              f"2 = {y2 * 1000:.0f} mm") for i, (y2, y3, sz, db) in enumerate(bars)]
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
+    msgs = steel_problems(steel, named, column_tie_legs(model, r, section), td)
+    seen, out = set(), []
+    for msg in msgs:
+        if msg not in seen:
+            seen.add(msg)
+            out.append(f"{section}: {msg}")
     return out
 
 
@@ -886,6 +953,94 @@ def outline_clearance(shape: dict, y2: float, y3: float) -> float:
     return d if inside else -d
 
 
+def is_round(sec) -> bool:
+    """(2026-12-16) A round concrete section: circular, or a composite one with a round outline
+    (the composite form's "circle" - it was taken as a square)."""
+    shape = getattr(sec, "shape", "") or ""
+    return shape == "Circular" or (shape == "Composite" and (getattr(sec, "params", None) or {}).get("composite")
+                                   == "circle")
+
+
+def composite_steel(model, section: str) -> List[list]:
+    """(2026-12-16) The steel shapes in a composite section (the composite form's: a steel I in the
+    concrete): [[(y2, y3)] m] from the middle of the concrete (y2 up, y3 across); [] none."""
+    s = model.frame_sections.get(section)
+    if s is None or s.shape != "Composite" or not s.geometry:
+        return []
+    from .section_shapes import designer_parts
+    L = model.units.factor("length")
+    try:
+        parts = designer_parts(s.geometry)
+    except Exception:  # (a drawing that cannot be read: nothing known of its steel)
+        return []
+    mats = model.materials
+
+    def concrete(name):
+        return (getattr(mats.get(name), "type", "") or "").startswith("Concrete")
+    conc = [P for k, (sol, _h) in parts.items() if concrete(k or s.material) for P in sol]
+    if not conc:
+        return []
+    xs = [float(q[0]) for P in conc for q in P]
+    ys = [float(q[1]) for P in conc for q in P]
+    x0, y0 = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+    return [[((float(y) - y0) * L, (float(x) - x0) * L) for x, y in P]
+            for k, (sol, _h) in parts.items() if not concrete(k or s.material) for P in sol]
+
+
+def steel_clearance(steel: List[list], y2: float, y3: float) -> float:
+    """How far (m) a point is from the nearest steel shape's edge; negative inside one; inf none."""
+    if not steel:
+        return math.inf
+    d = min(_seg_distance(y2, y3, *P[i], *P[(i + 1) % len(P)]) for P in steel for i in range(len(P)))
+    return -d if any(_inside(P, y2, y3) for P in steel) else d
+
+
+def segment_steel_gap(steel: List[list], a, b) -> float:
+    """The least distance (m) from the segment a-b [(y2, y3)] to the steel shapes (0 when it runs
+    into one); inf none."""
+    if not steel:
+        return math.inf
+    best = math.inf
+    for P in steel:
+        if _inside(P, *a) or _inside(P, *b):
+            return 0.0
+        n = len(P)
+        for i in range(n):
+            c, d = P[i], P[(i + 1) % n]
+            if _segments_cross(a, b, c, d):
+                return 0.0
+            best = min(best, _seg_distance(*a, *c, *d), _seg_distance(*b, *c, *d),
+                       _seg_distance(*c, *a, *b), _seg_distance(*d, *a, *b))
+    return best
+
+
+def _segments_cross(a, b, c, d) -> bool:
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    d1, d2, d3, d4 = side(c, d, a), side(c, d, b), side(a, b, c), side(a, b, d)
+    return (d1 > 0) != (d2 > 0) and (d3 > 0) != (d4 > 0) and d1 * d2 < 0 and d3 * d4 < 0
+
+
+def steel_problems(steel: List[list], bars, ties, td: float) -> List[str]:
+    """(2026-12-16) What runs into the steel of a composite section: a bar [(y2, y3, size, db, name)]
+    in it or touching it; a tie's leg [(name, (y2, y3), (y2, y3))] (from bar centre to bar centre)
+    through it or touching it (td the tie's diameter).  Geometry only - the clear distance the
+    standard asks between the steel and the bars is not checked here."""
+    out = []
+    if not steel:
+        return out
+    for y2, y3, sz, db, name in bars:
+        got = steel_clearance(steel, y2, y3)
+        if got < 0:
+            out.append(f"{name} ({sz}) is in the steel section")
+        elif got < db / 2 - 1e-6:
+            out.append(f"{name} ({sz}) runs into the steel section")
+    for name, a, b in ties:
+        if segment_steel_gap(steel, a, b) < td / 2 - 1e-6:
+            out.append(f"{name} passes through the steel section (a tie cannot go through it)")
+    return out
+
+
 def section_shape(model, section: str):
     """The size of a concrete section in metres for the fit of the bars: {"b", "h"} (b the web
     width of a T) or {"d"} for a circle; a Section Designer section that takes bars (by hand):
@@ -897,11 +1052,12 @@ def section_shape(model, section: str):
     if s.shape == "Section Designer":
         return designer_outline(model, section) if designer_rebar_allowed(model, section) else None
     L = model.units.factor("length")
-    if s.shape == "Circular":
-        return {"d": s.t3 * L}
-    if s.shape == "Concrete Tee" and s.tw:
-        return {"b": s.tw * L, "h": s.t3 * L}
-    return {"b": (s.t2 or 0.0) * L, "h": s.t3 * L}
+    out = {"d": s.t3 * L} if is_round(s) else \
+        {"b": s.tw * L, "h": s.t3 * L} if s.shape == "Concrete Tee" and s.tw else {"b": (s.t2 or 0.0) * L, "h": s.t3 * L}
+    steel = composite_steel(model, section)  # (2026-12-16: the steel in a composite section - no bars or ties in it)
+    if steel:
+        out["steel"] = steel
+    return out
 
 
 def cage_width(model, section: str, default: float = 0.3) -> float:
@@ -1423,7 +1579,7 @@ def auto_tags(model, kinds=("Beam", "Column"), prefixes=None, by_floor: bool = F
             depth = min([model.frame_sections[s_].t3 or 0 for s_ in secs if s_ in model.frame_sections] or [0.0])
             st = next((model.frames[f].story for f in fr if model.frames[f].story), None)
             floor = floor_of.get(st) if by_floor else None
-            circ = kind == "Column" and any(getattr(model.frame_sections.get(s_), "shape", "") == "Circular"
+            circ = kind == "Column" and any(is_round(model.frame_sections.get(s_))
                                             for s_ in secs)
             if kind == "Column" and circ:  # (a circle's area, for the order by size)
                 area = min([math.pi * (model.frame_sections[s_].t3 or 0) ** 2 / 4 for s_ in secs
@@ -1814,7 +1970,7 @@ def rebar_set_rows(model) -> List[dict]:
                                         f"{z.stirrup_legs}L-{z.stirrup_size}@{sp:.0f}")
                 row["bars"] = ""
             else:
-                circ = any(getattr(model.frame_sections.get(s), "shape", "") == "Circular" for s in secs)
+                circ = any(is_round(model.frame_sections.get(s)) for s in secs)
                 mm = L * 1000.0
                 lay = column_layout_text(r, circ, mm)
                 legs = "" if circ else f" {r.tie_legs_2}x{r.tie_legs_3} legs (local 2 x 3)"

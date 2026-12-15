@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from .base import q, qlist
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from .reinforcement import is_round  # noqa: E402  (2026-12-16)
 from .reinforcement import (ColumnReinforcement, column_bars_text, column_layout_text, column_stacks,
                             column_bar_counts, column_clear_gaps, column_pattern_count, column_pattern_on,
                             column_steel_area, fit_problems, is_concrete_frame, lengths_text, missing_data,
@@ -82,7 +83,7 @@ def own_bars(frame) -> Optional[ColumnRebar]:
 
 
 def _is_circular(model, frame: str) -> bool:
-    return getattr(model.frame_sections.get(model.frames[frame].section), "shape", "") == "Circular"
+    return is_round(model.frame_sections.get(model.frames[frame].section))
 
 
 def pick_columns(model, frames: Sequence[str], gaps_ok: bool = False) -> Tuple[List[str], List[str], List[str]]:
@@ -162,7 +163,7 @@ def face_setbacks(model, below_sec: str, above_sec: str) -> Tuple[float, float]:
         """(the side along local 2, the side along local 3): t3 is the depth - along local 2 -
         and t2 the width, along local 3 (DS07: they were given the other way round, and a
         column 600 -> 400 deep was said to step back along local 3)."""
-        if s.shape == "Circular":
+        if is_round(s):
             return (s.t3 or 0.0) * L, (s.t3 or 0.0) * L
         return (s.t3 or 0.0) * L, (s.t2 or 0.0) * L
     (a2, a3), (b2, b3) = sides(a), sides(b)
@@ -777,7 +778,7 @@ def auto_tag_columns(model, prefix: str = "C", by_floor: bool = False, first_flo
         f = model.frames[n]
         r = own_bars(f)
         sec = model.frame_sections.get(f.section)
-        circ = getattr(sec, "shape", "") == "Circular"
+        circ = is_round(sec)
         dims = (getattr(sec, "shape", ""), round(getattr(sec, "t3", 0) or 0, 9), round(getattr(sec, "t2", 0) or 0, 9))
         area = (math.pi * (sec.t3 or 0) ** 2 / 4 if circ else (sec.t2 or 0) * (sec.t3 or 0)) if sec is not None else 0.0
         steel = column_steel_area(r, sizes, circ)

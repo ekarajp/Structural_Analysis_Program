@@ -426,6 +426,12 @@ class ColumnSectionView(_View):
                 return f"{legs} legs along {axis} not symmetric (no middle bar)"
         return ""
 
+    def _steel(self, p, s, cx, cy, bg):
+        """(2026-12-16) The steel of a composite section, on the concrete."""
+        if self.shape.get("steel"):
+            from .column_bar_editor import draw_steel
+            draw_steel(p, self.shape["steel"], s, cx, cy, bg.lightness() < 128)
+
     def paintEvent(self, _):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
@@ -457,6 +463,7 @@ class ColumnSectionView(_View):
         elif circle:
             p.drawEllipse(QtCore.QPointF(cx, cy), W * s / 2, W * s / 2)
             p.setBrush(QtCore.Qt.NoBrush)
+            self._steel(p, s, cx, cy, bg)
             p.setPen(tie_pen)
             rt = (W / 2 - c - td / 2) * s
             p.drawEllipse(QtCore.QPointF(cx, cy), rt, rt)
@@ -468,6 +475,7 @@ class ColumnSectionView(_View):
             b, h = W, H
             p.drawRect(QtCore.QRectF(cx - b * s / 2, cy - h * s / 2, b * s, h * s))
             p.setBrush(QtCore.Qt.NoBrush)
+            self._steel(p, s, cx, cy, bg)
             p.setPen(tie_pen)
             rcol = _bend_px(db / 2 + td / 2, td, s)  # (bent round the corner bars)
             x_l, y_t = cx - (b / 2 - c - td / 2) * s, cy - (h / 2 - c - td / 2) * s

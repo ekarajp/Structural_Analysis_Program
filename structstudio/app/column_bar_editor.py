@@ -25,7 +25,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..model.column_rebar import ColumnRebar, FreeBar, FreeTie
 from ..model.reinforcement import (TIE_ON_BAR, clear_need, column_layout_problems, column_steel_area,
-                                   column_unheld_bars, outline_clearance, section_shape)
+                                   column_unheld_bars, outline_clearance, section_shape, steel_clearance)
 from .reinforcement_dialogs import sizes_by_diameter
 from .reinforcement_views import draw_hand_ties
 
@@ -478,6 +478,8 @@ class BarCanvas(QtWidgets.QWidget):
             p.drawRect(rect)
             clip = QtGui.QPainterPath()
             clip.addRect(rect)
+        if self.shape.get("steel"):  # (2026-12-16: the steel of a composite section)
+            draw_steel(p, self.shape["steel"], s, cx, cy, dark)
         # grid (inside the section)
         if self.grid_on and self.grid_step > 0 and self.grid_step * s >= 5:
             p.save()
@@ -605,6 +607,20 @@ class BarCanvas(QtWidgets.QWidget):
             band.setAlpha(30)
             p.setBrush(band)
             p.drawRect(self._band)
+
+
+STEEL_FILL, STEEL_FILL_DARK = "#7fa3c7", "#4f7396"
+
+
+def draw_steel(p: QtGui.QPainter, steel, s: float, cx: float, cy: float, dark: bool = False):
+    """(2026-12-16) The steel shapes of a composite section [[(y2, y3)] m] at scale ``s`` about
+    (cx, cy) - filled in the steel colour of the section forms."""
+    p.save()
+    p.setBrush(QtGui.QColor(STEEL_FILL_DARK if dark else STEEL_FILL))
+    p.setPen(QtGui.QPen(QtGui.QColor("#2b4a6a" if not dark else "#a9c4e0"), 1.0))
+    for P in steel:
+        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(cx + y3 * s, cy - y2 * s) for y2, y3 in P]))
+    p.restore()
 
 
 def outline_path(shape: dict, s: float, cx: float, cy: float) -> QtGui.QPainterPath:
@@ -947,6 +963,8 @@ class ColumnBarEditor(QtWidgets.QDialog):
                     out.add(i)
             elif abs(b["y2"]) > e2 + 1e-4 or abs(b["y3"]) > e3 + 1e-4:
                 out.add(i)
+            if cv.shape and cv.shape.get("steel") and steel_clearance(cv.shape["steel"], b["y2"], b["y3"]) < db / 2:
+                out.add(i)  # (2026-12-16: in or into the steel of a composite section)
             near = others + [(c["y2"], c["y3"], self.diam(c["size"])) for j, c in enumerate(cv.bars) if j != i]
             for y2, y3, d in near:
                 gap = math.hypot(b["y2"] - y2, b["y3"] - y3) - (db + d) / 2

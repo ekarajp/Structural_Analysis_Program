@@ -546,7 +546,7 @@ def _pattern_xy(model, r, sec) -> List[tuple]:
     db = diam.get(r.bar_size, 0.0)
     td = diam.get(r.tie_size, 0.0)
     cover = (r.cover or 0.0) * L
-    circular = (sec.shape or "").lower().startswith("circ")
+    circular = (sec.shape or "").lower().startswith("circ") or _round(sec)
     d2, d3 = sec.t3 * L, (sec.t2 or sec.t3) * L  # (along local 2, local 3; m)
     if circular:
         rc = d2 / 2 - cover - td - db / 2
@@ -696,7 +696,7 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     up = 1.0 if pl.b[2] >= pl.a[2] else -1.0  # (t = 0 at the bottom when +1)
     t_bot, t_top = (0.0, 1.0) if up > 0 else (1.0, 0.0)
     axis = _unit(pl.b - pl.a) * up  # (upwards)
-    circular = (sec.shape or "").lower().startswith("circ")
+    circular = (sec.shape or "").lower().startswith("circ") or _round(sec)
     d2, d3 = sec.t3 * L, (sec.t2 or sec.t3) * L  # (along local 2, local 3; m)
     up_sp = column_splice(m, name, above)
     dn_sp = column_splice(m, below, name) if below is not None else None
@@ -722,7 +722,7 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     f_up = m.frames.get(above) if above is not None else None
     sec_up = m.frame_sections.get(f_up.section) if f_up is not None else None
     changed_section = up_sp["kind"] == "lap" and sec_up is not None and sec_up.t3
-    if changed_section and circular and (sec_up.shape or "").lower().startswith("circ"):
+    if changed_section and circular and ((sec_up.shape or "").lower().startswith("circ") or _round(sec_up)):
         # For concentric rings the face setback is a change of radius. Use the same
         # decision as offset_notes, including its comparison in millimetres.
         setback, _ = face_setbacks(m, f.section, f_up.section)
@@ -736,7 +736,7 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
                 radius = max((math.hypot(y2, y3) for y2, y3, _size in bars), default=0.0)
                 if radius > 0:
                     k2 = k3 = max(0.0, radius - setback) / radius
-    elif changed_section and not circular and not (sec_up.shape or "").lower().startswith("circ"):
+    elif changed_section and not circular and not ((sec_up.shape or "").lower().startswith("circ") or _round(sec_up)):
         u2, u3 = sec_up.t3 * L, (sec_up.t2 or sec_up.t3) * L
         s2, s3 = (d2 - u2) / 2, (d3 - u3) / 2  # (how far the faces above are set back; m)
         if max(abs(s2), abs(s3)) > 1e-6:
@@ -912,6 +912,11 @@ def hand_tie_lines(model, r, sec, td: float, hk) -> List[tuple]:
         if got is not None:
             out.append(got)
     return out
+
+
+def _round(sec) -> bool:
+    from ..model.reinforcement import is_round
+    return is_round(sec)
 
 
 def free_tie_line(pts, radii, closed: bool, td: float, hk) -> Optional[tuple]:
