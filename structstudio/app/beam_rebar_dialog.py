@@ -209,6 +209,11 @@ class _SpanTab(QtWidgets.QWidget):
         self.new_section_btn = QtWidgets.QPushButton("New Section...")
         self.new_section_btn.setToolTip("New section from this one, for this span")
         row.addWidget(self.new_section_btn)
+        # (2026-12-15) this span given no bars on OK (Restore: as before)
+        self.remove_btn = QtWidgets.QPushButton("Remove Bars")
+        self.remove_btn.setToolTip("No bars for this span on OK")
+        self.remove_btn.clicked.connect(lambda: dialog._remove_bars(self))
+        row.addWidget(self.remove_btn)
         self.section_note = QtWidgets.QLabel("")
         row.addWidget(self.section_note)
         row.addSpacing(18)
@@ -386,6 +391,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.spans = whole_line(m, picked)
         self.line = self.spans[0].line
         self.edited: set = set()
+        self.cleared: set = set()  # (2026-12-15) the spans given no bars on OK (Remove Bars)
         self.du = DisplayUnits.of(m)
         self.k = self.du.factor("section_dim")
         self.ulen = self.du.label("section_dim")
@@ -644,13 +650,32 @@ class BeamRebarDialog(QtWidgets.QDialog):
 
             def edit():
                 if not (self._loading or self._syncing or getattr(t, "_loading", False)):
+                    if key in self.cleared:  # (changed after Remove Bars: given bars again)
+                        self.cleared.discard(key)
+                        self._remove_text(t)
                     self.edited.add(key)
-            watch_edits(t, edit, skip=(t.section, t.new_section_btn))
+            watch_edits(t, edit, skip=(t.section, t.new_section_btn, t.remove_btn))
         return t
 
     def gets_bars(self, key) -> bool:
-        """A span shown is given its bars on OK: selected, with bars, or edited here."""
-        return key in self.picked or key in self.had or key in self.edited
+        """A span shown is given its bars on OK: selected, with bars, or edited here - unless its
+        bars were removed here."""
+        return key not in self.cleared and (key in self.picked or key in self.had or key in self.edited)
+
+    def _remove_text(self, t):
+        gone = t.span.key() in self.cleared
+        t.remove_btn.setText("Restore Bars" if gone else "Remove Bars")
+        t.remove_btn.setToolTip("Bars for this span again" if gone else "No bars for this span on OK")
+
+    def _remove_bars(self, t):
+        """(2026-12-15) Remove Bars / Restore Bars: the span given no bars on OK, or back."""
+        key = t.span.key()
+        if key in self.cleared:
+            self.cleared.discard(key)
+        else:
+            self.cleared.add(key)
+        self._remove_text(t)
+        self.schedule_redraw()
 
     def _focus_done(self, *_):
         self._focus_pending = False
@@ -1200,6 +1225,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         values = {k: v for k, v in values.items()  # (a span only shown, unchanged: left as it is)
                   if k in self.picked or k in self.edited or self._as_was.get(k) != v}
         spans = [sp for sp in self.spans if sp.key() in values]
+        removed = [sp for sp in self.spans if sp.key() in self.cleared and read_span(self.model, sp) is not None]
         sections = dict(self.section_changes)
         beyond = self._beyond(values)
         line = self.line
@@ -1210,6 +1236,10 @@ class BeamRebarDialog(QtWidgets.QDialog):
                 write_span(model, sp, values[sp.key()])
                 for f in sp.frames:
                     model.frames[f].reinforcement = None  # (a beam's own bars: no rebar set)
+            for sp in removed:  # (Remove Bars: none - to be designed)
+                write_span(model, sp, None)
+                for f in sp.frames:
+                    model.frames[f].reinforcement = None
             for f, sec in sections.items():
                 if f in model.frames and sec in model.frame_sections:
                     model.frames[f].section = sec

@@ -56,6 +56,11 @@ class _ColumnTab(QtWidgets.QWidget):
         srow.addWidget(QtWidgets.QLabel("Section"))
         srow.addWidget(self.section, 1)
         srow.addWidget(self.new_section_btn)
+        # (2026-12-15) this storey given no bars on OK (Restore: as before)
+        self.remove_btn = QtWidgets.QPushButton("Remove Bars")
+        self.remove_btn.setToolTip("No bars for this storey on OK")
+        self.remove_btn.clicked.connect(lambda: dialog._remove_bars(self))
+        srow.addWidget(self.remove_btn)
         left.addLayout(srow)
         box = QtWidgets.QGroupBox("Longitudinal bars")
         fl = QtWidgets.QFormLayout(box)
@@ -288,6 +293,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         self.picked = list(picked)
         self.columns = whole_stack(m, self.stack, picked)
         self.edited: set = set()
+        self.cleared: set = set()  # (2026-12-15) the storeys given no bars on OK (Remove Bars)
         self.had = {n for n in self.columns if own_bars(m.frames[n]) is not None}
         self.du = DisplayUnits.of(m)
         self.k = self.du.factor("section_dim")
@@ -436,11 +442,12 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             self.tabs.setTabToolTip(i, f"Frame {n}")
 
             def edit(n=n):
-                if not self._loading and n not in self.edited:
+                if not self._loading and (n not in self.edited or n in self.cleared):
+                    self.cleared.discard(n)  # (changed after Remove Bars: given bars again)
                     self.edited.add(n)
                     self.redraw()  # (its bars drawn now: the change was drawn before this)
             # Reviewing a joint must not opt a storey into common edits.
-            watch_edits(t, edit, skip=(t.section, t.new_section_btn, t.joint))
+            watch_edits(t, edit, skip=(t.section, t.new_section_btn, t.joint, t.remove_btn))
         body.addWidget(self.tabs, 5)
         # (2026-12-09) the checks: what is wrong, where, and the clause - one line folded
         store = getattr(parent, "settings_store", None)
@@ -533,8 +540,20 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         return tag, bool(tag) and any(r.tag_locked and r.label == tag for r in rs)
 
     def gets_bars(self, n: str) -> bool:
-        """A storey shown is given its bars on OK: selected, with bars, or edited here."""
-        return n in self.picked or n in self.had or n in self.edited
+        """A storey shown is given its bars on OK: selected, with bars, or edited here - unless
+        its bars were removed here."""
+        return n not in self.cleared and (n in self.picked or n in self.had or n in self.edited)
+
+    def _remove_bars(self, t):
+        """(2026-12-15) Remove Bars / Restore Bars: the storey given no bars on OK, or back."""
+        n = t.frame
+        if n in self.cleared:
+            self.cleared.discard(n)
+        else:
+            self.cleared.add(n)
+        t.remove_btn.setText("Restore Bars" if n in self.cleared else "Remove Bars")
+        t.remove_btn.setToolTip("Bars for this storey again" if n in self.cleared else "No bars for this storey on OK")
+        self.redraw()
 
     def stack_tag(self):
         """(tag, locked) given to every storey of the stack."""
@@ -1045,12 +1064,16 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                   if n in self.picked or n in self.edited or self._as_was.get(n) != v}
         sections = dict(self.section_changes)
         tag, locked = self.stack_tag()
-        others = [n for n in self.stack if n not in values]
+        removed = [n for n in self.columns if n in self.cleared and own_bars(self.model.frames[n]) is not None]
+        others = [n for n in self.stack if n not in values and n not in removed]
 
         def change(model):
             for n, r in values.items():
                 model.frames[n].rebar = r
                 model.frames[n].reinforcement = None  # (a column's own bars: no rebar set)
+            for n in removed:  # (Remove Bars: none - to be designed)
+                model.frames[n].rebar = None
+                model.frames[n].reinforcement = None
             if tag:  # (one tag for the column: its other storeys with bars too)
                 for n in others:
                     r = own_bars(model.frames[n])
