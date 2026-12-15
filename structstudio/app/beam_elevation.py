@@ -240,6 +240,23 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
                     st_c = g.start + d_ if zk == "start" else g.end - d_
                 out["cuts"].append({"st": st_c, "num": numbers.get((sp.key(), zk), 0), "color": zone_color(sp, zk),
                                     "key": (sp.key(), zk)})
+    # (2026-12-15) the bars placed by hand: each at its height, from its start to its end, its
+    # hooks (90 / 180 degrees down or up; "in" - across: a mark at its end)
+    from ..model.beam_rebar import line_hand_bars
+    shown_values = {k: values.get(k) for k in keys}
+    out["hand"] = []
+    for e in line_hand_bars(m, line, shown_values):
+        if e["b"] < lo - 1e-9 or e["a"] > hi + 1e-9:
+            continue
+        bar = e["bar"]
+        dbs = diam.get(bar.size, 0.0)
+        if dbs <= 0:
+            continue
+        hk = hooks_of(m, bar.size, dbs)
+        out["hand"].append({"a": e["a"], "b": e["b"], "y2": bar.y2 * L, "db": dbs, "mine": e["span"].key() in keys,
+                            "R": (hk["bend"] + dbs) / 2, "ext": hk["ext90"], "ext180": hk["ext180"],
+                            "hooks": [(bar.start_hook, bar.hook_dir(0)), (bar.end_hook, bar.hook_dir(1))],
+                            "key": (e["span"].key(), e["i"])})
     # the dimension chains: the top bars' reaches, the spans, the bottom bars, the stirrups
     def chain(bounds, where, color):
         b = sorted(bounds)
@@ -254,6 +271,48 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
     chain(bot_bounds, "bottom", None)
     chain(sti_bounds, "stirrups", "#7f8790")
     return out
+
+
+HAND_COLOR = "#8e44ad"  # (2026-12-15) the bars placed by hand
+
+
+def draw_hand_bars(p: QtGui.QPainter, bars, X, depth_at, y_top: float, s: float, color, selected=None):
+    """(2026-12-15) The bars placed by hand in an elevation: ``X`` station -> px, ``depth_at``
+    station -> the beam's depth there (m), ``y_top`` the px of the beam's top, ``s`` px per m;
+    ``selected``: the key of a bar drawn stronger."""
+    for bar in bars:
+        col = QtGui.QColor(color)
+        if not bar["mine"]:
+            col.setAlpha(90)
+        strong = selected is not None and bar.get("key") == selected
+        p.setPen(_pen(col, max(1.6, bar["db"] * s) + (2.0 if strong else 0.0)))
+        mid = (bar["a"] + bar["b"]) / 2
+        y = y_top + (depth_at(mid) / 2 - bar["y2"]) * s
+        R, ext = bar["R"] * s, bar["ext"] * s
+        xa, xb = X(bar["a"]), X(bar["b"])
+        cut_a = R if bar["hooks"][0][0] in ("90", "180") and bar["hooks"][0][1] != "in" else 0.0
+        cut_b = R if bar["hooks"][1][0] in ("90", "180") and bar["hooks"][1][1] != "in" else 0.0
+        p.drawLine(QtCore.QPointF(xa + cut_a, y), QtCore.QPointF(xb - cut_b, y))
+        for x, (kind, dirn), side in ((xa, bar["hooks"][0], -1), (xb, bar["hooks"][1], 1)):
+            if kind not in ("90", "180"):
+                continue
+            if dirn == "in":  # (across: seen end-on - a ring at the end)
+                p.drawEllipse(QtCore.QPointF(x, y), max(3.0, R * 0.6), max(3.0, R * 0.6))
+                continue
+            down = dirn == "down"
+            if kind == "90":
+                _hook(p, x, y, R, ext, side, down)
+            else:  # (180: a half circle and its extension back along the bar)
+                v = 1.0 if down else -1.0
+                rect = QtCore.QRectF(x - side * R - R, y + v * R - R, 2 * R, 2 * R)
+                path = QtGui.QPainterPath()
+                path.moveTo(x - side * R, y)
+                path.arcTo(rect, 90.0 if down else 270.0, (-180.0 if side > 0 else 180.0) * (1.0 if down else -1.0))
+                path.lineTo(x - side * R - side * bar["ext180"] * s, y + v * 2 * R)
+                p.save()
+                p.setBrush(QtCore.Qt.NoBrush)
+                p.drawPath(path)
+                p.restore()
 
 
 def _hook(p: QtGui.QPainter, x: float, y: float, R: float, ext: float, side: int, down: bool):
@@ -550,6 +609,7 @@ class SpanElevationView(QtWidgets.QWidget):
                         y = Y1(min(max(st, lo), hi)) - bar["off"] * s - inset
                         _hook(p, X(st) - side * i_, y, R, ext, side, down=False)
             # (a straight bar that stops in the span: its line simply ends - no tick or stroke)
+        draw_hand_bars(p, d.get("hand", ()), X, depth_at, yb0, s, HAND_COLOR, getattr(self, "hand_selected", None))
         p.restore()
         # the labels: top bars over the beam, bottom bars and stirrups under it
         y_top_lab = self.ROWS_TOP - 18

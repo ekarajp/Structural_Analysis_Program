@@ -93,6 +93,7 @@ def hooks_of(model, size: str, db: float) -> Dict[str, float]:
     h, t = standard_hook(db), tie_hook(db)
     own = own_lengths(model).get(size) or {}
     return {"bend": own.get("hook_bend") or h["bend"], "ext90": own.get("ext90") or h["ext90"],
+            "ext180": own.get("ext180") or h["ext180"],
             "tie_bend": own.get("tie_bend") or t["bend"], "tie_ext90": t["ext90"],
             "ext135": own.get("ext135") or t["ext135"]}
 
@@ -411,6 +412,59 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set], cols_at: Option
                                       Rc - (dt + max(dbt, dbb)) / 2 / L)
                     leg = np.array([pl.at(t, vmid + v, u) for u, v in p2]) + pl.ax[0] * (2 * dt / L)
                     out.tie.append((leg, dt, owner, z.stirrup_size))
+
+    # (2026-12-15) the bars placed by hand - each with the span it belongs to
+    from ..model.beam_rebar import line_hand_bars
+    for e in line_hand_bars(m, line):
+        sp = e["span"]
+        if (only is not None and not (set(sp.frames) & only)) or not sp.frames or sp.frames[0] not in places:
+            continue
+        pts = hand_bar_points(m, e, where, run, L)
+        if pts is not None:
+            out.long.append((pts, diam.get(e["bar"].size, 0.0), sp.frames[0], e["bar"].size))
+            out.frames.extend(f for f in sp.frames if f not in out.frames)
+
+
+def hand_bar_points(model, e: dict, where, run, L: float) -> Optional[np.ndarray]:
+    """(2026-12-15) The centre line of a bar placed by hand (an entry of
+    :func:`structstudio.model.beam_rebar.line_hand_bars`): straight from its start to its end
+    (along the line, through each frame at mid-depth + y2), each end straight or hooked 90 / 180
+    degrees down, up or in (across, towards the web's centre line).  ``where`` / ``run``: of
+    :func:`_beam_line_bars`."""
+    bar = e["bar"]
+    db = _sizes(model).get(bar.size, 0.0)
+    if db <= 0 or e["b"] - e["a"] <= 1e-9:
+        return None
+    pts = run(e["a"], e["b"], lambda pl: (pl.hi[0] + pl.lo[0]) / 2 + bar.y2, bar.y3)
+    if len(pts) < 2:
+        return None
+    hk = hooks_of(model, bar.size, db)
+    R = (hk["bend"] + db) / 2 / L
+    hooked = False
+    for side, kind, st in ((0, bar.start_hook, e["a"]), (1, bar.end_hook, e["b"])):
+        if kind not in ("90", "180"):
+            continue
+        pl, _t = where(st)
+        if pl is None:
+            continue
+        end, nxt = (pts[0], pts[1]) if side == 0 else (pts[-1], pts[-2])
+        t = _unit(end - nxt)  # (outwards along the bar)
+        dirn = bar.hook_dir(side)
+        if dirn == "in":
+            n = -pl.ax[2] * pl.sign * (1.0 if bar.y3 >= 0 else -1.0)
+        else:
+            n = pl.ax[1] * (-1.0 if dirn == "down" else 1.0)
+        corner = end - t * (db / 2 / L)
+        if kind == "90":
+            tail = [corner, corner + n * (R + hk["ext90"] / L)]
+        else:
+            tail = [corner, corner + n * 2 * R, corner + n * 2 * R - t * (hk["ext180"] / L)]
+        if side == 0:
+            pts = tail[::-1] + pts[1:]
+        else:
+            pts = pts[:-1] + tail
+        hooked = True
+    return fillet(pts, R) if hooked else np.array(pts)
 
 
 def zone_tie_R(model, z, diam) -> float:

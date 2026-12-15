@@ -20,7 +20,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..display_units import DisplayUnits
 from ..model.beam_lines import beam_lines
-from ..model.beam_rebar import (BOTTOM_CUT_RULES, CANTILEVER_TITLE, KIND_TITLES, MOMENT, PINNED, REACH_RULES,
+from ..model.beam_rebar import (hand_bar_problems, BOTTOM_CUT_RULES, CANTILEVER_TITLE, KIND_TITLES, MOMENT, PINNED, REACH_RULES,
                                 SPAN_ZONES, STIRRUP_ZONES, ZONE_TITLES, Span, SpanRebar, bottom_into_support,
                                 bottom_layout, end_info, facing_zone, follow_masters, read_span, resolve_ref,
                                 span_fit_problems, span_leg_problems, span_title, spans_of, stirrup_layout, write_span, zone_keys,
@@ -214,6 +214,11 @@ class _SpanTab(QtWidgets.QWidget):
         self.remove_btn.setToolTip("No bars for this span on OK")
         self.remove_btn.clicked.connect(lambda: dialog._remove_bars(self))
         row.addWidget(self.remove_btn)
+        # (2026-12-15) bars placed by hand, each with its own length (a cut anywhere)
+        self.length_btn = QtWidgets.QPushButton("Bars by Length...")
+        self.length_btn.setToolTip("Bars placed by hand: their places, lengths and hooks")
+        self.length_btn.clicked.connect(lambda: dialog._edit_hand(self, None))
+        row.addWidget(self.length_btn)
         self.section_note = QtWidgets.QLabel("")
         row.addWidget(self.section_note)
         row.addSpacing(18)
@@ -308,6 +313,11 @@ class _SpanTab(QtWidgets.QWidget):
             pn.same_box.setToolTip("Same bars as a master section (follows it)")
             link.addWidget(pn.master_box)
             link.addWidget(pn.same_box, 1)
+            # (2026-12-15) the bars placed by hand at this section
+            pn.hand_btn = QtWidgets.QPushButton("Edit Bars...")
+            pn.hand_btn.setToolTip("Bars placed by hand at this section (as far as its bars run)")
+            pn.hand_btn.clicked.connect(lambda _=False, zk=zk: dialog._edit_hand(self, zk))
+            link.addWidget(pn.hand_btn)
             pn.layout().insertLayout(0, link)
             pn.master_box.toggled.connect(lambda on, zk=zk: dialog._master_toggled(self, zk, on))
             pn.same_box.activated.connect(lambda *_a, zk=zk: dialog._same_chosen(self, zk))
@@ -415,6 +425,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
             apply_corners(r)
             self.work[sp.key()] = r
         self.had = {sp.key() for sp in self.spans if sp.key() not in fresh}  # (spans with bars)
+        # (2026-12-15) the bars placed by hand of each span (along the line), as edited here
+        self.hand: Dict[tuple, list] = {sp.key(): copy.deepcopy(self.work[sp.key()].hand_bars) for sp in self.spans}
         self.ends = {sp.key(): end_info(m, sp) for sp in self.spans}
         # master sections and the sections the same as one (by the master's name: zone_ref)
         self._span_of = {sp.key(): sp for sp in self.spans}
@@ -654,7 +666,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
                         self.cleared.discard(key)
                         self._remove_text(t)
                     self.edited.add(key)
-            watch_edits(t, edit, skip=(t.section, t.new_section_btn, t.remove_btn))
+            watch_edits(t, edit, skip=(t.section, t.new_section_btn, t.remove_btn, t.length_btn)
+                        + tuple(pn.hand_btn for pn in t.panels.values()))
         return t
 
     def gets_bars(self, key) -> bool:
@@ -761,7 +774,59 @@ class BeamRebarDialog(QtWidgets.QDialog):
             t.read(r)
         r.masters = [zk for zk in zone_keys(sp) if (sp.key(), zk) in self.masters]
         r.same_as = {zk: ref for (k, zk), ref in self.links.items() if k == sp.key()}
+        r.hand_bars = self.hand_of(sp.key())
         return r
+
+    # ------------------------------------------------------------------- bars placed by hand
+    def hand_of(self, key) -> list:
+        """(2026-12-15) The bars placed by hand of span ``key`` (along the line): its own, those of
+        a section the same as a master the master's (placed at that section)."""
+        own = [b for b in self.hand.get(key, []) if not (b.zone and (key, b.zone) in self.links)]
+        for (k, zk), ref in self.links.items():
+            if k != key:
+                continue
+            tgt = self._key_of_ref.get(ref)
+            if tgt is None:
+                continue
+            for b in self.hand.get(tgt[0], []):
+                if b.zone == tgt[1]:
+                    c = copy.deepcopy(b)
+                    c.zone = zk
+                    own.append(c)
+        return copy.deepcopy(own)
+
+    def edit_values(self) -> dict:
+        """The bars of the spans shown as edited here (None: a span given no bars)."""
+        return {sp.key(): (self.span_value(sp) if self.gets_bars(sp.key()) else None) for sp in self.spans}
+
+    def span_name(self, sp: Span) -> str:
+        return span_title(self.model, sp)
+
+    def _edit_hand(self, t, zk=None):
+        """Edit Bars (at section ``zk``) / Bars by Length (``zk`` None): the span's bars placed by
+        hand."""
+        from .beam_bar_editor import BeamBarEditor
+        key = t.span.key()
+        ed = BeamBarEditor(self, t.span, zk)
+        if not ed.exec():
+            return
+        bars = ed.result_bars()
+        # a section the same as a master: its bars placed by hand changed - its own now (told)
+        for (k, z), ref in list(self.links.items()):
+            if k != key:
+                continue
+            mine = sorted(b.signature() for b in bars if b.zone == z)
+            theirs = sorted(b.signature() for b in self.hand_of(key) if b.zone == z)
+            if mine != theirs:
+                del self.links[(k, z)]
+                self._unlinked.append((k, z))
+        self.hand[key] = bars
+        self.edited.add(key)
+        if key in self.cleared:
+            self.cleared.discard(key)
+            self._remove_text(t)
+        self._refresh_links()
+        self.schedule_redraw()
 
     # ------------------------------------------------------------------- one set of bars over a support
     # ------------------------------------------------------------------- a section's bars changed
@@ -1073,6 +1138,12 @@ class BeamRebarDialog(QtWidgets.QDialog):
                             clause = "18.4.2.4" if frame_kind(m) == "intermediate" else "18.6.4.1"
                             out.append(check_item(where(zk), f"closer stirrups over {(b - a - face) * kl:.3g} < "
                                                   f"2h = {h2 * kl:.3g} {ul} (ACI 318-19 {clause})", (sp.key(), zk)))
+        # (2026-12-15) the bars placed by hand: each with its span (the spans shown as edited here)
+        vals = {sp.key(): (values.get(sp.key()) if self.gets_bars(sp.key()) else None) for sp in self.spans}
+        for key, _fr, msg in hand_bar_problems(m, self.line, vals):
+            if key in self._span_of:
+                title, _sep, text = msg.partition(": ")
+                out.append(check_item(title.replace("Span ", "").replace("Cantilever ", ""), text, (key, None)))
         for nxt, zk, _src, theirs in self._beyond(values):
             out.append(check_item(span_title(m, nxt).replace("Span ", ""),
                                   f"support top bars also given on OK (now {theirs.top_text() if theirs else '-'})",
@@ -1151,6 +1222,9 @@ class BeamRebarDialog(QtWidgets.QDialog):
         QtCore.QTimer.singleShot(0, self._window_moved)
         sizes = m.rebar_sizes
         km = self.k / L
+        from ..model.beam_rebar import line_hand_bars
+        from .beam_bar_editor import cut_station
+        hands = line_hand_bars(m, self.line, drawn)
 
         def dmap(size):
             return sizes[size].diameter * L if size in sizes else 0.0
@@ -1179,6 +1253,14 @@ class BeamRebarDialog(QtWidgets.QDialog):
                           for i, b in enumerate(lst)]
                 pn.view.agg = r.aggregate * L
                 pn.view.empty = drawn[sp.key()] is None  # (no bars yet: not the form's starting values)
+                if not pn.view.empty:  # (2026-12-15: the bars placed by hand there, with the layers)
+                    st_c = cut_station(m, sp, r, zk, self.supports)
+                    pn.view.hand = [(e["bar"].y2 * L, e["bar"].y3 * L, dmap(e["bar"].size)) for e in hands
+                                    if e["a"] - 1e-9 <= st_c <= e["b"] + 1e-9]
+                    n_own = sum(1 for e in hands if e["span"].key() == sp.key() and e["a"] - 1e-9 <= st_c <= e["b"] + 1e-9)
+                    pn.hand_btn.setText(f"Edit Bars ({n_own})..." if n_own else "Edit Bars...")
+                else:
+                    pn.view.hand = []
                 pn.view.set_data(shp, layers, cover, td, km, self.ulen, zone_color(sp, zk), z.stirrup_legs)
                 if shp:  # (inner legs only where middle bars top and bottom can take them)
                     room = 2 + len(leg_bars(shp["b"], cover, td, pn.view._first_dias("top"),

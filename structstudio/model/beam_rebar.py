@@ -55,6 +55,60 @@ BOTTOM_FRACTION = {"L/8": 0.125, "0.15L": 0.15, "L/5": 0.2, "L/10": 0.1}
 BOTTOM_INTO_PINNED, BOTTOM_INTO_MOMENT = 1.0 / 3.0, 1.0 / 4.0
 
 
+# (2026-12-15) the ends of a bar placed by hand: straight, or a hook bent 90 / 180 degrees - down,
+# up or in (across, towards the middle of the beam); "" a direction: towards the middle of the
+# depth (top bars down, bottom bars up)
+HOOK_KINDS = [("", "Straight"), ("90", "90° hook"), ("180", "180° hook")]
+HOOK_DIRS = [("", "Auto"), ("down", "Down"), ("up", "Up"), ("in", "In")]
+
+
+@dataclass
+class BeamBar:
+    """(2026-12-15) A longitudinal bar of a beam placed by hand: its centre in the section
+    (``y2`` up from mid-depth, ``y3`` across from the web's centre line - to the right seen along
+    the frame; model length units), its size, and where it runs along the beam line:
+
+    * ``zone`` "start" | "mid" | "end": placed in that section - it runs as far as that section's
+      bars (a top bar - y2 > 0 - as the top bars of the zone, a bottom bar as its bottom bars);
+    * ``zone`` "": its own length, ``start`` to ``end`` from the middle of its span along the
+      frame (model length units) - on past a support into the next span if so long.
+
+    Each end straight or hooked (``start_hook`` / ``end_hook``: "", "90", "180") and the hook's
+    direction (``start_dir`` / ``end_dir``: "" auto, "down", "up", "in")."""
+
+    y2: float = q("length", 0.0)
+    y3: float = q("length", 0.0)
+    size: str = ""
+    zone: str = ""
+    start: float = q("length", 0.0)
+    end: float = q("length", 0.0)
+    start_hook: str = ""
+    end_hook: str = ""
+    start_dir: str = ""
+    end_dir: str = ""
+
+    def flipped(self) -> "BeamBar":
+        """The same bar seen from the other end of its span."""
+        return BeamBar(self.y2, -self.y3, self.size, _FLIP.get(self.zone, self.zone), -self.end, -self.start,
+                       self.end_hook, self.start_hook, self.end_dir, self.start_dir)
+
+    def signature(self) -> tuple:
+        own = not self.zone
+        return (round(self.y2, 9), round(self.y3, 9), self.size, self.zone,
+                round(self.start, 9) if own else 0.0, round(self.end, 9) if own else 0.0,
+                self.start_hook, self.end_hook, self.start_dir if self.start_hook else "",
+                self.end_dir if self.end_hook else "")
+
+    def is_top(self) -> bool:
+        return self.y2 >= 0.0
+
+    def hook_dir(self, side: int) -> str:
+        """The direction of the hook at end ``side`` (0 start, 1 end): its own, else towards the
+        middle of the depth."""
+        d = self.start_dir if side == 0 else self.end_dir
+        return d or ("down" if self.is_top() else "up")
+
+
 @dataclass
 class SpanRebar:
     """The bars of one span (or cantilever) of a beam line, along the frame that carries it.
@@ -100,6 +154,9 @@ class SpanRebar:
     # the same whichever way either frame is drawn
     masters: List[str] = field(default_factory=list)
     same_as: Dict[str, str] = field(default_factory=dict)
+    # (2026-12-15) the bars placed by hand (each its own place, length and ends), with the bars
+    # of the sections
+    hand_bars: List[BeamBar] = field(default_factory=list)
 
     def zone(self, key: str) -> BeamZone:
         z = self.zones.get(key)
@@ -119,6 +176,7 @@ class SpanRebar:
         r.start_reach_len, r.end_reach_len = self.end_reach_len, self.start_reach_len
         r.masters = [_FLIP.get(k, k) for k in self.masters]
         r.same_as = {_FLIP.get(k, k): v for k, v in self.same_as.items()}  # (the master's own: as is)
+        r.hand_bars = [b.flipped() for b in self.hand_bars]
         return r
 
     def signature(self) -> tuple:
@@ -130,10 +188,11 @@ class SpanRebar:
                 round(self.stirrup_len, 9) if self.stirrup_zone == "custom" else 0.0,
                 self.start_reach, round(self.start_reach_len, 9) if self.start_reach == "custom" else 0.0,
                 self.end_reach, round(self.end_reach_len, 9) if self.end_reach == "custom" else 0.0,
-                self.bottom_cut, round(self.bottom_cut_len, 9) if self.bottom_cut == "custom" else 0.0)
+                self.bottom_cut, round(self.bottom_cut_len, 9) if self.bottom_cut == "custom" else 0.0) + \
+            ((tuple(sorted(b.signature() for b in self.hand_bars)),) if self.hand_bars else ())
 
 
-REBAR_SPAN_TYPES = (SpanRebar,)
+REBAR_SPAN_TYPES = (BeamBar, SpanRebar)
 
 
 # ------------------------------------------------------------------------------- spans
@@ -634,6 +693,10 @@ def span_problems(model, lines=None) -> List[tuple]:
         if sp.kind == "span":
             for p in bottom_into_support(model, r, ends):
                 out.append(("warning", "REBAR_BOTTOM_INTO_SUPPORT", f"{title}: {p}", frames))
+        if r.hand_bars:  # (2026-12-15: the bars placed by hand - each line once, by the span they belong to)
+            for _key, fr, msg in hand_bar_problems(model, sp.line):
+                if _key == sp.key():
+                    out.append(("warning", "REBAR_HAND_BAR", msg, fr))
         for nxt_first, what in support_mismatch(model, sp, r, ends):
             pair = tuple(sorted((frames[0], nxt_first)))
             if pair in seen_pairs:
@@ -688,6 +751,13 @@ def copy_to_spans(model, source: Span, targets: Sequence[Span]) -> dict:
         flip = mirror > plain
         rr = r.flipped() if flip else copy.deepcopy(r)
         rr.masters, rr.same_as = [], {}  # (masters and links are of the source's own line)
+        # (2026-12-15) a bar placed by hand with its own length: each end kept as far from the
+        # support it is nearer to as it was (a span of another length)
+        Ls, Lt = source.length, t.length
+        if abs(Ls - Lt) > 1e-9:
+            for b in rr.hand_bars:
+                if not b.zone:
+                    b.start, b.end = (_keep_from_support(b.start, Ls, Lt), _keep_from_support(b.end, Ls, Lt))
         rr.start_kind = rr.end_kind = ""  # (the ends: as the target's structure gives them)
         rr.label, rr.tag_locked = "", False
         write_span(model, t, rr)
@@ -696,6 +766,14 @@ def copy_to_spans(model, source: Span, targets: Sequence[Span]) -> dict:
                                                  f"source)" for i in (0, 1) if ends[i] != auto[i]]
         out["done"].append((t, flip, diff))
     return out
+
+
+def _keep_from_support(x: float, Ls: float, Lt: float) -> float:
+    """A place ``x`` from the middle of a span ``Ls`` long, at the same distance from the support
+    it is nearer to in a span ``Lt`` long."""
+    if x <= 0:
+        return (x + Ls / 2) - Lt / 2
+    return Lt / 2 - (Ls / 2 - x)
 
 
 # ----------------------------------------------------------------------------- the tags
@@ -916,3 +994,260 @@ def grid_crossings(model, line) -> List[Tuple[float, str]]:
         else:
             merged.append((st, name))
     return merged
+
+
+# ------------------------------------------------------------- bars placed by hand (2026-12-15)
+def hand_extent(model, span: Span, r: SpanRebar, bar: BeamBar, ends=None) -> Tuple[float, float]:
+    """(start, end) stations of a bar placed by hand along its line: placed in a section - that
+    section's top (or bottom) bars' reach; its own length - from the middle of its span."""
+    g = span.segment
+    if bar.zone:
+        parts = zone_layout(model, span, r, ends) if bar.is_top() else bottom_layout(model, span, r, ends)
+        for zk, a, b in parts:
+            if zk == bar.zone:
+                return a, b
+        return g.start, g.end
+    mid = (g.start + g.end) / 2
+    return mid + bar.start, mid + bar.end
+
+
+def _value(model, sp: Span, values) -> Optional[SpanRebar]:
+    """The bars of ``sp``: as edited (``values``, by span key - None there: no bars), else the
+    model's."""
+    if values is not None and sp.key() in values:
+        return values[sp.key()]
+    return read_span(model, sp)
+
+
+def line_hand_bars(model, line, values: Optional[Dict[tuple, SpanRebar]] = None) -> List[dict]:
+    """Every bar placed by hand on ``line``: [{"span", "r", "i" (its number - 1 in its span),
+    "bar", "a", "b" (stations)}] - ``values``: the bars of some spans as edited (by span key)."""
+    out = []
+    for k in range(len(line.segments)):
+        sp = Span(line, k)
+        r = _value(model, sp, values)
+        if r is None:
+            continue
+        ends = None
+        for i, bar in enumerate(r.hand_bars):
+            ends = ends or end_info(model, sp, r)
+            a, b = hand_extent(model, sp, r, bar, ends)
+            out.append({"span": sp, "r": r, "i": i, "bar": bar, "a": a, "b": b})
+    return out
+
+
+def span_at(line, station: float) -> Optional[Span]:
+    for k, g in enumerate(line.segments):
+        if g.start - 1e-9 <= station <= g.end + 1e-9:
+            return Span(line, k)
+    return None
+
+
+def zone_at(model, span: Span, r: SpanRebar, station: float, top: bool, ends=None) -> Optional[str]:
+    """The zone whose top (``top``) or bottom bars are at ``station`` of ``span``."""
+    parts = zone_layout(model, span, r, ends) if top else bottom_layout(model, span, r, ends)
+    for zk, a, b in parts:
+        if a - 1e-9 <= station <= b + 1e-9:
+            return zk
+    return None
+
+
+def pattern_points(model, r: SpanRebar, zone: BeamZone, section: str, top: bool) -> List[tuple]:
+    """The bars of a section's layers - top or bottom - in the section: [(y2 m up from
+    mid-depth, y3 m across, db m, size)], as they are drawn (equal clear gaps, layers at their
+    least gaps, a smaller bar on the stirrup side)."""
+    from .reinforcement import layer_gap, layer_xs, section_shape
+    shape = section_shape(model, section)
+    if not shape or "b" not in shape:
+        return []
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+
+    def d(sz):
+        return sizes[sz].diameter * L if sz in sizes else 0.0
+    b, h = shape["b"], shape["h"]
+    cover = r.cover * L
+    td = d(zone.stirrup_size)
+    out, reach, last = [], cover + td, 0.0
+    for layer in (zone.top_layers() if top else zone.bottom_layers()):
+        dias = layer.diameters(d)
+        names = layer.diameters(lambda sz: sz)
+        if not dias or max(dias) <= 0:
+            continue
+        dmax = max(dias)
+        if last:
+            reach += layer_gap(last, dmax)
+        axis = reach + dmax / 2
+        reach += dmax
+        last = dmax
+        for x, dd, sz in zip(layer_xs(b, cover, td, dias), dias, names):
+            depth = axis + (dmax - dd) / 2  # (a smaller bar on the stirrup side)
+            out.append((h / 2 - depth if top else -h / 2 + depth, x, dd, sz))
+    return out
+
+
+def section_at(model, line, station: float, values: Optional[Dict[tuple, SpanRebar]] = None,
+               hands: Optional[List[dict]] = None) -> dict:
+    """The bars at ``station`` of ``line`` (a cut anywhere): {"span", "r", "section", "pattern":
+    [(y2 m, y3 m, db m, size)], "hand": [entries of :func:`line_hand_bars` crossing it],
+    "tie": the stirrup size there, "zones": (top zone, bottom zone)}."""
+    sp = span_at(line, station)
+    out = {"span": sp, "r": None, "section": "", "pattern": [], "hand": [], "tie": "", "zones": (None, None)}
+    if sp is None:
+        return out
+    r = _value(model, sp, values)
+    # (the frame of the span at the station: its section)
+    fs = sp.frames
+    sec = model.frames[fs[0]].section
+    for f in fs:
+        fa, fb = line.frame_stations(f)
+        if fa - 1e-9 <= station <= fb + 1e-9:
+            sec = model.frames[f].section
+            break
+    out["section"] = sec
+    if r is None:
+        return out
+    out["r"] = r
+    ends = end_info(model, sp, r)
+    zt, zb = zone_at(model, sp, r, station, True, ends), zone_at(model, sp, r, station, False, ends)
+    out["zones"] = (zt, zb)
+    for top, zk in ((True, zt), (False, zb)):
+        z = r.zones.get(zk) if zk else None
+        if z is not None:
+            out["pattern"] += pattern_points(model, r, z, sec, top)
+    st = stirrup_layout(model, sp, r, (0.0, 0.0), ends)
+    zs = next((zk for zk, a, b in st if a - 1e-9 <= station <= b + 1e-9), zt)
+    z = r.zones.get(zs) if zs else None
+    out["tie"] = z.stirrup_size if z is not None else ""
+    hands = line_hand_bars(model, line, values) if hands is None else hands
+    out["hand"] = [e for e in hands if e["a"] - 1e-9 <= station <= e["b"] + 1e-9]
+    return out
+
+
+def _support_room(model, line) -> Dict[float, float]:
+    """{station: half the support's width along the line (model units)} at each support - the
+    widest column / wall section there (0: a beam or a restraint)."""
+    out = {}
+    for s in line.supports:
+        w = 0.0
+        for f in model.frames.values():
+            if f.type in ("Column", "Brace") and s.point in (f.point_i, f.point_j):
+                sec = model.frame_sections.get(f.section)
+                if sec is not None:
+                    w = max(w, sec.t2 or 0.0, sec.t3 or 0.0)
+        out[round(s.station, 9)] = w / 2
+    return out
+
+
+def hand_bar_problems(model, line, values: Optional[Dict[tuple, SpanRebar]] = None) -> List[tuple]:
+    """What is wrong with the bars placed by hand on ``line``: [(span key, frames, message)] -
+    its size, its length (none, past the ends of the line), outside the stirrups, closer to
+    another bar than ACI 318-19 25.2.1 allows (or on it), a hook that does not fit in the beam
+    (where it is not in a support)."""
+    from .project_settings import standard_hook
+    from .reinforcement import clear_need, clear_rule, section_shape
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    hands = line_hand_bars(model, line, values)
+    if not hands:
+        return []
+
+    def d(sz):
+        return sizes[sz].diameter * L if sz in sizes else 0.0
+    room = _support_room(model, line)
+    out = []
+    done_pairs = set()
+
+    def name(e) -> str:
+        return f"{span_title(model, e['span'])}: bar by hand {e['i'] + 1}"
+
+    def say(e, text):
+        out.append((e["span"].key(), list(e["span"].frames), f"{name(e)} - {text}"))
+    lo = -room.get(round(line.segments[0].start, 9), 0.0) if line.segments else 0.0
+    hi = line.length + (room.get(round(line.segments[-1].end, 9), 0.0) if line.segments else 0.0)
+    for e in hands:
+        bar, r = e["bar"], e["r"]
+        if not bar.size:
+            say(e, "no size")
+            continue
+        if bar.size not in sizes:
+            say(e, f"bar size {bar.size} is not defined (Define > Reinforcing Bar Sizes)")
+            continue
+        db = d(bar.size)
+        a, b = e["a"], e["b"]
+        if b - a <= 1e-9:
+            say(e, "no length (its end is not past its start)")
+            continue
+        if a < lo - 1e-6 or b > hi + 1e-6:
+            say(e, "runs past the end of the beam line")
+        y2, y3 = bar.y2 * L, bar.y3 * L
+        # inside the stirrups of each span it runs through (each span's own section and cover)
+        for k, g in enumerate(line.segments):
+            if g.end <= a + 1e-9 or g.start >= b - 1e-9:
+                continue
+            cut = section_at(model, line, (max(a, g.start) + min(b, g.end)) / 2, values, hands)
+            shape = section_shape(model, cut["section"])
+            rr = cut["r"] or r
+            if not shape or "b" not in shape:
+                continue
+            inner = rr.cover * L + d(cut["tie"]) + db / 2
+            e2, e3 = shape["h"] / 2 - inner, shape["b"] / 2 - inner
+            if abs(y2) > e2 + 1e-6 or abs(y3) > e3 + 1e-6:
+                say(e, f"outside the stirrups in {span_title(model, Span(line, k))} (its centre at most "
+                       f"{e2 * 1000:.0f} mm up / down and {e3 * 1000:.0f} mm across)")
+        # the clear gaps: at each section of the spans it runs through and at the middle of each
+        # bar placed by hand there
+        cuts = set()
+        for k, g in enumerate(line.segments):
+            if g.end <= a + 1e-9 or g.start >= b - 1e-9:
+                continue
+            sp = Span(line, k)
+            rk = _value(model, sp, values) or r
+            for zk, za, zb in zone_layout(model, sp, rk):
+                cuts.add(round((za + zb) / 2, 9))
+        cuts |= {round((o["a"] + o["b"]) / 2, 9) for o in hands}
+        agg = r.aggregate * L
+        for st in sorted(c for c in cuts if a - 1e-9 <= c <= b + 1e-9):
+            cut = section_at(model, line, st, values, hands)
+            others = [(p[0], p[1], p[2], None) for p in cut["pattern"]]
+            others += [(o["bar"].y2 * L, o["bar"].y3 * L, d(o["bar"].size), o) for o in cut["hand"] if o is not e]
+            for oy2, oy3, odb, o in others:
+                if odb <= 0:
+                    continue
+                pair = (id(e["bar"]), id(o["bar"]) if o else (round(oy2, 6), round(oy3, 6)))
+                if pair in done_pairs or (o is not None and (id(o["bar"]), id(e["bar"])) in done_pairs):
+                    continue
+                gap = math.hypot(y2 - oy2, y3 - oy3) - (db + odb) / 2
+                need = clear_need(max(db, odb), "Beam", agg)
+                if gap < need - 1e-6:
+                    done_pairs.add(pair)
+                    what = ("a bar of the section" if o is None else f"bar by hand {o['i'] + 1}"
+                            if o["span"].key() == e["span"].key() else name(o))
+                    if gap < -1e-6:
+                        say(e, f"on {what} (they overlap)")
+                    else:
+                        say(e, f"{gap * 1000:.0f} mm clear of {what} < {need * 1000:.0f} mm "
+                               f"({clear_rule('Beam', agg)})")
+        # the hooks: one that is not in a support must fit in the beam
+        for side, kind, st in ((0, bar.start_hook, a), (1, bar.end_hook, b)):
+            if kind not in ("90", "180"):
+                continue
+            if any(abs(st - s_) <= w + 1e-9 for s_, w in room.items() if w > 0):
+                continue  # (in a column: it goes on into it)
+            cut = section_at(model, line, min(max(st, line.segments[0].start), line.segments[-1].end), values, hands)
+            shape = section_shape(model, cut["section"])
+            rr = cut["r"] or r
+            if not shape or "b" not in shape:
+                continue
+            hk = standard_hook(db)
+            R = (hk["bend"] + db) / 2
+            need = (R + hk["ext90"] + db / 2) if kind == "90" else (2 * R + db / 2)
+            inner_h = shape["h"] / 2 - rr.cover * L - d(cut["tie"])
+            inner_b = shape["b"] / 2 - rr.cover * L - d(cut["tie"])
+            dirn = bar.hook_dir(side)
+            avail = {"down": y2 + inner_h, "up": inner_h - y2,
+                     "in": (y3 + inner_b) if y3 >= 0 else (inner_b - y3)}.get(dirn, 0.0)
+            if need > avail + 1e-6:
+                say(e, f"its {kind}° hook at the {'start' if side == 0 else 'end'} does not fit in the beam "
+                       f"({need * 1000:.0f} mm {dirn}, {max(avail, 0) * 1000:.0f} mm there; ACI 318-19 25.3.1)")
+    return out

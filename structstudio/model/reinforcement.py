@@ -596,6 +596,8 @@ def missing_data(kind: str, r, materials=None) -> List[str]:
                 lack.add("size of the stirrups")
         if r.zones and not all(corner_sizes(r)):  # (the corners: their own, else the 1st layers')
             lack.add("size of the corner bars")
+        if any(not b.size for b in (getattr(r, "hand_bars", None) or [])):
+            lack.add("size of some bars placed by hand")
         out += sorted(lack)
     return out
 
@@ -1567,6 +1569,7 @@ def longitudinal_sizes(kind: str, r) -> List[str]:
         return out + sorted({b.size or r.bar_size for b in column_free_bars(r)} - set(out) - {""})
     out = {sz for z in r.zones.values() for layer in z.top_layers() + z.bottom_layers() for sz in layer.sizes()}
     out |= {s_ for s_ in (r.corner_top, r.corner_bottom) if s_}
+    out |= {b.size for b in (getattr(r, "hand_bars", None) or []) if b.size}  # (placed by hand, 2026-12-15)
     return sorted(out)
 
 

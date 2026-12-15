@@ -134,6 +134,7 @@ class BeamSectionView(_View):
         # (2026-12-15) the member has no bars yet: the concrete only, said so - not the
         # values the form starts from (they become its bars when one is changed)
         self.empty = False
+        self.hand: List[Tuple[float, float, float]] = []  # (2026-12-15) bars placed by hand: (y2 up, y3 m, db m)
 
     def _fit_scale(self) -> float:
         if not self.shape:
@@ -269,6 +270,12 @@ class BeamSectionView(_View):
                 rad = max(2.0, dd * s / 2)
                 yy = y + ((db - dd) / 2 if side == "top" else -(db - dd) / 2)  # (a smaller bar sits on the stirrup side)
                 p.drawEllipse(QtCore.QPointF(X(x), Y(yy)), rad, rad)
+        if self.hand:  # (2026-12-15) the bars placed by hand: from mid-depth, in their own colour
+            from .beam_elevation import HAND_COLOR
+            p.setBrush(QtGui.QColor(HAND_COLOR))
+            for y2, y3, dd in self.hand:
+                rad = max(2.0, dd * s / 2)
+                p.drawEllipse(QtCore.QPointF(X(y3), Y(h / 2 - y2)), rad, rad)
         p.setBrush(QtCore.Qt.NoBrush)
 
     def _paint_dims(self, p, fg, bg, r, X, Y, s, b, h, W, bf, tf, text_h):
