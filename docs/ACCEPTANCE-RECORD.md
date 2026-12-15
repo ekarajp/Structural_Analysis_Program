@@ -4,8 +4,8 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 
 ## Build and machine
 
-- Build: Structural Studio 0.1.0, build `ec9cff8238f0`
-- Recorded: 2026-12-15T21:45:34+07:00
+- Build: Structural Studio 0.1.0, build `eb5e98a505d3`
+- Recorded: 2026-12-15T23:40:55+07:00
 - System: Linux 6.18.44-fc-v1782 (x86_64)
 - Python: 3.13.18
 - Solver: SciPy SuperLU (single thread)
@@ -22,7 +22,7 @@ OK     openpyxl: 3.1.5
 OK     pypdf: 6.17.0
 note   pypardiso: not installed (ModuleNotFoundError): the faster solver; without it the SciPy solver is used
 note   pyodbc: not installed (ModuleNotFoundError): Access databases; other files need nothing
-OK     Program: Structural Studio 0.1.0, build ec9cff8238f0 - /home/claude/studio/structstudio
+OK     Program: Structural Studio 0.1.0, build eb5e98a505d3 - /home/claude/studio/structstudio
 OK     Program files: whole
 OK     Program folder: all of the program is read from its own folder
 note   Kind of copy: a source folder under version control (a development copy)
@@ -37,7 +37,7 @@ This checks this machine; it is not the test of a clean installation.
 
 ## Tests
 
-From `full22.xml`: 3520 passed, 0 failed, 352 skipped (3872 in all, 29.4 min of test time).
+From `full23.xml`: 3520 passed, 0 failed, 352 skipped (3872 in all, 26.7 min of test time).
 
 | Folder | Passed | Failed | Skipped |
 |---|---|---|---|
