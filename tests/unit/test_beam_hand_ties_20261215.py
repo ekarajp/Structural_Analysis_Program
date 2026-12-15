@@ -171,18 +171,20 @@ def test_draw_a_stirrup_round_the_corner_bars_at_a_section(app):
     cv.finish_tie(closed=True)
     assert len(ed.ties) == 1
     tie = ed.ties[0]
-    assert tie.closed and tie.zone == "start" and tie.size == ed.tie_size.currentData()
+    # (its own start and end: to start with, as far as section "start"'s stirrups - 0.25 to 1.4)
+    assert tie.closed and tie.zone == "" and tie.size == ed.tie_size.currentData()
+    assert tie_extent(doc.model, t.span, ed._r(), tie) == pytest.approx((0.25, 1.4))
     assert tie.spacing == pytest.approx(0.1)
     assert [(a, b) for a, b in zip(tie.y2, tie.y3)] == pytest.approx(corners)
     assert ed.tie_table.rowCount() == 1 and ed.tabs.currentWidget() is ed.tie_table
     assert len(cv.ties) == 1 and cv.ties[0]["key"] == 0
     assert ed.problems.text() == ""
-    # its own run: the end dragged in the strip, then undone
+    # its end dragged in the strip, then undone
     ed.strip.end_pressed.emit()
     ed._tie_end_dragged(0, 1, 2.0)
-    assert ed.ties[0].zone == "" and tie_extent(doc.model, t.span, ed._r(), ed.ties[0]) == pytest.approx((0.25, 2.0))
+    assert tie_extent(doc.model, t.span, ed._r(), ed.ties[0]) == pytest.approx((0.25, 2.0))
     ed.undo()
-    assert ed.ties[0].zone == "start"
+    assert tie_extent(doc.model, t.span, ed._r(), ed.ties[0]) == pytest.approx((0.25, 1.4))
     # back in the Beam Rebar window on OK: then on the section card, and in the model
     ed.accept()
     d.hand[t.span.key()] = ed.result_bars()
@@ -192,7 +194,7 @@ def test_draw_a_stirrup_round_the_corner_bars_at_a_section(app):
     assert len(t.panels["start"].view.hand_ties) == 1 and t.panels["mid"].view.hand_ties == []
     d.accept()
     got = read_span(doc.model, t.span)
-    assert len(got.hand_ties) == 1 and got.hand_ties[0].zone == "start"
+    assert len(got.hand_ties) == 1 and got.hand_ties[0].zone == ""
     assert len(line_hand_ties(doc.model, t.span.line)) == 1
 
 
@@ -222,10 +224,12 @@ def test_a_cross_tie_moved_with_its_bar_then_deleted(app):
     ed.reject()
 
 
-def test_same_as_takes_the_stirrups_too(app):
+def test_a_stirrup_bound_to_a_section_gets_its_own_run_same_as_leaves_them(app):
     doc0 = _two([])
     hoop = _hoop(doc0, spacing=0.1, zone="start")
-    _doc_, d, t, ed = _editor(app, "end", ties=[hoop])
+    doc, d, t, ed = _editor(app, "end", ties=[hoop])
+    assert ed.ties[0].zone == "" and tie_extent(doc.model, t.span, ed._r(), ed.ties[0]) == pytest.approx((0.25, 1.4))
+    ed.bars.append(BeamBar(0.1, 0.0, "DB16", zone="start"))
     ed.copy_from(t.span.key(), "start")
-    assert sorted(x.zone for x in ed.ties) == ["end", "start"]
+    assert sorted(b.zone for b in ed.bars) == ["end", "start"] and len(ed.ties) == 1
     ed.reject()

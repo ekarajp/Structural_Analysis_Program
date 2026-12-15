@@ -9,9 +9,9 @@ centre of the span's start support) or by dragging its ends in the strip below; 
 straight or hooked 90 / 180 degrees down, up or in.
 
 Stirrups can be placed by hand too ("Draw Stirrup"): round bars in the section (click them, then
-the first again) or a cross tie (drag bar to bar), each with its size and spacing, placed at a
-section (as far as its stirrups) or with its own start and end (typed, or dragged in the row under
-the beam in the strip).  A corner with no bar in it somewhere along the run is listed.
+the first again) or a cross tie (drag bar to bar), each with its size and spacing and its own
+start and end (typed, or dragged in the row under the beam in the strip) - to start with, as far
+as the stirrups of the section it was drawn at.  A corner with no bar in it somewhere along the run is listed.
 
 Coordinates in the section: from mid-depth up (2) and from the web's centre line across (3) - to
 the right seen from the start of the beam line.  What does not fit (outside the stirrups, closer
@@ -542,8 +542,8 @@ class BeamBarEditor(QtWidgets.QDialog):
         self.tie_btn = QtWidgets.QToolButton()
         self.tie_btn.setText("Draw Stirrup")
         self.tie_btn.setToolTip("Click bars, then the first again (or Enter): a stirrup round them; drag bar to "
-                                "bar: a cross tie.  Placed at a section: as far as its stirrups; anywhere: face "
-                                "to face")
+                                "bar: a cross tie.  Its own start and end (Stirrups tab, or drag in the strip); "
+                                "to start with, as far as the section's stirrups (anywhere: face to face)")
         modes = QtWidgets.QButtonGroup(self)
         for b in (self.sel_btn, self.add_btn, self.tie_btn):
             b.setCheckable(True)
@@ -640,8 +640,8 @@ class BeamBarEditor(QtWidgets.QDialog):
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         self.table.setToolTip("The bars placed by hand in this span: across from the web's centre line, up from "
                               "mid-depth; start and end from the centre of the span's start support")
-        self.tie_table = QtWidgets.QTableWidget(0, 6)
-        self.tie_table.setHorizontalHeaderLabels(["Shape", "Size", f"@ [{self.ulen}]", "Length", f"Start [{self.ul}]",
+        self.tie_table = QtWidgets.QTableWidget(0, 5)
+        self.tie_table.setHorizontalHeaderLabels(["Shape", "Size", f"@ [{self.ulen}]", f"Start [{self.ul}]",
                                                   f"End [{self.ul}]"])
         self.tie_table.verticalHeader().setDefaultSectionSize(26)
         self.tie_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -737,6 +737,8 @@ class BeamBarEditor(QtWidgets.QDialog):
         self.cut_box.blockSignals(True)
         self.cut_box.setCurrentIndex(self.cut_box.findData(self._zone))
         self.cut_box.blockSignals(False)
+        for tie in self.ties:  # (a stirrup placed by hand has its own start and end)
+            self._tie_own(tie)
         self._fill_table()
         self._fill_tie_table()
         self._refresh()
@@ -996,8 +998,9 @@ class BeamBarEditor(QtWidgets.QDialog):
 
     def _ties_from_canvas(self):
         """(2026-12-15) The canvas's stirrups back into the span's: one drawn (round bars there) -
-        a new stirrup of the size and spacing chosen, placed at the section (or anywhere: face to
-        face of the span); one deleted - gone."""
+        a new stirrup of the size and spacing chosen, with its own start and end: to start with,
+        as far as the stirrups of the section it was drawn at (anywhere: face to face of the span);
+        one deleted - gone."""
         cv, L = self.canvas, self.L
         shown = {t.get("key") for t in cv.ties if t.get("key") is not None}
         gone = set(self._shown_ties) - shown
@@ -1008,15 +1011,17 @@ class BeamBarEditor(QtWidgets.QDialog):
             got = [cv.point_of(ref) for ref in t["refs"]]
             if any(q is None for q in got) or len(got) < 2:
                 continue
-            if self._zone:
-                a = b = 0.0
+            if self._zone:  # (to start with, as far as that section's stirrups; then its own)
+                a, b = self.tie_span(BeamTie(zone=self._zone))
+                mid = (g.start + g.end) / 2
+                a, b = a - mid, b - mid
             else:
                 fa, fb = self._face(g.start), self._face(g.end)
                 a = -g.length / 2 + fa + 0.05 / L
                 b = g.length / 2 - fb - 0.05 / L
             self.ties.append(BeamTie([q[0] / L for q in got], [q[1] / L for q in got], bool(t["closed"]),
                                      self.tie_size.currentData() or "", self.tie_sp.value() / self.k / L,
-                                     self._zone, a, b))
+                                     "", a, b))
             self._tie_selected = {len(self.ties) - 1}
             self.tabs.setCurrentWidget(self.tie_table)
         if gone:
@@ -1241,25 +1246,14 @@ class BeamBarEditor(QtWidgets.QDialog):
             sp.setValue(tie.spacing * self.L * self.k)
             sp.valueChanged.connect(lambda v, j=j: self._tie_set(j, "spacing", v / self.k / self.L))
             t.setCellWidget(j, 2, sp)
-            length = QtWidgets.QComboBox()
-            for zk in zone_keys(self.span):
-                nn = self.dialog.numbers.get((self.key, zk), 0)
-                length.addItem(f"Section {nn}", zk)
-            length.addItem("Own", "")
-            length.setCurrentIndex(max(length.findData(tie.zone), 0))
-            length.setToolTip("Section N: as far as that section's stirrups; Own: its own start and end")
-            length.activated.connect(lambda _x, j=j, w=length: self._tie_set_zone(j, w.currentData()))
-            t.setCellWidget(j, 3, length)
             a, b = tie_extent(self.model, self.span, r, tie)
-            for col, st, side in ((4, a, 0), (5, b, 1)):
+            for col, st, side in ((3, a, 0), (4, b, 1)):
                 box = QtWidgets.QDoubleSpinBox()
                 box.setDecimals(3)
                 box.setRange(-100.0 * self.kl, 1000.0 * self.kl)
                 box.setSingleStep(0.05 * self.kl / self.L)
                 box.setKeyboardTracking(False)
                 box.setValue((st - g.start) * self.kl)
-                box.setEnabled(not tie.zone)
-                box.setToolTip("" if not tie.zone else "As the section's stirrups - choose Own to set it")
                 box.valueChanged.connect(lambda v, j=j, side=side: self._tie_set_end(j, side, g.start + v / self.kl))
                 t.setCellWidget(j, col, box)
             t.setVerticalHeaderItem(j, QtWidgets.QTableWidgetItem(str(j + 1)))
@@ -1362,17 +1356,6 @@ class BeamBarEditor(QtWidgets.QDialog):
             setattr(self.ties[j], attr, v)
             self._refresh()
 
-    def _tie_set_zone(self, j: int, zk: str):
-        t = self.ties[j]
-        if t.zone == zk:
-            return
-        self._push_undo()
-        if not zk:
-            self._tie_own(t)
-        t.zone = zk
-        self._fill_tie_table()
-        self._refresh()
-
     def _tie_set_end(self, j: int, side: int, st: float):
         t = self.ties[j]
         if t.zone:
@@ -1398,8 +1381,7 @@ class BeamBarEditor(QtWidgets.QDialog):
             if spk == self.key and zk == self._zone:
                 continue
             src = self.bars if spk == self.key else d.hand_of(spk)
-            srct = self.ties if spk == self.key else getattr(d, "hand_ties", {}).get(spk, [])
-            have = [b for b in src if b.zone == zk] + [t for t in srct if t.zone == zk]
+            have = [b for b in src if b.zone == zk]
             act = menu.addAction(f"Section {n}" + ("" if have else " · none by hand"))
             act.setEnabled(bool(have))
             act.triggered.connect(lambda _=False, spk=spk, zk=zk: self.copy_from(spk, zk))
@@ -1408,19 +1390,14 @@ class BeamBarEditor(QtWidgets.QDialog):
         """The bars placed by hand at section ``zk`` of span ``spk`` put at this section (those
         placed here before replaced)."""
         src = self.bars if spk == self.key else self.dialog.hand_of(spk)
-        srct = self.ties if spk == self.key else getattr(self.dialog, "hand_ties", {}).get(spk, [])
         new = [copy.deepcopy(b) for b in src if b.zone == zk]
-        new_t = [copy.deepcopy(t) for t in srct if t.zone == zk]
-        if not (new or new_t) or not self._zone:
+        if not new or not self._zone:
             return
         self._push_undo()
-        for b in new + new_t:
+        for b in new:
             b.zone = self._zone
         self.bars = [b for b in self.bars if b.zone != self._zone] + new
-        self.ties = [t for t in self.ties if t.zone != self._zone] + new_t
-        self._tie_selected = set()
         self._fill_table()
-        self._fill_tie_table()
         self._refresh()
 
     # ------------------------------------------------------------------ redraw
