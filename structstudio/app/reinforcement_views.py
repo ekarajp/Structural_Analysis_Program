@@ -1177,7 +1177,40 @@ class ColumnStackView(_View):
     def set_data(self, storeys: List[dict], current: int = -1, unit: str = "m", k: float = 1.0):
         self.storeys, self.current, self.unit, self.k = storeys, current, unit, k
         self.setMinimumHeight(max(260, 34 + 92 * len(storeys)))
+        # (2026-12-15) wide enough for every storey's lines - none cut off at the right
+        self.setMinimumWidth(self.needed_width())
         self.update()
+
+    @staticmethod
+    def label_lines(s: dict) -> List[tuple]:
+        """[(text, bold)] beside a storey: storey and section, tag, bars, ties."""
+        return [(f"{s.get('title') or s['story'] or s['frame']}  ·  {s['section']}", True),
+                ((f"{s['set']}" + (f"  ·  {s['label']}" if s["label"] else "")) if s["set"]
+                 else "N.A (to be designed)", False),
+                (s["bars"], False), (s["ties"], False)]
+
+    def _labels_x(self) -> float:
+        """x of the labels from the left of the view (as :meth:`paintEvent` places them)."""
+        wmax = max((s["width"] for s in self.storeys), default=0.4) or 0.4
+        return 6 + 120 + (wmax * 70.0 / wmax) / 2 + 14
+
+    def needed_width(self) -> int:
+        """(2026-12-15) The width that shows every storey's lines whole: a line with commas may
+        go on at its commas (as drawn), no line is cut."""
+        if not self.storeys:
+            return 330
+        fm = self.fontMetrics()
+        bold = QtGui.QFont(self.font())
+        bold.setBold(True)
+        fb = QtGui.QFontMetrics(bold)
+        need = 0
+        for s in self.storeys:
+            for t, b in self.label_lines(s):
+                if not t:
+                    continue
+                parts = [t] if b or ", " not in t else t.split(", ")
+                need = max(need, max((fb if b else fm).horizontalAdvance(x) for x in parts))
+        return max(330, int(math.ceil(self._labels_x() + need + 12)))
 
     def _layout(self):
         """(y of each level bottom up, px per m of width, x of the column axis)."""
@@ -1337,10 +1370,7 @@ class ColumnStackView(_View):
             # the labels beside the storey
             x0 = xc + wmax_px / 2 + 14
             # (2026-12-11: by storey - the frame's name only in the tooltip, it read as a tag)
-            lines = [(f"{s.get('title') or s['story'] or s['frame']}  ·  {s['section']}", True),
-                     ((f"{s['set']}" + (f"  ·  {s['label']}" if s["label"] else "")) if s["set"]
-                      else "N.A (to be designed)", False),
-                     (s["bars"], False), (s["ties"], False)]
+            lines = self.label_lines(s)
             # a line too long for its room goes on at its commas ("ties RB9 @ 0.10 m" / "ends @
             # 0.075 m") rather than being cut with "..." (13 Dec 2026)
             room = int(r.right() - x0 - 4)
@@ -1360,7 +1390,8 @@ class ColumnStackView(_View):
                 f.setBold(bold)
                 p.setFont(f)
                 p.setPen(title_ink if bold else ink)
-                p.drawText(QtCore.QPointF(x0, y), fm.elidedText(t, QtCore.Qt.ElideRight, int(r.right() - x0 - 4)))
+                p.drawText(QtCore.QPointF(x0, y), p.fontMetrics().elidedText(t, QtCore.Qt.ElideRight,
+                                                                             int(r.right() - x0 - 2)))
                 y += fm.height() + 1
             f = p.font()
             f.setBold(False)

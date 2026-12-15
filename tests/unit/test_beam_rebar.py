@@ -922,8 +922,9 @@ def test_column_window_one_tag_storey_names_and_overview(app):
     m = _stack_model(3)
     doc = Document(m)
     d = ColumnRebarDialog(doc, ["C0", "U0", "V0"])
-    assert [d.tabs.tabText(i) for i in range(d.tabs.count())] == ["S3", "S2", "S1"]
-    assert d.tabs.tabToolTip(0) == "Frame V0"
+    # (changed on purpose 15 Dec 2026, asked by the owner: the bottom storey's tab on the left)
+    assert [d.tabs.tabText(i) for i in range(d.tabs.count())] == ["S1", "S2", "S3"]
+    assert d.tabs.tabToolTip(2) == "Frame V0"
     assert all(not hasattr(t, "tag") for t in d.tab_of.values())
     assert [s_["title"] for s_ in d.stack_view.storeys] == ["S1", "S2", "S3"]
     d.tag.setText("K1")
@@ -1007,10 +1008,11 @@ def test_the_windows_show_the_whole_line_and_column_at_the_members_selected(app)
     doc2 = Document(m2)
     c = ColumnRebarDialog(doc2, ["U0"])
     assert c.columns == ["C0", "U0", "V0", "W0"] and c.tabs.currentWidget() is c.tab_of["U0"]
-    assert [c.tabs.tabText(i) for i in range(4)] == ["S4 · no bars", "S3 · no bars", "S2", "S1 · no bars"]
+    # (changed on purpose 15 Dec 2026: the bottom storey's tab on the left)
+    assert [c.tabs.tabText(i) for i in range(4)] == ["S1 · no bars", "S2", "S3 · no bars", "S4 · no bars"]
     assert [s_["mine"] for s_ in c.stack_view.storeys] == [False, True, False, False]
     c.tab_of["W0"].bars_2.setValue(4)  # (edited: given bars)
-    assert c.gets_bars("W0") and c.tabs.tabText(0) == "S4"
+    assert c.gets_bars("W0") and c.tabs.tabText(3) == "S4"
     c.accept()
     fr = doc2.model.frames
     assert own_bars(fr["U0"]) is not None and own_bars(fr["W0"]).bars_2 == 4

@@ -141,10 +141,18 @@ class _ColumnTab(QtWidgets.QWidget):
         # (the tag: one for the whole stack - above, 2026-12-11)
         self.same_below = QtWidgets.QPushButton("Same as below")
         self.same_below.setToolTip("Bars (by hand too) and ties of the column below")
+        # (2026-12-15) the same as any other storey of the column, chosen from a list
+        self.same_as = QtWidgets.QToolButton()
+        self.same_as.setText("Same as")
+        self.same_as.setToolTip("Bars (by hand too) and ties of a storey you choose")
+        self.same_as.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.same_as.setMenu(QtWidgets.QMenu(self.same_as))
+        self.same_as.menu().aboutToShow.connect(lambda: dialog._fill_same_as(self))
         self.copy_up = QtWidgets.QPushButton("Copy to Above")
         self.copy_up.setToolTip("These bars (by hand too) and ties to every storey above")
         cr = QtWidgets.QHBoxLayout()
         cr.addWidget(self.same_below)
+        cr.addWidget(self.same_as)
         cr.addWidget(self.copy_up)
         left.addLayout(cr)
         self.laps = QtWidgets.QLabel("")  # (the problems: the window's Checks panel)
@@ -398,6 +406,8 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         sc.setWidgetResizable(True)
         sc.setFrameShape(QtWidgets.QFrame.NoFrame)
         sc.setWidget(self.stack_view)
+        # (2026-12-15) never sideways: the box is as wide as the picture's labels need
+        sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.stack_scroll = sc
         # (2026-12-11) a tall stack: the whole of it small beside, a box where the view is
         self.overview = StackOverview()
@@ -419,7 +429,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         body.addWidget(sbox, 2)
         self.tabs = QtWidgets.QTabWidget()
         self.tab_of: Dict[str, _ColumnTab] = {}
-        for n in reversed(self.columns):  # (the top storey first, as the stack reads)
+        for n in self.columns:  # (2026-12-15: the bottom storey first, on the left - as asked)
             t = _ColumnTab(self, n, self.start[n])
             self.tab_of[n] = t
             i = self.tabs.addTab(t, self.title(n))
@@ -677,13 +687,33 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         i = self.stack.index(t.frame)
         if i == 0:
             return
-        below = self.stack[i - 1]
-        r = self.column_value(below) if below in self.tab_of and self.gets_bars(below) else \
-            own_bars(self.model.frames[below])
+        self._same_as(t, self.stack[i - 1], "below")
+
+    def _bars_of(self, n: str):
+        """The bars storey ``n`` has now (as shown here), or None."""
+        return self.column_value(n) if n in self.tab_of and self.gets_bars(n) else own_bars(self.model.frames[n])
+
+    def _fill_same_as(self, t: _ColumnTab):
+        """(2026-12-15) The other storeys of the column, top storey first; those without bars off."""
+        menu = t.same_as.menu()
+        menu.clear()
+        for n in reversed(self.stack):
+            if n == t.frame:
+                continue
+            has = self._bars_of(n) is not None
+            act = menu.addAction(self.title(n) + ("" if has else " · no bars"))
+            act.setEnabled(has)
+            act.triggered.connect(lambda _=False, n=n: self._same_as(t, n))
+
+    def _same_as(self, t: _ColumnTab, other: str, word: str = ""):
+        """This storey's bars and ties made those of storey ``other``."""
+        r = self._bars_of(other)
         if r is None:
-            QtWidgets.QMessageBox.information(self, self.windowTitle(), f"{below} below has no bars")
+            QtWidgets.QMessageBox.information(self, self.windowTitle(),
+                                              f"{self.title(other)}{' below' if word else ''} has no bars")
             return
         t.set_value(r)
+        self.edited.add(t.frame)
         self.redraw()
 
     def _hand_ties(self, r, secname: str) -> list:
@@ -795,6 +825,10 @@ class ColumnRebarDialog(QtWidgets.QDialog):
             self.tabs.setTabText(i, self.title(n) + ("" if self.gets_bars(n) else " · no bars"))
         # (2026-12-11: the levels in the unit of the coordinates - they were in the model's)
         self.stack_view.set_data(data, cur, self.du.label("coordinates"), self.du.factor("coordinates") / L)
+        sc = self.stack_scroll
+        need = self.stack_view.minimumWidth() + sc.verticalScrollBar().sizeHint().width() + 2 * sc.frameWidth() + 2
+        if sc.minimumWidth() != need:
+            sc.setMinimumWidth(need)
         for n, t in self.tab_of.items():
             r = self.column_value(n)
             secname = self._section_of(n)
@@ -903,7 +937,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
         m = self.preview_model()
         kk = self.k / m.units.factor("length")  # (m -> the unit shown)
         out = []
-        for n in reversed(self.columns):  # (the top storey first, as the tabs read)
+        for n in self.columns:  # (the bottom storey first, as the tabs read)
             if n not in self.tab_of or not self.gets_bars(n):
                 continue
             r = own_bars(m.frames[n])
