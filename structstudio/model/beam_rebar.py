@@ -157,6 +157,9 @@ class SpanRebar:
     # (2026-12-15) the bars placed by hand (each its own place, length and ends), with the bars
     # of the sections
     hand_bars: List[BeamBar] = field(default_factory=list)
+    # (2026-12-15) the 4 corner bars (2 top, 2 bottom, through the span) part of the sections'
+    # 1st layers - off: the 1st layers are bars like the others (the corners placed by hand)
+    corners: bool = True
 
     def zone(self, key: str) -> BeamZone:
         z = self.zones.get(key)
@@ -189,7 +192,8 @@ class SpanRebar:
                 self.start_reach, round(self.start_reach_len, 9) if self.start_reach == "custom" else 0.0,
                 self.end_reach, round(self.end_reach_len, 9) if self.end_reach == "custom" else 0.0,
                 self.bottom_cut, round(self.bottom_cut_len, 9) if self.bottom_cut == "custom" else 0.0) + \
-            ((tuple(sorted(b.signature() for b in self.hand_bars)),) if self.hand_bars else ())
+            ((tuple(sorted(b.signature() for b in self.hand_bars)),) if self.hand_bars else ()) + \
+            (() if self.corners else ("no corner bars",))
 
 
 REBAR_SPAN_TYPES = (BeamBar, SpanRebar)
@@ -693,6 +697,8 @@ def span_problems(model, lines=None) -> List[tuple]:
         if sp.kind == "span":
             for p in bottom_into_support(model, r, ends):
                 out.append(("warning", "REBAR_BOTTOM_INTO_SUPPORT", f"{title}: {p}", frames))
+        for p in corner_hold_problems(model, sp, r):
+            out.append(("warning", "REBAR_STIRRUP_CORNER", f"{title}: {p}", frames))
         if r.hand_bars:  # (2026-12-15: the bars placed by hand - each line once, by the span they belong to)
             for _key, fr, msg in hand_bar_problems(model, sp.line):
                 if _key == sp.key():
@@ -1009,6 +1015,87 @@ def hand_extent(model, span: Span, r: SpanRebar, bar: BeamBar, ends=None) -> Tup
         return g.start, g.end
     mid = (g.start + g.end) / 2
     return mid + bar.start, mid + bar.end
+
+
+def drop_corners(r: SpanRebar) -> None:
+    """(2026-12-15) The 4 corner bars taken out of ``r``: the 2 corner bars of each section's 1st
+    top and bottom layers (their first group less 2); the 1st layers then bars like the others."""
+    from .reinforcement import BarLayer
+    for z in r.zones.values():
+        for attr in ("top", "bottom"):
+            gs = getattr(z, attr).groups()
+            if gs and gs[0][0] >= 2:
+                n, sz = gs[0]
+                setattr(z, attr, BarLayer.of(*(([(n - 2, sz)] if n > 2 else []) + gs[1:])))
+    r.corners = False
+    r.corner_top = r.corner_bottom = ""
+
+
+def add_corners(r: SpanRebar, top: str, bottom: str) -> None:
+    """(2026-12-15) The 4 corner bars put back: 2 of ``top`` / ``bottom`` at the head of each
+    section's 1st layers (as they were before :func:`drop_corners`)."""
+    from .reinforcement import BarLayer
+    for z in r.zones.values():
+        if z.is_empty():
+            continue
+        for attr, c in (("top", top), ("bottom", bottom)):
+            if c:
+                setattr(z, attr, BarLayer.of((2, c), *getattr(z, attr).groups()))
+    r.corners = True
+    r.corner_top, r.corner_bottom = top, bottom
+
+
+def corner_spots(model, r: SpanRebar, zone: BeamZone, section: str, db: float) -> List[tuple]:
+    """The centres (y2 m, y3 m, name) of bars of diameter ``db`` in the 4 corners of the stirrup."""
+    from .reinforcement import section_shape
+    shape = section_shape(model, section)
+    if not shape or "b" not in shape:
+        return []
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    td = sizes[zone.stirrup_size].diameter * L if zone.stirrup_size in sizes else 0.0
+    e2 = shape["h"] / 2 - r.cover * L - td - db / 2
+    e3 = shape["b"] / 2 - r.cover * L - td - db / 2
+    return [(e2, -e3, "top left"), (e2, e3, "top right"), (-e2, -e3, "bottom left"), (-e2, e3, "bottom right")]
+
+
+def corner_hold_problems(model, sp: Span, r: SpanRebar, values=None) -> List[str]:
+    """(2026-12-15) With the corner bars off: the sections where a corner of the stirrup holds no
+    bar (a bar of the layers or one placed by hand, in that corner - its centre within 3 mm of
+    where a bar of its size sits there)."""
+    if r.corners:
+        return []
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    vals = dict(values or {})
+    vals.setdefault(sp.key(), r)
+    hands = line_hand_bars(model, sp.line, vals)
+    out = []
+    ends = end_info(model, sp, r)
+    for zk, a, b in zone_layout(model, sp, r, ends):
+        z = r.zones.get(zk)
+        if z is None or not z.stirrup_size:
+            continue
+        st = (a + b) / 2
+        cut = section_at(model, sp.line, st, vals, hands)
+        bars = [(p[0], p[1], p[2]) for p in cut["pattern"]]
+        bars += [(e["bar"].y2 * L, e["bar"].y3 * L, sizes[e["bar"].size].diameter * L)
+                 for e in cut["hand"] if e["bar"].size in sizes]
+        empty = []
+        for name_i in range(4):
+            held = False
+            for y2, y3, db in bars:
+                spots = corner_spots(model, r, z, cut["section"], db)
+                if spots and math.hypot(y2 - spots[name_i][0], y3 - spots[name_i][1]) <= 0.003 + 1e-9:
+                    held = True
+                    break
+            if not held:
+                empty.append(["top left", "top right", "bottom left", "bottom right"][name_i])
+        if empty:
+            where = CANTILEVER_TITLE if sp.kind == "cantilever" else ZONE_TITLES[zk]
+            out.append(f"{where}: no bar in the stirrup's {', '.join(empty)} corner"
+                       f"{'s' if len(empty) > 1 else ''} (corner bars off)")
+    return out
 
 
 def _value(model, sp: Span, values) -> Optional[SpanRebar]:

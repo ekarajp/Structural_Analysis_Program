@@ -299,8 +299,8 @@ class _SpanTab(QtWidgets.QWidget):
             pn.title_label.setStyleSheet(f"color: {zone_color(span, zk)}; font-weight: bold;")
             pn.setMinimumWidth(380)
             pn.copy_from.setVisible(False)
-            pn.top_stack.lock_corner_count()
-            pn.bottom_stack.lock_corner_count()
+            pn.top_stack.lock_corner_count(bool(getattr(r, "corners", True)))
+            pn.bottom_stack.lock_corner_count(bool(getattr(r, "corners", True)))
             pn.set_value(r.zones.get(zk) or BeamZone(), dialog._long_default, dialog._tie_default,
                          dialog._sp_default)
             pn.changed.connect(lambda zk=zk: dialog._panel_changed(self, zk))
@@ -372,7 +372,7 @@ class _SpanTab(QtWidgets.QWidget):
     def read(self, r: SpanRebar):
         """This tab's values into ``r`` (along the line)."""
         r.zones = {zk: pn.value() for zk, pn in self.panels.items()}
-        mid = r.zones.get("mid")
+        mid = r.zones.get("mid") if self.dialog.corners.get(self.span.key(), True) else None
         if mid is not None:  # (the corner sizes: the midspan's)
             if mid.top.count and mid.top.size:
                 r.corner_top = mid.top.size
@@ -427,6 +427,9 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.had = {sp.key() for sp in self.spans if sp.key() not in fresh}  # (spans with bars)
         # (2026-12-15) the bars placed by hand of each span (along the line), as edited here
         self.hand: Dict[tuple, list] = {sp.key(): copy.deepcopy(self.work[sp.key()].hand_bars) for sp in self.spans}
+        # (2026-12-15) each span's corner bars: in its sections' 1st layers, or off
+        self.corners: Dict[tuple, bool] = {sp.key(): bool(getattr(self.work[sp.key()], "corners", True))
+                                           for sp in self.spans}
         self.ends = {sp.key(): end_info(m, sp) for sp in self.spans}
         # master sections and the sections the same as one (by the master's name: zone_ref)
         self._span_of = {sp.key(): sp for sp in self.spans}
@@ -775,6 +778,9 @@ class BeamRebarDialog(QtWidgets.QDialog):
         r.masters = [zk for zk in zone_keys(sp) if (sp.key(), zk) in self.masters]
         r.same_as = {zk: ref for (k, zk), ref in self.links.items() if k == sp.key()}
         r.hand_bars = self.hand_of(sp.key())
+        r.corners = self.corners.get(sp.key(), True)
+        if not r.corners:
+            r.corner_top = r.corner_bottom = ""
         return r
 
     # ------------------------------------------------------------------- bars placed by hand
@@ -795,6 +801,26 @@ class BeamRebarDialog(QtWidgets.QDialog):
                     own.append(c)
         return copy.deepcopy(own)
 
+    def _set_corners(self, t, on: bool, sizes):
+        """(2026-12-15) The span's corner bars on / off: the 2 corner bars of each card's 1st top
+        and bottom layers put back / taken out; the count of those bars locked at 2 / free."""
+        from ..model.beam_rebar import SpanRebar, add_corners, drop_corners
+        key = t.span.key()
+        r = SpanRebar(zones={zk: pn.value() for zk, pn in t.panels.items()}, corners=not on)
+        if on:
+            add_corners(r, *sizes)
+        else:
+            drop_corners(r)
+        was, self._syncing = self._syncing, True
+        try:
+            for zk, pn in t.panels.items():
+                for stack in (pn.top_stack, pn.bottom_stack):
+                    stack.lock_corner_count(on)
+                pn.set_value(r.zones[zk], self._long_default, self._tie_default, self._sp_default)
+        finally:
+            self._syncing = was
+        self.corners[key] = on
+
     def edit_values(self) -> dict:
         """The bars of the spans shown as edited here (None: a span given no bars)."""
         return {sp.key(): (self.span_value(sp) if self.gets_bars(sp.key()) else None) for sp in self.spans}
@@ -811,6 +837,9 @@ class BeamRebarDialog(QtWidgets.QDialog):
         if not ed.exec():
             return
         bars = ed.result_bars()
+        on = ed.result_corners()
+        if on != self.corners.get(key, True):  # (the corner bars on / off: the cards follow)
+            self._set_corners(t, on, ed._corner_sizes)
         # a section the same as a master: its bars placed by hand changed - its own now (told)
         for (k, z), ref in list(self.links.items()):
             if k != key:

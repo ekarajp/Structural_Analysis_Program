@@ -594,7 +594,7 @@ def missing_data(kind: str, r, materials=None) -> List[str]:
                     lack.add("size of some bars")
             if z.stirrup_legs and z.stirrup_spacing and not z.stirrup_size:
                 lack.add("size of the stirrups")
-        if r.zones and not all(corner_sizes(r)):  # (the corners: their own, else the 1st layers')
+        if r.zones and getattr(r, "corners", True) and not all(corner_sizes(r)):  # (the corners: their own, else the 1st layers')
             lack.add("size of the corner bars")
         if any(not b.size for b in (getattr(r, "hand_bars", None) or [])):
             lack.add("size of some bars placed by hand")
@@ -1392,6 +1392,8 @@ def with_corners(layer: BarLayer, corner: str) -> BarLayer:
 def apply_corners(r) -> bool:
     """Make the 1st layers of every section of beam set ``r`` its corner bars (set from the most
     common 1st-layer sizes when not set); whether anything changed."""
+    if not getattr(r, "corners", True):  # (2026-12-15: the corner bars off - none to make)
+        return False
     top, bottom = corner_sizes(r)
     changed = (top, bottom) != (r.corner_top, r.corner_bottom)
     r.corner_top, r.corner_bottom = top, bottom
@@ -1409,6 +1411,8 @@ def apply_corners(r) -> bool:
 def corner_problems(r) -> List[str]:
     """The sections of beam set ``r`` whose 1st layer is not its 2 corner bars."""
     out = []
+    if not getattr(r, "corners", True):
+        return out
     top, bottom = r.corner_top, r.corner_bottom
     for key, z in sorted(r.zones.items()):
         if z.is_empty():

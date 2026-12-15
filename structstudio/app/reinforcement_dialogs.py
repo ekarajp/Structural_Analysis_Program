@@ -263,6 +263,8 @@ class BarRow(QtWidgets.QWidget):
             self.count.setValue(2)
             self.count.blockSignals(False)
             self.count.setToolTip("2 corner bars (size free)")
+        else:
+            self.count.setToolTip("")
         self._sync()
 
     def add_group(self):

@@ -21,8 +21,9 @@ from typing import Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..model.beam_rebar import (BeamBar, Span, ZONE_TITLES, CANTILEVER_TITLE, bottom_layout, end_info,
-                                hand_bar_problems, hand_extent, line_hand_bars, section_at, zone_keys, zone_layout)
+from ..model.beam_rebar import (BeamBar, Span, ZONE_TITLES, CANTILEVER_TITLE, add_corners, bottom_layout,
+                                corner_hold_problems, corner_spots, drop_corners, end_info, hand_bar_problems,
+                                hand_extent, line_hand_bars, section_at, zone_keys, zone_layout)
 from ..model.reinforcement import section_shape
 from .beam_elevation import HAND_COLOR
 from .column_bar_editor import BarCanvas
@@ -69,6 +70,9 @@ class HandStrip(QtWidgets.QWidget):
     picked = QtCore.Signal(object)  # (the bar's number - 1 in this span, or None)
     end_pressed = QtCore.Signal()
     end_dragged = QtCore.Signal(int, int, float)  # (bar, side 0 start / 1 end, station)
+    # (2026-12-15) a whole bar dragged along the beam (Ctrl: a copy of it): started, then moved by
+    drag_started = QtCore.Signal(int, bool)  # (bar, a copy)
+    bar_moved = QtCore.Signal(float)  # (how far from where it was, along the line)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -141,7 +145,7 @@ class HandStrip(QtWidgets.QWidget):
         return best
 
     def mousePressEvent(self, ev):
-        if not self.d:
+        if not self.d or ev.button() != QtCore.Qt.LeftButton:
             return
         p = ev.position()
         side = self._end_at(p)
@@ -152,8 +156,28 @@ class HandStrip(QtWidgets.QWidget):
         b = self._bar_at(p)
         if b is not None:
             self.picked.emit(b)
+            bar = next(x for x in self.d["bars"] if x["own"] == b)
+            # (the whole bar: dragged along once the mouse moves - Ctrl: a copy)
+            self._move = {"i": b, "x0": p.x(), "a": bar["a"], "b": bar["b"], "started": False,
+                          "copy": bool(ev.modifiers() & QtCore.Qt.ControlModifier)}
             return
         self.cut_moved.emit(self.snap(self.st_of(p.x())))
+
+    def _shift(self, d: float) -> float:
+        """How far a bar from a to b is moved for a drag of ``d``: either end onto a snap near
+        it, else ``d`` to the grid."""
+        mv = self._move
+        r, _lo, sx = self._map()
+        tol = SNAP_PX / max(sx, 1e-9)
+        best = None
+        for end in (mv["a"], mv["b"]):
+            for c in self.d["snaps"]:
+                dd = c - end
+                if abs(dd - d) <= tol and (best is None or abs(dd - d) < abs(best - d)):
+                    best = dd
+        if best is not None:
+            return best
+        return round(d / self.grid) * self.grid if self.grid > 0 else d
 
     def mouseMoveEvent(self, ev):
         if not self.d:
@@ -163,10 +187,26 @@ class HandStrip(QtWidgets.QWidget):
             i, side = self._drag
             self.end_dragged.emit(i, side, self.snap(self.st_of(p.x())))
             return
-        self.setCursor(QtCore.Qt.SizeHorCursor if self._end_at(p) is not None else QtCore.Qt.ArrowCursor)
+        mv = getattr(self, "_move", None)
+        if mv is not None and ev.buttons() & QtCore.Qt.LeftButton:
+            if not mv["started"]:
+                if abs(p.x() - mv["x0"]) < 3:
+                    return
+                mv["started"] = True
+                self.drag_started.emit(mv["i"], mv["copy"])
+            r, _lo, sx = self._map()
+            self.bar_moved.emit(self._shift((p.x() - mv["x0"]) / max(sx, 1e-9)))
+            return
+        if self._end_at(p) is not None:
+            self.setCursor(QtCore.Qt.SizeHorCursor)
+        elif self._bar_at(p) is not None:
+            self.setCursor(QtCore.Qt.SizeAllCursor)
+        else:
+            self.setCursor(QtCore.Qt.ArrowCursor)
 
     def mouseReleaseEvent(self, ev):
         self._drag = None
+        self._move = None
 
     # ------------------------------------------------------------------ drawing
     def paintEvent(self, _):
@@ -250,7 +290,111 @@ class HandStrip(QtWidgets.QWidget):
         p.setFont(f)
         p.drawText(QtCore.QPointF(xc + 4, top - 10), d.get("cut_text", ""))
         p.drawText(QtCore.QRectF(r.left(), self.height() - 18, r.width(), 16), QtCore.Qt.AlignLeft,
-                   "Click: cut there · click a bar: pick it · drag its square ends: its length")
+                   "Click: cut there · drag a bar: move it (Ctrl: a copy) · drag its square ends: its length")
+
+
+class BeamCanvas(BarCanvas):
+    """(2026-12-15) The section of :class:`BeamBarEditor`: as a column's, and - Ctrl + drag on a
+    selected bar: a copy of the bars selected there; Paste: the bars copied follow the cursor, a
+    click puts them there (Esc / right click: none)."""
+
+    copy_dragged = QtCore.Signal(float, float)  # (the copies' move from the bars selected, m)
+    paste_at = QtCore.Signal(float, float)  # (where the first bar copied goes, m)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._copy_drag: Optional[dict] = None
+        self.paste: Optional[list] = None  # [(dy2, dy3, db)] from the first bar copied
+        self._ghost: list = []
+
+    def start_paste(self, offsets: list):
+        self.paste = list(offsets)
+        self._ghost = []
+        self.setCursor(QtCore.Qt.CrossCursor)
+        self.setFocus()
+        self.update()
+
+    def stop_paste(self):
+        self.paste, self._ghost = None, []
+        self.setCursor(QtCore.Qt.ArrowCursor)
+        self.update()
+
+    def mousePressEvent(self, ev):
+        p = ev.position()
+        if self.paste is not None:
+            if ev.button() == QtCore.Qt.LeftButton:
+                y2, y3 = self.to_m(p)
+                db0 = self.paste[0][2] if self.paste else 0.02
+                y2, y3, _g = self.snap(y2, y3, db0)
+                self.paste_at.emit(y2, y3)
+            self.stop_paste()
+            return
+        if (ev.button() == QtCore.Qt.LeftButton and self.mode == "select"
+                and ev.modifiers() & QtCore.Qt.ControlModifier):
+            i = self.bar_at(p)
+            if i is not None and i in self.sel:
+                b = self.bars[i]
+                self._copy_drag = {"i": i, "p0": p, "from": (b["y2"], b["y3"]), "moved": False, "d": (0.0, 0.0)}
+                return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        p = ev.position()
+        if self.paste is not None:
+            y2, y3 = self.to_m(p)
+            db0 = self.paste[0][2] if self.paste else 0.02
+            y2, y3, _g = self.snap(y2, y3, db0)
+            self._ghost = [(y2 + a, y3 + b, d) for a, b, d in self.paste]
+            self.update()
+            return
+        cd = self._copy_drag
+        if cd is not None:
+            if not cd["moved"] and abs(p.x() - cd["p0"].x()) + abs(p.y() - cd["p0"].y()) < 3:
+                return
+            cd["moved"] = True
+            q2, q3 = self.to_m(p)
+            o2, o3 = self.to_m(cd["p0"])
+            g = self.bars[cd["i"]]
+            y2, y3, _gd = self.snap(cd["from"][0] + q2 - o2, cd["from"][1] + q3 - o3, self.diam(g["size"]))
+            cd["d"] = (y2 - cd["from"][0], y3 - cd["from"][1])
+            self._ghost = [(self.bars[j]["y2"] + cd["d"][0], self.bars[j]["y3"] + cd["d"][1],
+                            self.diam(self.bars[j]["size"])) for j in sorted(self.sel)]
+            self.update()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        cd = self._copy_drag
+        if cd is not None:
+            self._copy_drag, self._ghost = None, []
+            if cd["moved"]:
+                self.copy_dragged.emit(*cd["d"])
+            else:  # (Ctrl + click without a drag: out of the selection, as before)
+                self.sel ^= {cd["i"]}
+                self.selection_changed.emit()
+            self.update()
+            return
+        super().mouseReleaseEvent(ev)
+
+    def keyPressEvent(self, ev):
+        if self.paste is not None and ev.key() == QtCore.Qt.Key_Escape:
+            self.stop_paste()
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if not self._ghost:
+            return
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        s, _cx, _cy = self._frame()
+        p.setPen(_pen(QtGui.QColor(HAND_COLOR), 1.4, QtCore.Qt.DashLine))
+        for y2, y3, db in self._ghost:
+            r = max(3.0, db / 2 * s)
+            p.drawEllipse(self.to_px(y2, y3), r, r)
+        p.end()
 
 
 class BeamBarEditor(QtWidgets.QDialog):
@@ -335,6 +479,25 @@ class BeamBarEditor(QtWidgets.QDialog):
         self.del_btn = QtWidgets.QToolButton()
         self.del_btn.setText("Delete")
         tools.addWidget(self.del_btn)
+        # (2026-12-15) copy / paste: a copy keeps its size, length and ends - placed by a click
+        self.copy_bars_btn, self.paste_btn = QtWidgets.QToolButton(), QtWidgets.QToolButton()
+        self.copy_bars_btn.setText("Copy")
+        self.paste_btn.setText("Paste")
+        self.copy_bars_btn.setToolTip("Copy the bars selected (Ctrl+C) - or Ctrl + drag them")
+        self.paste_btn.setToolTip("Paste (Ctrl+V): click where the first bar copied goes")
+        tools.addWidget(self.copy_bars_btn)
+        tools.addWidget(self.paste_btn)
+        tools.addSpacing(8)
+        # (2026-12-15) the 4 corner bars of the sections: with them, or without (placed by hand)
+        self.corners_box = QtWidgets.QCheckBox("Corner bars")
+        self.corners_box.setToolTip("The 2 top and 2 bottom corner bars through the span, in the sections' 1st "
+                                    "layers - off: none (place them by hand)")
+        self.free_corners_btn = QtWidgets.QToolButton()
+        self.free_corners_btn.setText("Make Corner Bars Free")
+        self.free_corners_btn.setToolTip("The 4 corner bars as bars placed by hand (support to support), to move "
+                                         "or change; the corner bars off")
+        tools.addWidget(self.corners_box)
+        tools.addWidget(self.free_corners_btn)
         tools.addSpacing(8)
         tools.addWidget(QtWidgets.QLabel("Grid"))
         self.grid = QtWidgets.QDoubleSpinBox()
@@ -352,7 +515,7 @@ class BeamBarEditor(QtWidgets.QDialog):
         lay.addLayout(tools)
         # section | table
         body = QtWidgets.QHBoxLayout()
-        self.canvas = BarCanvas()
+        self.canvas = BeamCanvas()
         self.canvas.setMinimumSize(300, 300)
         self.canvas.diam = self.diam
         self.canvas.k, self.canvas.unit, self.canvas.places = self.k, self.ulen, self.places
@@ -370,11 +533,15 @@ class BeamBarEditor(QtWidgets.QDialog):
         self.strip = HandStrip()
         self.strip.grid = 0.05 / L
         lay.addWidget(self.strip)
+        # (the lines under it keep their height: the section does not jump as they change)
         self.status = QtWidgets.QLabel("")
+        self.status.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         lay.addWidget(self.status)
         self.problems = QtWidgets.QLabel("")
-        self.problems.setWordWrap(True)
         self.problems.setStyleSheet("color: #c0392b;")
+        self.problems.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        self.problems.setFixedHeight(3 * self.problems.fontMetrics().height() + 4)
+        self.problems.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
         lay.addWidget(self.problems)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
@@ -400,6 +567,23 @@ class BeamBarEditor(QtWidgets.QDialog):
         self.strip.end_pressed.connect(self._push_undo)
         self.strip.end_dragged.connect(self._end_dragged)
         self.canvas.new_size = self.size.currentData()
+        self.copy_bars_btn.clicked.connect(self.copy_selected)
+        self.paste_btn.clicked.connect(self.paste)
+        QtGui.QShortcut(QtGui.QKeySequence.Copy, self, activated=self.copy_selected)
+        QtGui.QShortcut(QtGui.QKeySequence.Paste, self, activated=self.paste)
+        self.canvas.copy_dragged.connect(self._copy_dragged)
+        self.canvas.paste_at.connect(self._paste_at)
+        self.strip.drag_started.connect(self._drag_started)
+        self.strip.bar_moved.connect(self._bar_moved)
+        self._clip: List[BeamBar] = []
+        self._drag_i: Optional[int] = None
+        r0 = dialog.span_value(span)
+        self.corners_on = bool(getattr(r0, "corners", True))
+        self._corner_sizes = (r0.corner_top or dialog._long_default, r0.corner_bottom or dialog._long_default)
+        self._corners_were = self.corners_on
+        self.corners_box.setChecked(self.corners_on)
+        self.corners_box.toggled.connect(self._corners_toggled)
+        self.free_corners_btn.clicked.connect(self.make_corner_bars_free)
         self._grid_changed()
         self._selected: set = set()
         self._shown: List[int] = []
@@ -424,8 +608,150 @@ class BeamBarEditor(QtWidgets.QDialog):
             r = self.dialog.span_value(self.span)
         r = copy.deepcopy(r)
         r.hand_bars = copy.deepcopy(self.bars)
+        # (the corner bars as chosen here)
+        on = getattr(self, "corners_on", True)
+        if getattr(r, "corners", True) and not on:
+            drop_corners(r)
+        elif not getattr(r, "corners", True) and on:
+            add_corners(r, *self._corner_sizes)
         vals[self.key] = r
         return vals
+
+    def result_corners(self) -> bool:
+        return bool(self.corners_on)
+
+    # ------------------------------------------------------------------ the corner bars
+    def _corners_toggled(self, on: bool):
+        self._push_undo()
+        self.corners_on = bool(on)
+        self._refresh()
+
+    def make_corner_bars_free(self):
+        """The 4 corner bars made bars placed by hand: at the corners of the stirrup at
+        midspan, from support to support (into the support's far face at the end of the line,
+        hooked down / up into it; a cantilever's tip: the cover off, the top bars hooked down);
+        the corner bars off."""
+        m, L, sp = self.model, self.L, self.span
+        r = self.dialog.span_value(sp)
+        if not getattr(r, "corners", True) or not self.corners_on:
+            QtWidgets.QMessageBox.information(self, self.windowTitle(), "The corner bars are off already")
+            return
+        top, bottom = self._corner_sizes
+        g = sp.segment
+        z = r.zones.get("mid") or next(iter(r.zones.values()), None)
+        sec = m.frames[sp.frames[0]].section
+        if z is None:
+            return
+        ends = end_info(m, sp, r)
+        new = []
+        for size, is_top in ((top, True), (bottom, False)):
+            db = self.diam(size)
+            spots = corner_spots(m, r, z, sec, db)
+            if not spots:
+                QtWidgets.QMessageBox.information(self, self.windowTitle(), "No rectangular or T section here")
+                return
+            for y2, y3, _n in (spots[:2] if is_top else spots[2:]):
+                a, b = -g.length / 2, g.length / 2
+                hooks = ["", ""]
+                for side, e in enumerate(ends):
+                    if e["kind"] == "free":  # (a cantilever's tip: the cover off; top bars hooked down)
+                        d = -(r.cover) if side == 1 else r.cover
+                        if side == 0:
+                            a += d
+                        else:
+                            b += d
+                        hooks[side] = "90" if is_top else ""
+                    elif e["next"] is None:  # (the end of the line: into the far face, hooked)
+                        w = self.dialog.supports.get(round(g.start if side == 0 else g.end, 9), ("", 0.0, 0.0))
+                        reach = max(w[1] / 2 / L - r.cover, 0.0) if w[0] != "restraint" else 0.0
+                        if side == 0:
+                            a -= reach
+                        else:
+                            b += reach
+                        hooks[side] = "90"
+                new.append(BeamBar(y2 / L, y3 / L, size, "", a, b, hooks[0], hooks[1],
+                                   "down" if (is_top and hooks[0]) else ("up" if hooks[0] else ""),
+                                   "down" if (is_top and hooks[1]) else ("up" if hooks[1] else "")))
+        self._push_undo()
+        self.bars += new
+        self.corners_on = False
+        self.corners_box.blockSignals(True)
+        self.corners_box.setChecked(False)
+        self.corners_box.blockSignals(False)
+        self._selected = set(range(len(self.bars) - len(new), len(self.bars)))
+        self._fill_table()
+        self._refresh()
+
+    # ------------------------------------------------------------------ move / copy
+    def _drag_started(self, i: int, copy_: bool):
+        """A whole bar dragged along the beam (a copy of it, with Ctrl)."""
+        if not (0 <= i < len(self.bars)):
+            return
+        self._push_undo()
+        bar = self.bars[i]
+        a, b = self.extent(bar)
+        if copy_:
+            self.bars.append(copy.deepcopy(bar))
+            i = len(self.bars) - 1
+        self._drag_i, self._drag_base = i, (a, b)
+        self._selected = {i}
+        if copy_:
+            self._fill_table()
+
+    def _bar_moved(self, d: float):
+        i = self._drag_i
+        if i is None or not (0 <= i < len(self.bars)):
+            return
+        a, b = self._drag_base
+        mid = (self.span.segment.start + self.span.segment.end) / 2
+        bar = self.bars[i]
+        bar.zone, bar.start, bar.end = "", a + d - mid, b + d - mid
+        self._fill_table()
+        self._refresh()
+
+    def copy_selected(self):
+        sel = sorted(getattr(self, "_selected", set()))
+        self._clip = [copy.deepcopy(self.bars[i]) for i in sel if 0 <= i < len(self.bars)]
+        self.status.setText(f"{len(self._clip)} bar{'s' if len(self._clip) != 1 else ''} copied - Paste, then click "
+                            f"where the first goes" if self._clip else "Select bars to copy")
+
+    def paste(self):
+        if not self._clip:
+            self.status.setText("Copy bars first (select them, Copy)")
+            return
+        L = self.L
+        c0 = self._clip[0]
+        self.canvas.start_paste([((b.y2 - c0.y2) * L, (b.y3 - c0.y3) * L, self.diam(b.size)) for b in self._clip])
+
+    def _paste_at(self, y2: float, y3: float):
+        """The bars copied put with the first at (y2, y3) m - each with its size, length and ends."""
+        L = self.L
+        c0 = self._clip[0]
+        self._push_undo()
+        n0 = len(self.bars)
+        for b in self._clip:
+            c = copy.deepcopy(b)
+            c.y2, c.y3 = y2 / L + (b.y2 - c0.y2), y3 / L + (b.y3 - c0.y3)
+            self.bars.append(c)
+        self._selected = set(range(n0, len(self.bars)))
+        self._fill_table()
+        self._refresh()
+
+    def _copy_dragged(self, d2: float, d3: float):
+        """Ctrl + drag in the section: copies of the bars selected there, moved by (d2, d3) m."""
+        sel = sorted(getattr(self, "_selected", set()))
+        if not sel:
+            return
+        self._push_undo()
+        n0 = len(self.bars)
+        for i in sel:
+            c = copy.deepcopy(self.bars[i])
+            c.y2 += d2 / self.L
+            c.y3 += d3 / self.L
+            self.bars.append(c)
+        self._selected = set(range(n0, len(self.bars)))
+        self._fill_table()
+        self._refresh()
 
     def _r(self):
         return self._values()[self.key]
@@ -438,12 +764,17 @@ class BeamBarEditor(QtWidgets.QDialog):
         return cut_station(self.model, self.span, self._r(), zk, self.dialog.supports)
 
     def _push_undo(self):
-        self._undo.append(copy.deepcopy(self.bars))
+        self._undo.append((copy.deepcopy(self.bars), getattr(self, "corners_on", True)))
         del self._undo[:-50]
 
     def undo(self):
         if self._undo:
-            self.bars = self._undo.pop()
+            self.bars, on = self._undo.pop()
+            if on != self.corners_on:
+                self.corners_on = on
+                self.corners_box.blockSignals(True)
+                self.corners_box.setChecked(on)
+                self.corners_box.blockSignals(False)
             self._fill_table()
             self._refresh()
 
@@ -734,6 +1065,7 @@ class BeamBarEditor(QtWidgets.QDialog):
         cv.sel = {j for j, cb in enumerate(cv.bars) if cb["key"] in sel}
         # the problems of this span's bars: listed, and ringed in the section
         probs = [msg for k, _fr, msg in hand_bar_problems(m, self.line, vals) if k == self.key]
+        probs += [f"{self.dialog.span_name(self.span)}: {p}" for p in corner_hold_problems(m, self.span, r, vals)]
         bad = set()
         for msg in probs:
             hit = re.search(r"bar by hand (\d+) - ", msg)
@@ -742,7 +1074,9 @@ class BeamBarEditor(QtWidgets.QDialog):
         cv.bad = {j for j, cb in enumerate(cv.bars) if cb["key"] in bad}
         cv.update()
         short = [msg.split(": ", 1)[-1] for msg in probs]
-        self.problems.setText("\n".join(short[:6]) + (f"\n... {len(short) - 6} more" if len(short) > 6 else ""))
+        self.problems.setText("\n".join(short[:2] if len(short) > 3 else short) +
+                              (f"\n... {len(short) - 2} more (point here)" if len(short) > 3 else ""))
+        self.problems.setToolTip("\n".join(short))
         g = self.span.segment
         self._setting_cut = True
         self.cut_x.setValue((self._cut - g.start) * self.kl)
