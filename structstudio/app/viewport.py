@@ -4692,6 +4692,18 @@ class ModelViewport(QtWidgets.QWidget):
             if not add:
                 st.clear_selection()
             return
+        # (2026-12-15) a click on an object already selected takes it out of the selection (the
+        # others stay) - not the second click of a double-click
+        chosen = {"frame": st.frames, "area": st.areas, "point": st.points, "panel": st.panels,
+                  "strip": st.strips}.get(hit[0], set())
+        double = False
+        try:
+            double = self.interactor.GetRepeatCount() > 0
+        except Exception:  # (no interactor: a test)
+            pass
+        if not add and hit[1] in chosen and not double:
+            st.toggle(hit[0], hit[1], True)
+            return
         st.toggle(hit[0], hit[1], add)
 
     def _window_select(self, p0, p1, add: bool, crossing: bool = False):
