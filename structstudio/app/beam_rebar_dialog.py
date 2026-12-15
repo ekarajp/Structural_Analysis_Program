@@ -1153,6 +1153,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
                           for side, lst in (("top", z.top_layers()), ("bottom", z.bottom_layers()))
                           for i, b in enumerate(lst)]
                 pn.view.agg = r.aggregate * L
+                pn.view.empty = drawn[sp.key()] is None  # (no bars yet: not the form's starting values)
                 pn.view.set_data(shp, layers, cover, td, km, self.ulen, zone_color(sp, zk), z.stirrup_legs)
                 if shp:  # (inner legs only where middle bars top and bottom can take them)
                     room = 2 + len(leg_bars(shp["b"], cover, td, pn.view._first_dias("top"),

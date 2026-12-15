@@ -131,6 +131,9 @@ class BeamSectionView(_View):
         self.problem = ""
         self.agg = 0.0  # nominal maximum aggregate (m; 0: 20 mm assumed)
         self.group: List["BeamSectionView"] = []  # views drawn at one scale (the columns of a schedule)
+        # (2026-12-15) the member has no bars yet: the concrete only, said so - not the
+        # values the form starts from (they become its bars when one is changed)
+        self.empty = False
 
     def _fit_scale(self) -> float:
         if not self.shape:
@@ -153,7 +156,7 @@ class BeamSectionView(_View):
         return list(e[3]) if len(e) > 3 else [e[2]] * e[1]
 
     def _check(self) -> str:
-        if not self.shape:
+        if not self.shape or self.empty:
             return ""
         b = self.shape["b"]
         for entry in self.layers:
@@ -214,6 +217,15 @@ class BeamSectionView(_View):
         p.fillPath(path, concrete)
         p.setPen(_pen(fg, 1.2))
         p.drawPath(path)
+        if self.empty:
+            p.setPen(fg)
+            p.drawText(QtCore.QRectF(X(-W / 2), Y(0), W * s, h * s), QtCore.Qt.AlignCenter | QtCore.Qt.TextWordWrap,
+                       "No bars")
+        else:
+            self._paint_bars(p, fg, bg, X, Y, s, b, h)
+        self._paint_dims(p, fg, bg, r, X, Y, s, b, h, W, bf, tf, text_h)
+
+    def _paint_bars(self, p, fg, bg, X, Y, s, b, h):
         # stirrup
         c, td = self.cover, self.tie_d
         p.setPen(_pen("#555" if bg.lightness() > 128 else "#bbb", max(1.0, td * s)))
@@ -258,7 +270,8 @@ class BeamSectionView(_View):
                 yy = y + ((db - dd) / 2 if side == "top" else -(db - dd) / 2)  # (a smaller bar sits on the stirrup side)
                 p.drawEllipse(QtCore.QPointF(X(x), Y(yy)), rad, rad)
         p.setBrush(QtCore.Qt.NoBrush)
-        # dimensions
+
+    def _paint_dims(self, p, fg, bg, r, X, Y, s, b, h, W, bf, tf, text_h):
         f = p.font()
         f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
         p.setFont(f)
