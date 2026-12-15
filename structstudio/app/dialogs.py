@@ -234,6 +234,17 @@ class DefineDialog(QtWidgets.QDialog):
             row.addWidget(self.nl_button)
             row.addWidget(self.nl_state, 1)
             right.addLayout(row)
+        # (2026-12-15) slab / wall sections: their property modifiers
+        self.mod_button = None
+        if attr == "shell_sections":
+            row = QtWidgets.QHBoxLayout()
+            self.mod_button = QtWidgets.QPushButton("Property Modifiers...")
+            self.mod_button.setToolTip("Multipliers on the section's stiffness, mass and weight")
+            self.mod_button.clicked.connect(self.edit_shell_modifiers)
+            self.mod_state = QtWidgets.QLabel("")
+            row.addWidget(self.mod_button)
+            row.addWidget(self.mod_state, 1)
+            right.addLayout(row)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -276,6 +287,26 @@ class DefineDialog(QtWidgets.QDialog):
                     elif isinstance(ed, QtWidgets.QLineEdit):
                         ed.editingFinished.connect(self._nl_state_text)
         self._nl_state_text()
+        self._mod_state_text()
+
+    def _mod_state_text(self):
+        if self.mod_button is None:
+            return
+        from .section_manager import shell_modifiers_text
+        obj = self.table.get(self._current) if self._current else None
+        self.mod_button.setEnabled(obj is not None)
+        self.mod_state.setText(shell_modifiers_text(getattr(obj, "modifiers", None)) if obj is not None else "")
+
+    def edit_shell_modifiers(self):
+        """(2026-12-15) Property Modifiers of the slab / wall section shown."""
+        from .section_manager import edit_shell_modifiers
+        if not self._current or self._current not in self.table or not self._commit_form():
+            return
+        sec = self.table[self._current]
+        new = edit_shell_modifiers(self, sec.modifiers)
+        if new is not None:
+            sec.modifiers = new  # (a new object: the model's own is not touched before OK)
+            self._mod_state_text()
 
     def _new_name(self, base: str) -> str:
         n = 1

@@ -720,6 +720,42 @@ def edit_modifiers(parent, mods: FrameModifiers) -> Optional[FrameModifiers]:
         return None
 
 
+SHELL_MOD_LABELS = (("f11", "f11 membrane"), ("f22", "f22 membrane"), ("f12", "f12 membrane"),
+                    ("m11", "m11 bending"), ("m22", "m22 bending"), ("m12", "m12 bending"),
+                    ("v13", "v13 shear"), ("v23", "v23 shear"), ("mass", "Mass"), ("weight", "Weight"))
+
+
+def shell_modifiers_text(mods) -> str:
+    """(2026-12-15) A slab / wall section's modifiers, short: those not 1, else "Default"."""
+    if mods is None:
+        return "Default"
+    out = [f"{k} {float(getattr(mods, k)):g}" for k, _l in SHELL_MOD_LABELS if abs(float(getattr(mods, k)) - 1.0) > 1e-12]
+    return ", ".join(out) if out else "Default"
+
+
+def edit_shell_modifiers(parent, mods):
+    """(2026-12-15) Define > Slab / Wall Sections > Property Modifiers: multipliers on the
+    section's stiffness, mass and weight (each object's own, Assign > Slab / Wall > Stiffness
+    Modifiers, multiply these)."""
+    from ..model.properties import ShellModifiers
+    from .forms import FormDialog
+    mods = mods or ShellModifiers()
+    fields = [(k, lab + " [x]", float(getattr(mods, k))) for k, lab in SHELL_MOD_LABELS]
+    d = FormDialog("Property / Stiffness Modifiers", fields, parent,
+                   note="Multipliers on the section (e.g. 0.25 on m11, m22, m12 for cracked slabs). "
+                        "An object's own modifiers multiply these.")
+    if d.exec() != QtWidgets.QDialog.Accepted:
+        return None
+    try:
+        vals = {k: float(v) for k, v in d.values().items()}
+    except (TypeError, ValueError):
+        return None
+    if any(v < 0 for v in vals.values()):
+        QtWidgets.QMessageBox.warning(parent, "Invalid value", "A modifier cannot be negative.")
+        return None
+    return ShellModifiers(**vals)
+
+
 # ---------------------------------------------------------------- chooser
 class SectionTypeDialog(QtWidgets.QDialog):
     """Add New Property: pick the kind of section (drawn icons by group)."""
