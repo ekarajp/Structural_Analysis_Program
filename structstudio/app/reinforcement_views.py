@@ -135,6 +135,7 @@ class BeamSectionView(_View):
         # values the form starts from (they become its bars when one is changed)
         self.empty = False
         self.hand: List[Tuple[float, float, float]] = []  # (2026-12-15) bars placed by hand: (y2 up, y3 m, db m)
+        self.hand_ties: list = []  # (2026-12-15) stirrups placed by hand: (pts [(y2, y3)] m, closed, radii m, td m)
 
     def _fit_scale(self) -> float:
         if not self.shape:
@@ -277,6 +278,11 @@ class BeamSectionView(_View):
                 rad = max(2.0, dd * s / 2)
                 p.drawEllipse(QtCore.QPointF(X(y3), Y(h / 2 - y2)), rad, rad)
         p.setBrush(QtCore.Qt.NoBrush)
+        if self.hand_ties:  # (2026-12-15) the stirrups placed by hand there
+            from .beam_elevation import HAND_COLOR
+            for pts, closed, radii, td_ in self.hand_ties:
+                p.setPen(_pen(HAND_COLOR, max(1.2, td_ * s)))
+                draw_hand_ties(p, [(pts, closed, radii)], s, X(0.0), Y(h / 2), td_, _tail_px(td_, s))
 
     def _paint_dims(self, p, fg, bg, r, X, Y, s, b, h, W, bf, tf, text_h):
         f = p.font()

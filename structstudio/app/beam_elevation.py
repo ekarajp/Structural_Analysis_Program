@@ -257,6 +257,19 @@ def build_drawing(model, line, shown: List[Span], values: Dict[tuple, object], s
                             "R": (hk["bend"] + dbs) / 2, "ext": hk["ext90"], "ext180": hk["ext180"],
                             "hooks": [(bar.start_hook, bar.hook_dir(0)), (bar.end_hook, bar.hook_dir(1))],
                             "key": (e["span"].key(), e["i"])})
+    # (2026-12-15) the stirrups / ties placed by hand: each at its spacing, as high as its corners go
+    from ..model.beam_rebar import line_hand_ties, tie_stations
+    out["hand_ties"] = []
+    for e in line_hand_ties(m, line, shown_values):
+        if e["b"] < lo - 1e-9 or e["a"] > hi + 1e-9:
+            continue
+        tie = e["tie"]
+        dt = diam.get(tie.size, 0.0)
+        if dt <= 0 or len(tie.y2) < 2:
+            continue
+        out["hand_ties"].append({"stations": tie_stations(e["a"], e["b"], tie.spacing), "dt": dt,
+                                 "y_hi": max(tie.y2) * L, "y_lo": min(tie.y2) * L,
+                                 "mine": e["span"].key() in keys, "key": (e["span"].key(), e["i"])})
     # the dimension chains: the top bars' reaches, the spans, the bottom bars, the stirrups
     def chain(bounds, where, color):
         b = sorted(bounds)
@@ -313,6 +326,21 @@ def draw_hand_bars(p: QtGui.QPainter, bars, X, depth_at, y_top: float, s: float,
                 p.setBrush(QtCore.Qt.NoBrush)
                 p.drawPath(path)
                 p.restore()
+
+
+def draw_hand_ties(p: QtGui.QPainter, ties, X, depth_at, y_top: float, s: float, color):
+    """(2026-12-15) The stirrups / ties placed by hand in an elevation: a line at each station, from
+    its highest corner to its lowest (each a bar's half and the tie's half beyond)."""
+    for t in ties:
+        col = QtGui.QColor(color)
+        if not t["mine"]:
+            col.setAlpha(90)
+        p.setPen(_pen(col, max(0.9, t["dt"] * s)))
+        ext = 0.008 + t["dt"] / 2  # (round the bars: about a bar's half and the tie's)
+        for st in t["stations"]:
+            half = depth_at(st) / 2
+            ya, yb = y_top + (half - t["y_hi"] - ext) * s, y_top + (half - t["y_lo"] + ext) * s
+            p.drawLine(QtCore.QPointF(X(st), ya), QtCore.QPointF(X(st), yb))
 
 
 def _hook(p: QtGui.QPainter, x: float, y: float, R: float, ext: float, side: int, down: bool):
@@ -609,6 +637,7 @@ class SpanElevationView(QtWidgets.QWidget):
                         y = Y1(min(max(st, lo), hi)) - bar["off"] * s - inset
                         _hook(p, X(st) - side * i_, y, R, ext, side, down=False)
             # (a straight bar that stops in the span: its line simply ends - no tick or stroke)
+        draw_hand_ties(p, d.get("hand_ties", ()), X, depth_at, yb0, s, HAND_COLOR)
         draw_hand_bars(p, d.get("hand", ()), X, depth_at, yb0, s, HAND_COLOR, getattr(self, "hand_selected", None))
         p.restore()
         # the labels: top bars over the beam, bottom bars and stirrups under it

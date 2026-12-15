@@ -27,7 +27,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .base import q
+from .base import q, qlist
 from .reinforcement import (BeamZone, MIN_CLEAR, clear_rule, corner_sizes, layer_fit, layers_room, missing_data,
                             section_shape, set_lengths, lengths_text, zone_for)
 
@@ -110,6 +110,34 @@ class BeamBar:
 
 
 @dataclass
+class BeamTie:
+    """(2026-12-15) A stirrup / tie of a beam placed by hand: the centres of the bars it holds, in
+    order (``y2`` up from mid-depth, ``y3`` across - as :class:`BeamBar`); ``closed``: a hoop round
+    them (3 or more), else a cross tie from the first to the second (135-degree hooks).  Its
+    ``size`` and ``spacing``; along the beam line as a bar placed by hand: at a section (``zone``:
+    that section's stirrups' reach) or its own ``start`` / ``end`` from the middle of its span."""
+
+    y2: List[float] = qlist("length", list)
+    y3: List[float] = qlist("length", list)
+    closed: bool = True
+    size: str = ""
+    spacing: float = q("length", 0.15)
+    zone: str = ""
+    start: float = q("length", 0.0)
+    end: float = q("length", 0.0)
+
+    def flipped(self) -> "BeamTie":
+        return BeamTie(list(self.y2), [-v for v in self.y3], self.closed, self.size, self.spacing,
+                       _FLIP.get(self.zone, self.zone), -self.end, -self.start)
+
+    def signature(self) -> tuple:
+        own = not self.zone
+        return (tuple(round(v, 9) for v in self.y2), tuple(round(v, 9) for v in self.y3), self.closed, self.size,
+                round(self.spacing, 9), self.zone, round(self.start, 9) if own else 0.0,
+                round(self.end, 9) if own else 0.0)
+
+
+@dataclass
 class SpanRebar:
     """The bars of one span (or cantilever) of a beam line, along the frame that carries it.
 
@@ -160,6 +188,8 @@ class SpanRebar:
     # (2026-12-15) the 4 corner bars (2 top, 2 bottom, through the span) part of the sections'
     # 1st layers - off: the 1st layers are bars like the others (the corners placed by hand)
     corners: bool = True
+    # (2026-12-15) the stirrups / ties placed by hand
+    hand_ties: List[BeamTie] = field(default_factory=list)
 
     def zone(self, key: str) -> BeamZone:
         z = self.zones.get(key)
@@ -180,6 +210,7 @@ class SpanRebar:
         r.masters = [_FLIP.get(k, k) for k in self.masters]
         r.same_as = {_FLIP.get(k, k): v for k, v in self.same_as.items()}  # (the master's own: as is)
         r.hand_bars = [b.flipped() for b in self.hand_bars]
+        r.hand_ties = [t.flipped() for t in self.hand_ties]
         return r
 
     def signature(self) -> tuple:
@@ -193,10 +224,11 @@ class SpanRebar:
                 self.end_reach, round(self.end_reach_len, 9) if self.end_reach == "custom" else 0.0,
                 self.bottom_cut, round(self.bottom_cut_len, 9) if self.bottom_cut == "custom" else 0.0) + \
             ((tuple(sorted(b.signature() for b in self.hand_bars)),) if self.hand_bars else ()) + \
-            (() if self.corners else ("no corner bars",))
+            (() if self.corners else ("no corner bars",)) + \
+            ((tuple(sorted(t.signature() for t in self.hand_ties)),) if self.hand_ties else ())
 
 
-REBAR_SPAN_TYPES = (BeamBar, SpanRebar)
+REBAR_SPAN_TYPES = (BeamBar, BeamTie, SpanRebar)
 
 
 # ------------------------------------------------------------------------------- spans
@@ -703,6 +735,10 @@ def span_problems(model, lines=None) -> List[tuple]:
             for _key, fr, msg in hand_bar_problems(model, sp.line):
                 if _key == sp.key():
                     out.append(("warning", "REBAR_HAND_BAR", msg, fr))
+        if r.hand_ties:
+            for _key, fr, msg in hand_tie_problems(model, sp.line):
+                if _key == sp.key():
+                    out.append(("warning", "REBAR_HAND_TIE", msg, fr))
         for nxt_first, what in support_mismatch(model, sp, r, ends):
             pair = tuple(sorted((frames[0], nxt_first)))
             if pair in seen_pairs:
@@ -1120,6 +1156,134 @@ def line_hand_bars(model, line, values: Optional[Dict[tuple, SpanRebar]] = None)
             ends = ends or end_info(model, sp, r)
             a, b = hand_extent(model, sp, r, bar, ends)
             out.append({"span": sp, "r": r, "i": i, "bar": bar, "a": a, "b": b})
+    return out
+
+
+def support_faces(model, span: Span) -> Tuple[float, float]:
+    """The half widths (line units) of the supports at the two ends of ``span`` along its line
+    (0 at a restraint or none)."""
+    from ..app.reinforcement_dialogs import support_geometry
+    L = model.units.factor("length")
+    sups = support_geometry(model, span.line)
+    g = span.segment
+
+    def half(st):
+        kind, w, _gd = sups.get(round(st, 9), ("", 0.0, 0.0))
+        return (w / 2 / L) if kind and kind != "restraint" else 0.0
+    return half(g.start), half(g.end)
+
+
+def tie_extent(model, span: Span, r: SpanRebar, tie: BeamTie, ends=None, faces=None) -> Tuple[float, float]:
+    """(start, end) stations of a stirrup / tie placed by hand: placed at a section - that
+    section's stirrups' reach (``faces``: the supports' half widths, :func:`support_faces`); its
+    own - from the middle of its span."""
+    g = span.segment
+    if tie.zone:
+        if faces is None:
+            faces = support_faces(model, span)
+        off = 0.05 / model.units.factor("length")  # (as the stirrups: from 50 mm off a support's face)
+        lo, hi = g.start + faces[0] + off, g.end - faces[1] - off
+        for zk, a, b in stirrup_layout(model, span, r, faces, ends):
+            if zk == tie.zone:
+                return max(a, lo), min(b, hi)
+        return lo, hi
+    mid = (g.start + g.end) / 2
+    return mid + tie.start, mid + tie.end
+
+
+def tie_stations(a: float, b: float, spacing: float) -> List[float]:
+    """The stations of ties at ``spacing`` from ``a`` to ``b`` (the first at a; as many as fit)."""
+    if spacing <= 0 or b - a < -1e-9:
+        return []
+    n = int(math.floor((b - a) / spacing + 1e-9))
+    return [a + i * spacing for i in range(n + 1)]
+
+
+def line_hand_ties(model, line, values: Optional[Dict[tuple, SpanRebar]] = None) -> List[dict]:
+    """Every stirrup / tie placed by hand on ``line``: [{"span", "r", "i", "tie", "a", "b"}]."""
+    out = []
+    for k in range(len(line.segments)):
+        sp = Span(line, k)
+        r = _value(model, sp, values)
+        if r is None:
+            continue
+        ends = faces = None
+        for i, tie in enumerate(r.hand_ties):
+            ends = ends or end_info(model, sp, r)
+            faces = faces or support_faces(model, sp)
+            a, b = tie_extent(model, sp, r, tie, ends, faces)
+            out.append({"span": sp, "r": r, "i": i, "tie": tie, "a": a, "b": b})
+    return out
+
+
+def ties_at(model, line, station: float, values: Optional[Dict[tuple, SpanRebar]] = None,
+            hands: Optional[List[dict]] = None, ties: Optional[List[dict]] = None) -> List[dict]:
+    """The stirrups / ties placed by hand at ``station``: [entry of :func:`line_hand_ties` with
+    "pts" [(y2, y3)] m and "radii" m - the half diameter of the bar at each corner there (16 mm
+    where none is)]."""
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    ties = line_hand_ties(model, line, values) if ties is None else ties
+    here = [e for e in ties if e["a"] - 1e-9 <= station <= e["b"] + 1e-9]
+    if not here:
+        return []
+    cut = section_at(model, line, station, values, hands)
+    near = [(q[0], q[1], q[2]) for q in cut["pattern"]] + \
+        [(o["bar"].y2 * L, o["bar"].y3 * L, sizes[o["bar"].size].diameter * L if o["bar"].size in sizes else 0.0)
+         for o in cut["hand"]]
+    out = []
+    for e in here:
+        t = e["tie"]
+        pts = [(a * L, b * L) for a, b in zip(t.y2, t.y3)]
+        radii = []
+        for q2, q3 in pts:
+            got = [db for a2, a3, db in near if math.hypot(a2 - q2, a3 - q3) <= 0.003 + 1e-9]
+            radii.append((max(got) if got else 0.016) / 2)
+        out.append(dict(e, pts=pts, radii=radii))
+    return out
+
+
+def hand_tie_problems(model, line, values: Optional[Dict[tuple, SpanRebar]] = None) -> List[tuple]:
+    """What is wrong with the stirrups / ties placed by hand on ``line``: [(span key, frames,
+    message)] - its size, its spacing, its length, a corner with no bar in it where it runs (at
+    its ends and the middle: a bar's centre within 3 mm of the corner's)."""
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    ties = line_hand_ties(model, line, values)
+    if not ties:
+        return []
+    hands = line_hand_bars(model, line, values)
+    out = []
+    for e in ties:
+        t, sp = e["tie"], e["span"]
+        name = f"{span_title(model, sp)}: tie by hand {e['i'] + 1}"
+
+        def say(text):
+            out.append((sp.key(), list(sp.frames), f"{name} - {text}"))
+        if not t.size:
+            say("no size")
+        elif t.size not in sizes:
+            say(f"bar size {t.size} is not defined (Define > Reinforcing Bar Sizes)")
+        if t.spacing <= 0:
+            say("no spacing")
+        if len(t.y2) < 2 or len(t.y2) != len(t.y3) or (t.closed and len(t.y2) < 3):
+            say("not round bars (a hoop holds 3 or more, a cross tie 2)")
+            continue
+        a, b = e["a"], e["b"]
+        if b - a <= 1e-9:
+            say("no length (its end is not past its start)")
+            continue
+        missing = set()
+        for st in (a + 1e-6, (a + b) / 2, b - 1e-6):
+            cut = section_at(model, line, st, values, hands)
+            pts = [(p[0], p[1]) for p in cut["pattern"]]
+            pts += [(o["bar"].y2 * L, o["bar"].y3 * L) for o in cut["hand"]]
+            for j, (y2, y3) in enumerate(zip(t.y2, t.y3)):
+                if not any(math.hypot(y2 * L - p2, y3 * L - p3) <= 0.003 + 1e-9 for p2, p3 in pts):
+                    missing.add(j + 1)
+        if missing:
+            say(f"no bar in its corner{'s' if len(missing) > 1 else ''} {', '.join(map(str, sorted(missing)))} "
+                f"somewhere along it")
     return out
 
 

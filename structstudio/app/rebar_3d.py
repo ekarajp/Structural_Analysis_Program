@@ -423,6 +423,35 @@ def _beam_line_bars(model, line, out: Bars, only: Optional[set], cols_at: Option
         if pts is not None:
             out.long.append((pts, diam.get(e["bar"].size, 0.0), sp.frames[0], e["bar"].size))
             out.frames.extend(f for f in sp.frames if f not in out.frames)
+    # (2026-12-15) the stirrups / ties placed by hand: at their spacing from their start to their end
+    from ..model.beam_rebar import line_hand_ties, tie_stations, ties_at
+    hands_all = None
+    for e in line_hand_ties(m, line):
+        sp, tie = e["span"], e["tie"]
+        if (only is not None and not (set(sp.frames) & only)) or not sp.frames or sp.frames[0] not in places:
+            continue
+        td = diam.get(tie.size, 0.0)
+        if td <= 0 or len(tie.y2) < 2:
+            continue
+        if hands_all is None:
+            hands_all = line_hand_bars(m, line)
+        got = ties_at(m, line, (e["a"] + e["b"]) / 2, None, hands_all, [e])
+        if not got:
+            continue
+        line2 = free_tie_line(got[0]["pts"], got[0]["radii"], tie.closed, td, hooks_of(m, tie.size, td))
+        if line2 is None:
+            continue
+        ring2, n_close = line2
+        for st in tie_stations(e["a"], e["b"], tie.spacing):
+            pl, t = where(st)
+            if pl is None:
+                continue
+            vmid = (pl.hi[0] + pl.lo[0]) / 2
+            ring = pl.at_many(t, vmid + ring2[:, 0] / L, ring2[:, 1] / L)
+            if n_close:
+                ring[-n_close:] += pl.ax[0] * (td / L)  # (the closing hook beside the first)
+            out.tie.append((ring, td, sp.frames[0], tie.size))
+        out.frames.extend(f for f in sp.frames if f not in out.frames)
 
 
 def hand_bar_points(model, e: dict, where, run, L: float) -> Optional[np.ndarray]:
@@ -864,23 +893,34 @@ def hand_tie_lines(model, r, sec, td: float, hk) -> List[tuple]:
     out = []
     for t in ties:
         pts = [(a * L, b * L) for a, b in zip(t.y2, t.y3)]
-        if t.closed and len(pts) >= 3:
-            rr = max(radius(*q) for q in pts) + td / 2
-            ring, n_close = hoop_with_hooks([(b, a) for a, b in pts], rr, hk["ext135"], arc=6)  # (x = 3, y = 2)
-            out.append((np.array([(y, x) for x, y in ring]), n_close))
-        elif len(pts) == 2:
-            (a2, a3), (b2, b3) = pts
-            length = math.hypot(b2 - a2, b3 - a3)
-            if length <= 0:
-                continue
-            ra, rb = radius(a2, a3) + td / 2, radius(b2, b3) + td / 2
-            Rc = max(ra, rb, (hk["tie_bend"] + td) / 2)
-            p2 = np.array(cross_tie_2d((0.0, length), (0.0, 0.0), Rc, hk["ext135"], hk["tie_ext90"],
-                                       Rc - max(ra, rb)))
-            e = np.array([(b2 - a2) / length, (b3 - a3) / length])  # (A -> B, as (2, 3))
-            n = np.array([-e[1], e[0]])
-            out.append((np.array([(a2, a3) + e * v + n * u for u, v in p2]), 0))
+        got = free_tie_line(pts, [radius(*q) for q in pts], t.closed, td, hk)
+        if got is not None:
+            out.append(got)
     return out
+
+
+def free_tie_line(pts, radii, closed: bool, td: float, hk) -> Optional[tuple]:
+    """(2026-12-15) One tie drawn by hand round bars at ``pts`` [(y2, y3)] m of radii ``radii`` m:
+    ((n, 2) array of (y2, y3) m, the number of points of its closing hook) - closed (3 or more):
+    its outline round them, its ends hooked 135 degrees round the first bar; else a cross tie
+    from the first to the second (:func:`cross_tie_2d`); None: nothing to draw."""
+    from ..app.reinforcement_views import hoop_with_hooks
+    if closed and len(pts) >= 3:
+        rr = max(radii) + td / 2
+        ring, n_close = hoop_with_hooks([(b, a) for a, b in pts], rr, hk["ext135"], arc=6)  # (x = 3, y = 2)
+        return np.array([(y, x) for x, y in ring]), n_close
+    if len(pts) < 2:
+        return None
+    (a2, a3), (b2, b3) = pts[0], pts[1]
+    length = math.hypot(b2 - a2, b3 - a3)
+    if length <= 0:
+        return None
+    ra, rb = radii[0] + td / 2, radii[1] + td / 2
+    Rc = max(ra, rb, (hk["tie_bend"] + td) / 2)
+    p2 = np.array(cross_tie_2d((0.0, length), (0.0, 0.0), Rc, hk["ext135"], hk["tie_ext90"], Rc - max(ra, rb)))
+    e = np.array([(b2 - a2) / length, (b3 - a3) / length])  # (A -> B, as (2, 3))
+    n = np.array([-e[1], e[0]])
+    return np.array([(a2, a3) + e * v + n * u for u, v in p2]), 0
 
 
 def circular_hoop(pl, t: float, rr: float, R: float, ext: float, n_bars: int, turn: int, rise, L: float) -> np.ndarray:

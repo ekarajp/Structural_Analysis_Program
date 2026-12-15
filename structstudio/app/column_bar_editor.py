@@ -252,7 +252,7 @@ class BarCanvas(QtWidgets.QWidget):
         for j, t in enumerate(self.ties):  # (a tie goes with a bar it held, or when picked)
             if j in self.tie_sel or any(k == "f" and i in gone for k, i in t["refs"]):
                 continue
-            ties.append({"refs": [(k, new_index[i] if k == "f" else i) for k, i in t["refs"]], "closed": t["closed"]})
+            ties.append(dict(t, refs=[(k, new_index[i] if k == "f" else i) for k, i in t["refs"]]))
         self.ties, self.tie_sel = ties, set()
         self.bars = [self.bars[i] for i in keep]
         self.sel = set()

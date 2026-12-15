@@ -598,6 +598,8 @@ def missing_data(kind: str, r, materials=None) -> List[str]:
             lack.add("size of the corner bars")
         if any(not b.size for b in (getattr(r, "hand_bars", None) or [])):
             lack.add("size of some bars placed by hand")
+        if any(not t.size for t in (getattr(r, "hand_ties", None) or [])):
+            lack.add("size of some ties placed by hand")
         out += sorted(lack)
     return out
 

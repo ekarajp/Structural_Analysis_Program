@@ -215,8 +215,8 @@ class _SpanTab(QtWidgets.QWidget):
         self.remove_btn.clicked.connect(lambda: dialog._remove_bars(self))
         row.addWidget(self.remove_btn)
         # (2026-12-15) bars placed by hand, each with its own length (a cut anywhere)
-        self.length_btn = QtWidgets.QPushButton("Bars by Length...")
-        self.length_btn.setToolTip("Bars placed by hand: their places, lengths and hooks")
+        self.length_btn = QtWidgets.QPushButton("Manual Rebar...")
+        self.length_btn.setToolTip("Bars and stirrups placed by hand: where, how long, hooks, @")
         self.length_btn.clicked.connect(lambda: dialog._edit_hand(self, None))
         row.addWidget(self.length_btn)
         self.section_note = QtWidgets.QLabel("")
@@ -427,6 +427,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
         self.had = {sp.key() for sp in self.spans if sp.key() not in fresh}  # (spans with bars)
         # (2026-12-15) the bars placed by hand of each span (along the line), as edited here
         self.hand: Dict[tuple, list] = {sp.key(): copy.deepcopy(self.work[sp.key()].hand_bars) for sp in self.spans}
+        self.hand_ties: Dict[tuple, list] = {sp.key(): copy.deepcopy(self.work[sp.key()].hand_ties)
+                                             for sp in self.spans}
         # (2026-12-15) each span's corner bars: in its sections' 1st layers, or off
         self.corners: Dict[tuple, bool] = {sp.key(): bool(getattr(self.work[sp.key()], "corners", True))
                                            for sp in self.spans}
@@ -778,6 +780,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         r.masters = [zk for zk in zone_keys(sp) if (sp.key(), zk) in self.masters]
         r.same_as = {zk: ref for (k, zk), ref in self.links.items() if k == sp.key()}
         r.hand_bars = self.hand_of(sp.key())
+        r.hand_ties = copy.deepcopy(self.hand_ties.get(sp.key(), []))
         r.corners = self.corners.get(sp.key(), True)
         if not r.corners:
             r.corner_top = r.corner_bottom = ""
@@ -829,7 +832,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
         return span_title(self.model, sp)
 
     def _edit_hand(self, t, zk=None):
-        """Edit Bars (at section ``zk``) / Bars by Length (``zk`` None): the span's bars placed by
+        """Edit Bars (at section ``zk``) / Manual Rebar (``zk`` None): the span's bars placed by
         hand."""
         from .beam_bar_editor import BeamBarEditor
         key = t.span.key()
@@ -850,6 +853,7 @@ class BeamRebarDialog(QtWidgets.QDialog):
                 del self.links[(k, z)]
                 self._unlinked.append((k, z))
         self.hand[key] = bars
+        self.hand_ties[key] = ed.result_ties()
         self.edited.add(key)
         if key in self.cleared:
             self.cleared.discard(key)
@@ -1169,7 +1173,8 @@ class BeamRebarDialog(QtWidgets.QDialog):
                                                   f"2h = {h2 * kl:.3g} {ul} (ACI 318-19 {clause})", (sp.key(), zk)))
         # (2026-12-15) the bars placed by hand: each with its span (the spans shown as edited here)
         vals = {sp.key(): (values.get(sp.key()) if self.gets_bars(sp.key()) else None) for sp in self.spans}
-        for key, _fr, msg in hand_bar_problems(m, self.line, vals):
+        from ..model.beam_rebar import hand_tie_problems
+        for key, _fr, msg in hand_bar_problems(m, self.line, vals) + hand_tie_problems(m, self.line, vals):
             if key in self._span_of:
                 title, _sep, text = msg.partition(": ")
                 out.append(check_item(title.replace("Span ", "").replace("Cantilever ", ""), text, (key, None)))
@@ -1251,9 +1256,10 @@ class BeamRebarDialog(QtWidgets.QDialog):
         QtCore.QTimer.singleShot(0, self._window_moved)
         sizes = m.rebar_sizes
         km = self.k / L
-        from ..model.beam_rebar import line_hand_bars
+        from ..model.beam_rebar import line_hand_bars, line_hand_ties, ties_at
         from .beam_bar_editor import cut_station
         hands = line_hand_bars(m, self.line, drawn)
+        hand_ties = line_hand_ties(m, self.line, drawn)
 
         def dmap(size):
             return sizes[size].diameter * L if size in sizes else 0.0
@@ -1288,8 +1294,11 @@ class BeamRebarDialog(QtWidgets.QDialog):
                                     if e["a"] - 1e-9 <= st_c <= e["b"] + 1e-9]
                     n_own = sum(1 for e in hands if e["span"].key() == sp.key() and e["a"] - 1e-9 <= st_c <= e["b"] + 1e-9)
                     pn.hand_btn.setText(f"Edit Bars ({n_own})..." if n_own else "Edit Bars...")
+                    pn.view.hand_ties = [(e["pts"], e["tie"].closed, e["radii"], dmap(e["tie"].size))
+                                         for e in ties_at(m, self.line, st_c, drawn, hands, hand_ties)]
                 else:
                     pn.view.hand = []
+                    pn.view.hand_ties = []
                 pn.view.set_data(shp, layers, cover, td, km, self.ulen, zone_color(sp, zk), z.stirrup_legs)
                 if shp:  # (inner legs only where middle bars top and bottom can take them)
                     room = 2 + len(leg_bars(shp["b"], cover, td, pn.view._first_dias("top"),
