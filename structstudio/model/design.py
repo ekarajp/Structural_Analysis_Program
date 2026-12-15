@@ -52,7 +52,8 @@ class ConcreteFramePrefs:
     slab_cover: Optional[float] = q("length", None)
     # (2026-12-09) seismic detailing: closer stirrups / ties at the members' ends at the spacing
     # ACI 318-19 allows for the frame (special | intermediate) - model/seismic.py
-    seismic: bool = True
+    # (2026-12-15) the project's choice: None (seismic off - the default), Intermediate or Special
+    seismic: bool = False
     seismic_frame: str = "special"
 
 

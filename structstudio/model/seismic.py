@@ -15,12 +15,27 @@ from __future__ import annotations
 from typing import List, Optional, Tuple
 
 FRAMES = [("special", "Special"), ("intermediate", "Intermediate")]
+# (2026-12-15) the choice in Project Settings > Seismic, as ACI 318-19 names the frames: none
+# (no seismic detailing - the default), intermediate (18.4), special (18.6 / 18.7)
+LEVELS = [("none", "None"), ("intermediate", "Intermediate"), ("special", "Special")]
 STEP = 0.025  # m: a spacing given is rounded down to this
 
 
 def seismic_on(model) -> bool:
     p = getattr(model.design, "concrete_frame", None)
-    return bool(getattr(p, "seismic", True))
+    return bool(getattr(p, "seismic", False))
+
+
+def seismic_level(model) -> str:
+    """"none", "intermediate" or "special" (:data:`LEVELS`)."""
+    return frame_kind(model) if seismic_on(model) else "none"
+
+
+def set_seismic_level(model, level: str) -> None:
+    p = model.design.concrete_frame
+    p.seismic = level in ("intermediate", "special")
+    if p.seismic:
+        p.seismic_frame = level
 
 
 def frame_kind(model) -> str:

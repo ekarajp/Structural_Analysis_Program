@@ -26,7 +26,7 @@ from ..model.project_settings import (CODES, DEFAULT_MATERIALS, DETAIL_CODES, DE
                                       own_lengths, project_units, settings)
 from ..model.reinforcement import LAP_MAX_DB
 from ..model.rebar_defaults import default_cover, follow_project_cover
-from ..model.seismic import FRAMES, frame_kind, seismic_on
+from ..model.seismic import LEVELS, frame_kind, seismic_level, seismic_on
 from .fit import install, scroll_page
 from .reinforcement_dialogs import LengthBox
 
@@ -276,19 +276,14 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         # -- Seismic
         w = QtWidgets.QWidget()
         f = QtWidgets.QFormLayout(w)
-        self.seismic = QtWidgets.QCheckBox("Closer stirrups / ties at member ends")
-        self.seismic.setToolTip("Beams over 2h from each support, columns over lo at each end - at the spacing "
-                                "ACI 318-19 allows for the frame")
-        self.seismic.setChecked(seismic_on(m))
+        # (2026-12-15) one choice, as the code names the frames: None (the default), Intermediate, Special
         self.frame = QtWidgets.QComboBox()
-        for key, text in FRAMES:
+        for key, text in LEVELS:
             self.frame.addItem(text, key)
-        self.frame.setCurrentIndex(max(0, self.frame.findData(frame_kind(m))))
-        self.frame.setToolTip("Special: ACI 318-19 18.6.4, 18.7.5 · Intermediate: 18.4.2, 18.4.3")
-        f.addRow(self.seismic)
-        f.addRow("Frame", self.frame)
-        self.seismic.toggled.connect(self.frame.setEnabled)
-        self.frame.setEnabled(self.seismic.isChecked())
+        self.frame.setCurrentIndex(max(0, self.frame.findData(seismic_level(m))))
+        self.frame.setToolTip("None: no seismic detailing · Intermediate: ACI 318-19 18.4.2, 18.4.3 · "
+                              "Special: 18.6.4, 18.7.5 - closer stirrups / ties at member ends")
+        f.addRow("Seismic detailing", self.frame)
         self.stack.addWidget(scroll_page(w))  # (a small screen: the page scrolls, OK / Cancel stay)
 
         self.pages.currentRowChanged.connect(self.stack.setCurrentIndex)
@@ -623,7 +618,8 @@ class ProjectSettingsDialog(QtWidgets.QDialog):
         new = self._settings()
         covers = {kind: box.model_value() for kind, box in
                   (("Beam", self.beam), ("Column", self.column), ("Slab", self.slab))}
-        on, frame = self.seismic.isChecked(), self.frame.currentData()
+        level = self.frame.currentData()
+        on, frame = level != "none", (level if level != "none" else frame_kind(m))
         same_cover = all(abs(v - default_cover(m, kind)) < 1e-12 for kind, v in covers.items())
         bad = self.units.problem()
         if bad:

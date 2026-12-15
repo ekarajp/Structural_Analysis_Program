@@ -766,7 +766,8 @@ def test_seismic_detailing_switch(app):
     d.reject()
     # off: no closer zone (each section's stirrups over its own zone), no closer column ties
     p = ConcretePrefsDialog(doc)
-    p.seismic.setChecked(False)
+    # (changed on purpose 15 Dec 2026: one choice None / Intermediate / Special - the switch off is None)
+    p.frame.setCurrentIndex(p.frame.findData("none"))
     p.accept()
     assert not seismic_on(doc.model)
     sp = _span(doc.model, "B0")

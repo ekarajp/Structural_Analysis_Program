@@ -489,7 +489,9 @@ def test_rb07_cover_conflict_not_cleared_by_settings_or_multi_selection(doc):
     for value in (.040, .055):
         w = ProjectSettingsDialog(doc)
         w.column.set_model_value(value)
-        w.seismic.toggle()
+        # (changed on purpose 15 Dec 2026: the seismic switch is one choice - None / Special here)
+        from structstudio.model.seismic import seismic_on
+        w.frame.setCurrentIndex(w.frame.findData("none" if seismic_on(doc.model) else "special"))
         w.accept()
         assert doc.model.frames["U0"].rebar.cover == pytest.approx(.070)
         assert doc.model.frames["C0"].rebar.cover == pytest.approx(value)

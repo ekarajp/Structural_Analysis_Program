@@ -25,6 +25,9 @@ def app():
 
 def _model(xs=(0, 6, 12), cols=(0, 6, 12), beam="B30x60"):
     m = Model("qa", "kN m")
+    # (changed on purpose 15 Dec 2026: seismic detailing is "None" by default now; these tests were
+    # written with it on - special frames - and keep it so)
+    m.design.concrete_frame.seismic = True
     m.add_material("C28", E=25e6, fc=28e3)
     m.materials["SD40"] = Material("SD40", type="Rebar", E=200e6, fy=400e3, fu=560e3)
     m.materials["SR24"] = Material("SR24", type="Rebar", E=200e6, fy=240e3, fu=385e3)
