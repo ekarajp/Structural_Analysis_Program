@@ -166,12 +166,12 @@ def test_pg_the_command_opens_the_record_screen_and_the_graph_is_drawn(app, wind
 @gui
 def test_pm_the_list_counts_this_build_and_shows_the_experimental_part(app, window):
     """561 places: Time History functions built (225 planned), Installation Check and Support
-    Bundle added.  "Experimental" shows the one command through which the beta reader is
+    Bundle added; 560 since Define > Slab / Wall Sections became one item (2026-12-16).  "Experimental" shows the one command through which the beta reader is
     reached, with the note; the heading counts it as a part, not as a fourth kind of command."""
     from structstudio.app import feature_status as fs
     rows = fs.inventory(window.menuBar())
     s = fs.summary(rows)
-    assert (s["commands"], s[fs.PLANNED]) == (561, 225) and s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == 561
+    assert (s["commands"], s[fs.PLANNED]) == (560, 225) and s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == 560
     paths = [r["path"] for r in rows if r["status"] == fs.AVAILABLE]
     assert "Help > Installation Check..." in paths and "Help > Support Bundle..." in paths
     noted = [r for r in rows if r["note"]]

@@ -2,7 +2,7 @@
 
 Written by `scripts/feature_status.py` from the menus of the program itself (an empty model open). The same list is in the program: Help > Feature Status.
 
-Commands: 561 - available 334, by context 2, planned 225
+Commands: 560 - available 333, by context 2, planned 225
 
 - **Available**: works in this build.
 - **By context**: there, but off until there is something for it (counted with an empty model open: Undo and Redo).
@@ -12,7 +12,7 @@ Commands: 561 - available 334, by context 2, planned 225
 ## This build
 
 - Concrete: ACI 318-19 - rebar detailing checks (fit, legs, seismic spacing, ld, laps)
-- Steel: AISC 360-16 - not used yet (steel frame design to come)
+- Steel: AISC 360-22, AISC 360-16, AISC 360-10 - encased composite column checks (I1.3, I2.1a, I2.1e); steel frame design to come
 - Cold-formed steel: AISI S100-16 - not used yet (cold-formed steel design to come)
 - Wind: ASCE 7-16, DPT 1311-50 - not used yet (wind loads are set in their load patterns)
 - Seismic: ASCE 7-16, DPT 1301/1302-61 - not used yet (seismic loads are set in their load patterns)
@@ -263,7 +263,7 @@ Commands: 561 - available 334, by context 2, planned 225
 - Edit > Undo  `Ctrl+Z`
 - Edit > Redo  `Ctrl+Y`
 
-## Available (334)
+## Available (333)
 
 - File > New Model...  `Ctrl+N`
 - File > Open...  `Ctrl+O`
@@ -362,8 +362,7 @@ Commands: 561 - available 334, by context 2, planned 225
 - Define > Material Properties...
 - Define > Reinforcing Bar Sizes...
 - Define > Section Properties > Frame Sections...
-- Define > Section Properties > Slab Sections...
-- Define > Section Properties > Wall Sections...
+- Define > Section Properties > Slab / Wall Sections...
 - Define > Diaphragms...
 - Define > Group Definitions...
 - Define > Functions > Time History...

@@ -658,6 +658,9 @@ def column_problems(model) -> List[tuple]:
         from .reinforcement import composite_column_problems  # (2026-12-16: encased composite, AISC 360)
         for p in composite_column_problems(model, r, f.section):
             out.append(("warning", "REBAR_COMPOSITE", f"Column {n}: {p}", [n]))
+        from .reinforcement import column_spiral_problems  # (2026-12-16: a spiral, ACI 318-19 25.7.3)
+        for p in column_spiral_problems(model, r, f.section):
+            out.append(("warning", "REBAR_SPIRAL", f"Column {n}: {p}", [n]))
     above = {}
     for g in column_stacks(model):
         above.update(zip(g, g[1:]))
@@ -711,7 +714,8 @@ def _signature(r: ColumnReinforcement, circular: bool) -> tuple:
     return (r.long_material, r.tie_material, round(r.cover, 9), round(r.aggregate, 9), r.bar_size) + bars + \
         (r.tie_size, r.tie_legs_2, r.tie_legs_3, round(r.tie_spacing, 9), round(r.tie_spacing_end, 9),
          round(r.end_length, 9) if r.tie_spacing_end else 0.0,
-         round(getattr(r, "end_length_top", 0.0), 9) if r.tie_spacing_end else 0.0)
+         round(getattr(r, "end_length_top", 0.0), 9) if r.tie_spacing_end else 0.0) + \
+        ((r.ties_kind,) if getattr(r, "ties_kind", "") else ())
 
 
 # ------------------------------------------------------------------------- copying the bars

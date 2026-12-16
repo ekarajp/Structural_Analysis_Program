@@ -228,9 +228,9 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Material Properties...", "define.materials"),
         ("Reinforcing Bar Sizes...", "define.rebar"),
         ("Section Properties", [("Frame Sections...", "define.frame_sections"),
-                                ("Slab Sections...", "define.slab_sections"),
+                                # (2026-12-16: one window for both, so one item)
+                                ("Slab / Wall Sections...", "define.slab_sections"),
                                 ("Deck Sections...", "define.deck_sections"),
-                                ("Wall Sections...", "define.wall_sections"),
                                 "-",
                                 ("Frame Nonlinear Hinges...", "define.hinges"),
                                 ("Panel Zone...", "define.panel_zone")]),

@@ -115,6 +115,12 @@ class _ColumnTab(QtWidgets.QWidget):
         tie.addWidget(QtWidgets.QLabel("@"))
         tie.addWidget(self.tie_spacing, 1)
         tl.addRow("Ties", tie)
+        # (2026-12-16) ties / hoops, a spiral (round sections; @ its pitch), deformed wire / welded wire
+        self.ties_kind = QtWidgets.QComboBox()
+        for text, key in (("Ties / hoops", ""), ("Spiral", "spiral"), ("Deformed / welded wire", "wire")):
+            self.ties_kind.addItem(text, key)
+        self.ties_kind.setToolTip("Spiral: round sections, @ is its pitch")
+        tl.addRow("Kind", self.ties_kind)
         self.legs_2.setToolTip("Legs along local 2")
         self.legs_3.setToolTip("Legs along local 3")
         lg = QtWidgets.QHBoxLayout()
@@ -185,7 +191,7 @@ class _ColumnTab(QtWidgets.QWidget):
         self.set_value(r)
         for sp in (self.bars_2, self.bars_3, self.bars_total, self.legs_2, self.legs_3):
             sp.valueChanged.connect(dialog.redraw)
-        for cb in (self.bar_size, self.tie_size):
+        for cb in (self.bar_size, self.tie_size, self.ties_kind):
             cb.currentIndexChanged.connect(dialog.redraw)
         for w in (self.tie_spacing, self.tie_spacing_end, self.end_length, self.end_length_top):
             w.valueChanged.connect(dialog.redraw)
@@ -227,6 +233,7 @@ class _ColumnTab(QtWidgets.QWidget):
         self.legs_2.setValue(max(2, r.tie_legs_2))
         self.legs_3.setValue(max(2, r.tie_legs_3))
         self.tie_spacing.set_model_value(r.tie_spacing or 0.15 / L)
+        self.ties_kind.setCurrentIndex(max(0, self.ties_kind.findData(getattr(r, "ties_kind", "") or "")))
         # (closer ties at the ends: the project's seismic detailing - on, at its spacing over lo
         # where not given; off, none - Design > Concrete Frame Design > Preferences)
         m = self.dialog.section_model()  # (lo is of the section chosen here)
@@ -270,6 +277,7 @@ class _ColumnTab(QtWidgets.QWidget):
         r.free_ties = copy.deepcopy(self.free_ties)
         r.tie_legs_2, r.tie_legs_3 = self.legs_2.value(), self.legs_3.value()
         r.tie_spacing = self.tie_spacing.model_value()
+        r.ties_kind = self.ties_kind.currentData() or ""
         if seismic_on(self.dialog.model):
             r.tie_spacing_end = self.tie_spacing_end.model_value()
             if self.end_std.isChecked():  # (lo at both ends: kept as the standard, not a length)
@@ -871,6 +879,7 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 w.setEnabled(not circular and not hand_only)
             t.bars_total.setEnabled(circular or shape is None)
             t._form_bars.setRowVisible(t.bars_total, circular or shape is None)  # (only for a circle)
+            t.ties_kind.model().item(1).setEnabled(circular)  # (2026-12-16: a spiral - round sections only)
             t.total.setText(str(r.bar_count(circular)))
             db = sizes[r.bar_size].diameter * L if r.bar_size in sizes else 0.0
             td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
@@ -979,8 +988,10 @@ class ColumnRebarDialog(QtWidgets.QDialog):
                 out.append(check_item(where, f"do not fit - {p}", n))
             for p in column_seismic_problems(m, n, r):  # (seismic detailing: the spacing, lo)
                 out.append(check_item(where, p, n))
-            from ..model.reinforcement import composite_column_problems
+            from ..model.reinforcement import column_spiral_problems, composite_column_problems
             for p in composite_column_problems(m, r, m.frames[n].section):  # (2026-12-16: AISC 360)
+                out.append(check_item(where, p, n))
+            for p in column_spiral_problems(m, r, m.frames[n].section):  # (a spiral: ACI 318-19 25.7.3)
                 out.append(check_item(where, p, n))
             unheld = column_unheld_bars(m, r, m.frames[n].section) if r.free_bars else []
             if unheld:  # (2026-12-13: bars by hand at no corner of a tie drawn by hand)

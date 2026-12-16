@@ -786,8 +786,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.define_toolbar = dfn
         add_cmds(dfn, (("define.materials", "materials", "Material Properties"),
                        ("define.frame_sections", "frame_sections", "Frame Sections"),
-                       ("define.slab_sections", "slab_sections", "Slab Sections"),
-                       ("define.wall_sections", "wall_sections", "Wall Sections")))
+                       ("define.slab_sections", "slab_sections", "Slab / Wall Sections")))
         loads = bar("Loads", "loads")
         # workflow order: define the load patterns / cases / combinations, then assign loads
         add_cmds(loads, (("define.load_patterns", "load_patterns", "Load Patterns"),

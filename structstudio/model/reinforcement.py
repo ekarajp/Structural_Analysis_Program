@@ -288,6 +288,9 @@ class ColumnReinforcement:
     label: str = ""
     tag_locked: bool = False
     auto_name: bool = True  # the set's own name was given by the program (Renumber may change it)
+    # (2026-12-16) the transverse bars: "" ties / hoops, "spiral" (round sections: one
+    # continuous bar at the pitch ``tie_spacing``), "wire" deformed wire / welded wire
+    ties_kind: str = ""
 
     def bar_count(self, circular: bool = False) -> int:
         if circular:
@@ -503,14 +506,21 @@ def column_tie_legs(model, r, section: str) -> List[tuple]:
 # 38 mm, (b) two or more steel shapes interconnected.  360-10 numbers the items (1), (2)...
 # and prints 305 / 406 mm, f'c up to 70 MPa, and 525 MPa for the bars too.  Lightweight concrete
 # (f'c 21 to 41 / 42 MPa) is not told apart: the normal-weight limits are used.
+# (No. 3 and No. 4 are designations: their nominal diameters 9.5 and 12.7 mm, areas 71 and
+# 129 mm2 - ACI 318M-19 Appendix B.  Lightweight concrete: equilibrium density 1840 kg/m3 or
+# less (the editions' Glossary) - f'c 21 to 41 MPa (360-10: 42).  Ties / hoops only: a spiral
+# is not held to the tie limits; deformed wire / welded wire: of the area of a No. 3 at its
+# spacing or more, per length.)
 COMPOSITE_EDITIONS = {
-    "AISC 360-22": {"items": "abcd", "tie_small": (0.010, 0.300), "tie_big": (0.013, 0.400), "rho_max_aci": True,
-                    "fc": (21.0, 69.0), "fy_steel": 525.0, "fy_bar": 550.0},
-    "AISC 360-16": {"items": "abc", "tie_small": (0.010, 0.300), "tie_big": (0.013, 0.400), "rho_max_aci": False,
-                    "fc": (21.0, 69.0), "fy_steel": 525.0, "fy_bar": 550.0},
-    "AISC 360-10": {"items": "123", "tie_small": (0.010, 0.305), "tie_big": (0.013, 0.406), "rho_max_aci": False,
-                    "fc": (21.0, 70.0), "fy_steel": 525.0, "fy_bar": 525.0},
+    "AISC 360-22": {"items": "abcd", "tie_small": (0.0095, 0.300), "tie_big": (0.0127, 0.400), "rho_max_aci": True,
+                    "fc": (21.0, 69.0), "fc_light": 41.0, "fy_steel": 525.0, "fy_bar": 550.0},
+    "AISC 360-16": {"items": "abc", "tie_small": (0.0095, 0.300), "tie_big": (0.0127, 0.400), "rho_max_aci": False,
+                    "fc": (21.0, 69.0), "fc_light": 41.0, "fy_steel": 525.0, "fy_bar": 550.0},
+    "AISC 360-10": {"items": "123", "tie_small": (0.0095, 0.305), "tie_big": (0.0127, 0.406), "rho_max_aci": False,
+                    "fc": (21.0, 70.0), "fc_light": 42.0, "fy_steel": 525.0, "fy_bar": 525.0},
 }
+NO3_AREA = 71e-6  # m2 (ACI 318M-19 Appendix B)
+LIGHTWEIGHT_DENSITY = 1840.0  # kg/m3 (AISC 360 Glossary: lightweight concrete)
 COMPOSITE_RHO_MIN = 0.004  # (I2-1, all three editions)
 COMPOSITE_CORE_MIN = 0.01  # (I2.1a first item, all three editions)
 ACI_RHO_MAX = 0.08  # (ACI 318-19 10.6.1.1)
@@ -560,20 +570,28 @@ def composite_column_problems(model, r, section: str) -> List[str]:
     a_core = sum(_area(P) for P in steel)
     if a_core < COMPOSITE_CORE_MIN * Ag - 1e-12:
         out.append(f"{section}: steel core {a_core / Ag * 100:.2f} % of the section < 1 % ({code} I2.1a({_item(code, 0)}))")
-    # ties
+    # ties / hoops (a spiral: not held to these - ACI 318 25.7.3, column_spiral_problems)
     td = sizes[r.tie_size].diameter * L if r.tie_size in sizes else 0.0
     s_tie = (r.tie_spacing or 0.0) * L
     rule = f"{code} I2.1a({_item(code, 1)})"
-    if td > 0:
-        (d_small, s_small), (d_big, s_big) = ed["tie_small"], ed["tie_big"]
+    kind = getattr(r, "ties_kind", "") or ""
+    (d_small, s_small), (d_big, s_big) = ed["tie_small"], ed["tie_big"]
+    if kind == "wire" and td > 0 and s_tie > 0:
+        # deformed wire / welded wire: of the area of a No. 3 at s_small or more, per length
+        a_t = sizes[r.tie_size].area * model.units.factor("area") if getattr(sizes[r.tie_size], "area", 0) else math.pi * td * td / 4
+        need = NO3_AREA / s_small
+        if a_t / s_tie < need - 1e-12:
+            out.append(f"{section}: wire {r.tie_size} @ {s_tie * 1000:.0f} mm - {a_t / s_tie * 1e6 / 1000:.3f} "
+                       f"mm2/mm < No. 3 @ {s_small * 1000:.0f} = {need * 1e3:.3f} mm2/mm ({rule})")
+    elif kind != "spiral" and td > 0:
         if td < d_small - 1e-6:
-            out.append(f"{section}: ties {r.tie_size} smaller than No. 3 ({d_small * 1000:.0f} mm) ({rule})")
+            out.append(f"{section}: ties {r.tie_size} smaller than No. 3 ({d_small * 1000:.1f} mm) ({rule})")
         elif s_tie > 0:
             limit = s_big if td >= d_big - 1e-6 else s_small
             if s_tie > limit + 1e-6:
                 out.append(f"{section}: ties {r.tie_size} @ {s_tie * 1000:.0f} mm > {limit * 1000:.0f} mm "
                            f"(No. {'4 or larger' if td >= d_big - 1e-6 else '3'}, {rule})")
-    if s_tie > 0.5 * least + 1e-6:
+    if kind != "spiral" and s_tie > 0.5 * least + 1e-6:
         out.append(f"{section}: ties @ {s_tie * 1000:.0f} mm > 0.5 x {least * 1000:.0f} = {least * 500:.0f} mm ({rule})")
     # longitudinal bars
     got = _column_layout(model, r, section)
@@ -594,8 +612,12 @@ def composite_column_problems(model, r, section: str) -> List[str]:
     conc = mats.get(sec.material)
     fc = (getattr(conc, "fc", None) or 0.0) * S
     lo, hi = ed["fc"]
+    light = concrete_density(model, conc) is not None and concrete_density(model, conc) <= LIGHTWEIGHT_DENSITY + 1e-6
+    if light:
+        hi = ed["fc_light"]
     if fc and not (lo - 1e-6 <= fc <= hi + 1e-6):
-        out.append(f"{section}: f'c {fc:.0f} MPa outside {lo:.0f} to {hi:.0f} MPa for strength ({code} I1.3)")
+        out.append(f"{section}: f'c {fc:.0f} MPa outside {lo:.0f} to {hi:.0f} MPa "
+                   f"{'(lightweight) ' if light else ''}for strength ({code} I1.3)")
     for g in sec.geometry or []:
         mt = mats.get(g.get("material") or "")
         fy = (getattr(mt, "fy", None) or 0.0) * S
@@ -605,6 +627,68 @@ def composite_column_problems(model, r, section: str) -> List[str]:
     fyb = (getattr(bar_mat, "fy", None) or 0.0) * S
     if bar_mat is not None and fyb > ed["fy_bar"] + 1e-6:
         out.append(f"{section}: bars {bar_mat.name} fy {fyb:.0f} MPa > {ed['fy_bar']:.0f} MPa for strength ({code} I1.3)")
+    return out
+
+
+def concrete_density(model, mat) -> Optional[float]:
+    """kg/m3 of a material (its mass / volume, else its unit weight / g); None: not given."""
+    if mat is None:
+        return None
+    if getattr(mat, "mass_density", None):
+        return mat.mass_density * model.units.factor("mass_per_volume")
+    w = getattr(mat, "weight_density", 0.0) or 0.0
+    return w * model.units.factor("weight_per_volume") / 9.80665 if w > 0 else None
+
+
+def column_spiral_problems(model, r, section: str) -> List[str]:
+    """(2026-12-16) A column's spiral (``ties_kind`` "spiral", @ = its pitch) against ACI 318-19
+    25.7.3: a round section; 25.7.3.2 diameter >= 9.5 mm; 25.7.3.1 clear spacing (pitch - db) at
+    least max(25 mm, 4/3 dagg) and at most 75 mm; 25.7.3.3 rho_s >= 0.45 (Ag / Ach - 1) f'c / fyt
+    (fyt at most 690 MPa) - rho_s the spiral's volume over the core's, out to out of the spiral
+    (one turn: Asp x pi (Dc - db) per pi Dc^2 / 4 x s).  Not checked: the 1-1/2 extra turns at
+    the ends (25.7.3.4), its splices (25.7.3.5-6), seismic detailing's own (Chapter 18)."""
+    if (getattr(r, "ties_kind", "") or "") != "spiral":
+        return []
+    sec = model.frame_sections.get(section)
+    if sec is None or not sec.t3:
+        return []
+    if not is_round(sec):
+        return [f"{section}: a spiral needs a round section"]
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    out = []
+    if r.tie_size not in sizes:
+        return out
+    db = sizes[r.tie_size].diameter * L
+    s_p = (r.tie_spacing or 0.0) * L
+    if db < 0.0095 - 1e-6:
+        out.append(f"{section}: spiral {r.tie_size} under 9.5 mm (ACI 318-19 25.7.3.2)")
+    if s_p > 0:
+        agg = r.aggregate * L if r.aggregate and r.aggregate > 0 else AGGREGATE_ASSUMED
+        clear = s_p - db
+        lo = max(0.025, 4.0 / 3.0 * agg)
+        if clear < lo - 1e-6:
+            out.append(f"{section}: spiral clear spacing {clear * 1000:.0f} mm < {lo * 1000:.0f} mm "
+                       f"(max 25 mm, 4/3 dagg; ACI 318-19 25.7.3.1)")
+        if clear > 0.075 + 1e-6:
+            out.append(f"{section}: spiral clear spacing {clear * 1000:.0f} mm > 75 mm (ACI 318-19 25.7.3.1)")
+        D = sec.t3 * L
+        Dc = D - 2 * (r.cover or 0.0) * L
+        S = model.units.factor("stress") / 1e6
+        conc = model.materials.get(sec.material)
+        fc = (getattr(conc, "fc", None) or 0.0) * S
+        tm = model.materials.get(r.tie_material or "")
+        fyt = (getattr(tm, "fy", None) or 0.0) * S
+        if Dc > db and fc > 0 and fyt > 0:
+            asp = (sizes[r.tie_size].area * model.units.factor("area")) if getattr(sizes[r.tie_size], "area", 0) else math.pi * db * db / 4
+            ach = math.pi * Dc * Dc / 4
+            rho = asp * math.pi * (Dc - db) / (ach * s_p)
+            need = 0.45 * ((math.pi * D * D / 4) / ach - 1) * fc / min(fyt, 690.0)
+            if rho < need - 1e-9:
+                out.append(f"{section}: spiral rho_s {rho * 100:.2f} % < {need * 100:.2f} % "
+                           f"(0.45 (Ag/Ach - 1) f'c/fyt; ACI 318-19 25.7.3.3)")
+        elif Dc > db:
+            out.append(f"{section}: spiral rho_s not checked - f'c or the spiral's fy not given")
     return out
 
 

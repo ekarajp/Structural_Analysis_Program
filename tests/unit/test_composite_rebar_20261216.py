@@ -143,7 +143,7 @@ def test_composite_edition_default_and_a_good_column():
 
 def test_composite_ties_by_edition():
     m = _src()
-    assert _probs(m, _bars(tie_size="RB9")) == ["SRC1: ties RB9 smaller than No. 3 (10 mm) (AISC 360-22 I2.1a(b))"]
+    assert _probs(m, _bars(tie_size="RB9")) == ["SRC1: ties RB9 smaller than No. 3 (9.5 mm) (AISC 360-22 I2.1a(b))"]
     assert _probs(m, _bars(tie_spacing=0.30)) == []
     assert _probs(m, _bars(tie_spacing=0.305)) == [
         "SRC1: ties RB10 @ 305 mm > 300 mm (No. 3, AISC 360-22 I2.1a(b))",
@@ -155,7 +155,7 @@ def test_composite_ties_by_edition():
     # 360-10 prints 305 mm and numbers the items (1), (2)...
     _code(m, "AISC 360-10")
     assert _probs(m, _bars(tie_spacing=0.29)) == []
-    assert _probs(m, _bars(tie_size="RB9")) == ["SRC1: ties RB9 smaller than No. 3 (10 mm) (AISC 360-10 I2.1a(2))"]
+    assert _probs(m, _bars(tie_size="RB9")) == ["SRC1: ties RB9 smaller than No. 3 (9.5 mm) (AISC 360-10 I2.1a(2))"]
 
 
 def test_composite_bar_ratio_and_core_share():
@@ -210,5 +210,85 @@ def test_composite_in_the_checks_and_project_settings():
     assert composite_code(m0) == "AISC 360-22"
     m = _src()
     m.frames["C0"].rebar = _bars(tie_size="RB9")
-    assert ("warning", "REBAR_COMPOSITE", "Column C0: SRC1: ties RB9 smaller than No. 3 (10 mm) (AISC 360-22 I2.1a(b))",
+    assert ("warning", "REBAR_COMPOSITE", "Column C0: SRC1: ties RB9 smaller than No. 3 (9.5 mm) (AISC 360-22 I2.1a(b))",
             ["C0"]) in column_problems(m)
+
+
+# ------------------------------------------------------------------ (2026-12-16, second part) spirals,
+# deformed / welded wire, lightweight concrete - AISC 360-22 I1.3 / I2.1a(b) and ACI 318M-19 25.7.3,
+# Appendix B (No. 3: 9.5 mm, 71 mm2)
+def _size(m, name, d_mm, a_mm2):
+    from structstudio.model.properties import RebarSize
+    m.rebar_sizes[name] = RebarSize(name, d_mm / 1000, a_mm2 * 1e-6)
+
+
+def test_no3_is_9_5_mm_and_wire_of_equivalent_area():
+    m = _src()
+    _size(m, "#10", 9.5, 71)
+    assert _probs(m, _bars(tie_size="#10", tie_spacing=0.30)) == []
+    # deformed wire D6 (6 mm, 28.3 mm2): @ 100 gives 0.283 mm2/mm >= 71 / 300 = 0.237 - fine; @ 150, 0.189 - not
+    _size(m, "D6", 6.0, 28.3)
+    assert _probs(m, _bars(tie_size="D6", tie_spacing=0.10, ties_kind="wire")) == []
+    assert _probs(m, _bars(tie_size="D6", tie_spacing=0.15, ties_kind="wire")) == [
+        "SRC1: wire D6 @ 150 mm - 0.189 mm2/mm < No. 3 @ 300 = 0.237 mm2/mm (AISC 360-22 I2.1a(b))"]
+    # (as ties, D6 is under No. 3)
+    assert _probs(m, _bars(tie_size="D6", tie_spacing=0.10)) == [
+        "SRC1: ties D6 smaller than No. 3 (9.5 mm) (AISC 360-22 I2.1a(b))"]
+
+
+def test_lightweight_concrete_fc_limit():
+    m = _src()
+    m.materials["C28"].fc = 45000.0
+    assert _probs(m, _bars()) == []  # (no density given: normal weight, 21 to 69 MPa)
+    m.materials["C28"].weight_density = 17.6  # kN/m3 = 1795 kg/m3 <= 1840: lightweight, 21 to 41 MPa
+    assert _probs(m, _bars()) == ["SRC1: f'c 45 MPa outside 21 to 41 MPa (lightweight) for strength (AISC 360-22 I1.3)"]
+    m.materials["C28"].weight_density = 23.6  # (2 407 kg/m3: normal weight)
+    assert _probs(m, _bars()) == []
+
+
+def test_a_spiral_in_a_round_composite_column_and_aci_25_7_3():
+    from structstudio.model.reinforcement import column_spiral_problems
+    m = _src("circle")
+    m.materials["SR24"].fy = 240000.0
+    # D 700, cover 40: Dc = 620; RB10 (10 mm, 78.5 mm2) @ 50 (clear 40): rho_s = 78.5 x pi x 610
+    # / (pi 620^2 / 4 x 50) = 150 440 / 15 095 353 = 0.00997; needed 0.45 (700^2 / 620^2 - 1) x 28 / 240
+    # = 0.45 x 0.2747 x 0.1167 = 0.01442
+    m.rebar_sizes["RB10"].area = 78.5e-6
+    r = _bars(bars_2=0, bars_3=0, bars_total=8, ties_kind="spiral", tie_spacing=0.05, tie_material="SR24")
+    assert _probs(m, r) == []  # (a spiral: not held to the tie limits of I2.1a(b))
+    msgs = column_spiral_problems(m, r, "SRC1")
+    assert msgs == ["SRC1: spiral rho_s 1.00 % < 1.44 % (0.45 (Ag/Ach - 1) f'c/fyt; ACI 318-19 25.7.3.3)"]
+    # DB16 (16 mm, 201 mm2) @ 45 (clear 29 >= max(25, 26.7)): 201 x pi x 604 / (pi 620^2/4 x 45) = 0.02807;
+    # needed with fy 400: 0.00867 - fine
+    r2 = _bars(bars_2=0, bars_3=0, bars_total=8, ties_kind="spiral", tie_size="DB16", tie_spacing=0.045,
+               tie_material="SD40")
+    m.rebar_sizes["DB16"].area = 201e-6
+    assert column_spiral_problems(m, r2, "SRC1") == []
+    # clear 16 - 9 = 7 mm < 26.7; 125 - 16 = 109 > 75; RB9 under 9.5 mm
+    r3 = _bars(bars_2=0, bars_3=0, bars_total=8, ties_kind="spiral", tie_size="DB16", tie_spacing=0.125,
+               tie_material="SD40")
+    assert "SRC1: spiral clear spacing 109 mm > 75 mm (ACI 318-19 25.7.3.1)" in column_spiral_problems(m, r3, "SRC1")
+    r4 = _bars(bars_2=0, bars_3=0, bars_total=8, ties_kind="spiral", tie_size="RB9", tie_spacing=0.03,
+               tie_material="SR24")
+    got = column_spiral_problems(m, r4, "SRC1")
+    assert "SRC1: spiral RB9 under 9.5 mm (ACI 318-19 25.7.3.2)" in got
+    assert "SRC1: spiral clear spacing 21 mm < 27 mm (max 25 mm, 4/3 dagg; ACI 318-19 25.7.3.1)" in got
+    # a square section: no spiral
+    m2 = _src()
+    assert column_spiral_problems(m2, _bars(ties_kind="spiral"), "SRC1") == ["SRC1: a spiral needs a round section"]
+
+
+def test_a_spiral_drawn_as_one_helix():
+    import math
+    from structstudio.app.rebar_3d import model_bars
+    m = _src("circle")
+    m.frames["C0"].rebar = _bars(bars_2=0, bars_3=0, bars_total=8, ties_kind="spiral", tie_spacing=0.1)
+    ties = [t for t in model_bars(m).tie if t[2] == "C0"]
+    assert len(ties) == 1
+    h = ties[0][0]
+    # the column C0: its axis; the helix 350 - 40 - 5 = 305 mm round it, rising one pitch a turn
+    centre = (h[:, 0].max() + h[:, 0].min()) / 2, (h[:, 1].max() + h[:, 1].min()) / 2
+    radii = [math.hypot(p[0] - centre[0], p[1] - centre[1]) for p in h]
+    assert min(radii) == pytest.approx(0.305, abs=0.002) and max(radii) == pytest.approx(0.305, abs=0.002)
+    turns = (h[-1, 2] - h[0, 2]) / 0.1
+    assert len(h) == pytest.approx(turns * 36 + 1, abs=2)

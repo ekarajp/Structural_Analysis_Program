@@ -841,6 +841,18 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     hand_ties = hand_tie_lines(m, r, sec, td, hk)
     from ..model.reinforcement import hand_only_section
     hand_only = hand_only_section(m, sec.name)
+    spiral = circular and getattr(r, "ties_kind", "") == "spiral" and not hand_only and s_mid > 0 and len(sts) > 1
+    if spiral:  # (2026-12-16) a spiral: one bar round the bars at its pitch, from the first tie to the last
+        rr = (d2 / 2 - c) / L
+        z0, z1 = sts[0], sts[-1]
+        n_pts = max(2, int(math.ceil((z1 - z0) / s_mid * 36)) + 1)
+        helix = []
+        for i in range(n_pts):
+            st_i = z0 + (z1 - z0) * i / (n_pts - 1)
+            th = 2 * math.pi * (st_i - z0) / s_mid
+            t_i = st_i / length if up > 0 else 1.0 - st_i / length
+            helix.append(pl.at(t_i, rr * math.sin(th), rr * math.cos(th)))
+        out.tie.append((np.array(helix), td, name, r.tie_size))
     for k_tie, st in enumerate(sts):
         t = st / length if up > 0 else 1.0 - st / length
         turn = k_tie + 2 * level  # (the hooks staggered from one tie to the next, 25.7.2.3.1 / 25.3.5)
@@ -850,6 +862,8 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
                 line[-n_close:] += axis * (td / L)
             out.tie.append((line, td, name, r.tie_size))
         if hand_only:  # (2026-12-15: a Section Designer section - the ties drawn by hand only)
+            continue
+        if spiral:
             continue
         if circular:
             ring = circular_hoop(pl, t, (d2 / 2 - c) / L, R, hk["tie_ext90"] / L, max(r.bars_total, 0), turn,
