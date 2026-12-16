@@ -38,6 +38,8 @@ DIMENSIONLESS = {
                         "fine_mesh_size_min", "fine_mesh_size_max"},  # (sizes: Model.convert_units)
     "Area": {"angle", "mesh_divisions", "edge_releases"},
     "BeamReinforcement": {"end_zone", "support_zone"},  # fractions of the span
+    "ColumnReinforcement": {"spiral_end_turns"},  # extra turns of a spiral: a count of turns
+    "ColumnRebar": {"spiral_end_turns"},
     "SpanRebar": {"end_zone", "support_zone"},  # fractions of the span (a beam's own bars, 2026-12-09)
     "ComboItem": {"scale"},
     "Frame": {"angle", "rigid_factor", "auto_end_offsets", "display_cardinal",
