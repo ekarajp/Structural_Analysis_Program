@@ -358,6 +358,10 @@ def SL_prefs():
     return SlendernessPrefs()
 
 
+def _sway_index(v) -> int:
+    return 0 if v is None else (2 if v else 1)
+
+
 def _num(v: float) -> str:
     return f"{v:.2f}" if math.isfinite(v) else "inf"
 
@@ -549,7 +553,7 @@ class InteractionDialog(QtWidgets.QDialog):
             vals = (cn, stt, f"{P * self.fP:.2f}", _num(M2 * self.fM), _num(M3 * self.fM), _dc_text(dc)) + extra[r]
             for k, t in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(t)
-                if (k == 5 and dc > 1.0) or (k == 8 and t):
+                if (k == 5 and dc > 1.0) or (k == 8 and ("unstable" in t or "over 1.4" in t)):
                     it.setForeground(QtGui.QColor(200, 30, 30))
                 self.table.setItem(r, k, it)
         self.table.resizeColumnsToContents()
@@ -567,9 +571,11 @@ class InteractionDialog(QtWidgets.QDialog):
         box.setChecked(bool(self.sprefs.on))
         g = QtWidgets.QGridLayout(box)
         g.setVerticalSpacing(3)
-        self.sway3, self.sway2 = QtWidgets.QCheckBox("Sway M3"), QtWidgets.QCheckBox("Sway M2")
-        self.sway3.setToolTip("The story sways along local 2 (M3); your designation (ACI 6.6.4.1); unticked: nonsway")
-        self.sway2.setToolTip("The story sways along local 3 (M2); your designation (ACI 6.6.4.1); unticked: nonsway")
+        self.sway3, self.sway2 = QtWidgets.QComboBox(), QtWidgets.QComboBox()
+        for w, ax, along in ((self.sway3, "M3", "2"), (self.sway2, "M2", "3")):
+            w.addItems((f"{ax}: auto (Q)", f"{ax}: nonsway", f"{ax}: sway"))
+            w.setToolTip(f"Sway along local {along}: auto - the story's Q <= 0.05 nonsway (ACI 318-19 6.6.4.3b, "
+                         "per combination from the analysis); or as you set it")
         self.k3, self.k2 = QtWidgets.QDoubleSpinBox(), QtWidgets.QDoubleSpinBox()
         for w, ax in ((self.k3, "M3"), (self.k2, "M2")):
             w.setRange(0.0, 20.0)
@@ -612,7 +618,7 @@ class InteractionDialog(QtWidgets.QDialog):
         self.sbox = box
         box.toggled.connect(self._slender_changed)
         for w in (self.sway3, self.sway2):
-            w.toggled.connect(self._slender_changed)
+            w.currentIndexChanged.connect(self._slender_changed)
         for w in (self.k3, self.k2, self.lu):
             w.valueChanged.connect(self._slender_changed)
         for w in (self.ei, self.transverse):
@@ -628,8 +634,8 @@ class InteractionDialog(QtWidgets.QDialog):
         L = self.model.units.factor("length")
         self._filling = True
         try:
-            self.sway3.setChecked(bool(rec.sway3))
-            self.sway2.setChecked(bool(rec.sway2))
+            self.sway3.setCurrentIndex(_sway_index(rec.sway3))
+            self.sway2.setCurrentIndex(_sway_index(rec.sway2))
             self.k3.setValue(rec.k3 or 0.0)
             self.k2.setValue(rec.k2 or 0.0)
             self.lu.setValue((rec.lu or 0.0) * L * self.lf)
@@ -655,8 +661,12 @@ class InteractionDialog(QtWidgets.QDialog):
                 lu = inp.lu or SL.auto_lu(self.model, name)
                 parts = []
                 for ax, sw, k in (("3", inp.sway3, inp.k3), ("2", inp.sway2, inp.k2)):
-                    kk = SL.k_of(self.model, name, ax, sw, k)
                     r = SL.radius(self.model, name, ax)
+                    if sw is None and not k:
+                        parts.append(f"M{ax}: k by Q (1.00 nonsway / {SL.k_of(self.model, name, ax, True, None):.2f} "
+                                     "sway)")
+                        continue
+                    kk = SL.k_of(self.model, name, ax, bool(sw), k)
                     parts.append(f"M{ax}: k {kk:.2f}, k lu / r {kk * lu / r:.1f}" if r > 0 else f"M{ax}: -")
                 txt = f"lu {lu * self.lf:.3f}; " + "; ".join(parts)
             elif name in self.model.frames:
@@ -674,8 +684,8 @@ class InteractionDialog(QtWidgets.QDialog):
         self.sprefs.on = self.sbox.isChecked()
         self.sprefs.ei = "b" if self.ei.currentIndex() == 1 else "a"
         rec = ColumnSlenderness(lu=(self.lu.value() / self.lf / L) or None, k2=self.k2.value() or None,
-                                k3=self.k3.value() or None, sway2=self.sway2.isChecked(),
-                                sway3=self.sway3.isChecked(),
+                                k3=self.k3.value() or None, sway2=(None, False, True)[self.sway2.currentIndex()],
+                                sway3=(None, False, True)[self.sway3.currentIndex()],
                                 transverse=(None, True, False)[self.transverse.currentIndex()])
         if rec == ColumnSlenderness():
             self.sprefs.columns.pop(name, None)

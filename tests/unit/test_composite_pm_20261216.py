@@ -143,6 +143,7 @@ def test_appendix_8_b1_and_b2():
     m, r = _analysed()
     s = CP.column_section(m, "C0")
     lu = 8.0 - 0.6
+    m.design.slenderness.columns["C0"] = ColumnSlenderness(sway2=False, sway3=False)  # (set: not from Q)
     res = {x.combo: x for x in SL.magnified(m, r, "C0")}
     a = res["U2"].axes["3"]
     # nonsway: every moment is Mnt; B1 = Cm / (1 - Pr / Pe1), Pe1 = pi^2 (EI)eff / lu^2 (A-8-3, A-8-5)

@@ -93,6 +93,7 @@ def test_nonsway_equations_by_hand():
 
 def test_nonsway_column_from_the_model():
     m, r = _frame()
+    m.design.slenderness.columns["C12"] = ColumnSlenderness(sway2=False, sway3=False)  # (set: not from Q)
     assert SL.auto_lu(m, "C12") == pytest.approx(7.0 - 0.6)  # less the beam's depth at the top
     res = {x.combo: x for x in SL.magnified(m, r, "C12")}
     a = res["U1"].axes["3"]
@@ -158,6 +159,55 @@ def test_sway_column_and_p_delta():
     assert a.delta_s == 1.0 and any("P-Delta" in n for n in a.notes)
 
 
+def test_sway_or_not_from_the_stability_index():
+    """Auto (owner's ask): Q = sum Pu Delta_o / (Vus lc) <= 0.05 nonsway (ACI 318-19 6.6.4.3b).  The
+    frame has no stories: the story's columns - the largest drift of their ends over their height
+    and the sum of their shears under the lateral case, sum Pu of the combination."""
+    m, r = _frame()
+    th = max(abs(r.joint_displacement(t, "EQX")[0] - r.joint_displacement(b, "EQX")[0]) / 7.0
+             for t, b in (("P0", "Q0"), ("P6", "Q6"), ("P12", "Q12")))
+    V = abs(sum(r.frame_forces(c, "EQX").forces[-1, 1] for c in ("C0", "C6", "C12"))) * 1e3
+    assert V == pytest.approx(50e3, rel=1e-6)  # (the 50 kN lateral load: all in the columns)
+    f, how = SL.story_flexibility(m, r, "C12", "3")
+    assert how == "columns" and f == pytest.approx(th / V)
+    for combo, cases in (("U1", {"Dead": 1.2, "Live": 1.6}), ("U2", {"Dead": 1.2, "Live": 1.0, "EQX": 1.0})):
+        sPu = sum(max(max(sum(fa * -_ends(r, c, n, 0) for n, fa in cases.items())), 0.0) for c in ("C0", "C6", "C12"))
+        Q = sPu * th / V
+        res = {x.combo: x for x in SL.magnified(m, r, "C12")}[combo]
+        assert f"M3: Q {Q:.3f} {'sway' if Q > 0.05 else 'nonsway'}" in res.notes
+        assert res.axes["3"].sway == (Q > 0.05)
+    # no lateral load across local 3 (Y): Q not known - sway, on the safe side
+    res = SL.magnified(m, r, "C12")[0]
+    assert res.axes["2"].sway and any("no lateral load in Y" in n for n in res.notes)
+    # a larger lateral flexibility: the same building sways (Q over 0.05)
+    assert SL.Q_LIMIT == 0.05
+
+
+def test_stability_index_from_the_story_tables():
+    """A building with stories: the story's shear and axial force (columns and walls) and its drift
+    from the story tables of the analysis."""
+    from structstudio import analyze
+    from structstudio.app.templates import new_building
+    m = new_building(x_spacings=(6, 6), y_spacings=(6,), story_heights=(4.0, 3.5), grid_only=False)
+    m.add_load_pattern("EX", "Seismic")
+    m.add_linear_static_case("EX", {"EX": 1.0})
+    cols = [n for n, f in m.frames.items() if f.type == "Column"]
+    for n in cols:
+        f = m.frames[n]
+        if max(m.points[f.point_i].z, m.points[f.point_j].z) == pytest.approx(4.0):
+            m.add_point_load(f.point_j if m.points[f.point_j].z > m.points[f.point_i].z else f.point_i, "EX",
+                             (20.0, 0, 0))
+    m.add_combination("UX", {"Dead": 1.2, "Live": 1.0, "EX": 1.0})
+    r = analyze(m)
+    c = next(n for n in cols if max(m.points[m.frames[n].point_i].z, m.points[m.frames[n].point_j].z) == 4.0)
+    sh = next(x for x in r.story_shears("EX") if x["Story"] == "Story1")
+    dr = next(x for x in r.story_drifts("EX") if x["Story"] == "Story1" and x["Direction"] == "X")
+    f, how = SL.story_flexibility(m, r, c, "3")  # (local 2 of a column = X)
+    assert how == "stories" and f == pytest.approx(dr["Drift"] / (abs(sh["VX"]) * 1e3))
+    P = abs(next(x for x in r.story_shears("UX") if x["Story"] == "Story1")["P"]) * 1e3
+    assert SL.story_axial(m, r, c, "UX", {}, SL._Forces(m, r)) == pytest.approx(P)
+
+
 def test_combination_parts_and_limits():
     m, r = _frame()
     assert SL.case_kind(m, "EQX") == "sway" and SL.case_kind(m, "Live") == "gravity"
@@ -188,9 +238,10 @@ def test_window_slenderness_kept_in_the_model(app):
     doc.results = r
     dl = InteractionDialog(m, ["C12", "C0"], r, doc=doc)
     rows = dl.table.rowCount()
-    assert rows == 2 and dl.table.item(0, 1).text() == "Mc" and "k lu / r" in dl.sinfo.text()
+    assert rows == 2 and dl.table.item(0, 1).text() == "Mc" and "k by Q" in dl.sinfo.text()
     dc0 = {dl.table.item(i, 0).text(): float(dl.table.item(i, 5).text()) for i in range(rows)}
-    dl.sway3.setChecked(True)  # a sway frame about M3: delta_s x delta shown, the D/C of U2 up
+    assert dl.sway3.currentIndex() == 0 and "M3: Q " in dl.table.item(0, 8).text()  # auto: from Q
+    dl.sway3.setCurrentIndex(2)  # set to sway about M3: delta_s x delta shown, the D/C of U2 up
     u2 = next(i for i in range(dl.table.rowCount()) if dl.table.item(i, 0).text() == "U2")
     assert " x " in dl.table.item(u2, 7).text() and float(dl.table.item(u2, 5).text()) > dc0["U2"]
     dl.lu.setValue(5.0)

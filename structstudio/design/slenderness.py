@@ -24,7 +24,10 @@ about each local axis are magnified:
   below the floor's joints), unless typed.
 * 6.2.5.3: the second-order moment over 1.4 times the first-order one is reported.
 
-Sway / nonsway is the user's designation (6.6.4.1, 6.6.4.3): not decided here.  The parts of
+Sway / nonsway (6.6.4.1): typed for a column and axis, else (owner's ask) from the story's
+stability index Q = sum Pu Delta_o / (Vus lc) <= 0.05 nonsway (6.6.4.3b), worked out for each
+combination from the analysis (:func:`story_flexibility`, :func:`story_axial`); no lateral load
+case in the model: sway (on the safe side).  The parts of
 a combination: its load cases with a lateral load (wind / seismic / notional patterns, X / Y
 accelerations, a response spectrum) are the sway part, the others the nonsway part; the
 sustained part: the cases loading Dead or SuperDead patterns (a case loading those and others
@@ -448,8 +451,8 @@ class ColumnInput:
     lu: Optional[float] = None  # m (None: auto)
     k2: Optional[float] = None
     k3: Optional[float] = None
-    sway2: bool = False
-    sway3: bool = False
+    sway2: Optional[bool] = None  # None: from the story's stability index Q (6.6.4.3b)
+    sway3: Optional[bool] = None
     transverse: Optional[bool] = None  # loads along the column (Cm = 1.0); None: from its loads
 
 
@@ -461,8 +464,8 @@ def column_input(model, fname: str, prefs=None) -> ColumnInput:
     if rec is None:
         return ColumnInput()
     L = model.units.factor("length")
-    return ColumnInput(rec.lu * L if rec.lu else None, rec.k2 or None, rec.k3 or None, bool(rec.sway2),
-                       bool(rec.sway3), rec.transverse)
+    return ColumnInput(rec.lu * L if rec.lu else None, rec.k2 or None, rec.k3 or None, rec.sway2, rec.sway3,
+                       rec.transverse)
 
 
 def magnified(model, results, fname: str, cases: Optional[Sequence[str]] = None, method: Optional[str] = None,
@@ -481,6 +484,7 @@ def magnified(model, results, fname: str, cases: Optional[Sequence[str]] = None,
     lu = inp.lu if inp.lu else auto_lu(model, fname)
     cm_one = inp.transverse if inp.transverse is not None else has_span_loads(model, fname)
     story = None
+    flex: Dict[str, tuple] = {}
     out = []
     from . import composite as CP
     csec = None
@@ -512,6 +516,19 @@ def magnified(model, results, fname: str, cases: Optional[Sequence[str]] = None,
             for axis in ("2", "3"):
                 k_idx = 1 if axis == "2" else 2
                 sway = inp.sway2 if axis == "2" else inp.sway3
+                qnote = ""
+                if sway is None:  # (from the story's stability index, 6.6.4.3b)
+                    if axis not in flex:
+                        flex[axis] = story_flexibility(model, results, fname, axis, fc)
+                    f_, why_f = flex[axis]
+                    if f_ is None:
+                        sway, qnote = True, f"M{axis}: sway ({why_f})"
+                    else:
+                        sPu = story_axial(model, results, fname, cn, cs, fc)
+                        Q = sPu * f_
+                        sway = bool(Q > Q_LIMIT)
+                        qnote = f"M{axis}: Q {Q:.3f} {'sway' if sway else 'nonsway'}"
+                    res.notes.append(qnote)
                 h, r = depth(model, fname, axis), radius(model, fname, axis)
                 Mns, Ms, Mrs = g[k_idx], s[k_idx], rs[k_idx]
                 first = Mns + Ms
@@ -592,6 +609,106 @@ def magnified(model, results, fname: str, cases: Optional[Sequence[str]] = None,
                                      "(over 1.4, 6.2.5.3)")
             out.append(res)
     return out
+
+
+Q_LIMIT = 0.05  # 6.6.4.3(b)
+
+
+def _lateral_cases(model) -> List[str]:
+    """The load cases that give the story's lateral stiffness: the static ones with lateral load,
+    else the response spectra."""
+    st = [n for n in model.load_cases if case_kind(model, n) == "sway"]
+    return st or [n for n in model.load_cases if case_kind(model, n) == "spectrum"]
+
+
+def _sway_dir(model, fname: str, axis: str) -> np.ndarray:
+    ax = column_axes(model, fname)
+    d = ax[1] if axis == "3" else ax[2]
+    d = np.array([d[0], d[1], 0.0])
+    n = float(np.linalg.norm(d))
+    return d / n if n > 0 else np.array([1.0, 0.0, 0.0])
+
+
+def _abs_max(row: dict, key: str) -> float:
+    return max(abs(float(row.get(key, 0.0) or 0.0)), abs(float(row.get(key + "Min", 0.0) or 0.0)))
+
+
+def story_flexibility(model, results, fname: str, axis: str, fc: Optional["_Forces"] = None):
+    """(theta / V, how) of the story of column ``fname`` for sway across its ``axis`` (1/N; None:
+    not found, with the reason): the largest over the lateral load cases of the story's drift
+    ratio over its shear in each global direction, weighted by the square of the direction's
+    share of the sway (dx^2 fX + dy^2 fY).  With stories: the story drifts (the largest of the
+    story's joints) and the story shears (columns and walls); without: the story's columns -
+    the largest drift of their ends over their height, the sum of their shears."""
+    cases = _lateral_cases(model)
+    if not cases:
+        return None, "no lateral load case: Q not found"
+    L = model.units.factor("length")
+    F = model.units.factor("force")
+    d = _sway_dir(model, fname, axis)
+    top, bot = _top_bottom(model, fname)
+    st = model.story_at(_xyz(model, top)[2] / L, tol=1e-3 / L) if getattr(model, "stories", None) else None
+    best = {"X": 0.0, "Y": 0.0}
+    found = set()
+    for c in cases:
+        try:
+            if st is not None:
+                sh = next((r for r in results.story_shears(c) if r.get("Story") == st.name), None)
+                dr = {r["Direction"]: r for r in results.story_drifts(c) if r.get("Story") == st.name}
+                if sh is None or not dr:
+                    continue
+                V = {"X": _abs_max(sh, "VX") * F, "Y": _abs_max(sh, "VY") * F}
+                th = {k: float(dr[k]["Drift"] or 0.0) if k in dr else 0.0 for k in ("X", "Y")}
+            else:
+                fc = fc or _Forces(model, results)
+                Vv = np.zeros(3)
+                th = {"X": 0.0, "Y": 0.0}
+                for n in story_columns(model, fname):
+                    ff = results.frame_forces(n, c)
+                    ax = column_axes(model, n)
+                    Vv += (float(ff.forces[-1, 1]) * ax[1] + float(ff.forces[-1, 2]) * ax[2]) * F
+                    t, b = _top_bottom(model, n)
+                    h = float(_xyz(model, t)[2] - _xyz(model, b)[2])
+                    du = (np.asarray(results.joint_displacement(t, c))[:2]
+                          - np.asarray(results.joint_displacement(b, c))[:2]) * L
+                    th["X"] = max(th["X"], abs(float(du[0])) / h)
+                    th["Y"] = max(th["Y"], abs(float(du[1])) / h)
+                V = {"X": abs(float(Vv[0])), "Y": abs(float(Vv[1]))}
+        except Exception:
+            continue
+        vmax = max(V.values())
+        for k in ("X", "Y"):
+            if V[k] > 1e-6 * max(vmax, 1.0) and th[k] > 0:
+                best[k] = max(best[k], th[k] / V[k])
+                found.add(k)
+    lacking = [k for k, dk in (("X", d[0]), ("Y", d[1])) if dk * dk > 1e-6 and k not in found]
+    if lacking:
+        return None, f"no lateral load in {' / '.join(lacking)}: Q not found"
+    return d[0] ** 2 * best["X"] + d[1] ** 2 * best["Y"], ("stories" if st is not None else "columns")
+
+
+def story_axial(model, results, fname: str, combo: str, cs: Dict[str, float], fc: "_Forces") -> float:
+    """sum Pu of the story of column ``fname`` (N): the story's axial force of the combination
+    (columns and walls; the larger of a two-valued one) with stories, else the sum over its
+    columns of each one's larger end of the combination's part ``cs``."""
+    L = model.units.factor("length")
+    top, _ = _top_bottom(model, fname)
+    st = model.story_at(_xyz(model, top)[2] / L, tol=1e-3 / L) if getattr(model, "stories", None) else None
+    if st is not None:
+        try:
+            sh = next((r for r in results.story_shears(combo) if r.get("Story") == st.name), None)
+            if sh is not None:
+                return _abs_max(sh, "P") * model.units.factor("force")
+        except Exception:
+            pass
+    tot = 0.0
+    for n in story_columns(model, fname):
+        try:
+            parts = _parts(fc, model, n, cs)
+        except Exception:
+            continue
+        tot += max(float(np.max(parts["gravity"][0] + parts["sway"][0] + parts["spectrum"][0])), 0.0)
+    return tot
 
 
 def _aisc_axis(model, fc, ar, res, csec, fname, axis, sway, inp, lu, g, s, rs, cs, cm_one, pdelta, story, prefs,
@@ -681,7 +798,7 @@ def _b2(model, fc, story, cs, axis, fname, prefs, lu, k_this, method, rebar, cse
         else:
             ci = column_input(model, n, prefs)
             sw = ci.sway2 if ax == "2" else ci.sway3
-            k = k_of(model, n, ax, True, (ci.k2 if ax == "2" else ci.k3) if sw else None)
+            k = k_of(model, n, ax, True, (ci.k2 if ax == "2" else ci.k3) if sw is not False else None)
             l_ = ci.lu or auto_lu(model, n)
         if k * l_ <= 0 or not math.isfinite(k):
             continue
@@ -723,7 +840,7 @@ def _delta_s(model, fc, story, cs, axis, fname, prefs, lu, k_this, method, rebar
         else:
             ci = column_input(model, n, prefs)
             sw = ci.sway2 if ax == "2" else ci.sway3
-            k = k_of(model, n, ax, True, (ci.k2 if ax == "2" else ci.k3) if sw else None)
+            k = k_of(model, n, ax, True, (ci.k2 if ax == "2" else ci.k3) if sw is not False else None)
             l_ = ci.lu or auto_lu(model, n)
         if Ec_of(model, n) <= 0 or k * l_ <= 0 or not math.isfinite(k):
             continue

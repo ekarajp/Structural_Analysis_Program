@@ -62,14 +62,15 @@ class ColumnSlenderness:
     """(2026-12-16) A column's slenderness data (the Interaction Diagram window): ``lu`` the
     unsupported length (None: the length less the deepest beam at the top), ``k2`` / ``k3`` the
     effective length factors for M2 / M3 (None: 1.0 nonsway, the alignment chart sway),
-    ``sway2`` / ``sway3`` the column sways for M2 / M3 (ACI 318-19 6.6.4.1 - the user's
-    designation), ``transverse`` loads along the column (Cm 1.0; None: from its loads)."""
+    ``sway2`` / ``sway3`` the column sways for M2 / M3 (ACI 318-19 6.6.4.1; None: from the
+    story's Q, 6.6.4.3b), ``transverse`` loads along the column (Cm 1.0; None: from its loads)."""
 
     lu: Optional[float] = q("length", None)
     k2: Optional[float] = None
     k3: Optional[float] = None
-    sway2: bool = False
-    sway3: bool = False
+    # None (the default): from the story's stability index Q <= 0.05 (6.6.4.3b) - owner's ask
+    sway2: Optional[bool] = None
+    sway3: Optional[bool] = None
     transverse: Optional[bool] = None
 
 
