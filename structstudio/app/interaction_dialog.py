@@ -364,11 +364,24 @@ class InteractionDialog(QtWidgets.QDialog):
         self.frame.addItems(frames)
         top.addRow("Column", self.frame)
         self.alpha = QtWidgets.QDoubleSpinBox()
-        self.alpha.setRange(-180, 180)
-        self.alpha.setDecimals(1)
+        self.alpha.setRange(0, 360)
+        self.alpha.setDecimals(2)
+        self.alpha.setSingleStep(1.0)
+        self.alpha.setWrapping(True)
         self.alpha.setSuffix(" °")
-        self.alpha.setToolTip("Direction of the moment: 0 = about local 3 (M3), 90 = about local 2 (M2)")
-        top.addRow("Moment direction", self.alpha)
+        self.alpha.setToolTip("Direction of the moment: 0 = +M3, 90 = +M2, 180 = -M3, 270 = -M2; any angle can "
+                              "be typed (0.01°)")
+        dirs = QtWidgets.QHBoxLayout()
+        dirs.addWidget(self.alpha, 1)
+        self.dir_btns = []
+        for deg in (0, 90, 180, 270):  # (owner's ask: the four axes at a click)
+            b = QtWidgets.QPushButton(f"{deg}°")
+            b.setFixedWidth(46)
+            b.setToolTip({0: "+M3", 90: "+M2", 180: "-M3", 270: "-M2"}[deg])
+            b.clicked.connect(lambda _=False, d=deg: self.alpha.setValue(float(d)))
+            dirs.addWidget(b)
+            self.dir_btns.append(b)
+        top.addRow("Moment direction", dirs)
         self.nominal = QtWidgets.QCheckBox("Nominal curve too (no phi)")
         self.nominal.setChecked(True)
         top.addRow("", self.nominal)
@@ -474,7 +487,7 @@ class InteractionDialog(QtWidgets.QDialog):
             _, _, P, M2, M3, _ = self.demands[min(rows)]
             if math.hypot(M2, M3) > 0:
                 self.alpha.blockSignals(True)
-                self.alpha.setValue(math.degrees(math.atan2(M2, M3)))
+                self.alpha.setValue(math.degrees(math.atan2(M2, M3)) % 360.0)
                 self.alpha.blockSignals(False)
         self._draw()
 

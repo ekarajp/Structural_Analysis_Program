@@ -152,6 +152,12 @@ def test_window(app):
     # the section beside the diagram (owner's ask): its bars, the direction drawn
     assert dl.sketch.sec is dl.surface.sec and dl.sketch.alpha == pytest.approx(math.radians(dl.alpha.value()))
     dl.sketch.grab()
+    # the four axes at a click (owner's ask), any angle typed
+    for b, deg in zip(dl.dir_btns, (0, 90, 180, 270)):
+        b.click()
+        assert dl.alpha.value() == pytest.approx(deg) and dl.sketch.alpha == pytest.approx(math.radians(deg))
+    dl.alpha.setValue(37.25)
+    assert dl.sketch.alpha == pytest.approx(math.radians(37.25))
     yaw = v.yaw
     v.mouseDoubleClickEvent(None)
     assert v.yaw == pytest.approx(yaw)
