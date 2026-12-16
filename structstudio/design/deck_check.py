@@ -543,6 +543,13 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
                                          cut=pan.cut, problems=probs))
                     continue
                 allow, shore, how = allowable_load(d, L, pc.n_spans)
+                if allow is None and getattr(d, "capacity", "table") == "chosen":
+                    # (a capacity chosen that does not reach the span: the span fails, said why)
+                    ck = DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "NG", False, "",
+                                   pan.cut, probs + [how])
+                    _strength(model, an, d, pc, ck, wts)
+                    out.append(ck)
+                    continue
                 if allow is None:
                     ck = DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "No capacity",
                                    shore, cut=pan.cut, problems=probs)

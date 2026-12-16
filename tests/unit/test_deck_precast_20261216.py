@@ -454,3 +454,43 @@ def test_top_bars_tab(app, cats):
     dl.top_bar.setCurrentIndex(dl.top_bar.findData("DB16"))
     assert dl.top_table.item(0, 8).text().startswith("DB16 @ ") and doc.model.design.deck_top_bar == "DB16"
     dl.close()
+
+
+# ------------------------------------- the capacity chosen from the table (owner's ask, D/C)
+def test_capacity_chosen_from_the_table(cats):
+    m = _model(xs=(3.0, 3.0, 3.0))
+    d = _deck(m, cats)
+    d.capacity, d.allowable, d.max_span = "chosen", 5.0, 3.0  # the cell of span 3.0 (single span)
+    assert D.allowable_load(d, 2.4, 1) == (pytest.approx(5.0), False, "capacity chosen")
+    assert D.allowable_load(d, 2.4, 3)[0] == pytest.approx(5.0)  # (the value chosen, whatever the table)
+    assert D.allowable_load(d, 3.1, 1) == (None, False, "span over that of the capacity chosen")
+    _assign(m, d)
+    for a in m.areas:
+        m.add_area_load(a, "Live", 4.0)
+    rows = DC.deck_checks(m)
+    ok = [c for c in rows if c.status == "OK"]
+    assert ok and all(c.ratio == pytest.approx(4.0 / 5.0) for c in ok)  # D/C = load / capacity chosen
+    d2 = copy.deepcopy(d)
+    d2.max_span = 2.5  # shorter than the spans: they fail, with the reason
+    c = DC.deck_checks(m, decks={"DK": d2})[0]
+    assert c.status == "NG" and "span over that of the capacity chosen" in c.problems
+
+
+def test_capacity_table_in_the_form(app, cats):
+    from structstudio.app.deck_dialog import DeckSectionsDialog
+    from structstudio.app.document import Document
+    doc = Document(_model(xs=(3.0,)))
+    dl = DeckSectionsDialog(doc)
+    dl.add()
+    dl.company.setCurrentText("Synthetic Precast Co")
+    dl.top_choice.setCurrentIndex(dl.top_choice.findData(50.0))
+    # (owner's ask) no source text written out - in the tooltip; the unshored rows of the table
+    assert dl.source.text() == "" and "Source:" in dl.source.toolTip() and not dl.table_btn.isVisible()
+    assert dl.cap_table.rowCount() == 1 and dl.cap_table.columnCount() == 3
+    assert dl.cap_mode.currentData() == "table" and "each span" in dl.cap_label.text()
+    dl.cap_table.cellClicked.emit(0, 1)  # unshored 8 strands, 5 m: 600 kgf/m2
+    d = dl.table[dl.current].deck
+    assert d.capacity == "chosen" and d.allowable == pytest.approx(600 * G / 1000, rel=1e-3) and d.max_span == pytest.approx(5.0)
+    assert "Chosen" in dl.cap_label.text() and dl.cap_table.currentRow() == 0 and dl.cap_table.currentColumn() == 1
+    dl.accept()
+    assert doc.model.shell_sections["DECK1"].deck.capacity == "chosen"

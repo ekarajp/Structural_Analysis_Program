@@ -106,6 +106,10 @@ class DeckData:
     shored: bool = False
     allowable: Optional[float] = q("force_per_area", None)
     max_span: Optional[float] = q("length", None)
+    # (2026-12-16, owner's ask) the capacity the check compares with: "table" - the load table at
+    # each span (``allowable`` only where no table reaches); "chosen" - ``allowable`` up to
+    # ``max_span`` (a cell of the table picked, or typed), longer spans fail
+    capacity: str = "table"
     tables: List[DeckLoadTable] = field(default_factory=list)
     # strength and stiffness of the units (CYPECAD's data sheet; typed - or the catalog's):
     # design moment and shear strength per metre of width (phi Mn: force x length / length =
@@ -433,7 +437,15 @@ def allowable_load(d: DeckData, span: float, n_spans: int = 1) -> Tuple[Optional
     the 3-span table; a number not tabulated: the single span) are used; the value is the one
     at the next tabulated span not shorter than ``span`` (no interpolation; where a table
     rises from the span before it, that smaller value).  None: no table reaches the span and
-    no typed capacity covers it."""
+    no typed capacity covers it.  ``capacity`` "chosen": the chosen ``allowable`` up to
+    ``max_span`` only (None beyond it)."""
+    tol = 1e-9 * max(span, 1.0)
+    if getattr(d, "capacity", "table") == "chosen":
+        if d.allowable is None:
+            return None, False, "no capacity chosen"
+        if d.max_span is not None and span > d.max_span + tol:
+            return None, False, "span over that of the capacity chosen"
+        return float(d.allowable), False, "capacity chosen"
     rows = list(d.tables)
     want = "shored" if d.shored else "unshored"
     if any(t.shoring for t in rows):
@@ -445,7 +457,6 @@ def allowable_load(d: DeckData, span: float, n_spans: int = 1) -> Tuple[Optional
             n = 1 if 1 in have else min(have)
         rows = [t for t in rows if t.n_spans == n]
     best, shore, how = None, False, ""
-    tol = 1e-9 * max(span, 1.0)
     for t in rows:
         i0 = next((i for i, s in enumerate(t.spans[:len(t.loads)]) if s >= span - tol), None)
         if i0 is None:

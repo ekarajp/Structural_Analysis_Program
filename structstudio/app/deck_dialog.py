@@ -291,21 +291,37 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.span_basis.addItem("Clear span (between support faces)", "clear")
         self.span_basis.addItem("Span between support centres", "centres")
         f3.addRow("Span of the tables", self.span_basis)
-        self.allow_on = QtWidgets.QCheckBox("Typed allowable superimposed load")
-        self.allow_on.toggled.connect(self._refresh)
+        # (2026-12-16, owner's ask) the capacity used: the table at each span, or one picked from it
+        # (a cell clicked) / typed - the check gives D/C = superimposed load / capacity
+        self.cap_mode = QtWidgets.QComboBox()
+        self.cap_mode.addItem("From the load table at each span", "table")
+        self.cap_mode.addItem("Chosen (click a cell of the table, or type)", "chosen")
+        self.cap_mode.currentIndexChanged.connect(self._refresh)
+        f3.addRow("Capacity", self.cap_mode)
         self.allow = QtWidgets.QDoubleSpinBox()
         self.allow.setRange(0, 1e9)
         self.allow.setDecimals(3)
         self.allow.setSuffix(al)
+        self.allow.setSpecialValueText("none")
+        self.allow.setToolTip("Allowable superimposed load (table mode: used only where no table reaches the span)")
         self.max_span = QtWidgets.QDoubleSpinBox()
         self.max_span.setRange(0, 1e6)
         self.max_span.setDecimals(3)
         self.max_span.setSuffix(" " + self.du.label("coordinates"))
+        self.max_span.setSpecialValueText("any")
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.allow)
         row.addWidget(QtWidgets.QLabel("up to a span of"))
         row.addWidget(self.max_span)
-        f3.addRow(self.allow_on, row)
+        f3.addRow("Allowable load", row)
+        self.cap_table = QtWidgets.QTableWidget()
+        self.cap_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.cap_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.cap_table.cellClicked.connect(self._cap_pick)
+        self.cap_label = QtWidgets.QLabel("")
+        self.cap_label.setWordWrap(True)
+        f3.addRow(self.cap_label)
+        f3.addRow(self.cap_table)
         form.addWidget(g3)
 
         # (2026-12-16) the strength and stiffness of the units, as CYPECAD's data sheet: typed
@@ -598,7 +614,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             self.unit_w.blockSignals(False)
             self.shored.setChecked(bool(d.shored))
             self.span_basis.setCurrentIndex(max(self.span_basis.findData(d.span_basis), 0))
-            self.allow_on.setChecked(d.allowable is not None)
+            self.cap_mode.setCurrentIndex(max(self.cap_mode.findData(getattr(d, "capacity", "table")), 0))
             self.allow.setValue(float(d.allowable or 0.0) * self.du.factor("area_load"))
             self.max_span.setValue(float(d.max_span or 0.0) * self.du.factor("coordinates"))
             self.lay_from.setCurrentIndex(max(self.lay_from.findData(d.layout_from), 0))
@@ -680,9 +696,10 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             d.total_weight = None  # (from the geometry, as typed)
         d.shored = self.shored.isChecked()
         d.span_basis = self.span_basis.currentData()
-        d.allowable = self.allow.value() / self.du.factor("area_load") if self.allow_on.isChecked() else None
+        d.capacity = self.cap_mode.currentData() or "table"
+        d.allowable = self.allow.value() / self.du.factor("area_load") if self.allow.value() > 0 else None
         d.max_span = (self.max_span.value() / self.du.factor("coordinates")
-                      if self.allow_on.isChecked() and self.max_span.value() > 0 else None)
+                      if d.allowable is not None and self.max_span.value() > 0 else None)
         d.layout_from = self.lay_from.currentData()
         d.layout_offset = self.lay_off.value() / self.du.factor("coordinates")
         d.min_width = self.min_w.value() / self.dim_f if self.min_w.value() > 0 else None
@@ -715,8 +732,6 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             lab = self.geo_form.labelForField(w)
             if lab is not None:
                 lab.setVisible(show)
-        self.allow.setEnabled(self.allow_on.isChecked())
-        self.max_span.setEnabled(self.allow_on.isChecked())
         d = self._deck_from_form()
         mat = self.model.materials.get(self.material.currentText())
         wd = float(getattr(mat, "weight_density", 0.0) or 0.0) if mat is not None else 0.0
@@ -728,15 +743,87 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         df = self.dim_f
         self.preview.set_deck(d, f"{D.KIND_TITLES[d.kind]}: depth {d.h * df:.0f} + {d.topping * df:.0f} "
                                  f"{self.dim_label}, panel {d.width * df:.0f} {self.dim_label} (two panels shown)")
-        tables = f"{len(d.tables)} load table row(s)" if d.tables else "no load table"
-        text = [f"Source: {d.source}" if d.source else "Typed in",
-                tables + (" - catalog values changed by hand: check the capacity" if d.edited and d.tables else "")]
+        # (owner's ask: the catalog's source and notes are not written out - the data are in the
+        # program; they stay in the tooltip; only a warning when its values were changed by hand)
+        detail = [f"Source: {d.source}" if d.source else "Typed in"]
         if d.load_basis:
-            text.append("Loads: " + d.load_basis)
+            detail.append("Loads: " + d.load_basis)
         if d.notes:
-            text.append(d.notes.replace("\n", "; "))
-        self.source.setText("\n".join(text))
-        self.table_btn.setEnabled(bool(d.tables))
+            detail.append(d.notes.replace("\n", "; "))
+        self.source.setText("Catalog values changed by hand: check the capacity" if d.edited and d.tables else "")
+        self.source.setStyleSheet("color: rgb(170, 90, 0)")
+        self.source.setToolTip("\n".join(detail))
+        self.cat_note.setToolTip("\n".join(detail))
+        self.table_btn.setVisible(False)  # (the table is in the form: Capacity)
+        self._fill_cap_table(d)
+
+    # ------------------------------------------------------------------ capacity
+    def _cap_rows(self, d):
+        """The table rows of the construction chosen (shored / unshored; rows that say neither)."""
+        want = "shored" if d.shored else "unshored"
+        rows = [t for t in d.tables if t.shoring in (want, "")] or list(d.tables)
+        return rows
+
+    def _fill_cap_table(self, d):
+        tw = self.cap_table
+        rows = self._cap_rows(d)
+        spans = sorted({s for t in rows for s in t.spans})
+        cf, lf = self.du.factor("coordinates"), self.du.factor("area_load")
+        tw.blockSignals(True)
+        tw.clear()
+        tw.setColumnCount(len(spans))
+        tw.setRowCount(len(rows))
+        tw.setHorizontalHeaderLabels([f"{s * cf:g}" for s in spans])
+        tw.setVerticalHeaderLabels([" ".join(x for x in (t.variant, f"{t.n_spans} span(s)" if t.n_spans else "",
+                                                          t.shoring) if x) or "-" for t in rows])
+        self._cap_cells = {}
+        pick = None
+        for r, t in enumerate(rows):
+            for k, (sp, val) in enumerate(zip(t.spans, t.loads)):
+                it = QtWidgets.QTableWidgetItem(f"{val * lf:.3g}")
+                if k < len(t.shore) and t.shore[k]:
+                    it.setBackground(QtGui.QColor(200, 210, 240))
+                    it.setToolTip("shoring needed while the concrete is poured")
+                c = spans.index(sp)
+                tw.setItem(r, c, it)
+                self._cap_cells[(r, c)] = (float(val), float(sp))
+                # (the cell whose values the fields hold, to the decimals the fields show)
+                if (d.capacity == "chosen" and d.allowable is not None and abs(val - d.allowable) <= 0.6e-3 / lf
+                        and d.max_span is not None and abs(sp - d.max_span) <= 0.6e-3 / cf):
+                    pick = (r, c)
+        tw.resizeColumnsToContents()
+        h = tw.horizontalHeader().height() + sum(tw.rowHeight(r) for r in range(tw.rowCount())) + 2 * tw.frameWidth() + 18
+        tw.setFixedHeight(max(60, min(h, 170)))
+        if pick is not None:
+            tw.setCurrentCell(*pick)
+        else:
+            tw.clearSelection()
+        tw.blockSignals(False)
+        tw.setVisible(bool(rows))
+        al, cl = self.du.label("area_load"), self.du.label("coordinates")
+        if not rows:
+            self.cap_label.setText("No load table: type the allowable load (and the span it holds to).")
+        elif d.capacity == "chosen":
+            self.cap_label.setText(
+                f"Chosen: {float(d.allowable or 0) * lf:.3g} {al}" + (f" up to a span of {d.max_span * cf:g} {cl}"
+                                                                    if d.max_span else "")
+                + ". The check: D/C = superimposed load / this; a longer span fails.")
+        else:
+            self.cap_label.setText(f"Allowable superimposed load ({al}) at the span ({cl}); the check takes each "
+                                   "span's own value. Click a cell to use that one instead.")
+
+    def _cap_pick(self, r, c):
+        v = getattr(self, "_cap_cells", {}).get((r, c))
+        if v is None:
+            return
+        val, sp = v
+        for w, x in ((self.allow, val * self.du.factor("area_load")), (self.max_span, sp * self.du.factor("coordinates"))):
+            w.blockSignals(True)
+            w.setValue(x)
+            w.blockSignals(False)
+        self.cap_mode.setCurrentIndex(self.cap_mode.findData("chosen"))  # (refreshes)
+        self._store()
+        self._refresh()
 
     # ------------------------------------------------------------------ OK
     def accept(self):

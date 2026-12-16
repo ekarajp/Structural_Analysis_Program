@@ -11,7 +11,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..design import deck_check as D
 from ..display_units import DisplayUnits
 
-COLUMNS = ("Floor", "Section", "Panel", "Span", "Spans", "Superimposed", "Allowable", "Ratio",
+COLUMNS = ("Floor", "Section", "Panel", "Span", "Spans", "Superimposed", "Allowable", "D/C",
            "Mu/phiMn", "Vu/phiVn", "Defl./limit", "Result", "Note")
 RESULT = COLUMNS.index("Result")
 
