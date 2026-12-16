@@ -268,6 +268,84 @@ class Surface3DView(QtWidgets.QWidget):
         self.update()
 
 
+class SectionSketch(QtWidgets.QWidget):
+    """The column's section with its bars (local 2 to the right, local 3 up), the side the
+    moment direction drawn puts in compression (shaded) and the neutral axis' direction."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.sec = None
+        self.alpha = 0.0
+        self.setMinimumSize(190, 190)
+        self.setToolTip("Shaded: the compression side of the direction drawn; dashed: the neutral axis' "
+                        "direction; the arrow: towards the compression")
+
+    def set_section(self, sec, alpha: float):
+        self.sec, self.alpha = sec, alpha
+        self.update()
+
+    def paintEvent(self, _ev):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        pal = self.palette()
+        p.fillRect(self.rect(), pal.color(QtGui.QPalette.Base))
+        txt = pal.color(QtGui.QPalette.Text)
+        s = self.sec
+        if s is None:
+            p.setPen(txt)
+            p.drawText(self.rect(), QtCore.Qt.AlignCenter, "No section")
+            return
+        pts = np.array(s.outline, float)
+        span = float(np.abs(pts).max()) or 1.0
+        m = 24.0
+        k = (min(self.width(), self.height()) / 2 - m) / span
+        cx, cy = self.width() / 2, self.height() / 2 + 4
+        Q = lambda y2, y3: QtCore.QPointF(cx + k * y2, cy - k * y3)  # noqa: E731
+        poly = QtGui.QPolygonF([Q(a, b) for a, b in pts])
+        p.setPen(QtGui.QPen(QtGui.QColor(90, 90, 90), 1.2))
+        p.setBrush(QtGui.QColor(215, 215, 210))
+        p.drawPolygon(poly)
+        # the compression side of the moment direction drawn: the half towards (cos a, sin a)
+        n = (math.cos(self.alpha), math.sin(self.alpha))
+        half = []
+        m_ = len(pts)
+        for i in range(m_):
+            a, b = pts[i], pts[(i + 1) % m_]
+            da, db = a[0] * n[0] + a[1] * n[1], b[0] * n[0] + b[1] * n[1]
+            if da >= 0:
+                half.append(a)
+            if (da >= 0) != (db >= 0):
+                t = da / (da - db)
+                half.append(a + t * (b - a))
+        if len(half) >= 3:
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QColor(230, 150, 60, 90))
+            p.drawPolygon(QtGui.QPolygonF([Q(a, b) for a, b in half]))
+        # the neutral axis' direction (through the middle, across the moment direction)
+        p.setPen(QtGui.QPen(QtGui.QColor(200, 60, 30), 1, QtCore.Qt.DashLine))
+        L = 1.3 * span
+        p.drawLine(Q(-n[1] * L, n[0] * L), Q(n[1] * L, -n[0] * L))
+        Ab = max(b[2] for b in s.bars) if s.bars else 1.0
+        for y2, y3, A in s.bars:
+            r = max(2.5, k * math.sqrt(A / math.pi) * 1.0)
+            p.setPen(QtGui.QPen(QtGui.QColor(20, 20, 20), 1))
+            p.setBrush(QtGui.QColor(60, 60, 60) if A >= 0.99 * Ab else QtGui.QColor(120, 120, 120))
+            p.drawEllipse(Q(y2, y3), r, r)
+        # local axes and the compression arrow
+        p.setPen(QtGui.QPen(txt, 1))
+        o = QtCore.QPointF(14, self.height() - 14)
+        p.drawLine(o, o + QtCore.QPointF(22, 0))
+        p.drawLine(o, o + QtCore.QPointF(0, -22))
+        p.drawText(o + QtCore.QPointF(25, 4), "2")
+        p.drawText(o + QtCore.QPointF(-4, -25), "3")
+        p.setPen(QtGui.QPen(QtGui.QColor(200, 100, 20), 2))
+        tip = Q(n[0] * 1.15 * span, n[1] * 1.15 * span)
+        p.drawLine(Q(0, 0), tip)
+        p.setPen(txt)
+        p.drawText(QtCore.QRectF(4, 2, self.width() - 8, 16), QtCore.Qt.AlignLeft,
+                   f"{s.name}, {len(s.bars)} bars")
+
+
 class InteractionDialog(QtWidgets.QDialog):
     def __init__(self, model, frames: List[str], results=None, parent=None, rebar=None):
         super().__init__(parent)
@@ -297,7 +375,12 @@ class InteractionDialog(QtWidgets.QDialog):
         self.shell_box = QtWidgets.QCheckBox("3D: shaded shell (off: lines)")
         self.shell_box.setChecked(True)
         top.addRow("", self.shell_box)
-        left.addLayout(top)
+        head = QtWidgets.QHBoxLayout()
+        head.addLayout(top, 1)
+        # the section with its bars, the compression side of the direction drawn (owner's ask)
+        self.sketch = SectionSketch()
+        head.addWidget(self.sketch)
+        left.addLayout(head)
         self.plot = InteractionPlot()
         self.view3d = Surface3DView()
         for w in (self.plot, self.view3d):
@@ -402,6 +485,7 @@ class InteractionDialog(QtWidgets.QDialog):
             self.plot.title = "No diagram"
             self.plot.update()
             self.view3d.set_surface(None, [])
+            self.sketch.set_section(None, 0.0)
             return
         a = math.radians(self.alpha.value())
         blue = QtGui.QPen(QtGui.QColor(30, 80, 200), 2)
@@ -423,6 +507,8 @@ class InteractionDialog(QtWidgets.QDialog):
             col = QtGui.QColor(200, 30, 30) if dc > 1.0 else QtGui.QColor(20, 150, 60)
             self.plot.points.append((m, P, col, r in sel))
         self.view3d.set_surface(s, self.demands, sel)
-        self.plot.title = (f"{self.frame.currentText()} - moment direction {self.alpha.value():.1f}° "
-                           f"(0: M3, 90: M2); blue: phi Pn - phi Mn" + ("; dashed: nominal" if self.nominal.isChecked() else ""))
+        self.sketch.set_section(s.sec, a)
+        self.plot.title = (f"{self.frame.currentText()}, direction {self.alpha.value():.0f}° (0: M3, 90: M2); "
+                           "blue: phi" + (", dashed: nominal" if self.nominal.isChecked() else "")
+                           + "; green: inside, red: outside")
         self.plot.update()

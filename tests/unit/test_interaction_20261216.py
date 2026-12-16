@@ -149,6 +149,9 @@ def test_window(app):
     v.grab()  # (drawn both ways without an error)
     dl.shell_box.setChecked(True)
     v.grab()
+    # the section beside the diagram (owner's ask): its bars, the direction drawn
+    assert dl.sketch.sec is dl.surface.sec and dl.sketch.alpha == pytest.approx(math.radians(dl.alpha.value()))
+    dl.sketch.grab()
     yaw = v.yaw
     v.mouseDoubleClickEvent(None)
     assert v.yaw == pytest.approx(yaw)
