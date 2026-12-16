@@ -86,6 +86,7 @@ class MenuCommandsMixin:
             "define.rebar": self.define_rebar_sizes,
             "define.frame_sections": self.define_frame_sections,
             "define.slab_sections": self.define_shell_sections,
+            "define.deck_sections": self.define_deck_sections,
             "define.wall_sections": self.define_shell_sections,
             "define.diaphragms": self.define_diaphragms,
             "define.groups": self.define_groups,
@@ -189,6 +190,7 @@ class MenuCommandsMixin:
             "display.tables": self.show_tables,
             # Design
             "design.slab.drift_check": self.slab_column_drift_check,
+            "design.deck.check": self.design_deck_check,
             "design.slab.model": self.slab_design_model,
             "design.concrete.beam_schedule": self.beam_reinforcement_schedule,
             "design.concrete.column_schedule": self.column_reinforcement_schedule,
@@ -1494,6 +1496,18 @@ class MenuCommandsMixin:
     # ------------------------------------------------------------- Define
     def define_shell_sections(self):
         self._define("shell_sections", "Slab / Wall Sections", dialogs.shell_section_factory)
+
+    def define_deck_sections(self):
+        """Define > Deck / Precast Sections: metal deck with concrete, hollow core, solid plank,
+        double-T - from a catalog (country, company) or typed in."""
+        from .deck_dialog import DeckSectionsDialog
+        DeckSectionsDialog(self.doc, self).exec()
+
+    def design_deck_check(self):
+        """Design > Deck / Precast Floor Check: the superimposed load on each panel span against
+        the product's table (needs no analysis)."""
+        from .deck_check_dialog import DeckCheckDialog
+        DeckCheckDialog(self.doc.model, self).exec()
 
     def define_groups(self):
         m = self.doc.model

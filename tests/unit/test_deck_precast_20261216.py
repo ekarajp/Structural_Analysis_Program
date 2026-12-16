@@ -1,0 +1,278 @@
+"""(2026-12-16) Deck / precast floors: a slab property with the product of a metal deck (concrete
+over a profiled sheet) or of precast units (hollow core, solid plank, double-T), from a catalog
+(country, company, product) or typed in; the floor is laid in panels of the product's width and
+checked against the product's load table.
+
+The catalogs of this test are SYNTHETIC (made-up numbers, for the arithmetic only): the
+manufacturers' catalogs are not in the repository."""
+import copy
+import json
+import os
+
+import pytest
+from PySide6 import QtWidgets
+
+from structstudio.app.templates import new_building
+from structstudio.mesh.panel_loads import membrane_floors
+from structstudio.design import deck_check as DC
+from structstudio.model import deck as D
+from structstudio.model.model import Model
+from structstudio.units import UnitSystem
+
+G = 9.80665
+
+DECK_CAT = {
+    "format": D.CATALOG_FORMAT, "version": 1, "country": "Testland", "company": "Synthetic Deck Co",
+    "title": "Synthetic deck", "units": {"length": "mm", "span": "m", "load": "kPa", "weight": "kgf/m2",
+                                         "concrete_weight": "kPa"},
+    "products": [{
+        "name": "SD50", "kind": "metal_deck",
+        "geometry": {"hr": 50, "rib_top": 180, "rib_bottom": 120, "pitch": 300, "cover_width": 900},
+        "variants": [{"name": "1.00 mm", "t": 1.0, "weight": 10.0}],
+        "load_tables": [
+            {"variant": "1.00 mm", "total_thickness": 120, "concrete_weight": 2.0, "n_spans": 1,
+             "spans": [2.0, 2.5, 3.0, 3.5], "loads": [10.0, 8.0, 5.0, 3.0], "shore": [False, False, True, True]},
+            {"variant": "1.00 mm", "total_thickness": 120, "concrete_weight": 2.0, "n_spans": 2,
+             "spans": [2.0, 2.5, 3.0, 3.5], "loads": [11.0, 9.0, 6.0, 6.5], "shore": [False, False, False, True]},
+            {"variant": "1.00 mm", "total_thickness": 120, "concrete_weight": 2.0, "n_spans": 3,
+             "spans": [2.0, 2.5, 3.0, 3.5], "loads": [12.0, 10.0, 7.0, 4.0]}]}]}
+
+HC_CAT = {
+    "format": D.CATALOG_FORMAT, "version": 1, "country": "Testland", "company": "Synthetic Precast Co",
+    "title": "Synthetic hollow core", "units": {"length": "mm", "span": "m", "load": "kgf/m2", "weight": "kgf/m2"},
+    "products": [{
+        "name": "HC150x1200", "kind": "hollow_core", "geometry": {"h": 150, "width": 1200},
+        "self_weight": 200, "topping_weights": {"50": 320},
+        "load_tables": [
+            {"variant": "8 strands", "topping": 50, "shoring": "unshored", "spans": [4.0, 5.0, 6.0], "loads": [900, 600, 400]},
+            {"variant": "8 strands", "topping": 50, "shoring": "shored", "spans": [4.0, 5.0, 6.0], "loads": [1000, 700, 500]},
+            {"variant": "8 strands", "topping": 0, "spans": [4.0, 5.0], "loads": [700, 450]}]}]}
+
+
+@pytest.fixture
+def cats(tmp_path, monkeypatch):
+    d = tmp_path / "cats"
+    d.mkdir()
+    (d / "deck.json").write_text(json.dumps(DECK_CAT), encoding="utf-8")
+    (d / "hc.json").write_text(json.dumps(HC_CAT), encoding="utf-8")
+    (d / "broken.json").write_text("{not json", encoding="utf-8")
+    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(d))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    return d
+
+
+def _model(xs=(3.0, 3.0, 3.0), ys=(5.4,)):
+    return new_building(x_spacings=xs, y_spacings=ys, story_heights=(3.0,), grid_only=False)
+
+
+def _assign(m, d, name="DK"):
+    sec = copy.deepcopy(next(iter(m.shell_sections.values())))
+    sec.name, sec.deck = name, d
+    D.apply_deck(m, sec)
+    m.shell_sections[name] = sec
+    for a in m.areas.values():
+        a.section = name
+    return sec
+
+
+def _deck(m, cats):
+    path, cat = next((p, c) for p, c in D.catalogs() if c["company"] == "Synthetic Deck Co")
+    return D.deck_from_product(cat, cat["products"][0], "1.00 mm", 70.0, m.units, path)
+
+
+def _hc(m, cats, topping=50.0):
+    path, cat = next((p, c) for p, c in D.catalogs() if c["company"] == "Synthetic Precast Co")
+    return D.deck_from_product(cat, cat["products"][0], "8 strands", topping, m.units, path)
+
+
+# ------------------------------------------------------------------------------ catalogs
+def test_catalogs_are_read_checked_and_imported(cats, tmp_path):
+    found = {c["company"] for _, c in D.catalogs()}
+    assert found == {"Synthetic Deck Co", "Synthetic Precast Co"}  # (the broken file is skipped)
+    assert any("broken.json" in p for p in D.catalog_problems())
+    with pytest.raises(D.CatalogError):
+        D.check_catalog({"format": "other"})
+    bad = copy.deepcopy(HC_CAT)
+    bad["products"][0]["load_tables"][0]["loads"] = [1, 2, 3, 4]  # more loads than spans
+    with pytest.raises(D.CatalogError):
+        D.check_catalog(bad)
+    out = D.import_catalog(str(cats / "hc.json"))
+    out2 = D.import_catalog(str(cats / "hc.json"))
+    assert out != out2 and os.path.dirname(out) == D.user_catalog_dir()  # never overwrites
+    assert D.product_toppings(DECK_CAT, DECK_CAT["products"][0]) == [70.0]
+    assert D.product_toppings(HC_CAT, HC_CAT["products"][0]) == [0.0, 50.0]
+
+
+def test_product_in_model_units_weight_and_membrane(cats):
+    m = _model()
+    d = _deck(m, cats)
+    assert (d.h, d.width, d.topping, d.pitch) == pytest.approx((0.05, 0.9, 0.07, 0.3))
+    assert d.unit_weight == pytest.approx(10.0 * G / 1000)  # kgf/m2 -> kN/m2
+    assert d.total_weight == pytest.approx(2.0 + 10.0 * G / 1000)  # the table's concrete + the sheet
+    assert [t.n_spans for t in d.tables] == [1, 2, 3] and d.tables[0].spans == pytest.approx([2.0, 2.5, 3.0, 3.5])
+    sec = _assign(m, d)
+    wd = m.materials[sec.material].weight_density
+    assert (sec.type, sec.model_type, sec.one_way_load) == ("Deck", "Membrane", True)
+    assert sec.thickness == pytest.approx(0.07)  # the concrete over the ribs
+    assert wd * sec.thickness + sec.weight_per_area == pytest.approx(d.total_weight)
+    assert sec.mass_per_area == pytest.approx(sec.weight_per_area / m.units.gravity)
+    # the weight the floor puts on the beams is the product's
+    assert membrane_floors(m)[next(iter(m.areas))] == pytest.approx(d.total_weight)
+    # without the catalog weight: the sheet and the concrete (topping + ribs 50 x 150 / 300)
+    d.total_weight = None
+    assert D.deck_weight(d, wd) == pytest.approx(d.unit_weight + wd * (0.07 + 0.05 * 0.15 / 0.3))
+
+
+def test_precast_weight_and_units(cats):
+    m = _model()
+    d = _hc(m, cats)
+    assert d.total_weight == pytest.approx(320 * G / 1000) and d.unit_weight == pytest.approx(200 * G / 1000)
+    assert d.span_basis == "clear" and [t.shoring for t in d.tables] == ["unshored", "shored"]
+    assert d.tables[0].loads == pytest.approx([900 * G / 1000, 600 * G / 1000, 400 * G / 1000])
+    d0 = _hc(m, cats, topping=0.0)
+    assert d0.total_weight == pytest.approx(d0.unit_weight) and len(d0.tables) == 1
+    plank = D.DeckData(kind="solid_plank", h=0.1, width=1.2)
+    assert D.deck_weight(plank, 24.0) == pytest.approx(2.4)
+    dt = D.DeckData(kind="double_tee", h=0.5, width=2.4, flange_t=0.05, stem_top=0.15, stem_bottom=0.1, topping=0.06)
+    assert D.unit_depth(dt) == pytest.approx(0.05 + 2 * 0.125 * 0.45 / 2.4)
+    assert D.membrane_thickness(dt) == pytest.approx(0.06)
+
+
+# ------------------------------------------------------------------------------ capacity
+def test_allowable_is_the_next_tabulated_span(cats):
+    m = _model()
+    d = _deck(m, cats)
+    assert D.allowable_load(d, 2.5, 1)[0] == pytest.approx(8.0)  # on a tabulated span
+    v, shore, how = D.allowable_load(d, 2.6, 1)
+    assert v == pytest.approx(5.0) and shore and "1 span" in how  # next span 3.0, no interpolation
+    assert D.allowable_load(d, 2.6, 2)[0] == pytest.approx(6.0)
+    assert D.allowable_load(d, 2.6, 5)[0] == pytest.approx(7.0)  # 3 or more: the 3-span table
+    # a table that rises (6.0 then 6.5): the smaller value of the span before it
+    assert D.allowable_load(d, 3.2, 2)[0] == pytest.approx(6.0)
+    assert D.allowable_load(d, 3.6, 1) == (None, False, "")  # beyond the table
+    d.allowable, d.max_span = 2.0, 4.0
+    assert D.allowable_load(d, 3.6, 1)[:2] == (pytest.approx(2.0), False)
+    h = _hc(m, cats)
+    assert D.allowable_load(h, 4.5)[0] == pytest.approx(600 * G / 1000)
+    h.shored = True
+    assert D.allowable_load(h, 4.5)[0] == pytest.approx(700 * G / 1000)
+
+
+# -------------------------------------------------------------------------------- layout
+def _flat(b):
+    return [x for ab in b for x in ab]
+
+
+def test_panel_bounds_start_end_centre():
+    assert _flat(DC.panel_bounds(0.0, 5.0, 1.2)) == pytest.approx([0, 1.2, 1.2, 2.4, 2.4, 3.6, 3.6, 4.8, 4.8, 5.0])
+    assert _flat(DC.panel_bounds(0.0, 5.0, 1.2, "end"))[:2] == pytest.approx([0.0, 0.2])
+    c = DC.panel_bounds(0.0, 5.0, 1.2, "center")
+    assert len(c) == 6 and _flat(c[:1] + c[-1:]) == pytest.approx([0.0, 0.1, 4.9, 5.0])
+    o = DC.panel_bounds(0.0, 5.0, 1.2, "start", 0.5)
+    assert _flat(o[:2]) == pytest.approx([0.0, 0.5, 0.5, 1.7])
+
+
+def test_layout_spans_supports_and_continuity(cats):
+    m = _model()
+    d = _deck(m, cats)
+    _assign(m, d)
+    lay = DC.deck_layout(m, "F1")
+    assert len(lay.panels) == 6 and [p.cut for p in lay.panels] == [False] * 6  # 5.4 / 0.9
+    pc = lay.panels[0].pieces[0]
+    assert pc.u1 - pc.u0 == pytest.approx(3.0) and all(pc.supports)
+    beam_w = m.frame_sections[m.frames[pc.supports[0]].section].t2
+    assert pc.clear == pytest.approx(3.0 - beam_w)
+    checks = DC.deck_checks(m)
+    assert {c.n_spans for c in checks} == {3}  # the sheet runs on over the three bays
+    # precast units: each span its own unit, the clear span
+    h = _hc(m, cats)
+    _assign(m, h, "HC")
+    checks = DC.deck_checks(m)
+    assert {c.n_spans for c in checks} == {1} and checks[0].span == pytest.approx(3.0 - beam_w)
+    assert sum(c.cut for c in checks if c.area == "F1") == 1  # 5.4 = 4 x 1.2 + a cut 0.6
+
+
+def test_check_results(cats):
+    m = _model(xs=(3.0,))
+    d = _deck(m, cats)
+    _assign(m, d)
+    m.add_area_load("F1", "Live", 4.0)
+    m.add_area_load("F1", "Dead", 1.5)
+    w, by = DC.superimposed_load(m, "F1")
+    assert w == pytest.approx(5.5) and dict(by) == {"Live": 4.0, "Dead": 1.5}
+    cs = DC.deck_checks(m)
+    assert {(c.status, c.n_spans) for c in cs} == {("NG", 1)}  # 3.0 m, single span: 5.0 < 5.5
+    assert cs[0].ratio == pytest.approx(5.5 / 5.0) and cs[0].shore
+    # a beam taken away: the span has no support at one end - a cantilever, not checked as a span
+    m2 = _model(xs=(3.0,))
+    _assign(m2, _deck(m2, cats))
+    beams = [f for f in m2.frames.values() if f.type == "Beam"
+             and abs(m2.points[f.point_i].x - m2.points[f.point_j].x) < 1e-9 and m2.points[f.point_i].x > 1]
+    for f in beams:
+        del m2.frames[f.name]
+    assert {c.status for c in DC.deck_checks(m2)} == {"Cantilever"}
+
+
+def test_saved_and_converted(cats):
+    m = _model(xs=(3.0,))
+    d = _deck(m, cats)
+    _assign(m, d)
+    m2 = Model.from_dict(json.loads(json.dumps(m.to_dict())))
+    d2 = m2.shell_sections["DK"].deck
+    assert d2.product == "SD50" and d2.tables[1].loads == pytest.approx(d.tables[1].loads)
+    m3 = m.convert_units(UnitSystem("N", "mm"))
+    d3 = m3.shell_sections["DK"].deck
+    assert d3.width == pytest.approx(900.0) and d3.tables[0].spans[0] == pytest.approx(2000.0)
+    assert d3.tables[0].loads[0] == pytest.approx(10.0e-3)  # 10 kN/m2 = 0.01 N/mm2
+    assert d3.total_weight == pytest.approx(d.total_weight * 1e-3)
+
+
+# --------------------------------------------------------------------------------- screens
+@pytest.fixture(scope="module")
+def app():
+    if not os.environ.get("DISPLAY"):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def test_define_dialog_from_catalog_and_typed(app, cats):
+    from structstudio.app.deck_dialog import DeckSectionsDialog
+    from structstudio.app.document import Document
+    doc = Document(_model(xs=(3.0,)))
+    dl = DeckSectionsDialog(doc)
+    dl.add()
+    assert dl.from_cat.isChecked() and dl.country.currentText() == "Testland"
+    dl.company.setCurrentText("Synthetic Precast Co")
+    dl.top_choice.setCurrentIndex(dl.top_choice.findData(50.0))
+    d = dl.table[dl.current].deck
+    assert d.product == "HC150x1200" and d.topping == pytest.approx(0.05) and len(d.tables) == 2
+    # a value changed: typed, the catalog weight dropped (from the geometry)
+    dl.geo[("topping", "Topping")].setValue(80)
+    assert dl.typed.isChecked() and "from the geometry" in dl.weight_info.text()
+    dl.from_cat.setChecked(True)  # back to the catalog's values
+    assert dl.geo[("topping", "Topping")].value() == pytest.approx(50.0)
+    dl.accept()
+    sec = doc.model.shell_sections["DECK1"]
+    assert sec.deck.product == "HC150x1200" and sec.model_type == "Membrane" and sec.thickness == pytest.approx(0.05)
+    dl.close()
+
+
+def test_check_dialog_rows(app, cats):
+    from structstudio.app.deck_check_dialog import DeckCheckDialog, check_rows
+    m = _model(xs=(3.0,))
+    _assign(m, _deck(m, cats))
+    m.add_area_load("F1", "Live", 4.0)
+    rows, summary = check_rows(m)
+    assert len(rows) == 6 and rows[0][8] == "OK" and "1 floor(s), 6 span(s): 0 over" in summary
+    assert "shore at mid-span" in rows[0][9]
+    dl = DeckCheckDialog(m)
+    assert dl.table.rowCount() == 6
+    dl.close()
+
+
+def test_panels_drawn(app, cats):
+    from structstudio.app import scene
+    m = _model(xs=(3.0,), ys=(5.0,))
+    _assign(m, _deck(m, cats))
+    acts = scene._deck_panel_actors(m, list(m.areas.values()))
+    assert len(acts) == 3  # joints, the cut panel (5.0 = 5 x 0.9 + 0.5), the ribs

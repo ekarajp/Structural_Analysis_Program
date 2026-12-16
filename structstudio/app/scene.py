@@ -844,6 +844,11 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
             out.actors["one_way_span"] = a
         for k, a in enumerate(_one_way_band_actors(model, ow, arrows=arrows_on, gaps=gaps_on)):
             out.actors[f"one_way_band_{k}"] = a
+    if base_on and getattr(opts, "deck_panels", True):
+        dk = [a for a in model.areas.values() if (vis_a is None or a.name in vis_a)
+              and a.type in ("Floor", "Ramp") and opts.shows_area_type(a.type)]
+        for k, a in enumerate(_deck_panel_actors(model, dk)):
+            out.actors[f"deck_panels_{k}"] = a
     if base_on and getattr(opts, "frame_ends", False) and vis_frames:
         ends_of = vis_frames
         in_plan = (story is not None and plane is None) or (plane is not None and plane[0] == "z")
@@ -1459,6 +1464,76 @@ def _one_way_span_actor(model: Model, areas) -> Optional[vtk.vtkActor]:
     poly.SetLines(lines)
     color = COLORS.get("axis_1", (0.9, 0.2, 0.2))
     return _actor_from_polydata(poly, color, max(2.0, gsize("local_axes_width")), lighting=False)
+
+
+DECK_JOINT_COLOR = (0.15, 0.15, 0.15)  # deck / precast: the joints between panels
+DECK_CUT_COLOR = (0.62, 0.18, 0.72)  # a panel cut narrower than the product (purple: not a beam colour)
+DECK_RIB_COLOR = (0.45, 0.45, 0.5)  # the ribs of a metal deck
+
+
+def _deck_panel_actors(model: Model, areas) -> List[vtk.vtkProp]:
+    """Deck / precast floors drawn as laid (:func:`structstudio.model.deck.deck_layout`): the
+    joints between the panels, the outline of a cut panel and, on a metal deck, its ribs
+    (lines along the span at the rib spacing) - the floor is seen as panels, not as a
+    membrane."""
+    from ..design.deck_check import deck_layout
+    lift = max(model_extent(model), 1.0) * 1e-3
+    sets = {"joint": ([], vtk.vtkCellArray()), "cut": ([], vtk.vtkCellArray()), "rib": ([], vtk.vtkCellArray())}
+
+    def seg(kind, p, q):
+        co, cells = sets[kind]
+        cells.InsertNextCell(2)
+        cells.InsertCellPoint(len(co))
+        co.append(p)
+        cells.InsertCellPoint(len(co))
+        co.append(q)
+    for ar in areas:
+        try:
+            lay = deck_layout(model, ar.name)
+        except (KeyError, ValueError):
+            lay = None
+        if lay is None:
+            continue
+        d = model.shell_sections[ar.section].deck
+        n = np.cross(lay.e1, lay.e2)
+        n = n if n[2] >= 0 else -n
+        up = n * lift * 2
+        for pan in lay.panels:
+            Q = [np.asarray(q, float) + up for q in pan.outline]
+            if len(Q) < 3:
+                continue
+            kind = "cut" if pan.cut else "joint"
+            for k in range(len(Q)):
+                a, b = Q[k], Q[(k + 1) % len(Q)]
+                along = abs(float((b - a) @ lay.e1)) >= abs(float((b - a) @ lay.e2))
+                if along or pan.cut:  # the joints (along the span) and a cut panel's whole outline
+                    seg(kind, a, b)
+            if d.kind == "metal_deck" and d.pitch > 0:
+                v = pan.v0 + 0.5 * float(d.pitch)
+                while v < pan.v1 - 1e-9:
+                    for u0, u1 in _chord_at(pan.outline, lay, v):
+                        seg("rib", lay.origin + lay.e1 * u0 + lay.e2 * v + up * 0.5,
+                            lay.origin + lay.e1 * u1 + lay.e2 * v + up * 0.5)
+                    v += float(d.pitch)
+    out = []
+    colors = {"joint": DECK_JOINT_COLOR, "cut": DECK_CUT_COLOR, "rib": DECK_RIB_COLOR}
+    widths = {"joint": 1.5, "cut": 2.5, "rib": 1.0}
+    for kind, (co, cells) in sets.items():
+        if not co:
+            continue
+        poly = vtk.vtkPolyData()
+        poly.SetPoints(_points_of(co))
+        poly.SetLines(cells)
+        out.append(_actor_from_polydata(poly, colors[kind], widths[kind], lighting=False))
+    return out
+
+
+def _chord_at(outline, lay, v: float):
+    """The intervals of local 1 where the line at local 2 = ``v`` is inside ``outline``."""
+    from ..mesh.panel_loads import clip_segment_to_polygon
+    P2 = np.array([[float((q - lay.origin) @ lay.e1), float((q - lay.origin) @ lay.e2)] for q in outline])
+    a, b = np.array([P2[:, 0].min() - 1.0, v]), np.array([P2[:, 0].max() + 1.0, v])
+    return [(a[0] + (b[0] - a[0]) * t0, a[0] + (b[0] - a[0]) * t1) for t0, t1 in clip_segment_to_polygon(a, b, P2)]
 
 
 EDGE_BAND_COLOR = (1.0, 0.72, 0.25)  # (cantilever parts: their arrows only, the floor keeps its colour)

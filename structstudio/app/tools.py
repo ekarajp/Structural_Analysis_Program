@@ -3117,7 +3117,7 @@ class SlabSectionTool(ShellSectionTool):
 
 class DeckSectionTool(ShellSectionTool):
     name = "deck_section"
-    title = "Assign Deck Section"
+    title = "Assign Deck / Precast Section"
     kind = "Deck"
     attr = "deck_section"
     prompt = "Choose a deck section, pick floors, then Enter / right-click to assign it"

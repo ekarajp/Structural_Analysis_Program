@@ -166,23 +166,24 @@ def test_pg_the_command_opens_the_record_screen_and_the_graph_is_drawn(app, wind
 @gui
 def test_pm_the_list_counts_this_build_and_shows_the_experimental_part(app, window):
     """561 places: Time History functions built (225 planned), Installation Check and Support
-    Bundle added; 560 since Define > Slab / Wall Sections became one item (2026-12-16).  "Experimental" shows the one command through which the beta reader is
+    Bundle added; 560 since Define > Slab / Wall Sections became one item (2026-12-16); 561 with Design >
+    Deck / Precast Floor Check, Define > Deck / Precast Sections built (224 planned).  "Experimental" shows the one command through which the beta reader is
     reached, with the note; the heading counts it as a part, not as a fourth kind of command."""
     from structstudio.app import feature_status as fs
     rows = fs.inventory(window.menuBar())
     s = fs.summary(rows)
-    assert (s["commands"], s[fs.PLANNED]) == (560, 225) and s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == 560
+    assert (s["commands"], s[fs.PLANNED]) == (561, 224) and s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == 561
     paths = [r["path"] for r in rows if r["status"] == fs.AVAILABLE]
     assert "Help > Installation Check..." in paths and "Help > Support Bundle..." in paths
     noted = [r for r in rows if r["note"]]
     assert len(noted) == 1 and noted[0]["path"].startswith("File > Import >") and noted[0]["status"] == fs.AVAILABLE
     d = fs.FeatureStatusDialog(window)
-    assert "225 planned; 1 experimental part(s)" in d.head.text()
+    assert "224 planned; 1 experimental part(s)" in d.head.text()
     d.show_box.setCurrentText(fs.EXPERIMENTAL)
     assert d.table.rowCount() == 1 and "experimental" in d.table.item(0, 3).text()
     assert d.limits.toPlainText().startswith("Experimental: Keyword text files of versions 6-7 (.s2k) - read by the beta reader")
     d.show_box.setCurrentText(fs.PLANNED)
-    assert d.table.rowCount() == 225
+    assert d.table.rowCount() == 224
     assert "\tAvailable\t" in fs.as_text(rows) and "Experimental: Keyword text files" in fs.as_text(rows)
     d.reject()
     import re

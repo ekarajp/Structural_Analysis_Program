@@ -107,7 +107,7 @@ def test_every_number_in_the_model_has_a_unit_rule():
                                     "List[TendonLoad]", "List[PanelLoadCase]", "List[GroundDisplacement]",
                                     "List[SpectrumLoad]", "List[ComboItem]", "List[TimeHistoryLoad]",
                                     "List[LinkDOF]", "List[BarLayer]", "List[BarGroup]", "List[FreeBar]",
-                                    "List[FreeTie]", "List[BeamBar]", "List[BeamTie]", "Modifiers", "list")) \
+                                    "List[FreeTie]", "List[BeamBar]", "List[BeamTie]", "List[DeckLoadTable]", "Modifiers", "list")) \
                     and f.name not in ("points",):
                 continue  # nested objects: converted on their own (BeamBar: 2026-12-15, its fields checked here too)
             missing.append(f"{name}.{f.name}: {t}")

@@ -29,7 +29,7 @@ TOOL_TITLES = {
     "joint_load": "Joint Load", "frame_load": "Frame Load", "area_load": "Area Load (floors / walls)",
     "panel_load": "Load Panel (drawn load area)",
     "frame_section": "Frame Section",
-    "slab_section": "Slab Section", "deck_section": "Deck Section", "wall_section": "Wall Section",
+    "slab_section": "Slab Section", "deck_section": "Deck / Precast Section", "wall_section": "Wall Section",
 }
 SECTION_COMMANDS = ("frame_section", "slab_section", "deck_section", "wall_section")
 

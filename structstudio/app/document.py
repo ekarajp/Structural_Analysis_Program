@@ -523,6 +523,8 @@ class Document:
             except Exception:  # (never break an edit - Validate reports a panel's missing frames)
                 pass
         self.model.sync_panels()  # area-load panels follow the edited areas
+        from ..model.deck import refresh_decks
+        refresh_decks(self.model)  # a deck's weight follows its concrete (material edits)
         self.model.prune_groups()  # groups keep no object that is gone
         self.dirty = True
         self.results = None  # model edits invalidate results

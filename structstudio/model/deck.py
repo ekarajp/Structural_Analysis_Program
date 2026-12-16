@@ -1,0 +1,440 @@
+"""Deck and precast floors (Define > Deck / Precast Sections, Design > Deck / Precast Floor Check).
+
+A *deck section* is a slab property (``ShellSection.type == "Deck"``) that carries the data of
+a floor laid in panels: a profiled metal deck with concrete poured over it, or precast units
+(hollow core, solid plank, double-T) with or without a topping.  In the analysis it is a
+one-way membrane floor (the loads go to the beams that cross local axis 1, the span of the
+panels); its weight comes from the product, not from a thickness.  On the screen the floor is
+drawn as the panels that would be laid: their joints, the cut panel at an edge and, for a
+metal deck, its ribs.
+
+The product data come from a manufacturer's catalog or are typed in.  A catalog is a JSON
+file (``format: structstudio-deck-catalog``) with the country, the company, the products and
+their load tables, each with its source; catalogs are read from the folders of
+:func:`catalog_dirs` and can be imported into the user folder.  A section keeps a copy of the
+table it uses (in model units), so a model is complete without the catalog.
+
+The check (:func:`structstudio.design.deck_check.deck_checks`) compares the superimposed service load on each floor (the
+gravity area loads of the dead, superimposed dead and live patterns, unfactored) with the
+allowable superimposed load of the product's table at the span of each panel, at the next
+tabulated span not shorter than it (a table is not interpolated).  The
+check stands only where the product, its supports and its construction match the catalog's
+own conditions; the catalog's notes say which.  The panels as laid and the check are
+computed in :mod:`structstudio.design.deck_check`.  It is a preliminary check: it does not
+replace the manufacturer's design or the engineer's.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from .base import q, qlist
+
+DECK_KINDS = ("metal_deck", "hollow_core", "solid_plank", "double_tee")
+KIND_TITLES = {"metal_deck": "Metal deck + concrete", "hollow_core": "Hollow core",
+               "solid_plank": "Solid plank", "double_tee": "Double-T"}
+LAYOUT_FROM = ("start", "end", "center")
+CATALOG_FORMAT = "structstudio-deck-catalog"
+STANDARD_GRAVITY = 9.80665
+# loads of the patterns that are superimposed on the floor (unfactored, service)
+SUPERIMPOSED_TYPES = ("Dead", "SuperDead", "Live", "ReducibleLive", "RoofLive", "Snow")
+
+
+@dataclass
+class DeckLoadTable:
+    """One row of a product's load table: the allowable superimposed load (``loads``) at each
+    span (``spans``), for a ``variant`` (deck thickness, strand pattern), a ``topping``
+    (concrete over the ribs / over the units), the number of continuous spans (``n_spans``;
+    0: simply supported units) and the construction (``shoring``: "shored", "unshored" or
+    "" when the table does not say).  ``shore``: per span, mid-span shoring needed while the
+    concrete is poured (metal deck tables)."""
+
+    variant: str = ""
+    topping: float = q("length", 0.0)
+    n_spans: int = 0
+    shoring: str = ""
+    spans: List[float] = qlist("length", list)
+    loads: List[float] = qlist("force_per_area", list)
+    shore: List[bool] = field(default_factory=list)
+
+
+@dataclass
+class DeckData:
+    """The product of a deck section (model units).
+
+    Geometry: ``h`` the depth of the deck ribs (metal deck) or of the precast unit;
+    ``width`` the cover width of one panel; metal deck: ``rib_top`` / ``rib_bottom`` the
+    width of a concrete rib at its top / bottom, ``pitch`` the rib spacing, ``sheet_t`` the
+    steel thickness; hollow core: ``cores`` cores of diameter ``core_d``; double-T:
+    ``stem_top`` / ``stem_bottom`` stem widths, ``pitch`` the stem spacing, ``flange_t`` the
+    flange thickness.  ``topping``: the concrete over the ribs / over the units.
+
+    Weight: ``unit_weight`` the weight of the deck sheet / the precast unit per area (0 for
+    a plank or double-T: from the geometry); ``total_weight`` the catalog's weight with the
+    concrete or topping (None: from the geometry).
+
+    Capacity: ``tables`` (from the catalog) and / or a typed ``allowable`` superimposed load
+    up to a span of ``max_span``."""
+
+    kind: str = "metal_deck"
+    country: str = ""
+    company: str = ""
+    catalog: str = ""
+    product: str = ""
+    variant: str = ""
+    source: str = ""
+    edited: bool = False  # catalog values changed by hand
+    span_basis: str = "centres"  # the span of the tables: "clear" or "centres" of the supports
+    load_basis: str = ""  # what the tables' loads are (from the catalog)
+    h: float = q("length", 0.0)
+    width: float = q("length", 0.0)
+    rib_top: float = q("length", 0.0)
+    rib_bottom: float = q("length", 0.0)
+    pitch: float = q("length", 0.0)
+    sheet_t: float = q("length", 0.0)
+    cores: int = 0
+    core_d: float = q("length", 0.0)
+    stem_top: float = q("length", 0.0)
+    stem_bottom: float = q("length", 0.0)
+    flange_t: float = q("length", 0.0)
+    topping: float = q("length", 0.0)
+    unit_weight: float = q("force_per_area", 0.0)
+    total_weight: Optional[float] = q("force_per_area", None)
+    shored: bool = False
+    allowable: Optional[float] = q("force_per_area", None)
+    max_span: Optional[float] = q("length", None)
+    tables: List[DeckLoadTable] = field(default_factory=list)
+    layout_from: str = "start"  # panels laid from the "start" / "end" of local 2, or "center"
+    layout_offset: float = q("length", 0.0)
+    notes: str = ""
+
+
+DECK_TYPES = (DeckLoadTable, DeckData)
+
+
+# ----------------------------------------------------------------------------- weight
+def gravity(model) -> float:
+    g = getattr(model.options, "gravity", None)
+    return float(g) if g else float(model.units.gravity)
+
+
+def concrete_depth(d: DeckData) -> float:
+    """The concrete per area (an equivalent depth): the topping, and for a metal deck the
+    concrete in its ribs."""
+    c = float(d.topping or 0.0)
+    if d.kind == "metal_deck" and d.pitch > 0:
+        c += float(d.h) * 0.5 * (float(d.rib_top) + float(d.rib_bottom)) / float(d.pitch)
+    return c
+
+
+def unit_depth(d: DeckData) -> float:
+    """The solid depth of a precast unit per area (its concrete, without the topping)."""
+    if d.kind == "solid_plank":
+        return float(d.h)
+    if d.kind == "hollow_core":
+        if d.width > 0 and d.cores > 0:
+            return max(float(d.h) - d.cores * math.pi * float(d.core_d) ** 2 / 4.0 / float(d.width), 0.0)
+        return float(d.h)
+    if d.kind == "double_tee" and d.width > 0:
+        stems = 2.0 * 0.5 * (float(d.stem_top) + float(d.stem_bottom)) * max(float(d.h) - float(d.flange_t), 0.0)
+        return float(d.flange_t) + stems / float(d.width)
+    return 0.0
+
+
+def deck_weight(d: DeckData, weight_density: float) -> float:
+    """Weight per area of the floor (product + concrete), model units; ``weight_density``
+    of the concrete (force / volume)."""
+    if d.total_weight is not None:
+        return float(d.total_weight)
+    w = float(d.unit_weight or 0.0)
+    if d.kind != "metal_deck" and w <= 0:
+        w = unit_depth(d) * weight_density
+    return w + concrete_depth(d) * weight_density
+
+
+def membrane_thickness(d: DeckData) -> float:
+    """The thickness that gives the floor its in-plane (diaphragm) stiffness: the concrete over
+    the ribs of a metal deck or the topping of precast units; without a topping, the solid
+    depth of the units."""
+    if d.kind == "metal_deck":
+        return float(d.topping or 0.0) or float(d.h)
+    return float(d.topping or 0.0) or unit_depth(d) or float(d.h)
+
+
+def apply_deck(model, sec) -> None:
+    """Make ``sec`` (a ShellSection with ``deck``) the floor its product is: a one-way
+    membrane deck whose weight and mass are the product's (the part the thickness does not
+    give goes in the additional weight and mass)."""
+    d = sec.deck
+    if d is None:
+        return
+    mat = model.materials.get(sec.material)
+    wd = float(getattr(mat, "weight_density", 0.0) or 0.0) if mat is not None else 0.0
+    sec.type, sec.model_type, sec.one_way_load = "Deck", "Membrane", True
+    sec.thickness = membrane_thickness(d)
+    sec.bending_thickness = None
+    extra = deck_weight(d, wd) - wd * sec.thickness
+    sec.weight_per_area = extra
+    sec.mass_per_area = extra / gravity(model)
+
+
+def refresh_decks(model) -> None:
+    """:func:`apply_deck` for every deck section (after an edit: a changed concrete weight
+    changes the weight of the floor)."""
+    for sec in model.shell_sections.values():
+        if getattr(sec, "deck", None) is not None:
+            apply_deck(model, sec)
+
+
+# ---------------------------------------------------------------------------- catalogs
+def catalog_dirs() -> List[str]:
+    """Folders read for deck catalogs, in order: $STRUCTSTUDIO_DECK_CATALOGS (several,
+    separated by os.pathsep), ``catalogs/deck`` beside the program folder (the office's
+    catalogs, installed with the program) and the user's folder (imported catalogs)."""
+    out = []
+    env = os.environ.get("STRUCTSTUDIO_DECK_CATALOGS", "")
+    out += [p for p in env.split(os.pathsep) if p]
+    here = os.path.dirname(os.path.abspath(__file__))  # .../studio/structstudio/model
+    out.append(os.path.normpath(os.path.join(here, "..", "..", "..", "catalogs", "deck")))
+    out.append(user_catalog_dir())
+    seen, res = set(), []
+    for p in out:
+        k = os.path.normcase(os.path.abspath(p))
+        if k not in seen:
+            seen.add(k)
+            res.append(p)
+    return res
+
+
+def user_catalog_dir() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME") or \
+        os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "StructuralStudio", "catalogs", "deck")
+
+
+class CatalogError(ValueError):
+    pass
+
+
+def read_catalog(path: str) -> dict:
+    """A deck catalog file, checked: its format, country, company and products."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise CatalogError(f"{os.path.basename(path)}: not a readable JSON file ({exc})") from exc
+    return check_catalog(data, os.path.basename(path))
+
+
+def check_catalog(data, label: str = "catalog") -> dict:
+    if not isinstance(data, dict) or data.get("format") != CATALOG_FORMAT:
+        raise CatalogError(f"{label}: not a deck catalog (format must be {CATALOG_FORMAT!r})")
+    for key in ("country", "company", "products", "units"):
+        if not data.get(key):
+            raise CatalogError(f"{label}: '{key}' is missing")
+    units = data["units"]
+    if units.get("load") not in LOAD_UNITS or units.get("length") not in LENGTH_UNITS:
+        raise CatalogError(f"{label}: units must give 'length' ({', '.join(LENGTH_UNITS)}) and "
+                           f"'load' ({', '.join(LOAD_UNITS)})")
+    for i, p in enumerate(data["products"]):
+        if not isinstance(p, dict) or not p.get("name") or p.get("kind") not in DECK_KINDS:
+            raise CatalogError(f"{label}: product {i + 1} needs a name and a kind ({', '.join(DECK_KINDS)})")
+        for t in p.get("load_tables", []):
+            sp, ld = t.get("spans", []), t.get("loads", [])
+            if len(ld) > len(sp) or any(not isinstance(v, (int, float)) for v in list(sp) + list(ld)):
+                raise CatalogError(f"{label}: {p['name']}: a load table has more loads than spans "
+                                   "or a value that is not a number")
+    return data
+
+
+def catalogs(dirs: Optional[Sequence[str]] = None) -> List[Tuple[str, dict]]:
+    """[(path, catalog)] of the readable catalogs in ``dirs`` (default :func:`catalog_dirs`);
+    unreadable files are skipped (``catalog_problems`` lists them)."""
+    out = []
+    for d in (catalog_dirs() if dirs is None else dirs):
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            if name.lower().endswith(".json"):
+                path = os.path.join(d, name)
+                try:
+                    out.append((path, read_catalog(path)))
+                except CatalogError:
+                    continue
+    return out
+
+
+def catalog_problems(dirs: Optional[Sequence[str]] = None) -> List[str]:
+    out = []
+    for d in (catalog_dirs() if dirs is None else dirs):
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            if name.lower().endswith(".json"):
+                try:
+                    read_catalog(os.path.join(d, name))
+                except CatalogError as exc:
+                    out.append(str(exc))
+    return out
+
+
+def import_catalog(path: str, dest: Optional[str] = None) -> str:
+    """Copy a checked catalog file into the user folder (``dest``); returns the new path.
+    A file of the same name there is not overwritten: a number is added."""
+    data = read_catalog(path)
+    dest = dest or user_catalog_dir()
+    os.makedirs(dest, exist_ok=True)
+    stem, ext = os.path.splitext(os.path.basename(path))
+    out, k = os.path.join(dest, stem + ext), 1
+    while os.path.exists(out):
+        k += 1
+        out = os.path.join(dest, f"{stem} ({k}){ext}")
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+    return out
+
+
+LENGTH_UNITS = {"mm": 1e-3, "cm": 1e-2, "m": 1.0, "in": 0.0254, "ft": 0.3048}
+LOAD_UNITS = {"kPa": 1e3, "Pa": 1.0, "kN/m2": 1e3, "kgf/m2": STANDARD_GRAVITY, "psf": 47.880259}
+
+
+def _si(value, unit: str, table: Dict[str, float]) -> float:
+    return float(value) * table[unit]
+
+
+def product_variants(product: dict) -> List[str]:
+    names = [v.get("name", "") for v in product.get("variants", [])]
+    for t in product.get("load_tables", []):
+        if t.get("variant") and t["variant"] not in names:
+            names.append(t["variant"])
+    return names
+
+
+def product_toppings(cat: dict, product: dict) -> List[float]:
+    """The toppings (concrete over the ribs / over the units) the product's tables give, in
+    the catalog's length unit; for a metal deck from the total slab thickness."""
+    hr = float(product.get("geometry", {}).get("hr", 0.0) or 0.0)
+    out = []
+    for t in product.get("load_tables", []):
+        v = t.get("topping")
+        if v is None and t.get("total_thickness") is not None:
+            v = float(t["total_thickness"]) - hr
+        if v is not None and float(v) not in out:
+            out.append(float(v))
+    return sorted(out)
+
+
+def deck_from_product(cat: dict, product: dict, variant: str, topping: float, units,
+                      source_path: str = "") -> DeckData:
+    """A :class:`DeckData` in the model's ``units`` (a UnitSystem) for ``product`` of catalog
+    ``cat``: the ``variant`` and the ``topping`` (catalog length unit) select its tables."""
+    cu = cat["units"]
+    lu, su = cu["length"], cu.get("span", cu["length"])
+    L = lambda v: _si(v, lu, LENGTH_UNITS) / units.factor("length")  # noqa: E731
+    S = lambda v: _si(v, su, LENGTH_UNITS) / units.factor("length")  # noqa: E731
+    F = lambda v, u=cu["load"]: _si(v, u, LOAD_UNITS) / units.factor("force_per_area")  # noqa: E731
+    wu = cu.get("weight", cu["load"])
+    g = product.get("geometry", {})
+    kind = product["kind"]
+    d = DeckData(kind=kind, country=str(cat.get("country", "")), company=str(cat.get("company", "")),
+                 catalog=str(cat.get("title", "")), product=str(product["name"]), variant=variant,
+                 load_basis=str(cat.get("load_meaning", "")))
+    src = cat.get("source", {}) or {}
+    page = (product.get("source") or {}).get("page")
+    d.source = "; ".join(x for x in (str(src.get("document", "")), f"p.{page}" if page else "",
+                                     os.path.basename(source_path)) if x)
+    d.span_basis = "clear" if kind != "metal_deck" else "centres"
+    if cat.get("span_basis") in ("clear", "centres"):
+        d.span_basis = cat["span_basis"]
+    d.topping = L(topping)
+    if kind == "metal_deck":
+        d.h = L(g.get("hr", 0.0))
+        d.width = L(g.get("cover_width", 0.0))
+        d.rib_top, d.rib_bottom = L(g.get("rib_top", 0.0)), L(g.get("rib_bottom", 0.0))
+        d.pitch = L(g.get("pitch", 0.0))
+        var = next((v for v in product.get("variants", []) if v.get("name") == variant), {})
+        if var.get("t") is not None:
+            d.sheet_t = L(var["t"])
+        if var.get("weight") is not None:
+            d.unit_weight = F(var["weight"], wu)
+        hr = float(g.get("hr", 0.0) or 0.0)
+        cw = cu.get("concrete_weight", cu["load"])
+        for t in product.get("load_tables", []):
+            tt = t.get("total_thickness")
+            if tt is not None and abs(float(tt) - hr - topping) < 1e-6 and t.get("concrete_weight") is not None:
+                d.total_weight = F(t["concrete_weight"], cw) + d.unit_weight
+                break
+    else:
+        d.h = L(g.get("h", 0.0))
+        d.width = L(g.get("width", 0.0))
+        d.cores = int(g.get("cores", 0) or 0)
+        d.core_d = L(g.get("core_d", 0.0))
+        d.stem_top, d.stem_bottom = L(g.get("stem_top", 0.0)), L(g.get("stem_bottom", 0.0))
+        d.pitch = L(g.get("stem_spacing", 0.0))
+        d.flange_t = L(g.get("flange_t", 0.0))
+        if product.get("self_weight") is not None:
+            d.unit_weight = F(product["self_weight"], wu)
+        tw = (product.get("topping_weights") or {})
+        key = next((k for k in tw if abs(float(k) - topping) < 1e-6), None)
+        if key is not None:
+            d.total_weight = F(tw[key], wu)
+        elif topping <= 0 and product.get("self_weight") is not None:
+            d.total_weight = d.unit_weight
+    for t in product.get("load_tables", []):
+        if t.get("variant") != variant:
+            continue
+        tp = t.get("topping")
+        if tp is None and t.get("total_thickness") is not None:
+            tp = float(t["total_thickness"]) - float(g.get("hr", 0.0) or 0.0)
+        if tp is None or abs(float(tp) - topping) > 1e-6:
+            continue
+        n = len(t["loads"])
+        d.tables.append(DeckLoadTable(variant=variant, topping=L(tp), n_spans=int(t.get("n_spans", 0) or 0),
+                                      shoring=str(t.get("shoring", "")),
+                                      spans=[S(v) for v in t["spans"][:n]], loads=[F(v) for v in t["loads"]],
+                                      shore=[bool(x) for x in t.get("shore", [])][:n]))
+    notes = list(cat.get("basis", [])) + list(product.get("notes", []))
+    d.notes = "\n".join(str(x) for x in notes)
+    return d
+
+
+# ---------------------------------------------------------------------------- capacity
+def allowable_load(d: DeckData, span: float, n_spans: int = 1) -> Tuple[Optional[float], bool, str]:
+    """(allowable superimposed load, shoring needed while poured, how it was found) for a
+    panel of ``span`` (in the tables' basis) continuous over ``n_spans`` spans.  The tables
+    of the construction of ``d`` (shored / unshored) and of that number of spans (3 or more:
+    the 3-span table; a number not tabulated: the single span) are used; the value is the one
+    at the next tabulated span not shorter than ``span`` (no interpolation; where a table
+    rises from the span before it, that smaller value).  None: no table reaches the span and
+    no typed capacity covers it."""
+    rows = list(d.tables)
+    want = "shored" if d.shored else "unshored"
+    if any(t.shoring for t in rows):
+        rows = [t for t in rows if t.shoring in (want, "")] or rows
+    have = sorted({t.n_spans for t in rows})
+    if any(n > 0 for n in have):
+        n = min(max(int(n_spans), 1), max(have))
+        if n not in have:
+            n = 1 if 1 in have else min(have)
+        rows = [t for t in rows if t.n_spans == n]
+    best, shore, how = None, False, ""
+    tol = 1e-9 * max(span, 1.0)
+    for t in rows:
+        i0 = next((i for i, s in enumerate(t.spans[:len(t.loads)]) if s >= span - tol), None)
+        if i0 is None:
+            continue
+        # the next tabulated span not shorter than the span; a table that rises there (a
+        # misprint) gives the smaller value of the span before it
+        v = float(t.loads[i0])
+        if i0 > 0 and t.loads[i0 - 1] < v:
+            v = float(t.loads[i0 - 1])
+        sh = t.shore[i0] if i0 < len(t.shore) else False
+        if best is None or v < best:
+            best, shore = v, sh
+            how = "table" + (f", {t.n_spans} span(s)" if t.n_spans else "") + (f", {t.shoring}" if t.shoring else "")
+    if best is None and d.allowable is not None and (d.max_span is None or span <= d.max_span + tol):
+        best, how = float(d.allowable), "typed capacity"
+    return best, bool(shore), how

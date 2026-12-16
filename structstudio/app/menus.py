@@ -88,7 +88,7 @@ def _select_items(mode: str) -> List[Entry]:
     items += [
         ("Object Type", [(t, f"{s}.type.{t}") for t in OBJECT_TYPES]),
         ("Properties", [("Material Properties...", f"{s}.material"), ("Frame Sections...", f"{s}.frame_section"),
-                        ("Slab Sections...", f"{s}.slab_section"), ("Deck Sections...", f"{s}.deck_section"),
+                        ("Slab Sections...", f"{s}.slab_section"), ("Deck / Precast Sections...", f"{s}.deck_section"),
                         ("Wall Sections...", f"{s}.wall_section"), ("Point Springs...", f"{s}.point_spring"),
                         ("Line Springs...", f"{s}.line_spring"), ("Area Springs...", f"{s}.area_spring"),
                         ("Panel Zone...", f"{s}.panel_zone")]),
@@ -230,7 +230,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Section Properties", [("Frame Sections...", "define.frame_sections"),
                                 # (2026-12-16: one window for both, so one item)
                                 ("Slab / Wall Sections...", "define.slab_sections"),
-                                ("Deck Sections...", "define.deck_sections"),
+                                ("Deck / Precast Sections...", "define.deck_sections"),
                                 "-",
                                 ("Frame Nonlinear Hinges...", "define.hinges"),
                                 ("Panel Zone...", "define.panel_zone")]),
@@ -347,7 +347,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
                    ("Material Overwrites...", "assign.frame_material")]),
         # floors and walls have their own commands (pier / spandrel / wall hinge are
         # wall-only, deck / diaphragm / floor mesh slab-only); the common ones in both
-        ("Slab", [("Slab Section...", "assign.slab_section"), ("Deck Section...", "assign.deck_section"),
+        ("Slab", [("Slab Section...", "assign.slab_section"), ("Deck / Precast Section...", "assign.deck_section"),
                   ("Openings...", "assign.slab_openings"),
                   ("Stiffness Modifiers...", "assign.slab_modifiers"),
                   ("Thickness Overwrites...", "assign.thickness"),
@@ -479,6 +479,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
                                   ("Reset All Flexural Design Overwrites", "design.slab.reset_flex"),
                                   ("Reset All Punching Overwrites", "design.slab.reset_punch"),
                                   ("Delete Design Results", "design.slab.delete")]),
+        ("Deck / Precast Floor Check...", "design.deck.check"),
         "-",
         ("Live Load Reduction Factors...", "design.llrf"),
         ("Set Lateral Displacement Targets...", "design.drift_targets"),

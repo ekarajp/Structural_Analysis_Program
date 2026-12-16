@@ -299,13 +299,14 @@ def test_pm_every_command_is_available_by_context_or_planned_and_says_so(app, wi
     P-G); each of the others has "(planned)" in its own text (a command that is only off for
     now is grey too, and is not marked); 561 places in all (559 + Help > Installation Check
     and Support Bundle of round 7), 560 since Define > Slab Sections and Wall Sections became
-    one item (2026-12-16, the owner's choice: they opened the same window), the list of recent
-    files left out - Equilibrium Check (round 2) and Feature Status among them."""
+    one item (2026-12-16, the owner's choice: they opened the same window); 561 with Design >
+    Deck / Precast Floor Check, Define > Deck / Precast Sections built (224 planned) - the list of
+    recent files left out - Equilibrium Check (round 2) and Feature Status among them."""
     import re
     from structstudio.app import feature_status as fs
     rows = fs.inventory(window.menuBar())
     s = fs.summary(rows)
-    assert s[fs.PLANNED] == 225 and s["commands"] == 560
+    assert s[fs.PLANNED] == 224 and s["commands"] == 561
     assert s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == s["commands"]
     paths = [r["path"] for r in rows]
     assert "Analyze > Equilibrium Check..." in paths and "Help > Feature Status..." in paths
@@ -325,14 +326,14 @@ def test_pm_every_command_is_available_by_context_or_planned_and_says_so(app, wi
                 assert "(planned)" not in a.text(), a.text()
     for a in window.menuBar().actions():
         walk(a.menu())
-    assert marked == 225
+    assert marked == 224
     assert "Options > Auto Save Model..." in [r["path"] for r in rows if r["status"] == fs.AVAILABLE]
     off = [r["path"] for r in rows if r["status"] == fs.CONTEXT]
     assert "Edit > Undo" in off and all("(planned)" not in p for p in off)
     d = fs.FeatureStatusDialog(window)
-    assert f"{s['commands']} commands: {s[fs.AVAILABLE]} available, {s[fs.CONTEXT]} by context, 225 planned" in d.head.text()
+    assert f"{s['commands']} commands: {s[fs.AVAILABLE]} available, {s[fs.CONTEXT]} by context, 224 planned" in d.head.text()
     d.show_box.setCurrentText(fs.PLANNED)
-    assert d.table.rowCount() == 225
+    assert d.table.rowCount() == 224
     d.find.setText("equilibrium")
     d.show_box.setCurrentText("All")
     assert d.table.rowCount() == 1 and d.table.item(0, 1).text() == fs.AVAILABLE

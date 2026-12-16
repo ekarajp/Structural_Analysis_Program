@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Tuple
 
 from .base import q
+from .deck import DeckData
 
 
 MATERIAL_TYPES = ("Concrete", "Steel", "Rebar", "Tendon", "Aluminum", "Masonry", "Other")
@@ -427,6 +428,9 @@ class ShellSection:
     one_way_load: bool = field(default=False, metadata={
         "label": "One-way load (to beams crossing local 1)",
         "show_if": (("model_type", ("Membrane",)), ("type", ("Slab", "Deck"))), "hidden_value": False})
+    # the product of a deck section (Define > Deck / Precast Sections): a metal deck with concrete or
+    # precast units; its weight, thickness and one-way span are set from it (deck.apply_deck)
+    deck: Optional[DeckData] = field(default=None, metadata={"form": False})
 
     def __post_init__(self):
         # a known name written in another case / spacing ("membrane", "Shell Thick") is the

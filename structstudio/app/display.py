@@ -44,6 +44,7 @@ class DisplayOptions:
     area_local_axes: bool = False  # shell (floor / wall / ramp) local axes 1, 2, 3 at the centroid
     one_way_span: bool = True  # membrane floors: load direction arrows (span / cross / cantilever)
     membrane_gaps: bool = True  # membrane floors: parts no beam carries (red hatch)
+    deck_panels: bool = True  # deck / precast floors: the panels as laid (joints, cut panels, ribs)
     frame_ends: bool = False  # "i" / "j" at the frame ends and an arrow i -> j (turned on by Reverse Frame Connectivity)
     frame_end_letters: bool = True  # with frame_ends: the letters i / j beside the arrow (off: the arrows only)
     # ---- labels
@@ -129,6 +130,7 @@ GROUPS: List[Tuple[str, List[Tuple[str, str]]]] = [
                            ("null_lines", "Null lines"), ("rigid_links", "Rigid links"), ("floors", "Floors"),
                            ("one_way_span", "   membrane floor load arrows"),
                            ("membrane_gaps", "   membrane parts not carried (red hatch)"),
+                           ("deck_panels", "   deck / precast panels"),
                            ("walls", "Walls"), ("ramps", "Ramps"), ("openings", "Openings / null areas"),
                            ("load_panels", "Load panels (drawn load areas)"),
                            ("design_strips", "Design strips (slab design)"), ("strips_layer_a", "   layer A"),
