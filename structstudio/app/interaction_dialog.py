@@ -571,11 +571,17 @@ class InteractionDialog(QtWidgets.QDialog):
         box.setChecked(bool(self.sprefs.on))
         g = QtWidgets.QGridLayout(box)
         g.setVerticalSpacing(3)
+        # (owner's ask: say plainly what M3 / M2 are and what "auto" decides)
+        for k, t in enumerate(("Moment", "Frame sway (ACI 6.6.4.3)", "k (effective length)")):
+            h = QtWidgets.QLabel(t)
+            h.setStyleSheet("color: gray")
+            g.addWidget(h, 0, k)
         self.sway3, self.sway2 = QtWidgets.QComboBox(), QtWidgets.QComboBox()
         for w, ax, along in ((self.sway3, "M3", "2"), (self.sway2, "M2", "3")):
-            w.addItems((f"{ax}: auto (Q)", f"{ax}: nonsway", f"{ax}: sway"))
-            w.setToolTip(f"Sway along local {along}: auto - the story's Q <= 0.05 nonsway (ACI 318-19 6.6.4.3b, "
-                         "per combination from the analysis); or as you set it")
+            w.addItems(("Auto: by Q (Q <= 0.05: nonsway)", "Nonsway (braced)", "Sway (unbraced)"))
+            w.setToolTip(f"Does the story sway along local {along} (bending {ax})? Auto: the stability index Q = "
+                         "sum Pu x drift / (story shear x height) of each combination from the analysis - Q <= 0.05 "
+                         "nonsway, else sway (ACI 318-19 6.6.4.3b); no lateral load that way: sway. Or set it.")
         self.k3, self.k2 = QtWidgets.QDoubleSpinBox(), QtWidgets.QDoubleSpinBox()
         for w, ax in ((self.k3, "M3"), (self.k2, "M2")):
             w.setRange(0.0, 20.0)
@@ -583,12 +589,18 @@ class InteractionDialog(QtWidgets.QDialog):
             w.setSingleStep(0.05)
             w.setSpecialValueText("auto")
             w.setToolTip("Effective length factor k (auto: 1.0 nonsway; sway from the alignment chart)")
-        for row, (sw, kw) in enumerate(((self.sway3, self.k3), (self.sway2, self.k2))):
-            g.addWidget(sw, row, 0)
-            kr = QtWidgets.QHBoxLayout()
-            kr.addWidget(QtWidgets.QLabel("k"))
-            kr.addWidget(kw, 1)
-            g.addLayout(kr, row, 1)
+        for row, (sw, kw, txt, tip) in enumerate((
+                (self.sway3, self.k3, "M3 (about axis 3)",
+                 "M3: bending about local axis 3 - the column bends in its 1-2 plane, across its depth t3; "
+                 "the story sways along local 2"),
+                (self.sway2, self.k2, "M2 (about axis 2)",
+                 "M2: bending about local axis 2 - the column bends in its 1-3 plane, across its width t2; "
+                 "the story sways along local 3")), start=1):
+            lab = QtWidgets.QLabel(txt)
+            lab.setToolTip(tip)
+            g.addWidget(lab, row, 0)
+            g.addWidget(sw, row, 1)
+            g.addWidget(kw, row, 2)
         du = DisplayUnits.of(self.model)
         self.lf, ll = du.si_factor("coordinates"), du.label("coordinates")
         self.lu = QtWidgets.QDoubleSpinBox()
@@ -598,22 +610,19 @@ class InteractionDialog(QtWidgets.QDialog):
         self.lu.setSuffix(f" {ll}")
         self.lu.setToolTip("Unsupported length (auto: the length less the deepest beam at the top)")
         self.transverse = QtWidgets.QComboBox()
-        self.transverse.addItems(("Span loads: auto", "Span loads: yes (Cm 1.0)", "Span loads: no"))
+        self.transverse.addItems(("Span loads: auto", "Span loads: yes", "Span loads: no"))
         self.transverse.setToolTip("Loads along the column (Cm 1.0); auto: from its loads")
-        lu_row = QtWidgets.QHBoxLayout()
-        lu_row.addWidget(QtWidgets.QLabel("lu"))
-        lu_row.addWidget(self.lu, 1)
-        g.addLayout(lu_row, 2, 0)
-        g.addWidget(self.transverse, 2, 1)
+        g.addWidget(QtWidgets.QLabel("lu (clear height)"), 3, 0)
+        g.addWidget(self.lu, 3, 1)
+        g.addWidget(self.transverse, 3, 2)
         self.ei = QtWidgets.QComboBox()
         self.ei.addItems(("(EI)eff (a) 0.4 Ec Ig", "(EI)eff (b) 0.2 Ec Ig + Es Ise"))
         self.ei.setCurrentIndex(1 if self.sprefs.ei == "b" else 0)
         self.ei.setToolTip("ACI 318-19 6.6.4.4.4, divided by 1 + beta_dns (a composite column: AISC (EI)eff)")
-        g.addWidget(self.ei, 3, 0, 1, 2)
+        g.addWidget(self.ei, 4, 0, 1, 3)
         self.sinfo = QtWidgets.QLabel("")
         self.sinfo.setWordWrap(True)
-        g.addWidget(self.sinfo, 4, 0, 1, 2)
-        g.setColumnStretch(0, 1)
+        g.addWidget(self.sinfo, 5, 0, 1, 3)
         g.setColumnStretch(1, 1)
         self.sbox = box
         box.toggled.connect(self._slender_changed)
@@ -663,12 +672,12 @@ class InteractionDialog(QtWidgets.QDialog):
                 for ax, sw, k in (("3", inp.sway3, inp.k3), ("2", inp.sway2, inp.k2)):
                     r = SL.radius(self.model, name, ax)
                     if sw is None and not k:
-                        parts.append(f"M{ax}: k by Q (1.00 nonsway / {SL.k_of(self.model, name, ax, True, None):.2f} "
-                                     "sway)")
+                        parts.append(f"M{ax}: sway or not by Q (k 1.00 if nonsway, "
+                                     f"{SL.k_of(self.model, name, ax, True, None):.2f} if sway)")
                         continue
                     kk = SL.k_of(self.model, name, ax, bool(sw), k)
                     parts.append(f"M{ax}: k {kk:.2f}, k lu / r {kk * lu / r:.1f}" if r > 0 else f"M{ax}: -")
-                txt = f"lu {lu * self.lf:.3f}; " + "; ".join(parts)
+                txt = f"lu {lu * self.lf:.3f}. " + "; ".join(parts)
             elif name in self.model.frames:
                 txt = "Not vertical: slenderness not done"
         except Exception as exc:  # (an incomplete model: the window still opens)

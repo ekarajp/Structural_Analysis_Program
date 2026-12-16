@@ -527,7 +527,7 @@ def magnified(model, results, fname: str, cases: Optional[Sequence[str]] = None,
                         sPu = story_axial(model, results, fname, cn, cs, fc)
                         Q = sPu * f_
                         sway = bool(Q > Q_LIMIT)
-                        qnote = f"M{axis}: Q {Q:.3f} {'sway' if sway else 'nonsway'}"
+                        qnote = f"M{axis}: Q {Q:.3f} {'> 0.05 sway' if sway else '<= 0.05 nonsway'}"
                     res.notes.append(qnote)
                 h, r = depth(model, fname, axis), radius(model, fname, axis)
                 Mns, Ms, Mrs = g[k_idx], s[k_idx], rs[k_idx]

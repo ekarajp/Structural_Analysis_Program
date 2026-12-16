@@ -174,7 +174,7 @@ def test_sway_or_not_from_the_stability_index():
         sPu = sum(max(max(sum(fa * -_ends(r, c, n, 0) for n, fa in cases.items())), 0.0) for c in ("C0", "C6", "C12"))
         Q = sPu * th / V
         res = {x.combo: x for x in SL.magnified(m, r, "C12")}[combo]
-        assert f"M3: Q {Q:.3f} {'sway' if Q > 0.05 else 'nonsway'}" in res.notes
+        assert f"M3: Q {Q:.3f} {'> 0.05 sway' if Q > 0.05 else '<= 0.05 nonsway'}" in res.notes
         assert res.axes["3"].sway == (Q > 0.05)
     # no lateral load across local 3 (Y): Q not known - sway, on the safe side
     res = SL.magnified(m, r, "C12")[0]
@@ -238,7 +238,7 @@ def test_window_slenderness_kept_in_the_model(app):
     doc.results = r
     dl = InteractionDialog(m, ["C12", "C0"], r, doc=doc)
     rows = dl.table.rowCount()
-    assert rows == 2 and dl.table.item(0, 1).text() == "Mc" and "k by Q" in dl.sinfo.text()
+    assert rows == 2 and dl.table.item(0, 1).text() == "Mc" and "sway or not by Q" in dl.sinfo.text()
     dc0 = {dl.table.item(i, 0).text(): float(dl.table.item(i, 5).text()) for i in range(rows)}
     assert dl.sway3.currentIndex() == 0 and "M3: Q " in dl.table.item(0, 8).text()  # auto: from Q
     dl.sway3.setCurrentIndex(2)  # set to sway about M3: delta_s x delta shown, the D/C of U2 up
