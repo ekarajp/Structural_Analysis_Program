@@ -750,7 +750,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         mat = default_material(self.model, "concrete_slab") or (self.material.itemText(0) if self.material.count() else "")
         if not mat:
             return
-        name = "PLANK50+50" if "PLANK50+50" not in set(self.model.shell_sections) else self._new_name("PLANK")
+        name = "PLANK" if "PLANK" not in set(self.model.shell_sections) else self._new_name("PLANK")
         sec = ShellSection(name, mat, type="Deck", model_type="Membrane", one_way_load=True)
         sec.deck = D.typical_deck("solid_plank", self.model.units)
         self.table[name] = sec

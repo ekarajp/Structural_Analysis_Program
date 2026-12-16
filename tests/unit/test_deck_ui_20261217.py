@@ -77,7 +77,7 @@ def test_a_plank_to_start_from_and_typical_values_per_kind(app, tmp_path, monkey
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
     doc = _doc()
     dl = DeckSectionsDialog(doc)
-    assert dl.current == "PLANK50+50" and dl.typed.isChecked()
+    assert dl.current == "PLANK" and dl.typed.isChecked()
     d = dl._deck_from_form()
     assert d.kind == "solid_plank" and d.h == pytest.approx(0.05) and d.topping == pytest.approx(0.05)
     assert PC.designable(d) and "Computed" in dl.cap_label.text() and dl.cap_table.rowCount() == 3
@@ -88,7 +88,7 @@ def test_a_plank_to_start_from_and_typical_values_per_kind(app, tmp_path, monkey
     # the double-T is not offered
     assert dl.kind.findData("double_tee") < 0
     dl.accept()
-    assert "PLANK50+50" in doc.model.shell_sections
+    assert "PLANK" in doc.model.shell_sections
     # opened again: the plank is there, no second one
     dl2 = DeckSectionsDialog(doc)
     assert dl2.list.count() == 1
