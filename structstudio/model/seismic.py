@@ -194,6 +194,9 @@ def column_seismic_problems(model, frame: str, r) -> List[str]:
     than lo (seismic detailing on)."""
     if not seismic_on(model) or r is None:
         return []
+    spiral = (getattr(r, "ties_kind", "") or "") == "spiral"
+    if spiral and frame_kind(model) == "intermediate":
+        return []  # (2026-12-16: a spiral to Chapter 10 - 25.7.3 - is allowed in place of the hoops, 18.4.3.2)
     lim = column_limits(model, frame, r)
     if lim is None:
         return []
@@ -209,4 +212,18 @@ def column_seismic_problems(model, frame: str, r) -> List[str]:
             out.append(f"closer ties at the {where} over {_mm(le * L)} < lo {_mm(lo * L)} mm ({clause})")
     if mid is not None and r.tie_spacing * L > mid[0] + 1e-6:
         out.append(f"ties @{_over(r.tie_spacing * L, mid[0])} mm beyond lo ({mid[1]})")
+    if spiral:  # (2026-12-16) special: rho_s over lo, Table 18.7.5.4 (d), (e) - (f) with Pu
+        from .reinforcement import spiral_rho
+        f = model.frames.get(frame)
+        got = spiral_rho(model, r, f.section, (se if se > 0 else r.tie_spacing) * L) if f is not None else None
+        if got is not None:
+            d = 0.45 * (got["Ag"] / got["Ach"] - 1) * got["fc"] / got["fyt"]
+            e = 0.12 * got["fc"] / got["fyt"]
+            need = max(d, e)
+            if got["rho"] < need - 1e-9:
+                out.append(f"spiral rho_s over lo {got['rho'] * 100:.2f} % < {need * 100:.2f} % "
+                           f"(Table 18.7.5.4 (d), (e); ACI 318-19 18.7.5.4)")
+            if got["fc"] > 70.0 + 1e-6:
+                out.append("spiral: f'c > 70 MPa - Table 18.7.5.4 (f) 0.35 kf Pu / (fyt Ach) also applies "
+                           "(not checked: needs Pu)")
     return out

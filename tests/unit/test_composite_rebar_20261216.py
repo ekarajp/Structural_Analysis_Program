@@ -290,5 +290,78 @@ def test_a_spiral_drawn_as_one_helix():
     centre = (h[:, 0].max() + h[:, 0].min()) / 2, (h[:, 1].max() + h[:, 1].min()) / 2
     radii = [math.hypot(p[0] - centre[0], p[1] - centre[1]) for p in h]
     assert min(radii) == pytest.approx(0.305, abs=0.002) and max(radii) == pytest.approx(0.305, abs=0.002)
-    turns = (h[-1, 2] - h[0, 2]) / 0.1
-    assert len(h) == pytest.approx(turns * 36 + 1, abs=2)
+    # (and 1-1/2 extra turns at each end, a bar's width a turn - ACI 318-19 25.7.3.4: 54 points each)
+    main = h[54:-54]
+    turns = (main[-1, 2] - main[0, 2]) / 0.1
+    assert len(main) == pytest.approx(turns * 36 + 1, abs=2)
+    assert h[54, 2] - h[0, 2] == pytest.approx(1.5 * 0.010, abs=1e-6)
+
+
+# ------------------------------------------------------------------ (2026-12-16, third part) a spiral's
+# end turns and splices (ACI 318M-19 25.7.3.4-6, Table 25.7.3.6), Chapter 18 (18.4.3.2, Table 18.7.5.4)
+def _spiral(**kw):
+    base = dict(bars_2=0, bars_3=0, bars_total=8, ties_kind="spiral", tie_size="DB16", tie_spacing=0.045,
+                tie_material="SD40")
+    base.update(kw)
+    return _bars(**base)
+
+
+def test_spiral_end_turns_and_laps():
+    from structstudio.model.reinforcement import column_spiral_problems
+    m = _src("circle")
+    m.rebar_sizes["DB16"].area = 201e-6
+    assert column_spiral_problems(m, _spiral(), "SRC1") == []
+    assert column_spiral_problems(m, _spiral(spiral_end_turns=1.0), "SRC1") == [
+        "SRC1: spiral 1 extra turns at each end < 1-1/2 (ACI 318-19 25.7.3.4)"]
+    # a lap of DB16 (deformed, uncoated): max(48 x 16, 300) = 768 mm
+    assert column_spiral_problems(m, _spiral(spiral_splice="lap", spiral_lap=0.768), "SRC1") == []
+    assert column_spiral_problems(m, _spiral(spiral_splice="lap", spiral_lap=0.70), "SRC1") == [
+        "SRC1: spiral lap 700 mm < 768 mm (deformed bar: max(48 db, 300 mm); ACI 318-19 25.7.3.6)"]
+    # epoxy: 72 x 16 = 1152 mm; with standard hooks 48 db again
+    assert column_spiral_problems(m, _spiral(spiral_splice="lap", spiral_lap=0.80, spiral_epoxy=True), "SRC1") == [
+        "SRC1: spiral lap 800 mm < 1152 mm (deformed bar, epoxy: max(72 db, 300 mm); ACI 318-19 25.7.3.6)"]
+    assert column_spiral_problems(m, _spiral(spiral_splice="lap", spiral_lap=0.80, spiral_epoxy=True,
+                                             spiral_lap_hooked=True), "SRC1") == []
+    # fyt 500 MPa: no lap (mechanical or welded only); a mechanical splice is fine here
+    m.materials["SD40"].fy = 500000.0
+    assert "SRC1: spiral lap splice with fyt 500 MPa > 420 MPa - mechanical or welded only (ACI 318-19 25.7.3.5)" in \
+        column_spiral_problems(m, _spiral(spiral_splice="lap", spiral_lap=0.80), "SRC1")
+    assert column_spiral_problems(m, _spiral(spiral_splice="mechanical"), "SRC1") == []
+
+
+def test_spiral_in_seismic_frames():
+    from structstudio.model.column_rebar import ColumnRebar  # noqa: F401
+    from structstudio.model.seismic import column_seismic_problems, set_seismic_level
+    m = _src("circle")
+    m.rebar_sizes["DB16"].area = 201e-6
+    m.rebar_sizes["RB10"].area = 78.5e-6
+    # intermediate: a spiral to Chapter 10 in place of the hoops (18.4.3.2) - none of 18.4.3.3's spacing
+    set_seismic_level(m, "intermediate")
+    assert column_seismic_problems(m, "C0", _spiral(tie_spacing=0.30)) == []
+    # special: rho_s over lo, Table 18.7.5.4 (d), (e): RB10 SR24 (240 MPa) @ 50: 1.00 % < max(1.44, 0.12 x 28 / 240
+    # = 1.40) %
+    set_seismic_level(m, "special")
+    m.materials["SR24"].fy = 240000.0
+    r = _spiral(tie_size="RB10", tie_material="SR24", tie_spacing=0.05, tie_spacing_end=0.05)
+    got = column_seismic_problems(m, "C0", r)
+    assert "spiral rho_s over lo 1.00 % < 1.44 % (Table 18.7.5.4 (d), (e); ACI 318-19 18.7.5.4)" in got
+
+
+def test_spiral_details_dialog(app):
+    from PySide6 import QtCore
+    from structstudio.app import column_rebar_dialog as crd
+    m = _src("circle")
+    got = {}
+
+    def fill():
+        d = next(w for w in QtWidgets.QApplication.topLevelWidgets() if w.windowTitle() == "Spiral Details" and w.isVisible())
+        turns, splice, lap, hooked, epoxy, wire = d._widgets
+        turns.setValue(2.0)
+        splice.setCurrentIndex(splice.findData("lap"))
+        lap.setValue(800)
+        hooked.setChecked(True)
+        d.accept()
+    QtCore.QTimer.singleShot(50, fill)
+    got = crd.edit_spiral(None, {"spiral_end_turns": 1.5}, m)
+    assert got == {"spiral_end_turns": 2.0, "spiral_splice": "lap", "spiral_lap": pytest.approx(0.8),
+                   "spiral_lap_hooked": True, "spiral_epoxy": False, "spiral_wire": False}

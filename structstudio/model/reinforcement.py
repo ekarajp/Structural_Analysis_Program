@@ -291,6 +291,15 @@ class ColumnReinforcement:
     # (2026-12-16) the transverse bars: "" ties / hoops, "spiral" (round sections: one
     # continuous bar at the pitch ``tie_spacing``), "wire" deformed wire / welded wire
     ties_kind: str = ""
+    # (2026-12-16) a spiral's details (ACI 318-19 25.7.3.4-6): extra turns at each end; its
+    # splice - "" none (one length), "lap", "mechanical", "welded"; a lap's length, hooked ends,
+    # epoxy-coated; of wire (not bar)
+    spiral_end_turns: float = 1.5
+    spiral_splice: str = ""
+    spiral_lap: float = q("length", 0.0)
+    spiral_lap_hooked: bool = False
+    spiral_epoxy: bool = False
+    spiral_wire: bool = False
 
     def bar_count(self, circular: bool = False) -> int:
         if circular:
@@ -689,7 +698,66 @@ def column_spiral_problems(model, r, section: str) -> List[str]:
                            f"(0.45 (Ag/Ach - 1) f'c/fyt; ACI 318-19 25.7.3.3)")
         elif Dc > db:
             out.append(f"{section}: spiral rho_s not checked - f'c or the spiral's fy not given")
+    # 25.7.3.4 anchorage: 1-1/2 extra turns at each end
+    turns = getattr(r, "spiral_end_turns", 1.5)
+    if turns < 1.5 - 1e-9:
+        out.append(f"{section}: spiral {turns:g} extra turns at each end < 1-1/2 (ACI 318-19 25.7.3.4)")
+    # 25.7.3.5-6 splices
+    splice = getattr(r, "spiral_splice", "") or ""
+    if splice == "lap":
+        tm = model.materials.get(r.tie_material or "")
+        fyt = (getattr(tm, "fy", None) or 0.0) * model.units.factor("stress") / 1e6
+        if fyt > 420.0 + 1e-6:
+            out.append(f"{section}: spiral lap splice with fyt {fyt:.0f} MPa > 420 MPa - mechanical or welded "
+                       f"only (ACI 318-19 25.7.3.5)")
+        need, why = spiral_lap_need(sizes[r.tie_size], db, r)
+        lap = (getattr(r, "spiral_lap", 0.0) or 0.0) * L
+        if lap < need - 1e-6:
+            out.append(f"{section}: spiral lap {lap * 1000:.0f} mm < {need * 1000:.0f} mm ({why}; "
+                       f"ACI 318-19 25.7.3.6)")
     return out
+
+
+def spiral_rho(model, r, section: str, pitch: float) -> Optional[dict]:
+    """(2026-12-16) A spiral's rho_s at ``pitch`` (m) - its volume over the core's, out to out of
+    the spiral (one turn: Asp pi (Dc - db) per pi Dc^2 / 4 x s) - with Ag, Ach (m2), f'c, fyt
+    (MPa); None: not a round section or a size / strength not given."""
+    sec = model.frame_sections.get(section)
+    sizes = model.rebar_sizes
+    if sec is None or not sec.t3 or not is_round(sec) or r.tie_size not in sizes or pitch <= 0:
+        return None
+    L = model.units.factor("length")
+    S = model.units.factor("stress") / 1e6
+    db = sizes[r.tie_size].diameter * L
+    D = sec.t3 * L
+    Dc = D - 2 * (r.cover or 0.0) * L
+    fc = (getattr(model.materials.get(sec.material), "fc", None) or 0.0) * S
+    fyt = (getattr(model.materials.get(r.tie_material or ""), "fy", None) or 0.0) * S
+    if Dc <= db or fc <= 0 or fyt <= 0:
+        return None
+    asp = sizes[r.tie_size].area * model.units.factor("area") if getattr(sizes[r.tie_size], "area", 0) \
+        else math.pi * db * db / 4
+    ach = math.pi * Dc * Dc / 4
+    return {"rho": asp * math.pi * (Dc - db) / (ach * pitch), "Ag": math.pi * D * D / 4, "Ach": ach,
+            "fc": fc, "fyt": fyt}
+
+
+def spiral_lap_need(size, db: float, r) -> tuple:
+    """(m, why) - a spiral's lap length, ACI 318-19 Table 25.7.3.6 and at least 300 mm: deformed
+    bar uncoated 48 db; epoxy-coated 72 db, 48 db with standard hooks; deformed wire uncoated
+    48 db, epoxy 72 / 48 hooked; plain bar and plain wire 72 db, 48 db with standard hooks."""
+    plain = is_plain_bar(size)
+    hooked = bool(getattr(r, "spiral_lap_hooked", False))
+    epoxy = bool(getattr(r, "spiral_epoxy", False))
+    what = ("plain " if plain else "deformed ") + ("wire" if getattr(r, "spiral_wire", False) else "bar")
+    if plain:
+        k = 48 if hooked else 72
+    elif epoxy:
+        k = 48 if hooked else 72
+    else:
+        k = 48
+    need = max(0.300, k * db)
+    return need, f"{what}{', epoxy' if epoxy and not plain else ''}{', hooked' if hooked and k == 48 and (plain or epoxy) else ''}: max({k} db, 300 mm)"
 
 
 def column_steel_problems(model, r, section: str) -> List[str]:

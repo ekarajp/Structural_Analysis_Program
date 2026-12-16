@@ -40,6 +40,59 @@ def _as_own(r) -> ColumnRebar:
                           if k not in ("name", "auto_name", "notes")})
 
 
+SPIRAL_FIELDS = ("spiral_end_turns", "spiral_splice", "spiral_lap", "spiral_lap_hooked", "spiral_epoxy",
+                 "spiral_wire")
+
+
+def edit_spiral(parent, v: dict, model):
+    """(2026-12-16) Spiral Details: {field: value} or None (cancelled)."""
+    L = model.units.factor("length")
+    d = QtWidgets.QDialog(parent)
+    d.setWindowTitle("Spiral Details")
+    f = QtWidgets.QFormLayout(d)
+    turns = QtWidgets.QDoubleSpinBox()
+    turns.setRange(0.0, 5.0)
+    turns.setSingleStep(0.5)
+    turns.setValue(v.get("spiral_end_turns", 1.5))
+    f.addRow("Extra turns at each end", turns)
+    splice = QtWidgets.QComboBox()
+    for text, key in (("None (one length)", ""), ("Lap", "lap"), ("Mechanical", "mechanical"), ("Welded", "welded")):
+        splice.addItem(text, key)
+    splice.setCurrentIndex(max(0, splice.findData(v.get("spiral_splice", ""))))
+    f.addRow("Splice", splice)
+    lap = QtWidgets.QDoubleSpinBox()
+    lap.setRange(0.0, 5000.0)
+    lap.setDecimals(0)
+    lap.setSuffix(" mm")
+    lap.setValue((v.get("spiral_lap", 0.0) or 0.0) * L * 1000)
+    f.addRow("Lap length", lap)
+    hooked = QtWidgets.QCheckBox("Standard hooks at the lap's ends")
+    hooked.setChecked(bool(v.get("spiral_lap_hooked")))
+    epoxy = QtWidgets.QCheckBox("Epoxy-coated")
+    epoxy.setChecked(bool(v.get("spiral_epoxy")))
+    wire = QtWidgets.QCheckBox("Wire (not bar)")
+    wire.setChecked(bool(v.get("spiral_wire")))
+    for w in (hooked, epoxy, wire):
+        f.addRow("", w)
+
+    def on_splice(*_):
+        is_lap = splice.currentData() == "lap"
+        for w in (lap, hooked, epoxy):
+            w.setEnabled(is_lap)
+    splice.currentIndexChanged.connect(on_splice)
+    on_splice()
+    bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+    bb.accepted.connect(d.accept)
+    bb.rejected.connect(d.reject)
+    f.addRow(bb)
+    d._widgets = (turns, splice, lap, hooked, epoxy, wire)  # (for tests)
+    if not d.exec():
+        return None
+    return {"spiral_end_turns": turns.value(), "spiral_splice": splice.currentData() or "",
+            "spiral_lap": lap.value() / 1000 / L, "spiral_lap_hooked": hooked.isChecked(),
+            "spiral_epoxy": epoxy.isChecked(), "spiral_wire": wire.isChecked()}
+
+
 class _ColumnTab(QtWidgets.QWidget):
     """One column (a storey of the stack): its section, bars, ties and drawing."""
 
@@ -120,7 +173,16 @@ class _ColumnTab(QtWidgets.QWidget):
         for text, key in (("Ties / hoops", ""), ("Spiral", "spiral"), ("Deformed / welded wire", "wire")):
             self.ties_kind.addItem(text, key)
         self.ties_kind.setToolTip("Spiral: round sections, @ is its pitch")
-        tl.addRow("Kind", self.ties_kind)
+        self.spiral_btn = QtWidgets.QPushButton("Spiral...")
+        self.spiral_btn.setToolTip("Extra turns at the ends, splices (ACI 318-19 25.7.3.4-6)")
+        self.spiral_btn.clicked.connect(self._edit_spiral)
+        self.ties_kind.currentIndexChanged.connect(
+            lambda *_: self.spiral_btn.setEnabled(self.ties_kind.currentData() == "spiral"))
+        kr = QtWidgets.QHBoxLayout()
+        kr.addWidget(self.ties_kind, 1)
+        kr.addWidget(self.spiral_btn)
+        tl.addRow("Kind", kr)
+        self.spiral = {}
         self.legs_2.setToolTip("Legs along local 2")
         self.legs_3.setToolTip("Legs along local 3")
         lg = QtWidgets.QHBoxLayout()
@@ -234,6 +296,8 @@ class _ColumnTab(QtWidgets.QWidget):
         self.legs_3.setValue(max(2, r.tie_legs_3))
         self.tie_spacing.set_model_value(r.tie_spacing or 0.15 / L)
         self.ties_kind.setCurrentIndex(max(0, self.ties_kind.findData(getattr(r, "ties_kind", "") or "")))
+        self.spiral = {k: getattr(r, k) for k in SPIRAL_FIELDS}
+        self.spiral_btn.setEnabled(self.ties_kind.currentData() == "spiral")
         # (closer ties at the ends: the project's seismic detailing - on, at its spacing over lo
         # where not given; off, none - Design > Concrete Frame Design > Preferences)
         m = self.dialog.section_model()  # (lo is of the section chosen here)
@@ -269,6 +333,13 @@ class _ColumnTab(QtWidgets.QWidget):
         for w in (self.bars_2, self.bars_3, self.bars_total):
             w.setToolTip(w.toolTip().split(" (off")[0] + ("" if self.pattern else " (off: Edit Bars)"))
 
+    def _edit_spiral(self):
+        """(2026-12-16) The spiral's details: extra turns at the ends, its splice."""
+        v = edit_spiral(self, self.spiral, self.dialog.model)
+        if v is not None:
+            self.spiral = v
+            self.dialog.redraw()
+
     def read(self, r: ColumnRebar):
         """The bars of this tab into ``r``."""
         r.bar_size, r.tie_size = self.bar_size.size(), self.tie_size.size()
@@ -278,6 +349,8 @@ class _ColumnTab(QtWidgets.QWidget):
         r.tie_legs_2, r.tie_legs_3 = self.legs_2.value(), self.legs_3.value()
         r.tie_spacing = self.tie_spacing.model_value()
         r.ties_kind = self.ties_kind.currentData() or ""
+        for k, v in self.spiral.items():
+            setattr(r, k, v)
         if seismic_on(self.dialog.model):
             r.tie_spacing_end = self.tie_spacing_end.model_value()
             if self.end_std.isChecked():  # (lo at both ends: kept as the standard, not a length)

@@ -715,7 +715,9 @@ def _signature(r: ColumnReinforcement, circular: bool) -> tuple:
         (r.tie_size, r.tie_legs_2, r.tie_legs_3, round(r.tie_spacing, 9), round(r.tie_spacing_end, 9),
          round(r.end_length, 9) if r.tie_spacing_end else 0.0,
          round(getattr(r, "end_length_top", 0.0), 9) if r.tie_spacing_end else 0.0) + \
-        ((r.ties_kind,) if getattr(r, "ties_kind", "") else ())
+        ((r.ties_kind,) if getattr(r, "ties_kind", "") else ()) + \
+        ((round(r.spiral_end_turns, 9), r.spiral_splice, round(r.spiral_lap, 9), r.spiral_lap_hooked,
+          r.spiral_epoxy, r.spiral_wire) if getattr(r, "ties_kind", "") == "spiral" else ())
 
 
 # ------------------------------------------------------------------------- copying the bars

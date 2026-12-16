@@ -845,11 +845,19 @@ def _column_bars(model, name: str, out: Bars, above: Optional[str], below: Optio
     if spiral:  # (2026-12-16) a spiral: one bar round the bars at its pitch, from the first tie to the last
         rr = (d2 / 2 - c) / L
         z0, z1 = sts[0], sts[-1]
+        # (2026-12-16) the extra turns at each end (25.7.3.4) - close, a bar's width a turn
+        extra = max(0.0, getattr(r, "spiral_end_turns", 1.5) or 0.0)
+        tight = max(td / L, 1e-6)
+        n_x = int(math.ceil(extra * 36))
+        pts = [(z0 - tight * extra * k / n_x, -2 * math.pi * extra * k / n_x) for k in range(n_x, 0, -1)]
         n_pts = max(2, int(math.ceil((z1 - z0) / s_mid * 36)) + 1)
+        pts += [(z0 + (z1 - z0) * i / (n_pts - 1), 2 * math.pi * (z1 - z0) * i / (n_pts - 1) / s_mid)
+                for i in range(n_pts)]
+        th_end = pts[-1][1]
+        pts += [(z1 + tight * extra * k / n_x, th_end + 2 * math.pi * extra * k / n_x) for k in range(1, n_x + 1)]
         helix = []
-        for i in range(n_pts):
-            st_i = z0 + (z1 - z0) * i / (n_pts - 1)
-            th = 2 * math.pi * (st_i - z0) / s_mid
+        for st_i, th in pts:
+            st_i = min(max(st_i, 0.0), length)
             t_i = st_i / length if up > 0 else 1.0 - st_i / length
             helix.append(pl.at(t_i, rr * math.sin(th), rr * math.cos(th)))
         out.tie.append((np.array(helix), td, name, r.tie_size))
