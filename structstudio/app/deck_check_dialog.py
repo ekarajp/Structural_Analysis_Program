@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import copy
 
-from PySide6 import QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..design import deck_check as D
 from ..display_units import DisplayUnits
 
-COLUMNS = ("Floor", "Section", "Panel", "Span", "Spans", "Superimposed", "Allowable", "Ratio", "Result", "Note")
+COLUMNS = ("Floor", "Section", "Panel", "Span", "Spans", "Superimposed", "Allowable", "Ratio",
+           "Mu/phiMn", "Vu/phiVn", "Defl./limit", "Result", "Note")
+RESULT = COLUMNS.index("Result")
 
 
 def check_rows(model):
@@ -28,11 +30,15 @@ def check_rows(model):
             notes.append("cut panel")
         if c.how:
             notes.append(c.how)
+        if c.combo:
+            notes.append(f"strength: {c.combo}")
+        notes += c.notes
+        r3 = lambda v: "-" if v is None else f"{v:.3f}"  # noqa: E731
         out.append([c.area, c.section, str(c.panel + 1), f"{c.span * cf:.3f}", str(c.n_spans or "-"),
                     f"{c.load * lf:.3f}", "-" if c.allowable is None else f"{c.allowable * lf:.3f}",
-                    "-" if c.ratio is None else f"{c.ratio:.3f}", c.status, "; ".join(notes)])
-    n_ng = sum(1 for r in out if r[8] == "NG")
-    n_none = sum(1 for r in out if r[8] in ("No capacity", "No support"))
+                    r3(c.ratio), r3(c.mu_ratio), r3(c.vu_ratio), r3(c.defl_ratio), c.status, "; ".join(notes)])
+    n_ng = sum(1 for r in out if r[RESULT] == "NG")
+    n_none = sum(1 for r in out if r[RESULT] in ("No capacity", "No support"))
     summary = (f"{len(floors)} floor(s), {len(out)} span(s): {n_ng} fail, {n_none} without a "
                f"capacity or a support.  Loads: {du.label('area_load')}, spans: {du.label('coordinates')}.")
     return out, summary
@@ -112,6 +118,26 @@ class DeckCheckDialog(QtWidgets.QDialog):
         row.addStretch(1)
         lv.addLayout(row)
         self.tabs.addTab(sel, "Product Selection")
+
+        # the strength combinations (Mu, Vu): ticked ones; none ticked - all the model's
+        cmb = QtWidgets.QWidget()
+        cv = QtWidgets.QVBoxLayout(cmb)
+        cv.addWidget(QtWidgets.QLabel(
+            "Combinations for Mu and Vu (none ticked: all of the model's; the model has none: ACI 318-19 "
+            "5.3.1 - 1.4D, 1.2D + 1.6L + 0.5(Lr or S), 1.2D + 1.6(Lr or S) + 1.0L). Deflection: service loads "
+            "(dead and superimposed dead sustained, live / roof live / snow), ACI 318-19 Table 24.2.2."))
+        self.combo_list = QtWidgets.QListWidget()
+        chosen = set(getattr(model.design, "deck_combos", []) or [])
+        for n in model.load_combinations:
+            it = QtWidgets.QListWidgetItem(n)
+            it.setCheckState(QtCore.Qt.Checked if n in chosen else QtCore.Qt.Unchecked)
+            self.combo_list.addItem(it)
+        cv.addWidget(self.combo_list, 1)
+        self.combo_btn = QtWidgets.QPushButton("Use These and Check Again")
+        self.combo_btn.setEnabled(doc is not None)
+        self.combo_btn.clicked.connect(self.apply_combos)
+        cv.addWidget(self.combo_btn)
+        self.tabs.addTab(cmb, "Combinations")
         self.found = []
 
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
@@ -133,7 +159,7 @@ class DeckCheckDialog(QtWidgets.QDialog):
         for r, row in enumerate(rows):
             for k, text in enumerate(row):
                 it = QtWidgets.QTableWidgetItem(text)
-                if k == 8 and text != "OK":
+                if k == RESULT and text != "OK":
                     it.setForeground(QtGui.QColor(200, 30, 30) if text == "NG" else QtGui.QColor(170, 110, 0))
                 self.table.setItem(r, k, it)
         self.table.resizeColumnsToContents()
@@ -153,8 +179,21 @@ class DeckCheckDialog(QtWidgets.QDialog):
 
     def _filter(self, on):
         for r in range(self.table.rowCount()):
-            st = self.table.item(r, 8).text()
+            st = self.table.item(r, RESULT).text()
             self.table.setRowHidden(r, bool(on) and st in ("OK", "Cantilever"))
+
+    def apply_combos(self):
+        names = [self.combo_list.item(i).text() for i in range(self.combo_list.count())
+                 if self.combo_list.item(i).checkState() == QtCore.Qt.Checked]
+        if self.doc is None or names == list(getattr(self.model.design, "deck_combos", []) or []):
+            self.refresh()
+            return
+
+        def mutate(model):
+            model.design.deck_combos = list(names)
+        self.doc.edit(mutate)
+        self.model = self.doc.model
+        self.refresh()
 
     def find_variants(self):
         self.found = D.suggest_products(self.model)

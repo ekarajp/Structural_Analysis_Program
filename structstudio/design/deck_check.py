@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from ..model.deck import SUPERIMPOSED_TYPES, allowable_load
+from ..model.deck import SUPERIMPOSED_TYPES, allowable_load, deck_weight
 
 
 # ----------------------------------------------------------------------------- layout
@@ -206,6 +206,144 @@ class DeckCheck:
     how: str = ""
     cut: bool = False
     problems: List[str] = field(default_factory=list)  # a cut panel too narrow, a short bearing
+    # strength and deflection (when the product gives phi Mn, phi Vn, E and I)
+    mu_ratio: Optional[float] = None
+    vu_ratio: Optional[float] = None
+    defl_ratio: Optional[float] = None
+    combo: str = ""
+    notes: List[str] = field(default_factory=list)
+
+
+def area_gravity_loads(model, aname: str, types=None) -> Dict[str, float]:
+    """The gravity area loads on floor ``aname`` per pattern (force / area, down +): its own
+    area loads and the drawn load panels over it; ``types``: only patterns of these types."""
+    import numpy as np
+    from ..mesh.panel_loads import _overlap3
+    a = model.areas[aname]
+    P = np.array([model.points[p].xyz for p in a.points], float)
+    ptype = {n: getattr(p, "type", "") for n, p in model.load_patterns.items()}
+    by: Dict[str, float] = {}
+    for pl in model.panel_loads.values():
+        if pl.area is not None and pl.area != aname:
+            continue
+        if pl.area is None:
+            try:
+                if _overlap3(np.asarray(pl.points, float), P) <= 1e-9 * max(1.0, float(np.ptp(P, axis=0).max()) ** 2):
+                    continue
+            except Exception:
+                continue
+        for lc in pl.loads:
+            if types is not None and ptype.get(lc.pattern) not in types:
+                continue
+            if lc.direction in ("Gravity", "GravityProjected"):
+                v = max(float(lc.value_lower), float(lc.value_upper)) if lc.varying else float(lc.value)
+            elif lc.direction == "Z":
+                v = -(min(float(lc.value_lower), float(lc.value_upper)) if lc.varying else float(lc.value))
+            else:
+                continue
+            if v > 0:
+                by[lc.pattern] = by.get(lc.pattern, 0.0) + v
+    return by
+
+
+DEAD_TYPES = ("Dead", "SuperDead")
+LIVE_TYPES = ("Live", "ReducibleLive")
+ROOF_TYPES = ("RoofLive", "Snow")
+
+
+def combo_factor_sets(model, name: str, depth: int = 0) -> List[Dict[str, float]]:
+    """The pattern factors of combination or case ``name``: one set per alternative (an
+    envelope gives one per item; a linear add the sums of its items' alternatives)."""
+    from ..model.loads import combo_kind
+    if depth > 8:
+        return []
+    if name in model.load_combinations:
+        c = model.load_combinations[name]
+        parts = [[{p: f * it.scale for p, f in s.items()} for s in combo_factor_sets(model, it.name, depth + 1)]
+                 for it in c.items]
+        parts = [p for p in parts if p]
+        if not parts:
+            return []
+        if combo_kind(c.type) == "linearadd":
+            out = [{}]
+            for alts in parts:
+                new = []
+                for base in out:
+                    for s in alts:
+                        d = dict(base)
+                        for p, f in s.items():
+                            d[p] = d.get(p, 0.0) + f
+                        new.append(d)
+                out = new[:64]
+            return out
+        return [s for alts in parts for s in alts]  # envelope / others: each item on its own
+    case = model.load_cases.get(name)
+    loads = getattr(case, "loads", None) if case is not None else None
+    return [dict(loads)] if loads else []
+
+
+def strength_combos(model) -> List[Tuple[str, Dict[str, float]]]:
+    """[(name, {pattern: factor})] of the strength check: the combinations chosen in Design >
+    Deck / Precast Floor Check (none chosen: all the model's), each alternative of an envelope
+    on its own; the model has none: ACI 318-19 5.3.1 (a)-(c) from the patterns' types
+    (1.4D; 1.2D + 1.6L + 0.5(Lr or S); 1.2D + 1.6(Lr or S) + 1.0L)."""
+    chosen = [c for c in getattr(model.design, "deck_combos", []) or [] if c in model.load_combinations]
+    names = chosen or list(model.load_combinations)
+    out = []
+    for n in names:
+        for k, s in enumerate(combo_factor_sets(model, n)):
+            out.append((n if k == 0 else f"{n} ({k + 1})", s))
+    if out:
+        return out
+    ptype = {n: p.type for n, p in model.load_patterns.items()}
+    D_ = [n for n, t in ptype.items() if t in DEAD_TYPES]
+    L_ = [n for n, t in ptype.items() if t in LIVE_TYPES]
+    R_ = [n for n, t in ptype.items() if t in ROOF_TYPES] or [None]
+    out.append(("1.4D", {p: 1.4 for p in D_}))
+    for r in R_:
+        s = {p: 1.2 for p in D_}
+        s.update({p: 1.6 for p in L_})
+        if r:
+            s[r] = 0.5
+        out.append(("1.2D+1.6L" + (f"+0.5{r}" if r else ""), s))
+        if r:
+            s = {p: 1.2 for p in D_}
+            s.update({p: 1.0 for p in L_})
+            s[r] = 1.6
+            out.append((f"1.2D+1.6{r}+1.0L", s))
+    return out
+
+
+def factored_load(model, aname: str, deck_weight: float) -> Tuple[float, str]:
+    """(the largest factored gravity load on the floor (force / area), its combination): the
+    area loads by pattern and the floor's own weight (product + concrete) in each pattern with a
+    self weight multiplier."""
+    loads = area_gravity_loads(model, aname)
+    best, which = 0.0, ""
+    for name, s in strength_combos(model):
+        w = 0.0
+        for p, f in s.items():
+            w += f * loads.get(p, 0.0)
+            pat = model.load_patterns.get(p)
+            if pat is not None and pat.self_weight_multiplier:
+                w += f * float(pat.self_weight_multiplier) * deck_weight
+        if w > best:
+            best, which = w, name
+    return best, which
+
+
+def service_loads(model, aname: str, deck_weight: float) -> Tuple[float, float]:
+    """(sustained, live) service loads (force / area): the floor's weight and the dead /
+    superimposed dead area loads; the live, roof live and snow area loads."""
+    loads = area_gravity_loads(model, aname)
+    ptype = {n: p.type for n, p in model.load_patterns.items()}
+    sw = max([float(p.self_weight_multiplier) for p in model.load_patterns.values()] + [0.0])
+    sus = sw * deck_weight + sum(v for p, v in loads.items() if ptype.get(p) in DEAD_TYPES)
+    live = sum(v for p, v in loads.items() if ptype.get(p) in LIVE_TYPES + ROOF_TYPES)
+    return sus, live
+
+
+LAMBDA_DELTA = 2.0  # ACI 318-19 24.2.4.1: xi = 2.0 (5 years or more), no compression steel
 
 
 def superimposed_load(model, aname: str) -> Tuple[float, List[Tuple[str, float]]]:
@@ -307,6 +445,50 @@ def _beyond(layouts, q, tol) -> bool:
     return False
 
 
+def _strength(model, an: str, d, pc, ck: "DeckCheck", weight: float) -> None:
+    """The moment, shear and deflection of a span (CYPECAD's checks; when the product gives
+    phi Mn, phi Vn, E and I): a unit simply supported over the span - a metal deck only on a
+    single span (a continuous one: its tables) - under the largest factored load of the
+    strength combinations (its own weight in the self weight patterns): Mu = wu l^2 / 8 with
+    l = clear + h, at most the centres (ACI 318-19 6.2.5.2), Vu = wu (clear / 2 - h / 2) (at
+    h / 2 from the face, 9.4.3.2 prestressed / 7.4.3.2); deflection 5 w l^4 / (384 E I) per
+    metre (E I / panel width): live alone <= l / 360, (1 + lambda) sustained + live <= l /
+    defl_total (Table 24.2.2, 24.2.4.1 lambda = 2.0; the camber of prestressed units is not
+    counted - on the safe side)."""
+    if not (d.phi_mn or d.phi_vn or (d.unit_E and d.unit_I)):
+        return
+    if d.kind == "metal_deck" and pc.n_spans > 1:
+        ck.notes.append("continuous deck: Mu, Vu, deflection from the tables only")
+        return
+    h = float(d.h) + float(d.topping or 0.0)
+    cc = pc.u1 - pc.u0
+    clear = pc.clear if pc.clear > 0 else cc
+    l = min(clear + h, cc)
+    wu, which = factored_load(model, an, weight)
+    ck.combo = which
+    if d.phi_mn:
+        Mu = wu * l * l / 8.0
+        ck.mu_ratio = Mu / float(d.phi_mn)
+        if ck.mu_ratio > 1.0 + 1e-9:
+            ck.problems.append("Mu over phi Mn")
+    if d.phi_vn:
+        Vu = wu * max(clear / 2.0 - h / 2.0, 0.0)
+        ck.vu_ratio = Vu / float(d.phi_vn)
+        if ck.vu_ratio > 1.0 + 1e-9:
+            ck.problems.append("Vu over phi Vn")
+    if d.unit_E and d.unit_I and d.width > 0:
+        EI = float(d.unit_E) * float(d.unit_I) / float(d.width)  # per metre of width
+        sus, live = service_loads(model, an, weight)
+        k = 5.0 * l ** 4 / (384.0 * EI)
+        r_live = k * live / (l / 360.0)
+        r_tot = k * ((1.0 + LAMBDA_DELTA) * sus + live) / (l / float(d.defl_total or 240.0))
+        ck.defl_ratio = max(r_live, r_tot)
+        if ck.defl_ratio > 1.0 + 1e-9:
+            ck.problems.append("deflection over its limit")
+    if ck.problems and ck.status == "OK":
+        ck.status = "NG"
+
+
 def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[dict] = None) -> List[DeckCheck]:
     """The check of every span of every panel of the deck floors (``areas``: these only;
     ``decks``: {section: product} tried in place of the sections' own).  A span fails (NG)
@@ -332,6 +514,8 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
         a = model.areas[an]
         d = decks.get(a.section) or model.shell_sections[a.section].deck
         w, _ = superimposed_load(model, an)
+        mat = model.materials.get(model.shell_sections[a.section].material)
+        wts = deck_weight(d, float(getattr(mat, "weight_density", 0.0) or 0.0) if mat is not None else 0.0)
         for pan in lay.panels:
             vm = 0.5 * (pan.v0 + pan.v1)
             narrow = []
@@ -360,13 +544,19 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
                     continue
                 allow, shore, how = allowable_load(d, L, pc.n_spans)
                 if allow is None:
-                    out.append(DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "No capacity",
-                                         shore, cut=pan.cut, problems=probs))
+                    ck = DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "No capacity",
+                                   shore, cut=pan.cut, problems=probs)
+                    _strength(model, an, d, pc, ck, wts)
+                    if ck.mu_ratio is not None or ck.vu_ratio is not None:  # (a typed strength: its result)
+                        ck.status = "NG" if ck.problems else "OK"
+                    out.append(ck)
                     continue
                 ratio = w / allow if allow > 0 else math.inf
                 ok = ratio <= 1.0 + 1e-9 and not probs
-                out.append(DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, allow, ratio,
-                                     "OK" if ok else "NG", shore, how, pan.cut, probs))
+                ck = DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, allow, ratio,
+                               "OK" if ok else "NG", shore, how, pan.cut, probs)
+                _strength(model, an, d, pc, ck, wts)
+                out.append(ck)
     return out
 
 

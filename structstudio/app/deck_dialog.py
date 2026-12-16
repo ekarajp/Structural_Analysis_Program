@@ -308,6 +308,30 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         f3.addRow(self.allow_on, row)
         form.addWidget(g3)
 
+        # (2026-12-16) the strength and stiffness of the units, as CYPECAD's data sheet: typed
+        # (the catalogs give load tables) - each one 0: that check is not made
+        g5 = QtWidgets.QGroupBox("Strength and stiffness of the units (0: not checked)")
+        f5 = QtWidgets.QFormLayout(g5)
+        mlab = f"{self.du.label('moment')}/{self.du.label('coordinates')}"
+        vlab = f"{self.du.label('force')}/{self.du.label('coordinates')}"
+        self.phi_mn, self.phi_vn = QtWidgets.QDoubleSpinBox(), QtWidgets.QDoubleSpinBox()
+        self.unit_E, self.unit_I = QtWidgets.QDoubleSpinBox(), QtWidgets.QDoubleSpinBox()
+        for w, suf, dec in ((self.phi_mn, mlab, 2), (self.phi_vn, vlab, 2), (self.unit_E, self.du.label("stress"), 0),
+                            (self.unit_I, "cm⁴", 0)):
+            w.setRange(0, 1e12)
+            w.setDecimals(dec)
+            w.setSuffix(" " + suf)
+            w.valueChanged.connect(self._refresh)
+        self.defl = QtWidgets.QComboBox()
+        self.defl.addItem("L/240 (no damage-prone partitions)", 240.0)
+        self.defl.addItem("L/480 (partitions likely damaged)", 480.0)
+        f5.addRow("phi Mn per width", self.phi_mn)
+        f5.addRow("phi Vn per width", self.phi_vn)
+        f5.addRow("E of the units' concrete", self.unit_E)
+        f5.addRow("I of one panel", self.unit_I)
+        f5.addRow("Deflection after partitions", self.defl)
+        form.addWidget(g5)
+
         g4 = QtWidgets.QGroupBox("Panels as laid (span along local axis 1 of each floor)")
         f4 = QtWidgets.QFormLayout(g4)
         self.lay_from = QtWidgets.QComboBox()
@@ -433,9 +457,11 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         old = self.table[self.current].deck
         for k in ("layout_from", "layout_offset", "shored"):
             setattr(d, k, getattr(old, k))
-        for k in ("min_width", "min_bearing"):  # (the catalog's, else as typed)
+        for k in ("min_width", "min_bearing", "unit_I"):  # (the catalog's, else as typed)
             if getattr(d, k) is None:
                 setattr(d, k, getattr(old, k))
+        for k in ("phi_mn", "phi_vn", "unit_E", "defl_total"):  # (typed: kept)
+            setattr(d, k, getattr(old, k))
         self.table[self.current].deck = d
         self._load(self.current)
 
@@ -578,6 +604,13 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             self.lay_from.setCurrentIndex(max(self.lay_from.findData(d.layout_from), 0))
             self.lay_off.setValue(float(d.layout_offset or 0.0) * self.du.factor("coordinates"))
             self.min_w.setValue(float(d.min_width or 0.0) * self.dim_f)
+            mf = self.du.factor("moment") / self.du.factor("coordinates")
+            vf = self.du.factor("force") / self.du.factor("coordinates")
+            self.phi_mn.setValue(float(d.phi_mn or 0.0) * mf)
+            self.phi_vn.setValue(float(d.phi_vn or 0.0) * vf)
+            self.unit_E.setValue(float(d.unit_E or 0.0) * self.du.factor("stress"))
+            self.unit_I.setValue(float(d.unit_I or 0.0) * self.model.units.factor("inertia") * 1e8)
+            self.defl.setCurrentIndex(max(self.defl.findData(float(d.defl_total or 240.0)), 0))
             self.min_bear.setValue(float(d.min_bearing or 0.0) * self.dim_f)
         finally:
             self._loading = False
@@ -654,6 +687,14 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         d.layout_offset = self.lay_off.value() / self.du.factor("coordinates")
         d.min_width = self.min_w.value() / self.dim_f if self.min_w.value() > 0 else None
         d.min_bearing = self.min_bear.value() / self.dim_f if self.min_bear.value() > 0 else None
+        mf = self.du.factor("moment") / self.du.factor("coordinates")
+        vf = self.du.factor("force") / self.du.factor("coordinates")
+        d.phi_mn = self.phi_mn.value() / mf if self.phi_mn.value() > 0 else None
+        d.phi_vn = self.phi_vn.value() / vf if self.phi_vn.value() > 0 else None
+        d.unit_E = self.unit_E.value() / self.du.factor("stress") if self.unit_E.value() > 0 else None
+        d.unit_I = (self.unit_I.value() * 1e-8 / self.model.units.factor("inertia")
+                    if self.unit_I.value() > 0 else None)
+        d.defl_total = float(self.defl.currentData() or 240.0)
         return d
 
     def _store(self):

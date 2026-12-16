@@ -107,6 +107,15 @@ class DeckData:
     allowable: Optional[float] = q("force_per_area", None)
     max_span: Optional[float] = q("length", None)
     tables: List[DeckLoadTable] = field(default_factory=list)
+    # strength and stiffness of the units (CYPECAD's data sheet; typed - or the catalog's):
+    # design moment and shear strength per metre of width (phi Mn: force x length / length =
+    # force; phi Vn: force / length), the moment of inertia of one panel and the modulus of its
+    # concrete - None: that check is not made
+    phi_mn: Optional[float] = q("force", None)
+    phi_vn: Optional[float] = q("force_per_length", None)
+    unit_I: Optional[float] = q("inertia", None)
+    unit_E: Optional[float] = q("stress", None)
+    defl_total: float = 240.0  # L / this after the partitions are fixed (240; 480: damage-prone)
     min_width: Optional[float] = q("length", None)  # the narrowest panel that may be cut (None: any)
     min_bearing: Optional[float] = q("length", None)  # precast units' minimum bearing (None: not checked)
     layout_from: str = "start"  # panels laid from the "start" / "end" of local 2, or "center"
@@ -395,6 +404,9 @@ def deck_from_product(cat: dict, product: dict, variant: str, topping: float, un
     for key in ("min_width", "min_bearing"):  # (when the catalog gives them)
         if g.get(key) is not None:
             setattr(d, key, L(g[key]))
+    props = product.get("properties") or {}
+    if props.get("I_cm4"):  # the moment of inertia of one unit (precast catalogs)
+        d.unit_I = float(props["I_cm4"]) * 1e-8 / units.factor("inertia")
     for t in product.get("load_tables", []):
         if t.get("variant") != variant:
             continue

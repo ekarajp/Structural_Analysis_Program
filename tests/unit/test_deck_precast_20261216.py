@@ -263,8 +263,9 @@ def test_check_dialog_rows(app, cats):
     _assign(m, _deck(m, cats))
     m.add_area_load("F1", "Live", 4.0)
     rows, summary = check_rows(m)
-    assert len(rows) == 6 and rows[0][8] == "OK" and "1 floor(s), 6 span(s): 0 fail" in summary
-    assert "shore at mid-span" in rows[0][9]
+    # (columns Mu / Vu / deflection added 16 Dec 2026: Result and Note moved to 11, 12)
+    assert len(rows) == 6 and rows[0][11] == "OK" and "1 floor(s), 6 span(s): 0 fail" in summary
+    assert "shore at mid-span" in rows[0][12]
     dl = DeckCheckDialog(m)
     assert dl.table.rowCount() == 6
     dl.close()
@@ -313,7 +314,66 @@ def test_check_dialog_tabs(app, cats):
     m = _model(xs=(3.0,))
     _assign(m, _deck(m, cats))
     dl = DeckCheckDialog(m)
-    assert dl.tabs.count() == 3 and dl.qty_table.rowCount() == 1
+    # (Spans, Quantities, Product Selection; Combinations added on purpose 16 Dec 2026)
+    assert dl.tabs.count() == 4 and dl.qty_table.rowCount() == 1
+    assert dl.combo_list.count() == len(m.load_combinations) and not dl.combo_btn.isEnabled()  # (no document)
     dl.find_variants()
     assert dl.sel_table.rowCount() == 1 and dl.sel_table.item(0, 2).text() == "1.00 mm"
     dl.close()
+
+
+# ------------------------------------------------- strength and deflection (CYPECAD's checks)
+def test_strength_and_deflection_of_precast_units(cats):
+    """HC 1200 wide on a 3 m bay: clear 3.0 - 0.3 (beam t2) = 2.7, h = 0.15 + 0.05: l = min(2.7 +
+    0.2, 3.0) = 2.9.  The model has no combinations: 1.2D + 1.6L governs (1.4D smaller).  The
+    floor's weight 320 kgf/m2 in Dead (self weight multiplier 1)."""
+    m = _model(xs=(3.0,))
+    h = _hc(m, cats)
+    h.phi_mn, h.phi_vn = 20.0, 40.0  # kN-m/m, kN/m
+    h.unit_E, h.unit_I = 30e6, 1.0e-4  # kN/m2, m4 per 1.2 m panel
+    _assign(m, h, "HC")
+    m.add_area_load("F1", "Live", 3.0)
+    m.add_area_load("F1", "Dead", 1.0)
+    wt = h.total_weight
+    sw = m.load_patterns["Dead"].self_weight_multiplier
+    wu = 1.2 * (1.0 + sw * wt) + 1.6 * 3.0
+    assert DC.factored_load(m, "F1", wt) == (pytest.approx(wu), "1.2D+1.6L")
+    c = DC.deck_checks(m)[0]
+    beam_w = m.frame_sections[next(f.section for f in m.frames.values() if f.type == "Beam")].t2
+    clear, hh = 3.0 - beam_w, 0.2
+    l = min(clear + hh, 3.0)
+    assert c.mu_ratio == pytest.approx(wu * l * l / 8 / 20.0)
+    assert c.vu_ratio == pytest.approx(wu * (clear / 2 - hh / 2) / 40.0)
+    EI = 30e6 * 1.0e-4 / 1.2
+    k = 5 * l ** 4 / (384 * EI)
+    sus = sw * wt + 1.0
+    assert c.defl_ratio == pytest.approx(max(k * 3.0 / (l / 360), k * (3 * sus + 3.0) / (l / 240)))
+    # a combination of the model's (chosen in the window): its factors
+    m.add_combination("U9", {"Dead": 1.0, "Live": 2.0})
+    m.design.deck_combos = ["U9"]
+    assert DC.factored_load(m, "F1", wt) == (pytest.approx(1.0 + sw * wt + 6.0), "U9")
+    h2 = m.shell_sections["HC"].deck
+    h2.phi_mn = 0.1  # far too small: the span fails, with the reason
+    c = DC.deck_checks(m)[0]
+    assert c.status == "NG" and "Mu over phi Mn" in c.problems
+
+
+def test_combination_factors_follow_cases_and_envelopes(cats):
+    m = _model(xs=(3.0,))
+    m.add_combination("A", {"Dead": 1.2, "Live": 1.6})
+    m.add_combination("B", {"Dead": 0.9})
+    env = m.add_combination("E", {"A": 1.0, "B": 1.0})
+    env.type = "Envelope"
+    for it in env.items:
+        it.is_combo = True
+    sets = DC.combo_factor_sets(m, "E")
+    assert {tuple(sorted(s.items())) for s in sets} == {(("Dead", 1.2), ("Live", 1.6)), (("Dead", 0.9),)}
+
+
+def test_continuous_deck_strength_from_the_tables(cats):
+    m = _model()
+    d = _deck(m, cats)
+    d.phi_mn, d.phi_vn = 10.0, 10.0
+    _assign(m, d)
+    cs = DC.deck_checks(m)
+    assert all(c.mu_ratio is None and "from the tables" in " ".join(c.notes) for c in cs)

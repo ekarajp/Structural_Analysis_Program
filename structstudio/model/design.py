@@ -69,6 +69,9 @@ class DesignPreferences:
     project: "ProjectSettings" = field(default_factory=_project_settings)
     slab_column_drift: SlabColumnDriftPrefs = field(default_factory=SlabColumnDriftPrefs)
     slab_model: SlabDesignModelPrefs = field(default_factory=SlabDesignModelPrefs)
+    # (2026-12-16) Deck / Precast Floor Check: the strength combinations (none: all the model's;
+    # the model has none: ACI 318-19 5.3.1 (a)-(c) from the patterns' types)
+    deck_combos: List[str] = field(default_factory=list)
     # reinforcement marks of the beam / column schedules (model.reinforcement); assigned to
     # the frames by Frame.reinforcement - a frame with a mark is checked with its bars
     beam_reinforcement: Dict[str, BeamReinforcement] = field(default_factory=dict)
