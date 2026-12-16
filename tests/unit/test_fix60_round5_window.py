@@ -300,13 +300,14 @@ def test_pm_every_command_is_available_by_context_or_planned_and_says_so(app, wi
     now is grey too, and is not marked); 561 places in all (559 + Help > Installation Check
     and Support Bundle of round 7), 560 since Define > Slab Sections and Wall Sections became
     one item (2026-12-16, the owner's choice: they opened the same window); 561 with Design >
-    Deck / Precast Floor Check, Define > Deck / Precast Sections built (224 planned) - the list of
+    Deck / Precast Floor Check, Define > Deck / Precast Sections built (224 planned), 562 with Concrete
+    Frame Design > Interaction Diagram - the list of
     recent files left out - Equilibrium Check (round 2) and Feature Status among them."""
     import re
     from structstudio.app import feature_status as fs
     rows = fs.inventory(window.menuBar())
     s = fs.summary(rows)
-    assert s[fs.PLANNED] == 224 and s["commands"] == 561
+    assert s[fs.PLANNED] == 224 and s["commands"] == 562
     assert s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == s["commands"]
     paths = [r["path"] for r in rows]
     assert "Analyze > Equilibrium Check..." in paths and "Help > Feature Status..." in paths

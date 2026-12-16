@@ -182,6 +182,11 @@ class _ColumnTab(QtWidgets.QWidget):
         kr.addWidget(self.ties_kind, 1)
         kr.addWidget(self.spiral_btn)
         tl.addRow("Kind", kr)
+        # (2026-12-16) the P-M capacity of these bars, with the analysis forces when there are any
+        self.ia_btn = QtWidgets.QPushButton("Interaction Diagram...")
+        self.ia_btn.setToolTip("P-M2-M3 capacity of this storey with the bars shown (ACI 318-19)")
+        self.ia_btn.clicked.connect(self._interaction)
+        tl.addRow("Capacity", self.ia_btn)
         self.spiral = {}
         self.legs_2.setToolTip("Legs along local 2")
         self.legs_3.setToolTip("Legs along local 3")
@@ -332,6 +337,12 @@ class _ColumnTab(QtWidgets.QWidget):
                                ("" if self.pattern else "  (no face bars)"))
         for w in (self.bars_2, self.bars_3, self.bars_total):
             w.setToolTip(w.toolTip().split(" (off")[0] + ("" if self.pattern else " (off: Edit Bars)"))
+
+    def _interaction(self):
+        from .interaction_dialog import InteractionDialog
+        r = self.dialog.column_value(self.frame)
+        InteractionDialog(self.dialog.section_model(), [self.frame], getattr(self.dialog.doc, "results", None),
+                          self, rebar=r).exec()
 
     def _edit_spiral(self):
         """(2026-12-16) The spiral's details: extra turns at the ends, its splice."""

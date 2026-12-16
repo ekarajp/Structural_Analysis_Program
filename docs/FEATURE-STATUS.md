@@ -2,7 +2,7 @@
 
 Written by `scripts/feature_status.py` from the menus of the program itself (an empty model open). The same list is in the program: Help > Feature Status.
 
-Commands: 561 - available 335, by context 2, planned 224
+Commands: 562 - available 336, by context 2, planned 224
 
 - **Available**: works in this build.
 - **By context**: there, but off until there is something for it (counted with an empty model open: Undo and Redo).
@@ -262,7 +262,7 @@ Commands: 561 - available 335, by context 2, planned 224
 - Edit > Undo  `Ctrl+Z`
 - Edit > Redo  `Ctrl+Y`
 
-## Available (335)
+## Available (336)
 
 - File > New Model...  `Ctrl+N`
 - File > Open...  `Ctrl+O`
@@ -546,6 +546,7 @@ Commands: 561 - available 335, by context 2, planned 224
 - Design > Concrete Frame Design > Remove Rebar from Selection
 - Design > Concrete Frame Design > Show Rebar Labels
 - Design > Concrete Frame Design > Show Rebar in 3D...
+- Design > Concrete Frame Design > Interaction Diagram...
 - Design > Concrete Frame Design > More Rebar Commands > Auto Tag Beams and Columns...
 - Design > Concrete Frame Design > More Rebar Commands > Lock Rebar of Selection
 - Design > Concrete Frame Design > More Rebar Commands > Unlock Rebar of Selection

@@ -191,6 +191,7 @@ class MenuCommandsMixin:
             # Design
             "design.slab.drift_check": self.slab_column_drift_check,
             "design.deck.check": self.design_deck_check,
+            "design.concrete.interaction": self.concrete_interaction,
             "design.slab.model": self.slab_design_model,
             "design.concrete.beam_schedule": self.beam_reinforcement_schedule,
             "design.concrete.column_schedule": self.column_reinforcement_schedule,
@@ -1502,6 +1503,21 @@ class MenuCommandsMixin:
         double-T - from a catalog (country, company) or typed in."""
         from .deck_dialog import DeckSectionsDialog
         DeckSectionsDialog(self.doc, self).exec()
+
+    def concrete_interaction(self):
+        """Design > Concrete Frame Design > Interaction Diagram: the P-M capacity of the selected
+        columns (all the columns with bars when none is selected) and, after an analysis, the
+        forces of the load combinations on it."""
+        from ..model.column_rebar import own_bars
+        from .interaction_dialog import InteractionDialog
+        m = self.doc.model
+        cols = [n for n, f in m.frames.items() if f.type == "Column" and own_bars(f) is not None]
+        sel = [n for n in self.state.frames if n in cols]
+        if not cols:
+            return QtWidgets.QMessageBox.information(
+                self, "Interaction Diagram", "No column has bars yet (Design > Concrete Frame Design > "
+                "Add/Edit Column Rebar).")
+        InteractionDialog(m, sel or cols, getattr(self.doc, "results", None), self).exec()
 
     def design_deck_check(self):
         """Design > Deck / Precast Floor Check: the superimposed load on each panel span against
