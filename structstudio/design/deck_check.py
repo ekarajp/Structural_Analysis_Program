@@ -95,16 +95,19 @@ def _frame_width(model, fname: str) -> float:
     return float(sec.t2 or sec.t3 or 0.0)
 
 
-def deck_layout(model, aname: str) -> Optional[DeckLayout]:
+def deck_layout(model, aname: str, deck=None) -> Optional[DeckLayout]:
     """The panels of deck floor ``aname`` (None: not a floor with a deck section): strips of
     the product's width across local 2, each one cut at the floor's edges, and along each
-    strip its spans between the frames that cross it (beams, in the floor's plane)."""
+    strip its spans between the frames that cross it (beams, in the floor's plane).
+    ``deck``: this product in place of the section's (a product tried by the design)."""
     import numpy as np
     from ..mesh.geometry import shell_axes
     from ..mesh.panel_loads import clip_segment_to_polygon, load_frame_ends, receivers_in_panel
     a = model.areas.get(aname)
     sec = model.shell_sections.get(a.section) if a is not None and a.section else None
     d = getattr(sec, "deck", None) if sec is not None else None
+    if d is not None and deck is not None:
+        d = deck
     if d is None or a.type not in ("Floor", "Ramp") or a.is_opening:
         return None
     P = np.array([model.points[p].xyz for p in a.points], float)
@@ -190,6 +193,7 @@ class DeckCheck:
     shore: bool = False
     how: str = ""
     cut: bool = False
+    problems: List[str] = field(default_factory=list)  # a cut panel too narrow, a short bearing
 
 
 def superimposed_load(model, aname: str) -> Tuple[float, List[Tuple[str, float]]]:
@@ -225,7 +229,7 @@ def superimposed_load(model, aname: str) -> Tuple[float, List[Tuple[str, float]]
     return sum(by.values()), sorted(by.items())
 
 
-def continuous_spans(model, layouts: Dict[str, "DeckLayout"]) -> None:
+def continuous_spans(model, layouts: Dict[str, "DeckLayout"], decks: Optional[dict] = None) -> None:
     """A metal deck runs on over the beams into the next floor of the same section (the
     same span direction): the spans of a run across several floor objects are counted
     together (``DeckPiece.n_spans``)."""
@@ -233,7 +237,8 @@ def continuous_spans(model, layouts: Dict[str, "DeckLayout"]) -> None:
     ends = []  # (area, panel, piece, end 0/1, beam, 3D point)
     pieces = {}
     for an, lay in layouts.items():
-        d = model.shell_sections[model.areas[an].section].deck
+        sn = model.areas[an].section
+        d = (decks or {}).get(sn) or model.shell_sections[sn].deck
         if d.kind != "metal_deck":
             continue
         for pan in lay.panels:
@@ -274,37 +279,164 @@ def continuous_spans(model, layouts: Dict[str, "DeckLayout"]) -> None:
             pc.n_spans = max(n, 1)
 
 
-def deck_checks(model, areas: Optional[Sequence[str]] = None) -> List[DeckCheck]:
-    """The check of every span of every panel of the deck floors (``areas``: these only)."""
+def _beyond(layouts, q, tol) -> bool:
+    """Is 3D point ``q`` on a deck floor (of ``layouts``)?"""
+    import numpy as np
+    from ..mesh.panel_loads import point_in_poly2
+    for lay in layouts.values():
+        n = np.cross(lay.e1, lay.e2)
+        if abs(float((q - lay.origin) @ n)) > tol:
+            continue
+        P2 = getattr(lay, "_poly2", None)
+        if P2 is None:
+            continue
+        if point_in_poly2(np.array([(q - lay.origin) @ lay.e1, (q - lay.origin) @ lay.e2]), P2):
+            return True
+    return False
+
+
+def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[dict] = None) -> List[DeckCheck]:
+    """The check of every span of every panel of the deck floors (``areas``: these only;
+    ``decks``: {section: product} tried in place of the sections' own).  A span fails (NG)
+    when its superimposed load is over the allowable one, or for a problem of the panel: a cut
+    panel narrower than the product's narrowest (``min_width``), a precast unit whose bearing
+    (half the beam's width where the floor goes on past the beam, else its whole width) is
+    shorter than the product's ``min_bearing``."""
+    import numpy as np
     out = []
     names = list(areas) if areas is not None else list(model.areas)
+    decks = decks or {}
     layouts = {}
     for an in names:
-        lay = deck_layout(model, an)
+        a = model.areas.get(an)
+        lay = deck_layout(model, an, decks.get(a.section) if a is not None else None)
         if lay is not None:
+            P = np.array([model.points[p].xyz for p in a.points], float)
+            lay._poly2 = np.array([[(p - lay.origin) @ lay.e1, (p - lay.origin) @ lay.e2] for p in P])
             layouts[an] = lay
-    continuous_spans(model, layouts)
+    continuous_spans(model, layouts, decks)
+    tol = max(getattr(model.options, "merge_tolerance", 1e-3), 1e-9) * 2
     for an, lay in layouts.items():
         a = model.areas[an]
-        d = model.shell_sections[a.section].deck
+        d = decks.get(a.section) or model.shell_sections[a.section].deck
         w, _ = superimposed_load(model, an)
         for pan in lay.panels:
+            vm = 0.5 * (pan.v0 + pan.v1)
+            narrow = []
+            if pan.cut and d.min_width and (pan.v1 - pan.v0) < float(d.min_width) * (1 - 1e-9):
+                narrow.append("cut panel narrower than the product's narrowest")
             for k, pc in enumerate(pan.pieces):
+                probs = list(narrow)
                 L = pc.clear if d.span_basis == "clear" else (pc.u1 - pc.u0)
                 fa, fb = pc.supports
+                if d.kind != "metal_deck" and d.min_bearing:
+                    for u, f, sgn in ((pc.u0, fa, -1.0), (pc.u1, fb, 1.0)):
+                        if not f:
+                            continue
+                        t2 = _frame_width(model, f)
+                        q = lay.origin + lay.e1 * (u + sgn * (0.5 * t2 + 2 * tol)) + lay.e2 * vm
+                        bearing = 0.5 * t2 if _beyond(layouts, q, tol) else t2
+                        if bearing < float(d.min_bearing) * (1 - 1e-9):
+                            probs.append(f"bearing on {f} shorter than the product's minimum")
                 if not fa and not fb:
-                    out.append(DeckCheck(an, a.section, pan.index, k, L, 0, w, None, None, "No support", cut=pan.cut))
+                    out.append(DeckCheck(an, a.section, pan.index, k, L, 0, w, None, None, "No support", cut=pan.cut,
+                                         problems=probs))
                     continue
                 if not (fa and fb):
                     out.append(DeckCheck(an, a.section, pan.index, k, pc.u1 - pc.u0, 0, w, None, None, "Cantilever",
-                                         cut=pan.cut))
+                                         cut=pan.cut, problems=probs))
                     continue
                 allow, shore, how = allowable_load(d, L, pc.n_spans)
                 if allow is None:
                     out.append(DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "No capacity",
-                                         shore, cut=pan.cut))
+                                         shore, cut=pan.cut, problems=probs))
                     continue
                 ratio = w / allow if allow > 0 else math.inf
+                ok = ratio <= 1.0 + 1e-9 and not probs
                 out.append(DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, allow, ratio,
-                                     "OK" if ratio <= 1.0 + 1e-9 else "NG", shore, how, pan.cut))
+                                     "OK" if ok else "NG", shore, how, pan.cut, probs))
+    return out
+
+
+# ------------------------------------------------------------------------ quantities
+@dataclass
+class DeckQuantity:
+    section: str
+    product: str
+    full: int  # panels of the product's width (precast: units, one per span)
+    cut: int
+    length_full: float  # their total length along the span
+    length_cut: float
+    area: float  # floor covered
+
+
+def deck_quantities(model) -> List[DeckQuantity]:
+    """Panels per deck section: whole and cut, their count and total length (a metal deck:
+    one panel per strip of a floor; precast units: one per span between two beams)."""
+    out: Dict[str, DeckQuantity] = {}
+    for an in model.areas:
+        lay = deck_layout(model, an)
+        if lay is None:
+            continue
+        sn = model.areas[an].section
+        d = model.shell_sections[sn].deck
+        q = out.setdefault(sn, DeckQuantity(sn, " ".join(x for x in (d.product, d.variant) if x) or "typed",
+                                            0, 0, 0.0, 0.0, 0.0))
+        for pan in lay.panels:
+            units = [pc for pc in pan.pieces] if d.kind == "metal_deck" else \
+                [pc for pc in pan.pieces if pc.supports[0] or pc.supports[1]] or pan.pieces
+            if d.kind == "metal_deck":
+                n, length = (1 if pan.pieces else 0), sum(pc.u1 - pc.u0 for pc in pan.pieces)
+            else:
+                n, length = len(units), sum(pc.u1 - pc.u0 for pc in units)
+            if pan.cut:
+                q.cut += n
+                q.length_cut += length
+            else:
+                q.full += n
+                q.length_full += length
+            q.area += sum(pc.u1 - pc.u0 for pc in pan.pieces) * (pan.v1 - pan.v0)
+    return list(out.values())
+
+
+# ------------------------------------------------------------------------ selection
+def suggest_products(model, catalogs=None) -> List[Tuple[str, str, Optional[str], str]]:
+    """For each deck section from a catalog: [(section, its variant, the first variant of the
+    same product and concrete that passes every span of its floors - None: none passes -,
+    note)].  The variants are tried in the catalog's order, lightest first for a metal deck
+    (sheet weight)."""
+    from ..model import deck as D
+    cats = D.catalogs() if catalogs is None else catalogs
+    out = []
+    used = {a.section for a in model.areas.values()}
+    for sn, sec in model.shell_sections.items():
+        d = getattr(sec, "deck", None)
+        if d is None or sn not in used:
+            continue
+        if not d.product or d.edited:
+            out.append((sn, d.variant, None, "typed product: no catalog line to choose from"))
+            continue
+        found = next(((p, c, pr) for p, c in cats if c["country"] == d.country and c["company"] == d.company
+                      for pr in c["products"] if pr["name"] == d.product), None)
+        if found is None:
+            out.append((sn, d.variant, None, "the catalog of this product is not installed"))
+            continue
+        path, cat, prod = found
+        topping = d.topping * model.units.factor("length") / D.LENGTH_UNITS[cat["units"]["length"]]
+        variants = D.product_variants(prod)
+        if prod["kind"] == "metal_deck":
+            wt = {v.get("name"): float(v.get("weight") or 0) for v in prod.get("variants", [])}
+            variants.sort(key=lambda v: wt.get(v, 0.0))
+        pick = None
+        for v in variants:
+            nd = D.deck_from_product(cat, prod, v, round(topping, 6), model.units, path)
+            if not nd.tables:
+                continue
+            for k in ("layout_from", "layout_offset", "shored", "min_width", "min_bearing", "allowable", "max_span"):
+                setattr(nd, k, getattr(d, k))
+            rows = [c for c in deck_checks(model, decks={sn: nd}) if c.section == sn]
+            if rows and all(c.status in ("OK", "Cantilever") for c in rows):
+                pick = v
+                break
+        out.append((sn, d.variant, pick, "" if pick else "no variant passes every span"))
     return out

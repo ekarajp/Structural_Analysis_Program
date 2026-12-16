@@ -263,7 +263,7 @@ def test_check_dialog_rows(app, cats):
     _assign(m, _deck(m, cats))
     m.add_area_load("F1", "Live", 4.0)
     rows, summary = check_rows(m)
-    assert len(rows) == 6 and rows[0][8] == "OK" and "1 floor(s), 6 span(s): 0 over" in summary
+    assert len(rows) == 6 and rows[0][8] == "OK" and "1 floor(s), 6 span(s): 0 fail" in summary
     assert "shore at mid-span" in rows[0][9]
     dl = DeckCheckDialog(m)
     assert dl.table.rowCount() == 6
@@ -276,3 +276,44 @@ def test_panels_drawn(app, cats):
     _assign(m, _deck(m, cats))
     acts = scene._deck_panel_actors(m, list(m.areas.values()))
     assert len(acts) == 3  # joints, the cut panel (5.0 = 5 x 0.9 + 0.5), the ribs
+
+
+def test_narrow_cut_panel_and_short_bearing(cats):
+    m = _model(xs=(3.0, 3.0), ys=(5.4,))
+    h = _hc(m, cats)
+    beam_w = m.frame_sections[next(f.section for f in m.frames.values() if f.type == "Beam")].t2
+    h.min_width = 0.7  # 5.4 = 4 x 1.2 + 0.6: the cut panel is too narrow
+    h.min_bearing = 0.6 * beam_w  # the interior beam gives each unit half its width
+    _assign(m, h, "HC")
+    cs = DC.deck_checks(m)
+    narrow = [c for c in cs if c.cut]
+    assert narrow and all("narrower" in " ".join(c.problems) and c.status == "NG" for c in narrow)
+    whole = [c for c in cs if not c.cut]
+    # each unit: one end on an edge beam (its whole width), the other on the interior beam (half)
+    assert all(sum("bearing" in p for p in c.problems) == 1 for c in whole)
+
+
+def test_quantities_and_product_selection(cats):
+    m = _model(xs=(3.0, 3.0), ys=(5.4,))
+    h = _hc(m, cats)
+    _assign(m, h, "HC")
+    q = DC.deck_quantities(m)
+    assert len(q) == 1 and (q[0].full, q[0].cut) == (8, 2)  # 4 whole + 1 cut per bay, 2 bays
+    assert q[0].length_full == pytest.approx(8 * 3.0) and q[0].area == pytest.approx(6.0 * 5.4)
+    m.add_area_load("F1", "Live", 3.0)
+    m.add_area_load("F2", "Live", 3.0)
+    # the synthetic line has one variant: it passes (3 m clear-ish spans, table from 4 m)
+    assert DC.suggest_products(m) == [("HC", "8 strands", "8 strands", "")]
+    m.add_area_load("F1", "Live", 20.0)
+    assert DC.suggest_products(m)[0][2] is None
+
+
+def test_check_dialog_tabs(app, cats):
+    from structstudio.app.deck_check_dialog import DeckCheckDialog
+    m = _model(xs=(3.0,))
+    _assign(m, _deck(m, cats))
+    dl = DeckCheckDialog(m)
+    assert dl.tabs.count() == 3 and dl.qty_table.rowCount() == 1
+    dl.find_variants()
+    assert dl.sel_table.rowCount() == 1 and dl.sel_table.item(0, 2).text() == "1.00 mm"
+    dl.close()

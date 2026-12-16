@@ -107,6 +107,8 @@ class DeckData:
     allowable: Optional[float] = q("force_per_area", None)
     max_span: Optional[float] = q("length", None)
     tables: List[DeckLoadTable] = field(default_factory=list)
+    min_width: Optional[float] = q("length", None)  # the narrowest panel that may be cut (None: any)
+    min_bearing: Optional[float] = q("length", None)  # precast units' minimum bearing (None: not checked)
     layout_from: str = "start"  # panels laid from the "start" / "end" of local 2, or "center"
     layout_offset: float = q("length", 0.0)
     notes: str = ""
@@ -372,6 +374,13 @@ def deck_from_product(cat: dict, product: dict, variant: str, topping: float, un
         d.width = L(g.get("width", 0.0))
         d.cores = int(g.get("cores", 0) or 0)
         d.core_d = L(g.get("core_d", 0.0))
+        area = (product.get("properties") or {}).get("area_cm2")
+        if d.cores and not d.core_d and area and g.get("h") and g.get("width"):
+            # (the catalog gives the cores' number, not their size: round cores of the void of
+            # the cross-section, h x width - area - the same net area, drawn and weighed)
+            void = float(g["h"]) * float(g["width"]) * LENGTH_UNITS[lu] ** 2 - float(area) * 1e-4
+            if void > 0:
+                d.core_d = math.sqrt(4.0 * void / (d.cores * math.pi)) / units.factor("length")
         d.stem_top, d.stem_bottom = L(g.get("stem_top", 0.0)), L(g.get("stem_bottom", 0.0))
         d.pitch = L(g.get("stem_spacing", 0.0))
         d.flange_t = L(g.get("flange_t", 0.0))
@@ -383,6 +392,9 @@ def deck_from_product(cat: dict, product: dict, variant: str, topping: float, un
             d.total_weight = F(tw[key], wu)
         elif topping <= 0 and product.get("self_weight") is not None:
             d.total_weight = d.unit_weight
+    for key in ("min_width", "min_bearing"):  # (when the catalog gives them)
+        if g.get(key) is not None:
+            setattr(d, key, L(g[key]))
     for t in product.get("load_tables", []):
         if t.get("variant") != variant:
             continue

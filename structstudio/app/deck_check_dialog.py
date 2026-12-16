@@ -1,11 +1,15 @@
 """Design > Deck / Precast Floor Check: every span of every panel of the deck / precast floors -
-the superimposed service load against the allowable load of the product's table."""
+the superimposed service load against the allowable load of the product's table, the cut
+panels and the bearings; the panels' quantities; and, for a catalog product, the first variant
+of its line (strands, deck thickness) that passes every span."""
 from __future__ import annotations
+
+import copy
 
 from PySide6 import QtGui, QtWidgets
 
-from ..display_units import DisplayUnits
 from ..design import deck_check as D
+from ..display_units import DisplayUnits
 
 COLUMNS = ("Floor", "Section", "Panel", "Span", "Spans", "Superimposed", "Allowable", "Ratio", "Result", "Note")
 
@@ -14,9 +18,10 @@ def check_rows(model):
     """(rows of text, summary) for the window and the tests."""
     du = DisplayUnits.of(model)
     cf, lf = du.factor("coordinates"), du.factor("area_load")
-    out, worst = [], {}
+    out, floors = [], set()
     for c in D.deck_checks(model):
-        notes = []
+        floors.add(c.area)
+        notes = list(c.problems)
         if c.shore:
             notes.append("shore at mid-span while poured")
         if c.cut:
@@ -26,29 +31,102 @@ def check_rows(model):
         out.append([c.area, c.section, str(c.panel + 1), f"{c.span * cf:.3f}", str(c.n_spans or "-"),
                     f"{c.load * lf:.3f}", "-" if c.allowable is None else f"{c.allowable * lf:.3f}",
                     "-" if c.ratio is None else f"{c.ratio:.3f}", c.status, "; ".join(notes)])
-        w = worst.get(c.area)
-        if c.status in ("NG", "No capacity", "No support") or w is None:
-            worst[c.area] = c.status if w in (None, "OK", "Cantilever") else w
     n_ng = sum(1 for r in out if r[8] == "NG")
     n_none = sum(1 for r in out if r[8] in ("No capacity", "No support"))
-    summary = (f"{len(worst)} floor(s), {len(out)} span(s): {n_ng} over the allowable load, {n_none} without a "
+    summary = (f"{len(floors)} floor(s), {len(out)} span(s): {n_ng} fail, {n_none} without a "
                f"capacity or a support.  Loads: {du.label('area_load')}, spans: {du.label('coordinates')}.")
     return out, summary
 
 
+def quantity_rows(model):
+    du = DisplayUnits.of(model)
+    cf = du.factor("coordinates")
+    af = cf * cf
+    return [[q.section, q.product, str(q.full), f"{q.length_full * cf:.2f}", str(q.cut), f"{q.length_cut * cf:.2f}",
+             f"{q.area * af:.2f}"] for q in D.deck_quantities(model)]
+
+
+def _table(headers, rows):
+    t = QtWidgets.QTableWidget(len(rows), len(headers))
+    t.setHorizontalHeaderLabels(headers)
+    t.verticalHeader().setVisible(False)
+    t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+    for r, row in enumerate(rows):
+        for k, text in enumerate(row):
+            t.setItem(r, k, QtWidgets.QTableWidgetItem("" if text is None else str(text)))
+    t.resizeColumnsToContents()
+    return t
+
+
 class DeckCheckDialog(QtWidgets.QDialog):
-    def __init__(self, model, parent=None):
+    def __init__(self, model, parent=None, doc=None):
         super().__init__(parent)
+        self.model, self.doc = model, doc
         self.setWindowTitle("Deck / Precast Floor Check")
-        self.resize(1000, 520)
-        rows, summary = check_rows(model)
+        self.resize(1050, 560)
         v = QtWidgets.QVBoxLayout(self)
-        head = QtWidgets.QLabel(summary)
-        head.setWordWrap(True)
-        v.addWidget(head)
+        self.head = QtWidgets.QLabel("")
+        self.head.setWordWrap(True)
+        v.addWidget(self.head)
+        self.tabs = QtWidgets.QTabWidget()
+        v.addWidget(self.tabs, 1)
+
+        spans = QtWidgets.QWidget()
+        sv = QtWidgets.QVBoxLayout(spans)
         self.only_ng = QtWidgets.QCheckBox("Only spans that fail or have no capacity")
-        v.addWidget(self.only_ng)
-        self.table = QtWidgets.QTableWidget(len(rows), len(COLUMNS))
+        self.only_ng.toggled.connect(self._filter)
+        sv.addWidget(self.only_ng)
+        self.table = QtWidgets.QTableWidget(0, len(COLUMNS))
+        sv.addWidget(self.table, 1)
+        note = QtWidgets.QLabel(
+            "Superimposed: the gravity area loads of the Dead, Super Dead, Live, Roof Live and Snow patterns on the "
+            "floor, unfactored, all at once (the product's self weight and its concrete are not in it). Allowable: "
+            "the product table at the next tabulated span not shorter than the span (no interpolation), for the "
+            "construction and the number of continuous spans of the deck. A preliminary check: the catalog's "
+            "own conditions (supports, bearing, concrete, fire rating) and the manufacturer's design govern.")
+        note.setWordWrap(True)
+        sv.addWidget(note)
+        self.tabs.addTab(spans, "Spans")
+
+        self.qty = QtWidgets.QWidget()
+        QtWidgets.QVBoxLayout(self.qty)
+        self.tabs.addTab(self.qty, "Quantities")
+
+        sel = QtWidgets.QWidget()
+        lv = QtWidgets.QVBoxLayout(sel)
+        lv.addWidget(QtWidgets.QLabel("The first variant of each catalog product (strands / deck thickness, same "
+                                      "concrete) that passes every span of its floors:"))
+        self.sel_table = QtWidgets.QTableWidget(0, 4)
+        self.sel_table.setHorizontalHeaderLabels(("Section", "Now", "Passes", "Note"))
+        self.sel_table.verticalHeader().setVisible(False)
+        self.sel_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        lv.addWidget(self.sel_table, 1)
+        row = QtWidgets.QHBoxLayout()
+        self.find_btn = QtWidgets.QPushButton("Find")
+        self.find_btn.clicked.connect(self.find_variants)
+        self.apply_btn = QtWidgets.QPushButton("Use the Variants Found")
+        self.apply_btn.setEnabled(False)
+        self.apply_btn.clicked.connect(self.apply_variants)
+        row.addWidget(self.find_btn)
+        row.addWidget(self.apply_btn)
+        row.addStretch(1)
+        lv.addLayout(row)
+        self.tabs.addTab(sel, "Product Selection")
+        self.found = []
+
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.refresh()
+
+    def refresh(self):
+        rows, summary = check_rows(self.model)
+        self.head.setText(summary if rows else
+                          "No floor has a deck / precast section (Define > Deck / Precast Sections, then "
+                          "Assign > Slab > Deck / Precast Section).")
+        self.table.clear()
+        self.table.setColumnCount(len(COLUMNS))
+        self.table.setRowCount(len(rows))
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
@@ -59,24 +137,60 @@ class DeckCheckDialog(QtWidgets.QDialog):
                     it.setForeground(QtGui.QColor(200, 30, 30) if text == "NG" else QtGui.QColor(170, 110, 0))
                 self.table.setItem(r, k, it)
         self.table.resizeColumnsToContents()
-        v.addWidget(self.table, 1)
-        note = QtWidgets.QLabel(
-            "Superimposed: the gravity area loads of the Dead, Super Dead, Live, Roof Live and Snow patterns on the "
-            "floor, unfactored, all at once (the product's self weight and its concrete are not in it). Allowable: "
-            "the product table at the next tabulated span not shorter than the span (no interpolation), for the "
-            "construction and the number of continuous spans of the deck. A preliminary check: the catalog's "
-            "own conditions (supports, bearing, concrete, fire rating) and the manufacturer's design govern.")
-        note.setWordWrap(True)
-        v.addWidget(note)
-        self.only_ng.toggled.connect(self._filter)
-        if not rows:
-            head.setText("No floor has a deck / precast section (Define > Deck / Precast Sections, then "
-                         "Assign > Slab > Deck / Precast Section).")
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
-        bb.rejected.connect(self.reject)
-        v.addWidget(bb)
+        self._filter(self.only_ng.isChecked())
+        lay = self.qty.layout()
+        while lay.count():
+            w = lay.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        du = DisplayUnits.of(self.model)
+        L, A = du.label("coordinates"), du.label("coordinates") + "²"
+        self.qty_table = _table(("Section", "Product", "Whole", f"Length ({L})", "Cut", f"Length ({L})",
+                                 f"Area ({A})"), quantity_rows(self.model))
+        lay.addWidget(self.qty_table)
+        lay.addWidget(QtWidgets.QLabel("A metal deck: one panel per strip of each floor; precast units: one per "
+                                       "span between two beams. Lengths along the span, between support centres."))
 
     def _filter(self, on):
         for r in range(self.table.rowCount()):
             st = self.table.item(r, 8).text()
             self.table.setRowHidden(r, bool(on) and st in ("OK", "Cantilever"))
+
+    def find_variants(self):
+        self.found = D.suggest_products(self.model)
+        self.sel_table.setRowCount(len(self.found))
+        for r, (sn, now, pick, note) in enumerate(self.found):
+            for k, text in enumerate((sn, now, pick or "-", note)):
+                self.sel_table.setItem(r, k, QtWidgets.QTableWidgetItem(text))
+        self.sel_table.resizeColumnsToContents()
+        self.apply_btn.setEnabled(self.doc is not None and any(p and p != now for _, now, p, _ in self.found))
+
+    def apply_variants(self):
+        from ..model import deck as MD
+        changes = {sn: pick for sn, now, pick, _ in self.found if pick and pick != now}
+        if not changes or self.doc is None:
+            return
+        cats = MD.catalogs()
+        new = {}
+        for sn, pick in changes.items():
+            d = self.model.shell_sections[sn].deck
+            found = next(((p, c, pr) for p, c in cats if c["country"] == d.country and c["company"] == d.company
+                          for pr in c["products"] if pr["name"] == d.product), None)
+            if found is None:
+                continue
+            path, cat, prod = found
+            topping = d.topping * self.model.units.factor("length") / MD.LENGTH_UNITS[cat["units"]["length"]]
+            nd = MD.deck_from_product(cat, prod, pick, round(topping, 6), self.model.units, path)
+            for k in ("layout_from", "layout_offset", "shored", "min_width", "min_bearing", "allowable", "max_span"):
+                setattr(nd, k, getattr(d, k))
+            new[sn] = nd
+
+        def mutate(model):
+            for sn, nd in new.items():
+                sec = model.shell_sections[sn]
+                sec.deck = copy.deepcopy(nd)
+                MD.apply_deck(model, sec)
+        self.doc.edit(mutate)
+        self.model = self.doc.model
+        self.refresh()
+        self.find_variants()

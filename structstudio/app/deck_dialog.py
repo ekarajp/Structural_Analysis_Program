@@ -40,6 +40,7 @@ class DeckPreview(QtWidgets.QWidget):
         super().__init__(parent)
         self.deck: Optional[D.DeckData] = None
         self.scale_text = ""
+        self.dim_f = 1000.0  # model length -> the unit shown
         self.setMinimumHeight(170)
 
     def set_deck(self, d: Optional[D.DeckData], scale_text: str = ""):
@@ -59,8 +60,9 @@ class DeckPreview(QtWidgets.QWidget):
         W = 2.0 * d.width
         H = d.h + max(d.topping, 0.0)
         m = 14.0
-        s = min((self.width() - 2 * m) / W, (self.height() - 2 * m - 16) / H)
-        x0 = (self.width() - W * s) / 2
+        right = 110.0  # room for the depths
+        s = min((self.width() - 2 * m - right) / W, (self.height() - 2 * m - 40) / H)
+        x0 = m + (self.width() - 2 * m - right - W * s) / 2
         yb = self.height() - m - 16  # bottom of the units
         X = lambda x: x0 + x * s  # noqa: E731
         Y = lambda y: yb - y * s  # noqa: E731
@@ -107,6 +109,29 @@ class DeckPreview(QtWidgets.QWidget):
                             p.drawEllipse(QtCore.QPointF(X(cx), Y(d.h / 2)), r, r)
         p.setPen(QtGui.QPen(QtGui.QColor(200, 40, 40), 1, QtCore.Qt.DashLine))
         p.drawLine(QtCore.QPointF(X(d.width), Y(0) + 4), QtCore.QPointF(X(d.width), Y(H) - 4))
+        # dimensions: the panel width over the first panel, the depths at the right end
+        txt = pal.color(QtGui.QPalette.Text)
+        p.setPen(QtGui.QPen(txt, 1))
+        f = self.dim_f
+        yt = Y(H) - 7
+        p.drawLine(QtCore.QPointF(X(0), yt), QtCore.QPointF(X(d.width), yt))
+        for xx in (X(0), X(d.width)):
+            p.drawLine(QtCore.QPointF(xx, yt - 4), QtCore.QPointF(xx, yt + 4))
+        p.drawText(QtCore.QRectF(X(0), yt - 18, d.width * s, 14), QtCore.Qt.AlignCenter,
+                   f"{d.width * f:.0f}")
+        xr = X(W) + 4
+        marks = [(0.0, d.h, "hr" if d.kind == "metal_deck" else "h")]
+        if d.topping > 0:
+            marks.append((d.h, H, "tc" if d.kind == "metal_deck" else "topping"))
+        for y0_, y1_, name in marks:
+            p.drawLine(QtCore.QPointF(xr, Y(y0_)), QtCore.QPointF(xr, Y(y1_)))
+            p.drawText(QtCore.QPointF(xr + 3, (Y(y0_) + Y(y1_)) / 2 + 4), f"{name} {(y1_ - y0_) * f:.0f}")
+        if d.kind == "metal_deck" and d.pitch > 0:
+            p.drawText(QtCore.QPointF(X(d.width) + 6, Y(0) + 13),
+                       f"ribs @ {d.pitch * f:.0f}, {d.rib_top * f:.0f} / {d.rib_bottom * f:.0f}")
+        if d.kind == "hollow_core" and d.cores:
+            p.drawText(QtCore.QPointF(X(d.width) + 6, Y(0) + 13),
+                       f"{d.cores} cores per panel" + (f", round {d.core_d * f:.0f} (same void)" if d.core_d else ""))
         p.setPen(pal.color(QtGui.QPalette.Text))
         p.drawText(QtCore.QRectF(0, self.height() - 16, self.width(), 16), QtCore.Qt.AlignCenter,
                    self.scale_text or "")
@@ -167,6 +192,11 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         lay.addLayout(left, 1)
 
         right = QtWidgets.QVBoxLayout()
+        # the section as chosen, always in sight (above the form, not scrolled away)
+        self.preview = DeckPreview()
+        self.preview.setMinimumHeight(190)
+        self.preview.dim_f = self.dim_f
+        right.addWidget(self.preview)
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         body = QtWidgets.QWidget()
@@ -290,10 +320,18 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.lay_off.setSuffix(" " + self.du.label("coordinates"))
         f4.addRow("Laid", self.lay_from)
         f4.addRow("Offset of the first joint", self.lay_off)
+        self.min_w = QtWidgets.QDoubleSpinBox()
+        self.min_bear = QtWidgets.QDoubleSpinBox()
+        for w in (self.min_w, self.min_bear):
+            w.setRange(0, 1e6)
+            w.setDecimals(1)
+            w.setSuffix(" " + self.dim_label)
+            w.setSpecialValueText("not checked")
+            w.valueChanged.connect(self._refresh)
+        f4.addRow("Narrowest cut panel", self.min_w)
+        f4.addRow("Minimum bearing (precast)", self.min_bear)
         form.addWidget(g4)
 
-        self.preview = DeckPreview()
-        form.addWidget(self.preview)
         self.source = QtWidgets.QLabel("")
         self.source.setWordWrap(True)
         self.source.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
@@ -393,7 +431,11 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         d = D.deck_from_product(c, p, self.variant.currentText(), float(self.top_choice.currentData()),
                                 self.model.units, path)
         old = self.table[self.current].deck
-        d.layout_from, d.layout_offset, d.shored = old.layout_from, old.layout_offset, old.shored
+        for k in ("layout_from", "layout_offset", "shored"):
+            setattr(d, k, getattr(old, k))
+        for k in ("min_width", "min_bearing"):  # (the catalog's, else as typed)
+            if getattr(d, k) is None:
+                setattr(d, k, getattr(old, k))
         self.table[self.current].deck = d
         self._load(self.current)
 
@@ -535,6 +577,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             self.max_span.setValue(float(d.max_span or 0.0) * self.du.factor("coordinates"))
             self.lay_from.setCurrentIndex(max(self.lay_from.findData(d.layout_from), 0))
             self.lay_off.setValue(float(d.layout_offset or 0.0) * self.du.factor("coordinates"))
+            self.min_w.setValue(float(d.min_width or 0.0) * self.dim_f)
+            self.min_bear.setValue(float(d.min_bearing or 0.0) * self.dim_f)
         finally:
             self._loading = False
         self._mode_widgets()
@@ -608,6 +652,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
                       if self.allow_on.isChecked() and self.max_span.value() > 0 else None)
         d.layout_from = self.lay_from.currentData()
         d.layout_offset = self.lay_off.value() / self.du.factor("coordinates")
+        d.min_width = self.min_w.value() / self.dim_f if self.min_w.value() > 0 else None
+        d.min_bearing = self.min_bear.value() / self.dim_f if self.min_bear.value() > 0 else None
         return d
 
     def _store(self):

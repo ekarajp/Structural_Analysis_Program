@@ -1507,7 +1507,7 @@ class MenuCommandsMixin:
         """Design > Deck / Precast Floor Check: the superimposed load on each panel span against
         the product's table (needs no analysis)."""
         from .deck_check_dialog import DeckCheckDialog
-        DeckCheckDialog(self.doc.model, self).exec()
+        DeckCheckDialog(self.doc.model, self, doc=self.doc).exec()
 
     def define_groups(self):
         m = self.doc.model
