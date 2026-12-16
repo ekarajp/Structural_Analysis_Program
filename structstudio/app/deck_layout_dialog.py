@@ -47,6 +47,9 @@ class DeckLayoutDialog(QtWidgets.QDialog):
         for k, t in LAYOUTS:
             self.layout_.addItem(t, k)
         f.addRow("Panels", self.layout_)
+        from .deck_dialog import LayoutSketch
+        self.sketch = LayoutSketch()
+        f.addRow(self.sketch)
         self.offset = QtWidgets.QDoubleSpinBox()
         self.offset.setRange(0.0, 1e6)
         self.offset.setDecimals(3)
@@ -68,6 +71,10 @@ class DeckLayoutDialog(QtWidgets.QDialog):
         self._show()
 
     def _show(self, *_):
+        lay = self.layout_.currentData()
+        self.sketch.setVisible(bool(lay))
+        if lay:
+            self.sketch.set_mode(lay)
         k = self.dir.currentData()
         for w, on in ((self.angle, k == "angle"), (self.beam, k == "beam"),
                       (self.offset, self.layout_.currentData() == "manual")):

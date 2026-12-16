@@ -215,6 +215,56 @@ class DeckPreview(QtWidgets.QWidget):
         return pts
 
 
+class LayoutSketch(QtWidgets.QWidget):
+    """(owner's ask) How the panels are arranged across a floor, for the option chosen: a floor
+    seen from above, local 2 across, the span (local 1) up; full panels grey, cut ones purple."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.mode = "start"
+        self.setFixedHeight(96)
+        self.setMinimumWidth(300)
+
+    def set_mode(self, mode: str):
+        self.mode = mode or "start"
+        self.update()
+
+    def paintEvent(self, _ev):
+        from ..design.deck_check import panel_bounds
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        pal = self.palette()
+        p.fillRect(self.rect(), pal.color(QtGui.QPalette.Base))
+        W, b = 4.4, 1.0
+        mode = self.mode
+        strips = panel_bounds(0.0, W, b, "start" if mode == "manual" else mode, 0.35 if mode == "manual" else 0.0)
+        x0, y0, h = 34.0, 18.0, self.height() - 40.0
+        s = (self.width() - x0 - 16.0) / W
+        for v0, v1 in strips:
+            cut = (v1 - v0) < b - 1e-6
+            p.setPen(QtGui.QPen(QtGui.QColor(70, 70, 70), 1))
+            p.setBrush(QtGui.QColor(158, 46, 184, 110) if cut else QtGui.QColor(190, 194, 202))
+            p.drawRect(QtCore.QRectF(x0 + v0 * s, y0, (v1 - v0) * s, h))
+            if not cut:
+                p.drawText(QtCore.QRectF(x0 + v0 * s, y0, (v1 - v0) * s, h), QtCore.Qt.AlignCenter, "b")
+        txt = pal.color(QtGui.QPalette.Text)
+        p.setPen(QtGui.QPen(txt, 1))
+        # the span (local 1) and the start / end of local 2
+        p.drawLine(QtCore.QPointF(14, y0 + h), QtCore.QPointF(14, y0))
+        p.drawLine(QtCore.QPointF(14, y0), QtCore.QPointF(10, y0 + 7))
+        p.drawLine(QtCore.QPointF(14, y0), QtCore.QPointF(18, y0 + 7))
+        p.drawText(QtCore.QPointF(2, y0 - 4), "span")
+        p.drawText(QtCore.QPointF(x0, self.height() - 6), "start")
+        fm = p.fontMetrics()
+        p.drawText(QtCore.QPointF(x0 + W * s - fm.horizontalAdvance("end"), self.height() - 6), "end")
+        if mode == "manual":  # (the distance to the first joint, over the floor)
+            y = y0 - 7
+            p.drawLine(QtCore.QPointF(x0, y), QtCore.QPointF(x0 + 0.35 * s, y))
+            for xx in (x0, x0 + 0.35 * s):
+                p.drawLine(QtCore.QPointF(xx, y - 3), QtCore.QPointF(xx, y + 3))
+            p.drawText(QtCore.QPointF(x0 + 0.35 * s + 5, y + 4), "first joint at this distance")
+
+
 def _spin(dec=2, suffix="", hi=1e9):
     w = QtWidgets.QDoubleSpinBox()
     w.setRange(0, hi)
@@ -443,6 +493,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.lay_from.currentIndexChanged.connect(self._changed)
         self.lay_off.valueChanged.connect(self._changed)
         f4.addRow("Panels", self.lay_from)
+        self.lay_sketch = LayoutSketch()
+        f4.addRow(self.lay_sketch)
         f4.addRow("First joint from the start", self.lay_off)
         form.addWidget(g4)
 
@@ -781,6 +833,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.f3_label(self.defl, not cat)
         self.shored.setEnabled(d.design)
         self.g_mesh.setVisible(d.topping > 0)
+        self.lay_sketch.set_mode(self.lay_from.currentData() or "start")
         self.lay_off.setVisible((self.lay_from.currentData() or "") == "manual")
         self.f4_label(self.lay_off, (self.lay_from.currentData() or "") == "manual")
         df = self.dim_f
@@ -901,6 +954,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         req, smax, _dc, _ok = PC.crack_control(t, 1.0, 0.0)
         base = (f"Needed: As {req * 1e6:.0f} mm²/m each way (0.0018 x {t * 1000:.0f} mm, ACI 318-19 24.4.3.2), "
                 f"spacing at most {smax * 1000:.0f} mm (24.4.3.3).")
+        self.mesh_info.setStyleSheet("")
         if kind == "none":
             self.mesh_info.setText(base + " None chosen.")
             return
@@ -919,6 +973,9 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         best = min(smax, math.floor(area / req / 0.005 + 1e-9) * 0.005) if req > 0 else smax
         self.mesh_info.setText(base + f" Provided: {area / s * 1e6:.0f} mm²/m at {s * 1000:.0f} mm - D/C {dc:.2f} "
                                f"{'OK' if ok else 'NG'}; this size will do at {best * 1000:.0f} mm or closer.")
+        # (owner's ask: pass or fail seen at once - green / red)
+        self.mesh_info.setStyleSheet("color: rgb(20, 130, 40); font-weight: bold" if ok else
+                                     "color: rgb(200, 30, 30); font-weight: bold")
 
     # ------------------------------------------------------------------ OK
     def accept(self):

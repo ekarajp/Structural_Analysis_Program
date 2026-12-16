@@ -194,7 +194,14 @@ class DefineDialog(QtWidgets.QDialog):
         self.doc, self.attr, self.factory = doc, attr, factory
         self.setWindowTitle(title)
         self.resize(820, 560)
-        self.table: Dict[str, object] = {k: dataclasses.replace(v) for k, v in getattr(doc.model, attr).items()}
+        # (2026-12-16, owner's ask) Slab / Wall Sections leave the deck / precast sections out - they have
+        # their own window (Define > Deck / Precast Sections) - and kept as they are
+        self.hidden: Dict[str, object] = {}
+        if attr == "shell_sections":
+            self.hidden = {k: v for k, v in doc.model.shell_sections.items()
+                           if getattr(v, "deck", None) is not None or getattr(v, "type", "") == "Deck"}
+        self.table: Dict[str, object] = {k: dataclasses.replace(v) for k, v in getattr(doc.model, attr).items()
+                                         if k not in self.hidden}
         self.deleted: set = set()
         lay = QtWidgets.QHBoxLayout(self)
         left = QtWidgets.QVBoxLayout()
@@ -279,6 +286,10 @@ class DefineDialog(QtWidgets.QDialog):
         self._current = name or None
         if name and name in self.table:
             self.form.set_object(self.table[name])
+            if self.attr == "shell_sections":  # (Deck: its own window)
+                cb = self.form.editors.get("type")
+                if isinstance(cb, QtWidgets.QComboBox) and cb.findText("Deck") >= 0:
+                    cb.removeItem(cb.findText("Deck"))
             if self.nl_table is not None:  # the curve named beside the button follows the form
                 for n in ("type", "fc", "fy", "fu", "E"):
                     ed = self.form.editors.get(n)
@@ -310,7 +321,7 @@ class DefineDialog(QtWidgets.QDialog):
 
     def _new_name(self, base: str) -> str:
         n = 1
-        while f"{base}{n}" in self.table:
+        while f"{base}{n}" in self.table or f"{base}{n}" in getattr(self, "hidden", {}):
             n += 1
         return f"{base}{n}"
 
@@ -350,7 +361,7 @@ class DefineDialog(QtWidgets.QDialog):
         if not name:
             QtWidgets.QMessageBox.warning(self, "New", "Type a name.")
             return False
-        if name in self.table:
+        if name in self.table or name in getattr(self, "hidden", {}):
             QtWidgets.QMessageBox.warning(self, "New", f"{name!r} is already defined: choose another name.")
             return False
         try:
@@ -521,7 +532,7 @@ class DefineDialog(QtWidgets.QDialog):
             nl = getattr(self.doc.model, "nonlinear_materials", {})
             if list(nl) != list(self.nl_table) or any(_plain(nl[k]) != _plain(self.nl_table[k]) for k in nl):
                 return False
-        cur = getattr(self.doc.model, self.attr)
+        cur = {k: v for k, v in getattr(self.doc.model, self.attr).items() if k not in self.hidden}
         if list(cur) != list(self.table):
             return False
         try:
@@ -548,11 +559,14 @@ class DefineDialog(QtWidgets.QDialog):
             return
 
         nl = self.nl_table
+        hidden = list(self.hidden)
 
         def mutate(model: Model):
             target = getattr(model, attr)
+            keep = {k: target[k] for k in hidden if k in target}  # (deck sections: as they are)
             target.clear()
             target.update(table)
+            target.update(keep)
             if nl is not None:
                 model.nonlinear_materials.clear()
                 model.nonlinear_materials.update(nl)

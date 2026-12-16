@@ -639,3 +639,35 @@ def test_layout_per_floor_direction_and_arrangement(app, cats):
     finally:
         MC.QtWidgets.QMessageBox.information = orig
     assert told and "Select the deck / precast floors" in told[0]
+
+
+def test_slab_wall_window_leaves_deck_out_and_mesh_colour(app, cats):
+    """(owner's asks) Slab / Wall Sections: no deck sections, no Deck in "Used for" - kept as they are
+    on OK; the crack-control result green when it passes, red when not; the arrangement drawn."""
+    from structstudio.app.dialogs import DefineDialog, shell_section_factory
+    from structstudio.app.document import Document
+    m = _model(xs=(3.0,))
+    _assign(m, _hc(m, cats), "HCD")
+    doc = Document(m)
+    d = DefineDialog(doc, "shell_sections", "Slab / Wall Sections", shell_section_factory)
+    names = [d.list.item(i).text() for i in range(d.list.count())]
+    assert "HCD" not in names and names
+    d.list.setCurrentRow(0)
+    cb = d.form.editors["type"]
+    assert [cb.itemText(i) for i in range(cb.count())] == ["Slab", "Wall"]
+    assert d._new_name("HCD") != "HCD1" or "HCD1" not in d.hidden
+    d.copy()  # (a change, so OK writes the table)
+    d.accept()
+    assert "HCD" in doc.model.shell_sections and doc.model.shell_sections["HCD"].deck is not None
+    from structstudio.app.deck_dialog import DeckSectionsDialog
+    dl = DeckSectionsDialog(doc)
+    dl.typed.setChecked(True)
+    dl.mesh.setCurrentIndex(dl.mesh.findData("mesh"))
+    dl.mesh_d.setValue(6.0)
+    dl.mesh_s.setValue(200.0)
+    assert "OK" in dl.mesh_info.text() and "20, 130, 40" in dl.mesh_info.styleSheet()
+    dl.mesh_s.setValue(300.0)  # (over 5 t = 250 mm)
+    assert "NG" in dl.mesh_info.text() and "200, 30, 30" in dl.mesh_info.styleSheet()
+    dl.lay_from.setCurrentIndex(dl.lay_from.findData("center"))
+    assert dl.lay_sketch.mode == "center"
+    dl.reject()
