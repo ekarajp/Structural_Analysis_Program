@@ -142,6 +142,13 @@ def test_window(app):
     v = dl.view3d
     assert len(v.lines) > 24 and len(v.points) == dl.table.rowCount()
     assert max(abs(q[2]) for q in v.lines[0]) == pytest.approx(dl.surface.phi_c * dl.surface.Pn_max)
+    assert len(v.quads) == 24 * 27 and v.shell  # the shell (owner's ask): 24 sides x 27 bands
+    dl.shell_box.setChecked(False)
+    assert not v.shell
+    v.resize(500, 400)
+    v.grab()  # (drawn both ways without an error)
+    dl.shell_box.setChecked(True)
+    v.grab()
     yaw = v.yaw
     v.mouseDoubleClickEvent(None)
     assert v.yaw == pytest.approx(yaw)

@@ -106,6 +106,8 @@ class Surface3DView(QtWidgets.QWidget):
         super().__init__(parent)
         self.lines = []  # [[(M3, M2, P), ...], ...] SI
         self.points = []  # [(M3, M2, P, colour, selected)]
+        self.quads = []  # the shell: [((M3, M2, P) x 4)], a translucent surface round the forces
+        self.shell = True
         self.yaw, self.pitch, self.zoom = math.radians(35), math.radians(20), 1.0
         self.fP, self.fM, self.lP, self.lM = 1e-3, 1e-3, "kN", "kN-m"
         self._drag = None
@@ -116,7 +118,7 @@ class Surface3DView(QtWidgets.QWidget):
         self.update()
 
     def set_surface(self, surf, demands, selected=()):
-        self.lines, self.points = [], []
+        self.lines, self.points, self.quads = [], [], []
         if surf is None:
             self.update()
             return
@@ -135,6 +137,17 @@ class Surface3DView(QtWidgets.QWidget):
                 m = float(np.interp(p, P, M)) if P.min() <= p <= P.max() else 0.0
                 ring.append((m * math.cos(a), m * math.sin(a), p))
             self.lines.append(ring + ring[:1])
+        # the shell: the meridians sampled at common levels of P, joined into quadrilaterals
+        levels = np.linspace(lo, hi, 28)
+        rings = []
+        for a, P, M in mer:
+            ms = np.interp(levels, P, M, left=0.0, right=0.0)
+            rings.append([(m * math.cos(a), m * math.sin(a), pv) for m, pv in zip(ms, levels)])
+        n = len(rings)
+        for k in range(n):
+            A, B = rings[k], rings[(k + 1) % n]
+            for j in range(len(levels) - 1):
+                self.quads.append((A[j], B[j], B[j + 1], A[j + 1]))
         for r, (cn, st, P, M2, M3, dc) in enumerate(demands):
             col = QtGui.QColor(200, 30, 30) if dc > 1.0 else QtGui.QColor(20, 150, 60)
             self.points.append((M3, M2, P, col, r in selected))
@@ -182,23 +195,47 @@ class Surface3DView(QtWidgets.QWidget):
             p.setPen(txt)
             p.drawText(pb + QtCore.QPointF(4, -4), label)
         blue = QtGui.QColor(30, 80, 200)
-        for k, ln in enumerate(self.lines):
-            pen = QtGui.QPen(blue if k < 24 else QtGui.QColor(110, 140, 220), 1.2 if k < 24 else 1.0)
-            p.setPen(pen)
-            p.drawPolyline(QtGui.QPolygonF([pr(*q)[0] for q in ln]))
+        items = []  # (depth, kind, data): drawn from the back to the front
+        if self.shell:
+            for qd in self.quads:
+                pts = [pr(*v) for v in qd]
+                poly = QtGui.QPolygonF([q for q, _ in pts])
+                # facing: the sign of the projected area (front faces lighter)
+                area = 0.0
+                for i in range(4):
+                    a, b = poly[i], poly[(i + 1) % 4]
+                    area += a.x() * b.y() - b.x() * a.y()
+                items.append((sum(w for _, w in pts) / 4, 0, (poly, area)))
+        else:
+            for k, ln in enumerate(self.lines):
+                pen = QtGui.QPen(blue if k < 24 else QtGui.QColor(110, 140, 220), 1.2 if k < 24 else 1.0)
+                p.setPen(pen)
+                p.drawPolyline(QtGui.QPolygonF([pr(*q)[0] for q in ln]))
         for x, y, z, col, sel in self.points:
-            q = pr(x, y, z)[0]
-            p.setPen(QtGui.QPen(col, 1))
-            p.setBrush(col)
-            r = 5 if sel else 3
-            p.drawEllipse(q, r, r)
-            if sel:
-                p.setBrush(QtCore.Qt.NoBrush)
-                p.drawEllipse(q, 9, 9)
+            q, w = pr(x, y, z)
+            items.append((w, 1, (q, col, sel)))
+        items.sort(key=lambda it: -it[0])  # (larger w: farther)
+        edge = QtGui.QPen(QtGui.QColor(30, 80, 200, 70), 0.6)
+        for _, kind, data in items:
+            if kind == 0:
+                poly, area = data
+                front = area < 0
+                p.setPen(edge)
+                p.setBrush(QtGui.QColor(70, 120, 230, 60) if front else QtGui.QColor(40, 70, 170, 35))
+                p.drawPolygon(poly)
+            else:
+                q, col, sel = data
+                p.setPen(QtGui.QPen(col, 1))
+                p.setBrush(col)
+                r = 5 if sel else 3.5
+                p.drawEllipse(q, r, r)
+                if sel:
+                    p.setBrush(QtCore.Qt.NoBrush)
+                    p.drawEllipse(q, 9, 9)
         p.setPen(txt)
         p.drawText(QtCore.QRectF(6, 4, self.width() - 12, 18), QtCore.Qt.AlignLeft,
                    f"phi Pn - phi Mn2 - phi Mn3; M range +/- {mspan * self.fM:.0f} {self.lM}; "
-                   f"drag to turn, wheel to zoom, double-click: first view")
+                   f"drag to turn, wheel to zoom, double-click: first view; S: shell / lines")
 
     def mousePressEvent(self, ev):
         self._drag = ev.position()
@@ -217,6 +254,13 @@ class Surface3DView(QtWidgets.QWidget):
 
     def mouseDoubleClickEvent(self, _ev):
         self.reset()
+
+    def keyPressEvent(self, ev):
+        if ev.key() == QtCore.Qt.Key_S:
+            self.shell = not self.shell
+            self.update()
+        else:
+            super().keyPressEvent(ev)
 
     def wheelEvent(self, ev):
         self.zoom *= 1.1 if ev.angleDelta().y() > 0 else 1 / 1.1
@@ -250,6 +294,9 @@ class InteractionDialog(QtWidgets.QDialog):
         self.nominal = QtWidgets.QCheckBox("Nominal curve too (no phi)")
         self.nominal.setChecked(True)
         top.addRow("", self.nominal)
+        self.shell_box = QtWidgets.QCheckBox("3D: shaded shell (off: lines)")
+        self.shell_box.setChecked(True)
+        top.addRow("", self.shell_box)
         left.addLayout(top)
         self.plot = InteractionPlot()
         self.view3d = Surface3DView()
@@ -291,6 +338,7 @@ class InteractionDialog(QtWidgets.QDialog):
         self.frame.currentTextChanged.connect(self._load)
         self.alpha.valueChanged.connect(self._draw)
         self.nominal.toggled.connect(self._draw)
+        self.shell_box.toggled.connect(self._shell)
         self._load()
 
     def _load(self, *_):
@@ -332,6 +380,10 @@ class InteractionDialog(QtWidgets.QDialog):
         if self.demands:
             self.table.selectRow(0)
         self._draw()
+
+    def _shell(self, on):
+        self.view3d.shell = bool(on)
+        self.view3d.update()
 
     def _pick_row(self):
         rows = {i.row() for i in self.table.selectedItems()}
