@@ -41,7 +41,7 @@ DIMENSIONLESS = {
     "ColumnReinforcement": {"spiral_end_turns"},  # extra turns of a spiral: a count of turns
     "ColumnRebar": {"spiral_end_turns"},
     "ColumnSlenderness": {"k2", "k3"},  # effective length factors
-    "DeckData": {"defl_total"},  # a deflection limit as span / this ratio
+    "DeckData": {"defl_total", "strand_gamma_p", "strand_fpi", "losses"},  # ratios, a percentage
     "SpanRebar": {"end_zone", "support_zone"},  # fractions of the span (a beam's own bars, 2026-12-09)
     "ComboItem": {"scale"},
     "Frame": {"angle", "rigid_factor", "auto_end_offsets", "display_cardinal",

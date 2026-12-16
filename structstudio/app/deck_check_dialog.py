@@ -30,6 +30,11 @@ def check_rows(model):
             notes.append("cut panel")
         if c.how:
             notes.append(c.how)
+        if c.calc:  # (a typed precast unit: its computed strength)
+            mf, vf = du.si_factor("moment"), du.si_factor("force")
+            notes.append(f"phi Mn {c.calc['phi_mn'] * mf:.2f} {du.label('moment')}/m, phi Vc "
+                         f"{c.calc['phi_vc'] * vf:.2f} {du.label('force')}/m, camber at erection "
+                         f"{c.calc['camber'] * 1000:.1f} mm, Class {c.calc['cls']}")
         if c.combo:
             notes.append(f"strength: {c.combo}")
         notes += c.notes
@@ -39,8 +44,10 @@ def check_rows(model):
                     r3(c.ratio), r3(c.mu_ratio), r3(c.vu_ratio), r3(c.defl_ratio), c.status, "; ".join(notes)])
     n_ng = sum(1 for r in out if r[RESULT] == "NG")
     n_none = sum(1 for r in out if r[RESULT] in ("No capacity", "No support"))
+    n_nd = sum(1 for r in out if r[RESULT] == "Not designed")
     summary = (f"{len(floors)} floor(s), {len(out)} span(s): {n_ng} fail, {n_none} without a "
-               f"capacity or a support.  Loads: {du.label('area_load')}, spans: {du.label('coordinates')}.")
+               f"capacity or a support" + (f", {n_nd} not designed" if n_nd else "")
+               + f".  Loads: {du.label('area_load')}, spans: {du.label('coordinates')}.")
     return out, summary
 
 

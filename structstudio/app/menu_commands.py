@@ -131,6 +131,7 @@ class MenuCommandsMixin:
             "assign.slab_section": lambda: self.load_command("slab_section"),
             "assign.wall_section": lambda: self.load_command("wall_section"),
             "assign.deck_section": lambda: self.load_command("deck_section"),
+            "assign.deck_layout": self.assign_deck_layout,
             "assign.openings": self.assign_openings,
             "assign.slab_openings": lambda: self.assign_openings("Slab"),
             "assign.wall_openings": lambda: self.assign_openings("Wall"),
@@ -1585,6 +1586,20 @@ class MenuCommandsMixin:
             self.edit_panel_load(n)
 
     # --------------------------------------------------------------- Load
+    def assign_deck_layout(self):
+        """Assign > Slab > Deck / Precast Layout (2026-12-16, owner's ask): the direction the panels
+        of the selected deck / precast floors span and how they are arranged; a beam selected with
+        them is offered as the direction."""
+        from .deck_layout_dialog import DeckLayoutDialog
+        m = self.doc.model
+        areas = [n for n in self.state.areas if n in m.areas and m.areas[n].section in m.shell_sections
+                 and getattr(m.shell_sections[m.areas[n].section], "deck", None) is not None]
+        if not areas:
+            return QtWidgets.QMessageBox.information(
+                self, "Deck / Precast Layout", "Select the deck / precast floors (and, for their direction, a beam).")
+        beams = [n for n in self.state.frames if n in m.frames and m.frames[n].type == "Beam"]
+        DeckLayoutDialog(self.doc, areas, beams, self).exec()
+
     def load_command(self, tool: str, **settings):
         """Start a load command (with preset form values)."""
         for k, v in settings.items():

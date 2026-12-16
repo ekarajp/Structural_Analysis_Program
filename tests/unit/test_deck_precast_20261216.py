@@ -247,11 +247,15 @@ def test_define_dialog_from_catalog_and_typed(app, cats):
     dl.top_choice.setCurrentIndex(dl.top_choice.findData(50.0))
     d = dl.table[dl.current].deck
     assert d.product == "HC150x1200" and d.topping == pytest.approx(0.05) and len(d.tables) == 2
-    # a value changed: typed, the catalog weight dropped (from the geometry)
-    dl.geo[("topping", "Topping")].setValue(80)
-    assert dl.typed.isChecked() and "from the geometry" in dl.weight_info.text()
+    # (changed on purpose 16 Dec 2026, owner's ask: catalog values are shown, not edited - Manual
+    # first; Manual keeps them, editable, and the weight comes from the geometry)
+    assert dl.geo[("topping", "t")].isReadOnly()
+    dl.typed.setChecked(True)
+    assert not dl.geo[("topping", "t")].isReadOnly() and dl.geo[("topping", "t")].value() == pytest.approx(50.0)
+    dl.geo[("topping", "t")].setValue(80)
+    assert "from the geometry" in dl.weight_info.text()
     dl.from_cat.setChecked(True)  # back to the catalog's values
-    assert dl.geo[("topping", "Topping")].value() == pytest.approx(50.0)
+    assert dl.geo[("topping", "t")].value() == pytest.approx(50.0) and dl.geo[("topping", "t")].isReadOnly()
     dl.accept()
     sec = doc.model.shell_sections["DECK1"]
     assert sec.deck.product == "HC150x1200" and sec.model_type == "Membrane" and sec.thickness == pytest.approx(0.05)
@@ -477,6 +481,8 @@ def test_capacity_chosen_from_the_table(cats):
 
 
 def test_capacity_table_in_the_form(app, cats):
+    """(owner's asks) The catalog's table shown, not picked from (changed on purpose: the cell pick of
+    earlier today removed); its source in the tooltip; no table: not designed here."""
     from structstudio.app.deck_dialog import DeckSectionsDialog
     from structstudio.app.document import Document
     doc = Document(_model(xs=(3.0,)))
@@ -484,13 +490,152 @@ def test_capacity_table_in_the_form(app, cats):
     dl.add()
     dl.company.setCurrentText("Synthetic Precast Co")
     dl.top_choice.setCurrentIndex(dl.top_choice.findData(50.0))
-    # (owner's ask) no source text written out - in the tooltip; the unshored rows of the table
-    assert dl.source.text() == "" and "Source:" in dl.source.toolTip() and not dl.table_btn.isVisible()
-    assert dl.cap_table.rowCount() == 1 and dl.cap_table.columnCount() == 3
-    assert dl.cap_mode.currentData() == "table" and "each span" in dl.cap_label.text()
-    dl.cap_table.cellClicked.emit(0, 1)  # unshored 8 strands, 5 m: 600 kgf/m2
-    d = dl.table[dl.current].deck
-    assert d.capacity == "chosen" and d.allowable == pytest.approx(600 * G / 1000, rel=1e-3) and d.max_span == pytest.approx(5.0)
-    assert "Chosen" in dl.cap_label.text() and dl.cap_table.currentRow() == 0 and dl.cap_table.currentColumn() == 1
+    assert dl.source.text() == "" and "Source:" in dl.source.toolTip()
+    assert dl.cap_table.rowCount() == 1 and dl.cap_table.columnCount() == 3 and "manufacturer" in dl.cap_label.text()
+    assert dl.cap_table.selectionMode() == QtWidgets.QAbstractItemView.NoSelection
+    assert dl.g_ps.isHidden() and dl.unit_w.isHidden()  # (no strands, no sheet weight to type)
+    dl.design.setChecked(False)
+    assert "Not designed" in dl.cap_label.text() and dl.cap_table.isHidden()
     dl.accept()
-    assert doc.model.shell_sections["DECK1"].deck.capacity == "chosen"
+    assert doc.model.shell_sections["DECK1"].deck.design is False
+
+
+# ------------------------------ a typed precast unit: its strength computed (owner's asks)
+HC = dict(kind="hollow_core", b=1.2, h=0.2, t=0.05, fc=40e6, fc_top=28e6, n_strands=8, a_strand=98.7e-6,
+          cover=0.04, fpu=1860e6, gamma_p=0.28, fpi_ratio=0.70, losses=0.20, cores=6, core_d=0.15)
+
+
+def test_precast_strength_by_hand():
+    from structstudio.design import precast as PC
+    ps = PC.strength(**HC)
+    # the unit: 1.2 x 0.2 less 6 cores of 150 at mid-depth
+    A = 1.2 * 0.2 - 6 * math.pi * 0.075 ** 2
+    I = 1.2 * 0.2 ** 3 / 12 - 6 * math.pi * 0.075 ** 4 / 4
+    assert ps.A_unit == pytest.approx(A, rel=1e-9) and ps.yb_unit == pytest.approx(0.1) and ps.I_unit == pytest.approx(I, rel=2e-3)
+    # fps (20.3.2.3.1): gamma_p 0.28, beta1 0.85 (topping 28 MPa), rho_p = Aps / (b dp), dp = 250 - 40
+    Aps, dp = 8 * 98.7e-6, 0.21
+    fps = 1860e6 * (1 - 0.28 / 0.85 * Aps / (1.2 * dp) * 1860 / 28)
+    a = Aps * fps / (0.85 * 28e6 * 1.2)  # in the 50 mm topping
+    assert ps.fps == pytest.approx(fps) and ps.a == pytest.approx(a, rel=1e-6) and a < 0.05
+    assert ps.Mn == pytest.approx(Aps * fps * (dp - a / 2), rel=1e-6) and ps.phi == 0.9
+    assert ps.phi_mn == pytest.approx(0.9 * Aps * fps * (dp - a / 2) / 1.2, rel=1e-6)
+    # shear (Table 22.5.6.2): bw = 1200 - 6 x 150, d = max(dp, 0.8 h); near the support Vu dp / Mu -> 1
+    rt = math.sqrt(40)
+    vc = min(0.05 * rt + 4.8, 0.42 * rt) * 1e6 * 0.3 * max(0.21, 0.8 * 0.25)
+    assert ps.phi_vc(0.01, 6.0) == pytest.approx(0.75 * vc / 1.2, rel=1e-6)
+    # mid-span: Vu = 0, (a) gives 0.05 sqrt(f'c) bw d, at least 0.17 sqrt(f'c) bw d
+    assert ps.phi_vc(3.0, 6.0) == pytest.approx(0.75 * 0.17 * rt * 1e6 * 0.3 * 0.21 / 1.2, rel=1e-6)
+    # the table: the least of moment, shear and live deflection
+    rows = PC.load_table(ps, 3.5e3, [6.0])
+    wM = (8 * ps.phi_mn / 36 - 1.2 * 3.5e3) / 1.6
+    wV = (ps.phi_vc(0.125, 6.0) / (3.0 - 0.125) - 1.2 * 3.5e3) / 1.6
+    wD = 384 * ps.EI * (6 / 360) / (5 * 6 ** 4)
+    assert rows[0][1] == pytest.approx(min(wM, wV, wD))
+    # crack control (24.4.3.2, 24.4.3.3): 0.0018 t, spacing <= min(5 t, 450)
+    req, smax, dc, ok = PC.crack_control(0.05, math.pi * 0.006 ** 2 / 4 / 0.2, 0.2)
+    assert req == pytest.approx(90e-6) and smax == pytest.approx(0.25) and ok and dc == pytest.approx(0.8)
+
+
+def _manual_hc(m):
+    d = D.DeckData(kind="hollow_core", h=0.2, width=1.2, cores=6, core_d=0.15, topping=0.05, unit_fc=40e3,
+                   strands=8, strand_area=98.7e-6, strand_d=0.0127, strand_cover=0.04, strand_fpu=1860e3)
+    _assign(m, d, "HCM")
+    return d
+
+
+def test_manual_precast_checked_by_its_strength():
+    m = _model(xs=(6.0,), ys=(4.8,))
+    m.materials[next(iter(m.materials))].fc = 28e3
+    d = _manual_hc(m)
+    for a in m.areas:
+        m.add_area_load(a, "Live", 3.0)
+    rows = DC.deck_checks(m)
+    c = rows[0]
+    assert c.status == "OK" and c.calc["cls"] in ("U", "T", "C")
+    assert c.ratio == pytest.approx(max(c.mu_ratio, c.vu_ratio, c.defl_ratio))
+    # Mu / phi Mn by hand: l = clear + h (<= centres), wu the largest factored load with its own weight
+    from structstudio.design import precast as PC
+    ps = PC.from_deck(d, m.units, 28e3)
+    wts = D.deck_weight(d, m.materials[m.shell_sections["HCM"].material].weight_density)
+    wu, _ = DC.factored_load(m, rows[0].area, wts)
+    beam = next(f for f in m.frames.values() if f.type == "Beam")
+    clear = 6.0 - m.frame_sections[beam.section].t2
+    l = min(clear + 0.25, 6.0)
+    assert c.mu_ratio == pytest.approx(wu * 1e3 * l * l / 8 / ps.phi_mn)
+    # not designed: no check at all
+    d.design = False
+    assert {r.status for r in DC.deck_checks(m)} == {"Not designed"}
+
+
+def test_manual_form_computes_the_table(app, cats):
+    from structstudio.app.deck_dialog import DeckSectionsDialog
+    from structstudio.app.document import Document
+    m = _model(xs=(3.0,))
+    m.materials[next(iter(m.materials))].fc = 28e3
+    doc = Document(m)
+    dl = DeckSectionsDialog(doc)
+    dl.add()
+    dl.company.setCurrentText("Synthetic Precast Co")
+    dl.top_choice.setCurrentIndex(dl.top_choice.findData(50.0))
+    dl.typed.setChecked(True)  # Manual from the catalog's values
+    assert not dl.g_ps.isHidden() and "Give the strands" in dl.cap_label.text()
+    for w, v in ((dl.unit_fc, 40000.0), (dl.strands, 8), (dl.strand_area, 98.7), (dl.strand_d, 12.7),
+                 (dl.strand_cover, 40.0), (dl.strand_fpu, 1860000.0)):
+        w.setValue(v)
+    assert "Computed" in dl.cap_label.text() and dl.cap_table.rowCount() == 2 and dl.cap_table.columnCount() > 3
+    assert "phi Mn" in dl.ps_note.text()
+    dl.mesh.setCurrentIndex(dl.mesh.findData("mesh"))
+    dl.mesh_d.setValue(6.0)
+    dl.mesh_s.setValue(200.0)
+    assert "D/C 0.80 OK" in dl.mesh_info.text()
+    dl.lay_from.setCurrentIndex(dl.lay_from.findData("manual"))
+    dl.lay_off.setValue(0.3)
+    dl.accept()
+    d = doc.model.shell_sections["DECK1"].deck
+    assert d.edited and d.strands == 8 and not d.tables and d.mesh == "mesh" and d.layout_offset == pytest.approx(0.3)
+    from structstudio.design import precast as PC
+    assert PC.designable(d)
+
+
+def test_layout_per_floor_direction_and_arrangement(app, cats):
+    """(owner's ask) Assign > Slab > Deck / Precast Layout: the panels' span along X, Y, an angle or
+    a beam (the floor's local 1), and the arrangement of the panels for that floor."""
+    from types import SimpleNamespace
+    from structstudio.app.deck_layout_dialog import DeckLayoutDialog
+    from structstudio.app.document import Document
+    from structstudio.mesh.geometry import shell_axes
+    import numpy as np
+    m = _model(xs=(5.0,), ys=(4.0,))
+    _assign(m, _hc(m, cats))
+    an = next(iter(m.areas))
+    P = np.array([m.points[p].xyz for p in m.areas[an].points], float)
+    for u in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (math.cos(0.5), math.sin(0.5), 0.0)):
+        e1 = shell_axes(P, DC.deck_angle(m, an, u))[0]
+        assert e1 @ np.array(u) == pytest.approx(1.0, abs=1e-9)
+    doc = Document(m)
+    beam_y = next(n for n, f in m.frames.items() if f.type == "Beam"
+                  and abs(m.points[f.point_i].x - m.points[f.point_j].x) < 1e-9)
+    dl = DeckLayoutDialog(doc, [an], [beam_y])
+    assert dl.dir.currentData() == "beam" and dl.beam.currentText() == beam_y
+    dl.layout_.setCurrentIndex(dl.layout_.findData("center"))
+    dl.accept()
+    a = doc.model.areas[an]
+    e1 = shell_axes(P, a.angle)[0]
+    assert abs(e1[1]) == pytest.approx(1.0) and a.deck_layout == "center"  # (spans along Y now)
+    lay = DC.deck_layout(doc.model, an)
+    widths = [p.v1 - p.v0 for p in lay.panels]
+    assert widths[0] == pytest.approx(widths[-1]) and widths[0] < 1.2  # (equal remainders both edges)
+    doc.undo()
+    assert doc.model.areas[an].deck_layout is None
+    # the menu: floors without a deck section are not taken
+    from structstudio.app.menu_commands import MenuCommandsMixin
+    told = []
+    me = SimpleNamespace(doc=doc, state=SimpleNamespace(areas=[], frames=[]))
+    import structstudio.app.menu_commands as MC
+    orig = MC.QtWidgets.QMessageBox.information
+    MC.QtWidgets.QMessageBox.information = lambda *a: told.append(a[2])
+    try:
+        MenuCommandsMixin.assign_deck_layout(me)
+    finally:
+        MC.QtWidgets.QMessageBox.information = orig
+    assert told and "Select the deck / precast floors" in told[0]

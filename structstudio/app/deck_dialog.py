@@ -1,9 +1,21 @@
 """Define > Deck / Precast Sections: floors laid in panels - a metal deck with concrete over
-it, or precast hollow core, solid plank or double-T units - from a manufacturer's catalog
-(chosen by country and company) or typed in, with a drawing of the section as laid."""
+it, or precast hollow core, solid plank or double-T units.
+
+(Redone 16 Dec 2026, owner's asks.)  Two ways, nothing else to fill in:
+
+* **Catalog** - pick the product (country, company, product, strands / deck, topping): its values
+  are shown, not edited; its capacity is the manufacturer's load table at each span drawn (shown
+  when the catalog has one).
+* **Manual** - starts from the product picked; every value typed, a precast unit's strands too;
+  its strength is computed (structstudio.design.precast) and shown as a table of spans.
+
+A floor may be **not designed** (it only carries its weight - from its geometry - and its loads).
+The topping's crack-control reinforcement is chosen and checked here (ACI 318-19 24.4.3).  The
+symbols of the fields are drawn on the section."""
 from __future__ import annotations
 
 import copy
+import math
 from typing import Dict, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -13,35 +25,42 @@ from ..model import deck as D
 from ..model.base import ModelError
 from ..model.properties import ShellSection
 
-# (field, label, display item, kinds)
+PRECAST = ("hollow_core", "solid_plank", "double_tee")
+# (field, symbol, label, kinds) - the symbols are those drawn on the section
 GEOMETRY = [
-    ("h", "Rib depth hr", "section_dim", ("metal_deck",)),
-    ("h", "Unit depth h", "section_dim", ("hollow_core", "solid_plank", "double_tee")),
-    ("width", "Panel (cover) width", "section_dim", D.DECK_KINDS),
-    ("rib_top", "Concrete rib width, top", "section_dim", ("metal_deck",)),
-    ("rib_bottom", "Concrete rib width, bottom", "section_dim", ("metal_deck",)),
-    ("pitch", "Rib spacing", "section_dim", ("metal_deck",)),
-    ("sheet_t", "Sheet thickness", "section_dim", ("metal_deck",)),
-    ("cores", "Number of cores", None, ("hollow_core",)),
-    ("core_d", "Core diameter", "section_dim", ("hollow_core",)),
-    ("flange_t", "Flange thickness", "section_dim", ("double_tee",)),
-    ("stem_top", "Stem width, top", "section_dim", ("double_tee",)),
-    ("stem_bottom", "Stem width, bottom", "section_dim", ("double_tee",)),
-    ("pitch", "Stem spacing", "section_dim", ("double_tee",)),
-    ("topping", "Concrete over the ribs tc", "section_dim", ("metal_deck",)),
-    ("topping", "Topping", "section_dim", ("hollow_core", "solid_plank", "double_tee")),
+    ("width", "b", "Panel width", D.DECK_KINDS),
+    ("h", "hr", "Rib depth", ("metal_deck",)),
+    ("h", "h", "Unit depth", PRECAST),
+    ("topping", "tc", "Concrete over the ribs", ("metal_deck",)),
+    ("topping", "t", "Topping", PRECAST),
+    ("rib_top", "bt", "Rib width, top", ("metal_deck",)),
+    ("rib_bottom", "bb", "Rib width, bottom", ("metal_deck",)),
+    ("pitch", "p", "Rib spacing", ("metal_deck",)),
+    ("sheet_t", "ts", "Sheet thickness", ("metal_deck",)),
+    ("cores", "n", "Number of cores", ("hollow_core",)),
+    ("core_d", "D", "Core diameter", ("hollow_core",)),
+    ("flange_t", "tf", "Flange thickness", ("double_tee",)),
+    ("stem_top", "st", "Stem width, top", ("double_tee",)),
+    ("stem_bottom", "sb", "Stem width, bottom", ("double_tee",)),
+    ("pitch", "p", "Stem spacing", ("double_tee",)),
 ]
+GAMMA_P = ((0.28, "fpy/fpu >= 0.90 (low relaxation)"), (0.40, "fpy/fpu >= 0.85"), (0.55, "fpy/fpu >= 0.80"))
+LAYOUTS = (("start", "Full panels from the start, the remainder at the end"),
+           ("end", "Full panels from the end, the remainder at the start"),
+           ("center", "Centred: equal remainders at both edges"),
+           ("manual", "Manual: the first joint at a distance"))
 
 
 class DeckPreview(QtWidgets.QWidget):
-    """The section across the span: two panels side by side, the concrete over them."""
+    """The section across the span: two panels side by side, the concrete over them, the strands,
+    and the symbols of the fields with their values."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.deck: Optional[D.DeckData] = None
         self.scale_text = ""
         self.dim_f = 1000.0  # model length -> the unit shown
-        self.setMinimumHeight(170)
+        self.setMinimumHeight(190)
 
     def set_deck(self, d: Optional[D.DeckData], scale_text: str = ""):
         self.deck, self.scale_text = d, scale_text
@@ -55,21 +74,23 @@ class DeckPreview(QtWidgets.QWidget):
         d = self.deck
         if d is None or d.width <= 0 or d.h <= 0:
             p.setPen(pal.color(QtGui.QPalette.Text))
-            p.drawText(self.rect(), QtCore.Qt.AlignCenter, "Give the panel width and depth")
+            p.drawText(self.rect(), QtCore.Qt.AlignCenter, "Give b (panel width) and the depth")
             return
         W = 2.0 * d.width
         H = d.h + max(d.topping, 0.0)
         m = 14.0
-        right = 110.0  # room for the depths
-        s = min((self.width() - 2 * m - right) / W, (self.height() - 2 * m - 40) / H)
+        right = 120.0  # room for the depths
+        s = min((self.width() - 2 * m - right) / W, (self.height() - 2 * m - 52) / H)
         x0 = m + (self.width() - 2 * m - right - W * s) / 2
-        yb = self.height() - m - 16  # bottom of the units
+        yb = self.height() - m - 30  # bottom of the units
         X = lambda x: x0 + x * s  # noqa: E731
         Y = lambda y: yb - y * s  # noqa: E731
         conc = QtGui.QColor(205, 205, 200)
         unit = QtGui.QColor(175, 180, 190)
         steel = QtGui.QColor(40, 60, 130)
         edge = QtGui.QPen(QtGui.QColor(60, 60, 60), 1)
+        txt = pal.color(QtGui.QPalette.Text)
+        f = self.dim_f
         if d.kind == "metal_deck":
             pts = self._deck_profile(d)
             poly = QtGui.QPolygonF([QtCore.QPointF(X(x), Y(y)) for x, y in pts]
@@ -107,34 +128,71 @@ class DeckPreview(QtWidgets.QWidget):
                             cx = ox + step * (i + 0.5)
                             r = d.core_d / 2 * s
                             p.drawEllipse(QtCore.QPointF(X(cx), Y(d.h / 2)), r, r)
+                # the strands (owner's ask): in the webs, at their cover
+                n = int(getattr(d, "strands", 0) or 0)
+                if n > 0 and getattr(d, "strand_cover", 0):
+                    p.setPen(QtGui.QPen(QtGui.QColor(150, 20, 20), 1))
+                    p.setBrush(QtGui.QColor(200, 40, 40))
+                    rr = max(2.5, (getattr(d, "strand_d", 0) or 0) / 2 * s)
+                    for xs in self.strand_x(d, ox):
+                        p.drawEllipse(QtCore.QPointF(X(xs), Y(d.strand_cover)), rr, rr)
         p.setPen(QtGui.QPen(QtGui.QColor(200, 40, 40), 1, QtCore.Qt.DashLine))
         p.drawLine(QtCore.QPointF(X(d.width), Y(0) + 4), QtCore.QPointF(X(d.width), Y(H) - 4))
-        # dimensions: the panel width over the first panel, the depths at the right end
-        txt = pal.color(QtGui.QPalette.Text)
+        # the symbols and values: b over the first panel, the depths at the right end, the rest below
         p.setPen(QtGui.QPen(txt, 1))
-        f = self.dim_f
         yt = Y(H) - 7
         p.drawLine(QtCore.QPointF(X(0), yt), QtCore.QPointF(X(d.width), yt))
         for xx in (X(0), X(d.width)):
             p.drawLine(QtCore.QPointF(xx, yt - 4), QtCore.QPointF(xx, yt + 4))
-        p.drawText(QtCore.QRectF(X(0), yt - 18, d.width * s, 14), QtCore.Qt.AlignCenter,
-                   f"{d.width * f:.0f}")
+        p.drawText(QtCore.QRectF(X(0), yt - 18, d.width * s, 14), QtCore.Qt.AlignCenter, f"b = {d.width * f:.0f}")
         xr = X(W) + 4
         marks = [(0.0, d.h, "hr" if d.kind == "metal_deck" else "h")]
         if d.topping > 0:
-            marks.append((d.h, H, "tc" if d.kind == "metal_deck" else "topping"))
+            marks.append((d.h, H, "tc" if d.kind == "metal_deck" else "t"))
         for y0_, y1_, name in marks:
             p.drawLine(QtCore.QPointF(xr, Y(y0_)), QtCore.QPointF(xr, Y(y1_)))
-            p.drawText(QtCore.QPointF(xr + 3, (Y(y0_) + Y(y1_)) / 2 + 4), f"{name} {(y1_ - y0_) * f:.0f}")
+            p.drawText(QtCore.QPointF(xr + 3, (Y(y0_) + Y(y1_)) / 2 + 4), f"{name} = {(y1_ - y0_) * f:.0f}")
+        below = []
         if d.kind == "metal_deck" and d.pitch > 0:
-            p.drawText(QtCore.QPointF(X(d.width) + 6, Y(0) + 13),
-                       f"ribs @ {d.pitch * f:.0f}, {d.rib_top * f:.0f} / {d.rib_bottom * f:.0f}")
+            below.append(f"p = {d.pitch * f:.0f}, bt = {d.rib_top * f:.0f}, bb = {d.rib_bottom * f:.0f}, "
+                         f"ts = {d.sheet_t * f:.2f}")
         if d.kind == "hollow_core" and d.cores:
-            p.drawText(QtCore.QPointF(X(d.width) + 6, Y(0) + 13),
-                       f"{d.cores} cores per panel" + (f", round {d.core_d * f:.0f} (same void)" if d.core_d else ""))
+            below.append(f"n = {d.cores} cores" + (f", D = {d.core_d * f:.0f}" if d.core_d else ""))
+        if d.kind == "double_tee":
+            below.append(f"tf = {d.flange_t * f:.0f}, st / sb = {d.stem_top * f:.0f} / {d.stem_bottom * f:.0f}, "
+                         f"p = {d.pitch * f:.0f}")
+        n = int(getattr(d, "strands", 0) or 0)
+        if d.kind != "metal_deck" and n:
+            below.append(f"{n} strands, ds = {(d.strand_d or 0) * f:.1f}, c = {(d.strand_cover or 0) * f:.0f}")
+        if d.kind != "metal_deck" and d.strand_cover and n:
+            xc = X(2 * d.width - d.width / max(n, 1) / 2)
+            p.drawLine(QtCore.QPointF(xc + 10, Y(0)), QtCore.QPointF(xc + 10, Y(d.strand_cover)))
+            p.drawText(QtCore.QPointF(xc + 13, Y(d.strand_cover / 2) + 4), "c")
+        if below:
+            p.drawText(QtCore.QRectF(0, yb + 2, self.width(), 14), QtCore.Qt.AlignCenter, ";  ".join(below))
         p.setPen(pal.color(QtGui.QPalette.Text))
         p.drawText(QtCore.QRectF(0, self.height() - 16, self.width(), 16), QtCore.Qt.AlignCenter,
                    self.scale_text or "")
+
+    @staticmethod
+    def strand_x(d, ox: float = 0.0):
+        """The strands across one panel: in the webs between the cores of a hollow core, in the
+        stems of a double-T, else equally spaced."""
+        n = int(getattr(d, "strands", 0) or 0)
+        if n <= 0:
+            return []
+        if d.kind == "hollow_core" and d.cores > 0:
+            step = d.width / d.cores
+            webs = [ox + step * k for k in range(1, d.cores)] + [ox + step * 0.25, ox + d.width - step * 0.25]
+            webs.sort()
+            if n <= len(webs):
+                idx = [round(i * (len(webs) - 1) / max(n - 1, 1)) for i in range(n)] if n > 1 else [len(webs) // 2]
+                return [webs[i] for i in idx]
+        if d.kind == "double_tee":
+            sp = d.pitch if d.pitch > 0 else d.width / 2
+            cs = [ox + d.width / 2 - sp / 2, ox + d.width / 2 + sp / 2]
+            return [cs[i % 2] + (i // 2 - (n // 2 - 1) / 2) * 0.0 for i in range(n)]
+        return [ox + d.width * (i + 0.5) / n for i in range(n)]
 
     @staticmethod
     def _deck_profile(d: D.DeckData):
@@ -157,6 +215,24 @@ class DeckPreview(QtWidgets.QWidget):
         return pts
 
 
+def _spin(dec=2, suffix="", hi=1e9):
+    w = QtWidgets.QDoubleSpinBox()
+    w.setRange(0, hi)
+    w.setDecimals(dec)
+    if suffix:
+        w.setSuffix(" " + suffix)
+    return w
+
+
+def _read_only(w, on: bool):
+    """A field shown but not edited (catalog values)."""
+    if isinstance(w, QtWidgets.QAbstractSpinBox):
+        w.setReadOnly(on)
+        w.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons if on else QtWidgets.QAbstractSpinBox.UpDownArrows)
+    else:
+        w.setEnabled(not on)
+
+
 class DeckSectionsDialog(QtWidgets.QDialog):
     def __init__(self, doc, parent=None):
         super().__init__(parent)
@@ -170,7 +246,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         else:
             self.dim_f, self.dim_label = self.model.units.factor("length") / 1e-3, "mm"
         self.setWindowTitle("Deck / Precast Sections")
-        self.resize(980, 680)
+        self.resize(1000, 700)
         self.table: Dict[str, ShellSection] = {k: copy.deepcopy(v) for k, v in self.model.shell_sections.items()
                                                if getattr(v, "deck", None) is not None}
         self.deleted = set()
@@ -192,9 +268,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         lay.addLayout(left, 1)
 
         right = QtWidgets.QVBoxLayout()
-        # the section as chosen, always in sight (above the form, not scrolled away)
         self.preview = DeckPreview()
-        self.preview.setMinimumHeight(190)
+        self.preview.setMinimumHeight(210)
         self.preview.dim_f = self.dim_f
         right.addWidget(self.preview)
         scroll = QtWidgets.QScrollArea()
@@ -212,15 +287,17 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.material = QtWidgets.QComboBox()
         self.material.addItems([n for n, m in self.model.materials.items()
                                 if getattr(m, "type", "") in ("Concrete", "Other")] or list(self.model.materials))
-        self.material.setToolTip("The concrete poured over the deck / the topping: its weight and its "
-                                 "in-plane stiffness")
-        top.addRow("Concrete", self.material)
+        self.material.setToolTip("The concrete poured over the deck / the topping (and of the units' weight)")
+        top.addRow("Concrete (topping)", self.material)
         form.addLayout(top)
 
+        # ---- product
         g = QtWidgets.QGroupBox("Product")
         gl = QtWidgets.QGridLayout(g)
-        self.from_cat = QtWidgets.QRadioButton("From a catalog")
-        self.typed = QtWidgets.QRadioButton("Typed in")
+        self.from_cat = QtWidgets.QRadioButton("Catalog")
+        self.typed = QtWidgets.QRadioButton("Manual")
+        self.from_cat.setToolTip("A manufacturer's product: its values and load table, not edited")
+        self.typed.setToolTip("Every value typed (starting from the product picked); the strength is computed")
         gl.addWidget(self.from_cat, 0, 0)
         gl.addWidget(self.typed, 0, 1)
         self.country, self.company, self.product = QtWidgets.QComboBox(), QtWidgets.QComboBox(), QtWidgets.QComboBox()
@@ -229,7 +306,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         for k in D.DECK_KINDS:
             self.kind.addItem(D.KIND_TITLES[k], k)
         labels = (("Country", self.country), ("Company", self.company), ("Product", self.product),
-                  ("Deck / strands", self.variant), ("Concrete over", self.top_choice))
+                  ("Strands", self.variant), ("Topping", self.top_choice))
         for i, (t, w) in enumerate(labels):
             gl.addWidget(QtWidgets.QLabel(t), 1 + i, 0)
             gl.addWidget(w, 1 + i, 1, 1, 2)
@@ -241,10 +318,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.import_btn = QtWidgets.QPushButton("Import Catalog...")
         self.import_btn.setToolTip("Add a catalog file (JSON) to your catalog folder")
         self.import_btn.clicked.connect(self.import_catalog)
-        self.table_btn = QtWidgets.QPushButton("Load Table...")
-        self.table_btn.clicked.connect(self.show_table)
         brow.addWidget(self.import_btn)
-        brow.addWidget(self.table_btn)
         brow.addStretch(1)
         gl.addLayout(brow, 7, 0, 1, 3)
         self.cat_note = QtWidgets.QLabel("")
@@ -252,129 +326,128 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         gl.addWidget(self.cat_note, 8, 0, 1, 3)
         form.addWidget(g)
 
-        g2 = QtWidgets.QGroupBox("Geometry (change any value: the product becomes typed)")
+        # ---- section (the symbols are drawn on the section)
+        g2 = QtWidgets.QGroupBox("Section (the letters are those of the drawing)")
         self.geo_form = QtWidgets.QFormLayout(g2)
-        self.geo: Dict[str, QtWidgets.QWidget] = {}
+        self.geo: Dict[tuple, QtWidgets.QWidget] = {}
         self.geo_rows = []
-        for fld, label, item, kinds in GEOMETRY:
-            key = (fld, label)
+        for fld, sym, label, kinds in GEOMETRY:
+            key = (fld, sym)
             if fld == "cores":
                 w = QtWidgets.QSpinBox()
                 w.setRange(0, 40)
-                w.valueChanged.connect(self._edited)
             else:
-                w = QtWidgets.QDoubleSpinBox()
-                w.setRange(0, 1e9)
-                w.setDecimals(2)
-                w.setSuffix(" " + self.dim_label)
-                w.valueChanged.connect(self._edited)
+                w = _spin(2 if fld == "sheet_t" else 1, self.dim_label)
+            w.valueChanged.connect(self._changed)
             self.geo[key] = w
-            self.geo_form.addRow(label, w)
+            self.geo_form.addRow(f"{sym}  {label}", w)
             self.geo_rows.append((key, kinds))
+        al = self.du.label("area_load")
+        self.unit_w = _spin(3, al)
+        self.unit_w.setToolTip("The steel deck's own weight (a typed metal deck)")
+        self.unit_w.valueChanged.connect(self._changed)
+        self.geo_form.addRow("Steel deck weight", self.unit_w)
+        self.weight_info = QtWidgets.QLabel("")
+        self.geo_form.addRow("Floor weight", self.weight_info)
         form.addWidget(g2)
 
-        g3 = QtWidgets.QGroupBox("Weight and capacity")
-        f3 = QtWidgets.QFormLayout(g3)
-        al = " " + self.du.label("area_load")
-        self.unit_w = QtWidgets.QDoubleSpinBox()
-        self.unit_w.setRange(0, 1e9)
-        self.unit_w.setDecimals(3)
-        self.unit_w.setSuffix(al)
-        self.unit_w.valueChanged.connect(self._edited)
-        f3.addRow("Weight of the sheet / unit", self.unit_w)
-        self.weight_info = QtWidgets.QLabel("")
-        f3.addRow("Floor weight", self.weight_info)
-        self.shored = QtWidgets.QCheckBox("Shored while the concrete is poured (tables for shored units)")
-        self.shored.toggled.connect(self._refresh)
-        f3.addRow("", self.shored)
-        self.span_basis = QtWidgets.QComboBox()
-        self.span_basis.addItem("Clear span (between support faces)", "clear")
-        self.span_basis.addItem("Span between support centres", "centres")
-        f3.addRow("Span of the tables", self.span_basis)
-        # (2026-12-16, owner's ask) the capacity used: the table at each span, or one picked from it
-        # (a cell clicked) / typed - the check gives D/C = superimposed load / capacity
-        self.cap_mode = QtWidgets.QComboBox()
-        self.cap_mode.addItem("From the load table at each span", "table")
-        self.cap_mode.addItem("Chosen (click a cell of the table, or type)", "chosen")
-        self.cap_mode.currentIndexChanged.connect(self._refresh)
-        f3.addRow("Capacity", self.cap_mode)
-        self.allow = QtWidgets.QDoubleSpinBox()
-        self.allow.setRange(0, 1e9)
-        self.allow.setDecimals(3)
-        self.allow.setSuffix(al)
-        self.allow.setSpecialValueText("none")
-        self.allow.setToolTip("Allowable superimposed load (table mode: used only where no table reaches the span)")
-        self.max_span = QtWidgets.QDoubleSpinBox()
-        self.max_span.setRange(0, 1e6)
-        self.max_span.setDecimals(3)
-        self.max_span.setSuffix(" " + self.du.label("coordinates"))
-        self.max_span.setSpecialValueText("any")
-        row = QtWidgets.QHBoxLayout()
-        row.addWidget(self.allow)
-        row.addWidget(QtWidgets.QLabel("up to a span of"))
-        row.addWidget(self.max_span)
-        f3.addRow("Allowable load", row)
-        self.cap_table = QtWidgets.QTableWidget()
-        self.cap_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.cap_table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
-        self.cap_table.cellClicked.connect(self._cap_pick)
-        self.cap_label = QtWidgets.QLabel("")
-        self.cap_label.setWordWrap(True)
-        f3.addRow(self.cap_label)
-        f3.addRow(self.cap_table)
-        form.addWidget(g3)
+        # ---- strands and the units' concrete (a typed precast unit)
+        self.g_ps = QtWidgets.QGroupBox("Strands and the units' concrete")
+        fp = QtWidgets.QFormLayout(self.g_ps)
+        sl = self.du.label("stress")
+        self.unit_fc = _spin(2, sl)
+        self.strands = QtWidgets.QSpinBox()
+        self.strands.setRange(0, 60)
+        self.strand_area = _spin(1, f"{self.dim_label}²")
+        self.strand_d = _spin(1, self.dim_label)
+        self.strand_cover = _spin(1, self.dim_label)
+        self.strand_fpu = _spin(1, sl)
+        self.gamma = QtWidgets.QComboBox()
+        for v, t in GAMMA_P:
+            self.gamma.addItem(t, v)
+        self.fpi = _spin(2, "x fpu", 1.0)
+        self.losses = _spin(1, "%", 100.0)
+        for w in (self.unit_fc, self.strands, self.strand_area, self.strand_d, self.strand_cover, self.strand_fpu,
+                  self.fpi, self.losses):
+            w.valueChanged.connect(self._changed)
+        self.gamma.currentIndexChanged.connect(self._changed)
+        fp.addRow("f'c of the units", self.unit_fc)
+        fp.addRow("Strands per panel", self.strands)
+        fp.addRow("Area of one strand", self.strand_area)
+        fp.addRow("ds  strand diameter", self.strand_d)
+        fp.addRow("c  bottom to strand centre", self.strand_cover)
+        fp.addRow("fpu", self.strand_fpu)
+        fp.addRow("Strand type", self.gamma)
+        fp.addRow("Initial stress fpi", self.fpi)
+        fp.addRow("Total losses", self.losses)
+        self.ps_note = QtWidgets.QLabel("")
+        self.ps_note.setWordWrap(True)
+        fp.addRow(self.ps_note)
+        form.addWidget(self.g_ps)
 
-        # (2026-12-16) the strength and stiffness of the units, as CYPECAD's data sheet: typed
-        # (the catalogs give load tables) - each one 0: that check is not made
-        g5 = QtWidgets.QGroupBox("Strength and stiffness of the units (0: not checked)")
-        f5 = QtWidgets.QFormLayout(g5)
-        mlab = f"{self.du.label('moment')}/{self.du.label('coordinates')}"
-        vlab = f"{self.du.label('force')}/{self.du.label('coordinates')}"
-        self.phi_mn, self.phi_vn = QtWidgets.QDoubleSpinBox(), QtWidgets.QDoubleSpinBox()
-        self.unit_E, self.unit_I = QtWidgets.QDoubleSpinBox(), QtWidgets.QDoubleSpinBox()
-        for w, suf, dec in ((self.phi_mn, mlab, 2), (self.phi_vn, vlab, 2), (self.unit_E, self.du.label("stress"), 0),
-                            (self.unit_I, "cm⁴", 0)):
-            w.setRange(0, 1e12)
-            w.setDecimals(dec)
-            w.setSuffix(" " + suf)
-            w.valueChanged.connect(self._refresh)
+        # ---- capacity
+        g3 = QtWidgets.QGroupBox("Capacity")
+        f3 = QtWidgets.QFormLayout(g3)
+        self.design = QtWidgets.QCheckBox("Design this floor (unticked: not designed - it only carries its "
+                                          "weight and loads)")
+        self.design.toggled.connect(self._changed)
+        f3.addRow(self.design)
+        self.shored = QtWidgets.QCheckBox("Shored while the topping is poured")
+        self.shored.toggled.connect(self._changed)
+        f3.addRow(self.shored)
         self.defl = QtWidgets.QComboBox()
         self.defl.addItem("L/240 (no damage-prone partitions)", 240.0)
         self.defl.addItem("L/480 (partitions likely damaged)", 480.0)
-        f5.addRow("phi Mn per width", self.phi_mn)
-        f5.addRow("phi Vn per width", self.phi_vn)
-        f5.addRow("E of the units' concrete", self.unit_E)
-        f5.addRow("I of one panel", self.unit_I)
-        f5.addRow("Deflection after partitions", self.defl)
-        form.addWidget(g5)
+        self.defl.currentIndexChanged.connect(self._changed)
+        f3.addRow("Deflection after partitions", self.defl)
+        self.cap_label = QtWidgets.QLabel("")
+        self.cap_label.setWordWrap(True)
+        f3.addRow(self.cap_label)
+        self.cap_table = QtWidgets.QTableWidget()
+        self.cap_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.cap_table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        f3.addRow(self.cap_table)
+        form.addWidget(g3)
 
-        g4 = QtWidgets.QGroupBox("Panels as laid (span along local axis 1 of each floor)")
+        # ---- the topping's crack control (24.4.3)
+        self.g_mesh = QtWidgets.QGroupBox("Crack control in the topping")
+        fm = QtWidgets.QFormLayout(self.g_mesh)
+        self.mesh = QtWidgets.QComboBox()
+        for k, t in (("none", "None"), ("mesh", "Welded wire mesh"), ("bars", "Bars")):
+            self.mesh.addItem(t, k)
+        self.mesh_d = _spin(1, self.dim_label)
+        self.mesh_bar = QtWidgets.QComboBox()
+        for n, rs in sorted(self.model.rebar_sizes.items(), key=lambda kv: (kv[1].diameter, kv[0])):
+            self.mesh_bar.addItem(n, n)
+        self.mesh_s = _spin(0, self.dim_label)
+        for w in (self.mesh, self.mesh_bar):
+            w.currentIndexChanged.connect(self._changed)
+        for w in (self.mesh_d, self.mesh_s):
+            w.valueChanged.connect(self._changed)
+        fm.addRow("Type", self.mesh)
+        fm.addRow("Wire diameter", self.mesh_d)
+        fm.addRow("Bar", self.mesh_bar)
+        fm.addRow("Spacing (each way)", self.mesh_s)
+        self.mesh_info = QtWidgets.QLabel("")
+        self.mesh_info.setWordWrap(True)
+        fm.addRow(self.mesh_info)
+        form.addWidget(self.g_mesh)
+
+        # ---- laying
+        g4 = QtWidgets.QGroupBox("Laying (the span along local 1 of each floor; length as drawn)")
         f4 = QtWidgets.QFormLayout(g4)
         self.lay_from = QtWidgets.QComboBox()
-        for k, t in (("start", "From the start of local 2"), ("end", "From the end of local 2"),
-                     ("center", "Centred (equal cut panels at both edges)")):
+        for k, t in LAYOUTS:
             self.lay_from.addItem(t, k)
-        self.lay_off = QtWidgets.QDoubleSpinBox()
-        self.lay_off.setRange(-1e6, 1e6)
-        self.lay_off.setDecimals(3)
-        self.lay_off.setSuffix(" " + self.du.label("coordinates"))
-        f4.addRow("Laid", self.lay_from)
-        f4.addRow("Offset of the first joint", self.lay_off)
-        self.min_w = QtWidgets.QDoubleSpinBox()
-        self.min_bear = QtWidgets.QDoubleSpinBox()
-        for w in (self.min_w, self.min_bear):
-            w.setRange(0, 1e6)
-            w.setDecimals(1)
-            w.setSuffix(" " + self.dim_label)
-            w.setSpecialValueText("not checked")
-            w.valueChanged.connect(self._refresh)
-        f4.addRow("Narrowest cut panel", self.min_w)
-        f4.addRow("Minimum bearing (precast)", self.min_bear)
+        self.lay_off = _spin(3, self.du.label("coordinates"), 1e6)
+        self.lay_from.currentIndexChanged.connect(self._changed)
+        self.lay_off.valueChanged.connect(self._changed)
+        f4.addRow("Panels", self.lay_from)
+        f4.addRow("First joint from the start", self.lay_off)
         form.addWidget(g4)
 
         self.source = QtWidgets.QLabel("")
         self.source.setWordWrap(True)
-        self.source.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         form.addWidget(self.source)
         form.addStretch(1)
 
@@ -389,12 +462,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.product.currentIndexChanged.connect(self._fill_variants)
         self.variant.currentIndexChanged.connect(self._pick)
         self.top_choice.currentIndexChanged.connect(self._pick)
-        self.kind.currentIndexChanged.connect(self._kind_changed)
-        for w in (self.span_basis, self.lay_from):
-            w.currentIndexChanged.connect(self._refresh)
-        for w in (self.allow, self.max_span, self.lay_off):
-            w.valueChanged.connect(self._refresh)
-        self.material.currentIndexChanged.connect(self._refresh)
+        self.kind.currentIndexChanged.connect(self._changed)
+        self.material.currentIndexChanged.connect(self._changed)
         self._fill_countries()
         for n in self.table:
             self.list.addItem(n)
@@ -412,8 +481,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self._fill_companies()
         self.from_cat.setEnabled(bool(self.cats))
         if not self.cats:
-            self.cat_note.setText("No catalog found. Import a catalog file, or type the product in. "
-                                  "Catalog folders: " + "; ".join(D.catalog_dirs()))
+            self.cat_note.setText("No catalog found: Manual, or Import Catalog.")
 
     def _fill_companies(self, *_):
         self.company.blockSignals(True)
@@ -455,9 +523,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             deck = p["kind"] == "metal_deck"
             self.variant_label.setText("Deck thickness" if deck else "Strands")
             self.top_label.setText("Concrete over ribs" if deck else "Topping")
-            note = c.get("country_note", "")
-            self.cat_note.setText(f"{c.get('title', '')} - {c['company']}, {c['country']}"
-                                  + (f" ({note})" if note else ""))
+            self.cat_note.setText(f"{c['company']}, {c['country']}")
         for w in (self.variant, self.top_choice):
             w.blockSignals(False)
         self._pick()
@@ -471,12 +537,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         d = D.deck_from_product(c, p, self.variant.currentText(), float(self.top_choice.currentData()),
                                 self.model.units, path)
         old = self.table[self.current].deck
-        for k in ("layout_from", "layout_offset", "shored"):
-            setattr(d, k, getattr(old, k))
-        for k in ("min_width", "min_bearing", "unit_I"):  # (the catalog's, else as typed)
-            if getattr(d, k) is None:
-                setattr(d, k, getattr(old, k))
-        for k in ("phi_mn", "phi_vn", "unit_E", "defl_total"):  # (typed: kept)
+        for k in ("layout_from", "layout_offset", "shored", "design", "defl_total", "mesh", "mesh_d", "mesh_bar",
+                  "mesh_s", "mesh_material"):
             setattr(d, k, getattr(old, k))
         self.table[self.current].deck = d
         self._load(self.current)
@@ -494,35 +556,6 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.cats = D.catalogs()
         self._fill_countries()
         QtWidgets.QMessageBox.information(self, "Import Catalog", f"Added: {out}")
-
-    def show_table(self):
-        if self.current is None:
-            return
-        d = self._deck_from_form()
-        dl = QtWidgets.QDialog(self)
-        dl.setWindowTitle(f"Load table - {d.product or self.current}")
-        v = QtWidgets.QVBoxLayout(dl)
-        tw = QtWidgets.QTableWidget()
-        rows = d.tables
-        spans = sorted({s for t in rows for s in t.spans})
-        tw.setColumnCount(len(spans))
-        tw.setRowCount(len(rows))
-        cf, lf = self.du.factor("coordinates"), self.du.factor("area_load")
-        tw.setHorizontalHeaderLabels([f"{s * cf:g}" for s in spans])
-        tw.setVerticalHeaderLabels([" ".join(x for x in (t.variant, f"{t.n_spans} span(s)" if t.n_spans else "",
-                                                          t.shoring) if x) for t in rows])
-        for r, t in enumerate(rows):
-            for s, val, k in zip(t.spans, t.loads, range(len(t.loads))):
-                it = QtWidgets.QTableWidgetItem(f"{val * lf:.3g}")
-                if k < len(t.shore) and t.shore[k]:
-                    it.setBackground(QtGui.QColor(200, 210, 240))
-                    it.setToolTip("shoring needed while the concrete is poured")
-                tw.setItem(r, spans.index(s), it)
-        v.addWidget(QtWidgets.QLabel(f"Allowable superimposed load ({self.du.label('area_load')}) at the span "
-                                     f"({self.du.label('coordinates')}); shaded: shoring while poured"))
-        v.addWidget(tw)
-        dl.resize(900, 300)
-        dl.exec()
 
     # ------------------------------------------------------------------ list
     def _new_name(self, base="DECK"):
@@ -601,36 +634,39 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             if from_cat:
                 self._select_catalog(d)
             self.kind.setCurrentIndex(max(self.kind.findData(d.kind), 0))
-            for (fld, label), w in self.geo.items():
+            for (fld, _sym), w in self.geo.items():
                 val = getattr(d, fld)
-                w.blockSignals(True)
                 if fld == "cores":
                     w.setValue(int(val or 0))
                 else:
                     w.setValue(float(val or 0.0) * self.dim_f)
-                w.blockSignals(False)
-            self.unit_w.blockSignals(True)
             self.unit_w.setValue(float(d.unit_weight or 0.0) * self.du.factor("area_load"))
-            self.unit_w.blockSignals(False)
+            sf = self.du.factor("stress")
+            self.unit_fc.setValue(float(d.unit_fc or 0.0) * sf)
+            self.strands.setValue(int(d.strands or 0))
+            self.strand_area.setValue(float(d.strand_area or 0.0) * self.dim_f ** 2)
+            self.strand_d.setValue(float(d.strand_d or 0.0) * self.dim_f)
+            self.strand_cover.setValue(float(d.strand_cover or 0.0) * self.dim_f)
+            self.strand_fpu.setValue(float(d.strand_fpu or 0.0) * sf)
+            self.gamma.setCurrentIndex(max(self.gamma.findData(float(d.strand_gamma_p or 0.28)), 0))
+            self.fpi.setValue(float(d.strand_fpi or 0.70))
+            self.losses.setValue(float(d.losses if d.losses is not None else 20.0))
+            self.design.setChecked(bool(getattr(d, "design", True)))
             self.shored.setChecked(bool(d.shored))
-            self.span_basis.setCurrentIndex(max(self.span_basis.findData(d.span_basis), 0))
-            self.cap_mode.setCurrentIndex(max(self.cap_mode.findData(getattr(d, "capacity", "table")), 0))
-            self.allow.setValue(float(d.allowable or 0.0) * self.du.factor("area_load"))
-            self.max_span.setValue(float(d.max_span or 0.0) * self.du.factor("coordinates"))
-            self.lay_from.setCurrentIndex(max(self.lay_from.findData(d.layout_from), 0))
-            self.lay_off.setValue(float(d.layout_offset or 0.0) * self.du.factor("coordinates"))
-            self.min_w.setValue(float(d.min_width or 0.0) * self.dim_f)
-            mf = self.du.factor("moment") / self.du.factor("coordinates")
-            vf = self.du.factor("force") / self.du.factor("coordinates")
-            self.phi_mn.setValue(float(d.phi_mn or 0.0) * mf)
-            self.phi_vn.setValue(float(d.phi_vn or 0.0) * vf)
-            self.unit_E.setValue(float(d.unit_E or 0.0) * self.du.factor("stress"))
-            self.unit_I.setValue(float(d.unit_I or 0.0) * self.model.units.factor("inertia") * 1e8)
             self.defl.setCurrentIndex(max(self.defl.findData(float(d.defl_total or 240.0)), 0))
-            self.min_bear.setValue(float(d.min_bearing or 0.0) * self.dim_f)
+            self.mesh.setCurrentIndex(max(self.mesh.findData(d.mesh or "none"), 0))
+            self.mesh_d.setValue(float(d.mesh_d or 0.0) * self.dim_f)
+            i = self.mesh_bar.findData(d.mesh_bar)
+            if i >= 0:
+                self.mesh_bar.setCurrentIndex(i)
+            self.mesh_s.setValue(float(d.mesh_s or 0.0) * self.dim_f)
+            mode = d.layout_from if d.layout_from in dict(LAYOUTS) else "start"
+            if mode == "start" and d.layout_offset:
+                mode = "manual"
+            self.lay_from.setCurrentIndex(max(self.lay_from.findData(mode), 0))
+            self.lay_off.setValue(float(d.layout_offset or 0.0) * self.du.factor("coordinates"))
         finally:
             self._loading = False
-        self._mode_widgets()
         self._refresh()
 
     def _select_catalog(self, d):
@@ -653,65 +689,56 @@ class DeckSectionsDialog(QtWidgets.QDialog):
                 if abs(float(self.top_choice.itemData(k)) - t) < 1e-6 * max(1.0, t):
                     self.top_choice.setCurrentIndex(k)
 
-    def _mode_widgets(self):
-        cat = self.from_cat.isChecked()
-        for w in (self.country, self.company, self.product, self.variant, self.top_choice):
-            w.setEnabled(cat)
-        self.kind.setEnabled(not cat)
-
     def _mode(self, *_):
-        self._mode_widgets()
-        if self.from_cat.isChecked() and not self._loading and self.current is not None:
-            self._pick()  # back to the catalog's values
-
-    def _kind_changed(self, *_):
-        if not self._loading and self.current is not None:
-            self._edited()
-        self._refresh()
-
-    def _edited(self, *_):
         if self._loading or self.current is None:
             return
         if self.from_cat.isChecked():
-            self._loading = True
-            self.typed.setChecked(True)
-            self._loading = False
-            self._mode_widgets()
+            self._pick()  # back to the catalog's values
+        else:
+            self._store()  # (Manual: the values stay, now editable)
+            self.table[self.current].deck.edited = True
+            self._refresh()
+
+    def _changed(self, *_):
+        if self._loading or self.current is None:
+            return
         self._refresh()
 
     def _deck_from_form(self) -> D.DeckData:
         d = copy.deepcopy(self.table[self.current].deck)
-        d.kind = self.kind.currentData()
-        kinds = {k: kinds for k, kinds in self.geo_rows}
-        for (fld, label), w in self.geo.items():
-            if d.kind not in kinds[(fld, label)]:
-                continue
-            if fld == "cores":
-                setattr(d, fld, int(w.value()))
-            else:
-                setattr(d, fld, w.value() / self.dim_f)
-        d.unit_weight = self.unit_w.value() / self.du.factor("area_load")
-        if self.typed.isChecked() and d.product:
-            d.edited = True
-            d.total_weight = None  # (from the geometry, as typed)
+        cat = self.from_cat.isChecked()
+        if not cat:  # (catalog values are not edited: only Manual reads the fields)
+            d.kind = self.kind.currentData()
+            kinds = {k: kinds for k, kinds in self.geo_rows}
+            for (fld, sym), w in self.geo.items():
+                if d.kind not in kinds[(fld, sym)]:
+                    continue
+                setattr(d, fld, int(w.value()) if fld == "cores" else w.value() / self.dim_f)
+            if d.product:
+                d.edited = True
+            d.total_weight = None  # (from the geometry)
+            d.tables = []  # (Manual: the strength is computed, not the manufacturer's table)
+            d.unit_weight = self.unit_w.value() / self.du.factor("area_load") if d.kind == "metal_deck" else 0.0
+            sf = self.du.factor("stress")
+            d.unit_fc = self.unit_fc.value() / sf if self.unit_fc.value() > 0 else None
+            d.strands = int(self.strands.value())
+            d.strand_area = self.strand_area.value() / self.dim_f ** 2
+            d.strand_d = self.strand_d.value() / self.dim_f
+            d.strand_cover = self.strand_cover.value() / self.dim_f
+            d.strand_fpu = self.strand_fpu.value() / sf
+            d.strand_gamma_p = float(self.gamma.currentData() or 0.28)
+            d.strand_fpi = self.fpi.value()
+            d.losses = self.losses.value()
+        d.design = self.design.isChecked()
         d.shored = self.shored.isChecked()
-        d.span_basis = self.span_basis.currentData()
-        d.capacity = self.cap_mode.currentData() or "table"
-        d.allowable = self.allow.value() / self.du.factor("area_load") if self.allow.value() > 0 else None
-        d.max_span = (self.max_span.value() / self.du.factor("coordinates")
-                      if d.allowable is not None and self.max_span.value() > 0 else None)
-        d.layout_from = self.lay_from.currentData()
-        d.layout_offset = self.lay_off.value() / self.du.factor("coordinates")
-        d.min_width = self.min_w.value() / self.dim_f if self.min_w.value() > 0 else None
-        d.min_bearing = self.min_bear.value() / self.dim_f if self.min_bear.value() > 0 else None
-        mf = self.du.factor("moment") / self.du.factor("coordinates")
-        vf = self.du.factor("force") / self.du.factor("coordinates")
-        d.phi_mn = self.phi_mn.value() / mf if self.phi_mn.value() > 0 else None
-        d.phi_vn = self.phi_vn.value() / vf if self.phi_vn.value() > 0 else None
-        d.unit_E = self.unit_E.value() / self.du.factor("stress") if self.unit_E.value() > 0 else None
-        d.unit_I = (self.unit_I.value() * 1e-8 / self.model.units.factor("inertia")
-                    if self.unit_I.value() > 0 else None)
         d.defl_total = float(self.defl.currentData() or 240.0)
+        d.mesh = self.mesh.currentData() or "none"
+        d.mesh_d = self.mesh_d.value() / self.dim_f
+        d.mesh_bar = self.mesh_bar.currentData() or ""
+        d.mesh_s = self.mesh_s.value() / self.dim_f
+        mode = self.lay_from.currentData() or "start"
+        d.layout_from = "start" if mode == "manual" else mode
+        d.layout_offset = self.lay_off.value() / self.du.factor("coordinates") if mode == "manual" else 0.0
         return d
 
     def _store(self):
@@ -724,7 +751,12 @@ class DeckSectionsDialog(QtWidgets.QDialog):
     def _refresh(self, *_):
         if self.current is None or self._loading:
             return
-        kind = self.kind.currentData()
+        cat = self.from_cat.isChecked()
+        d = self._deck_from_form()
+        kind = d.kind
+        for w in (self.country, self.company, self.product, self.variant, self.top_choice, self.import_btn):
+            w.setEnabled(cat)
+        self.kind.setEnabled(not cat)
         for (key, kinds) in self.geo_rows:
             w = self.geo[key]
             show = kind in kinds
@@ -732,98 +764,161 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             lab = self.geo_form.labelForField(w)
             if lab is not None:
                 lab.setVisible(show)
-        d = self._deck_from_form()
+            _read_only(w, cat)
+        show_w = kind == "metal_deck" and not cat
+        self.unit_w.setVisible(show_w)
+        self.geo_form.labelForField(self.unit_w).setVisible(show_w)
         mat = self.model.materials.get(self.material.currentText())
         wd = float(getattr(mat, "weight_density", 0.0) or 0.0) if mat is not None else 0.0
         w = D.deck_weight(d, wd)
         lf = self.du.factor("area_load")
-        src = "catalog" if d.total_weight is not None else "from the geometry and the concrete"
-        self.weight_info.setText(f"{w * lf:.3f} {self.du.label('area_load')} ({src}); in-plane thickness "
-                                 f"{D.membrane_thickness(d) * self.dim_f:.0f} {self.dim_label}")
+        src = "catalog" if d.total_weight is not None else "from the geometry"
+        self.weight_info.setText(f"{w * lf:.3f} {self.du.label('area_load')} ({src})")
+        # strands: a typed precast unit only (a catalog's are in its tables)
+        self.g_ps.setVisible(kind in PRECAST and not cat)
+        self.defl.setEnabled(not cat and d.design)
+        self.defl.setVisible(not cat)
+        self.f3_label(self.defl, not cat)
+        self.shored.setEnabled(d.design)
+        self.g_mesh.setVisible(d.topping > 0)
+        self.lay_off.setVisible((self.lay_from.currentData() or "") == "manual")
+        self.f4_label(self.lay_off, (self.lay_from.currentData() or "") == "manual")
         df = self.dim_f
         self.preview.set_deck(d, f"{D.KIND_TITLES[d.kind]}: depth {d.h * df:.0f} + {d.topping * df:.0f} "
                                  f"{self.dim_label}, panel {d.width * df:.0f} {self.dim_label} (two panels shown)")
-        # (owner's ask: the catalog's source and notes are not written out - the data are in the
-        # program; they stay in the tooltip; only a warning when its values were changed by hand)
+        # (owner's ask: the catalog's source and notes are not written out - in the tooltip)
         detail = [f"Source: {d.source}" if d.source else "Typed in"]
         if d.load_basis:
             detail.append("Loads: " + d.load_basis)
         if d.notes:
             detail.append(d.notes.replace("\n", "; "))
-        self.source.setText("Catalog values changed by hand: check the capacity" if d.edited and d.tables else "")
-        self.source.setStyleSheet("color: rgb(170, 90, 0)")
+        self.source.setText("")
         self.source.setToolTip("\n".join(detail))
         self.cat_note.setToolTip("\n".join(detail))
-        self.table_btn.setVisible(False)  # (the table is in the form: Capacity)
-        self._fill_cap_table(d)
+        self._capacity(d, cat, wd)
+        self._mesh_info(d)
+
+    def f3_label(self, w, show):
+        lab = w.parentWidget().layout().labelForField(w) if w.parentWidget() else None
+        if lab is not None:
+            lab.setVisible(show)
+
+    f4_label = f3_label
 
     # ------------------------------------------------------------------ capacity
-    def _cap_rows(self, d):
-        """The table rows of the construction chosen (shored / unshored; rows that say neither)."""
-        want = "shored" if d.shored else "unshored"
-        rows = [t for t in d.tables if t.shoring in (want, "")] or list(d.tables)
-        return rows
-
-    def _fill_cap_table(self, d):
+    def _capacity(self, d, cat: bool, wd: float):
         tw = self.cap_table
-        rows = self._cap_rows(d)
-        spans = sorted({s for t in rows for s in t.spans})
-        cf, lf = self.du.factor("coordinates"), self.du.factor("area_load")
-        tw.blockSignals(True)
         tw.clear()
-        tw.setColumnCount(len(spans))
-        tw.setRowCount(len(rows))
-        tw.setHorizontalHeaderLabels([f"{s * cf:g}" for s in spans])
-        tw.setVerticalHeaderLabels([" ".join(x for x in (t.variant, f"{t.n_spans} span(s)" if t.n_spans else "",
-                                                          t.shoring) if x) or "-" for t in rows])
-        self._cap_cells = {}
-        pick = None
-        for r, t in enumerate(rows):
-            for k, (sp, val) in enumerate(zip(t.spans, t.loads)):
-                it = QtWidgets.QTableWidgetItem(f"{val * lf:.3g}")
-                if k < len(t.shore) and t.shore[k]:
-                    it.setBackground(QtGui.QColor(200, 210, 240))
-                    it.setToolTip("shoring needed while the concrete is poured")
-                c = spans.index(sp)
-                tw.setItem(r, c, it)
-                self._cap_cells[(r, c)] = (float(val), float(sp))
-                # (the cell whose values the fields hold, to the decimals the fields show)
-                if (d.capacity == "chosen" and d.allowable is not None and abs(val - d.allowable) <= 0.6e-3 / lf
-                        and d.max_span is not None and abs(sp - d.max_span) <= 0.6e-3 / cf):
-                    pick = (r, c)
+        tw.setRowCount(0)
+        tw.setColumnCount(0)
+        al, cl = self.du.label("area_load"), self.du.label("coordinates")
+        cf, lf = self.du.factor("coordinates"), self.du.factor("area_load")
+        if not d.design:
+            self.cap_label.setText("Not designed: the floor carries its weight (from its geometry) and its loads to "
+                                   "the supports; no capacity is checked.")
+            tw.setVisible(False)
+            return
+        if cat:
+            want = "shored" if d.shored else "unshored"
+            rows = [t for t in d.tables if t.shoring in (want, "")] or list(d.tables)
+            if not rows:
+                self.cap_label.setText("The catalog gives no load table for this product: not designed here. Tick "
+                                       "Manual and give the strands to design it.")
+                tw.setVisible(False)
+                return
+            spans = sorted({s for t in rows for s in t.spans})
+            tw.setColumnCount(len(spans))
+            tw.setRowCount(len(rows))
+            tw.setHorizontalHeaderLabels([f"{s * cf:g}" for s in spans])
+            tw.setVerticalHeaderLabels([" ".join(x for x in (f"{t.n_spans} span(s)" if t.n_spans else "", t.shoring)
+                                                 if x) or "-" for t in rows])
+            for r, t in enumerate(rows):
+                for k, (sp, val) in enumerate(zip(t.spans, t.loads)):
+                    it = QtWidgets.QTableWidgetItem(f"{val * lf:.3g}")
+                    if k < len(t.shore) and t.shore[k]:
+                        it.setBackground(QtGui.QColor(200, 210, 240))
+                        it.setToolTip("shoring needed while the concrete is poured")
+                    tw.setItem(r, spans.index(sp), it)
+            self.cap_label.setText(f"The manufacturer's allowable superimposed load ({al}) at the span ({cl}). The "
+                                   "check takes the span of each panel as drawn: D/C = load on it / this.")
+        else:
+            from ..design import precast as PC
+            if d.kind not in PC.PRECAST_KINDS:
+                self.cap_label.setText("A metal deck typed in is not designed here: use a catalog's product (its "
+                                       "tables), or untick Design.")
+                tw.setVisible(False)
+                return
+            mat = self.model.materials.get(self.material.currentText())
+            fc_top = float(getattr(mat, "fc", 0.0) or 0.0) if mat is not None else 0.0
+            if not PC.designable(d):
+                self.cap_label.setText("Give the strands and the f'c of the units: the strength is computed from "
+                                       "them.")
+                tw.setVisible(False)
+                self.ps_note.setText("")
+                return
+            try:
+                ps = PC.from_deck(d, self.model.units, fc_top)
+            except ValueError as exc:
+                self.cap_label.setText(str(exc))
+                tw.setVisible(False)
+                return
+            A_ = self.model.units.factor("force") / self.model.units.factor("length") ** 2
+            rows = PC.load_table(ps, D.deck_weight(d, wd) * A_)
+            tw.setColumnCount(len(rows))
+            tw.setRowCount(2)
+            tw.setHorizontalHeaderLabels([f"{r[0] * self.du.si_factor('coordinates'):g}" for r in rows])
+            tw.setVerticalHeaderLabels([f"Live ({al})", "Governs"])
+            af = self.du.si_factor("area_load")
+            for k, (sp, wl, why) in enumerate(rows):
+                tw.setItem(0, k, QtWidgets.QTableWidgetItem(f"{wl * af:.3g}"))
+                tw.setItem(1, k, QtWidgets.QTableWidgetItem(why))
+            mf, vf = self.du.si_factor("moment"), self.du.si_factor("force")
+            self.ps_note.setText(
+                f"phi Mn {ps.phi_mn * mf:.2f} {self.du.label('moment')}/m (phi {ps.phi:.2f}, fps "
+                f"{ps.fps * self.du.si_factor('stress'):.0f} {self.du.label('stress')}); fse "
+                f"{ps.fse * self.du.si_factor('stress'):.0f} {self.du.label('stress')}; composite I "
+                f"{ps.I_comp * 1e8 / ps.b:.0f} cm⁴/m"
+                + ("; " + "; ".join(ps.notes) if ps.notes else ""))
+            self.cap_label.setText(f"Computed (ACI 318-19): the allowable superimposed live load ({al}) of a simple "
+                                   f"span ({cl}) - 1.2 D + 1.6 L, D its own weight; moment, shear at h/2, live "
+                                   "deflection L/360. The check takes each span as drawn and the floor's own loads.")
         tw.resizeColumnsToContents()
         h = tw.horizontalHeader().height() + sum(tw.rowHeight(r) for r in range(tw.rowCount())) + 2 * tw.frameWidth() + 18
         tw.setFixedHeight(max(60, min(h, 170)))
-        if pick is not None:
-            tw.setCurrentCell(*pick)
-        else:
-            tw.clearSelection()
-        tw.blockSignals(False)
-        tw.setVisible(bool(rows))
-        al, cl = self.du.label("area_load"), self.du.label("coordinates")
-        if not rows:
-            self.cap_label.setText("No load table: type the allowable load (and the span it holds to).")
-        elif d.capacity == "chosen":
-            self.cap_label.setText(
-                f"Chosen: {float(d.allowable or 0) * lf:.3g} {al}" + (f" up to a span of {d.max_span * cf:g} {cl}"
-                                                                    if d.max_span else "")
-                + ". The check: D/C = superimposed load / this; a longer span fails.")
-        else:
-            self.cap_label.setText(f"Allowable superimposed load ({al}) at the span ({cl}); the check takes each "
-                                   "span's own value. Click a cell to use that one instead.")
+        tw.setVisible(True)
 
-    def _cap_pick(self, r, c):
-        v = getattr(self, "_cap_cells", {}).get((r, c))
-        if v is None:
+    def _mesh_info(self, d):
+        from ..design import precast as PC
+        kind = d.mesh or "none"
+        self.mesh_d.setVisible(kind == "mesh")
+        self.f3_label(self.mesh_d, kind == "mesh")
+        self.mesh_bar.setVisible(kind == "bars")
+        self.f3_label(self.mesh_bar, kind == "bars")
+        self.mesh_s.setVisible(kind != "none")
+        self.f3_label(self.mesh_s, kind != "none")
+        L = self.model.units.factor("length")
+        t = float(d.topping or 0.0) * L
+        req, smax, _dc, _ok = PC.crack_control(t, 1.0, 0.0)
+        base = (f"Needed: As {req * 1e6:.0f} mm²/m each way (0.0018 x {t * 1000:.0f} mm, ACI 318-19 24.4.3.2), "
+                f"spacing at most {smax * 1000:.0f} mm (24.4.3.3).")
+        if kind == "none":
+            self.mesh_info.setText(base + " None chosen.")
             return
-        val, sp = v
-        for w, x in ((self.allow, val * self.du.factor("area_load")), (self.max_span, sp * self.du.factor("coordinates"))):
-            w.blockSignals(True)
-            w.setValue(x)
-            w.blockSignals(False)
-        self.cap_mode.setCurrentIndex(self.cap_mode.findData("chosen"))  # (refreshes)
-        self._store()
-        self._refresh()
+        if kind == "mesh":
+            db = float(d.mesh_d or 0.0) * L
+            area = math.pi * db * db / 4.0
+        else:
+            rs = self.model.rebar_sizes.get(d.mesh_bar)
+            area = float(rs.area) * L * L if rs is not None else 0.0
+            db = float(rs.diameter) * L if rs is not None else 0.0
+        s = float(d.mesh_s or 0.0) * L
+        if area <= 0 or s <= 0:
+            self.mesh_info.setText(base + " Give the size and the spacing.")
+            return
+        _req, _smax, dc, ok = PC.crack_control(t, area / s, s)
+        best = min(smax, math.floor(area / req / 0.005 + 1e-9) * 0.005) if req > 0 else smax
+        self.mesh_info.setText(base + f" Provided: {area / s * 1e6:.0f} mm²/m at {s * 1000:.0f} mm - D/C {dc:.2f} "
+                               f"{'OK' if ok else 'NG'}; this size will do at {best * 1000:.0f} mm or closer.")
 
     # ------------------------------------------------------------------ OK
     def accept(self):
@@ -853,4 +948,3 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, "Cannot apply", f"{exc.message}\n\nNothing was changed.")
             return
         super().accept()
-

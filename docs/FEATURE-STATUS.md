@@ -2,7 +2,7 @@
 
 Written by `scripts/feature_status.py` from the menus of the program itself (an empty model open). The same list is in the program: Help > Feature Status.
 
-Commands: 562 - available 336, by context 2, planned 224
+Commands: 563 - available 337, by context 2, planned 224
 
 - **Available**: works in this build.
 - **By context**: there, but off until there is something for it (counted with an empty model open: Undo and Redo).
@@ -262,7 +262,7 @@ Commands: 562 - available 336, by context 2, planned 224
 - Edit > Undo  `Ctrl+Z`
 - Edit > Redo  `Ctrl+Y`
 
-## Available (336)
+## Available (337)
 
 - File > New Model...  `Ctrl+N`
 - File > Open...  `Ctrl+O`
@@ -490,6 +490,7 @@ Commands: 562 - available 336, by context 2, planned 224
 - Assign > Frame > Frame Floor Meshing Options...
 - Assign > Slab > Slab Section...
 - Assign > Slab > Deck / Precast Section...
+- Assign > Slab > Deck / Precast Layout...
 - Assign > Slab > Openings...
 - Assign > Slab > Stiffness Modifiers...
 - Assign > Slab > Diaphragms...

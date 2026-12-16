@@ -107,6 +107,24 @@ def support_text(name: str) -> str:
     return f"wall {wall_of_support(name)}" if is_wall_support(name) else str(name)
 
 
+def deck_angle(model, aname: str, direction) -> float:
+    """(2026-12-16) The local-axes angle (degrees) of floor ``aname`` that lays its panels' span
+    (local 1) along the horizontal ``direction`` (x, y, z)."""
+    import numpy as np
+    from ..mesh.geometry import shell_axes
+    a = model.areas[aname]
+    P = np.array([model.points[p].xyz for p in a.points], float)
+    u = np.array(direction, float)
+    u = u / np.linalg.norm(u)
+    ax = shell_axes(P, 0.0)
+    ang = math.degrees(math.atan2(float(u @ ax[1]), float(u @ ax[0])))
+    for cand in (ang, -ang):
+        e1 = shell_axes(P, cand)[0]
+        if float(e1 @ u) > 1 - 1e-6:
+            return round(cand, 6)
+    return round(ang, 6)
+
+
 def deck_layout(model, aname: str, deck=None) -> Optional[DeckLayout]:
     """The panels of deck floor ``aname`` (None: not a floor with a deck section): strips of
     the product's width across local 2, each one cut at the floor's edges, and along each
@@ -143,7 +161,12 @@ def deck_layout(model, aname: str, deck=None) -> Optional[DeckLayout]:
     # (the frames across the span: along local 2, at least 10 degrees off local 1)
     across = [r for r in recs if abs((r.b - r.a)[1]) > 0.17 * np.linalg.norm(r.b - r.a)]
     umin, umax = float(P2[:, 0].min()), float(P2[:, 0].max())
-    for i, (v0, v1) in enumerate(panel_bounds(vmin, vmax, float(d.width), d.layout_from, float(d.layout_offset))):
+    lf, off = d.layout_from, float(d.layout_offset or 0.0)
+    if getattr(a, "deck_layout", None):  # (the floor's own arrangement)
+        lf, off = a.deck_layout, (float(a.deck_offset or 0.0) if a.deck_layout == "manual" else 0.0)
+    if lf == "manual":
+        lf = "start"
+    for i, (v0, v1) in enumerate(panel_bounds(vmin, vmax, float(d.width), lf, off)):
         part = _clip_halfplane(_clip_halfplane(poly2, v0, True), v1, False)
         outline = [o + e1 * x + e2 * y for x, y in part] if len(part) >= 3 else []
         cut = d.width > 0 and (v1 - v0) < float(d.width) * (1 - 1e-6)
@@ -212,6 +235,8 @@ class DeckCheck:
     defl_ratio: Optional[float] = None
     combo: str = ""
     notes: List[str] = field(default_factory=list)
+    # a typed precast unit's computed values (SI): phi_mn (N m / m), phi_vc (N / m), camber (m), cls
+    calc: Dict[str, object] = field(default_factory=dict)
 
 
 def area_gravity_loads(model, aname: str, types=None) -> Dict[str, float]:
@@ -489,6 +514,73 @@ def _strength(model, an: str, d, pc, ck: "DeckCheck", weight: float) -> None:
         ck.status = "NG"
 
 
+def precast_strength(model, d, material: str):
+    """The computed strength of a typed (manual) precast product (SI), or None."""
+    from . import precast as PC
+    if not PC.designable(d):
+        return None
+    mat = model.materials.get(material)
+    fc_top = float(getattr(mat, "fc", 0.0) or 0.0) if mat is not None else 0.0
+    try:
+        return PC.from_deck(d, model.units, fc_top)
+    except ValueError:
+        return None
+
+
+def _precast(model, an: str, d, pc, ck: "DeckCheck", weight: float, ps) -> None:
+    """A typed precast unit's own strength (owner's ask: computed from what was typed, like a steel
+    member's): a simple span l = clear + h, at most the centres (6.2.5.2); Mu = wu l^2 / 8 against
+    phi Mn, Vu at h/2 from the face against phi Vc there (Table 22.5.6.2 with that section's
+    Vu dp / Mu); deflection per metre with the composite Ec I: live <= l / 360, and after the
+    partitions (1 + lambda) x the superimposed dead + live <= l / defl_total (the unit's own weight
+    and the topping's come with the camber, before them); the camber at erection (prestress
+    less those weights, the unit alone) and the class of the bottom fibre (24.5.2.1) told.
+    D/C: the largest of the three."""
+    L, F = model.units.factor("length"), model.units.factor("force")
+    A_ = F / L ** 2
+    h = (float(d.h) + float(d.topping or 0.0)) * L
+    cc = (pc.u1 - pc.u0) * L
+    clear = pc.clear * L if pc.clear > 0 else cc
+    l = min(clear + h, cc)
+    wu, which = factored_load(model, an, weight)
+    wu *= A_
+    ck.combo = which
+    Mu = wu * l * l / 8.0
+    ck.mu_ratio = Mu / ps.phi_mn if ps.phi_mn > 0 else math.inf
+    x = (l - clear) / 2.0 + h / 2.0
+    Vu = wu * max(l / 2.0 - x, 0.0)
+    vc = ps.phi_vc(x, l)
+    ck.vu_ratio = Vu / vc if vc > 0 else math.inf
+    sus, live = service_loads(model, an, weight)
+    sw = max([float(p.self_weight_multiplier) for p in model.load_patterns.values()] + [0.0])
+    sup = max(sus - sw * weight, 0.0) * A_
+    live *= A_
+    k = 5.0 * l ** 4 / (384.0 * ps.EI) if ps.EI > 0 else math.inf
+    r_live = k * live / (l / 360.0)
+    r_tot = k * ((1.0 + LAMBDA_DELTA) * sup + live) / (l / float(d.defl_total or 240.0))
+    ck.defl_ratio = max(r_live, r_tot)
+    for r, what in ((ck.mu_ratio, "Mu over phi Mn"), (ck.vu_ratio, "Vu over phi Vc"),
+                    (ck.defl_ratio, "deflection over its limit")):
+        if r > 1.0 + 1e-9:
+            ck.problems.append(what)
+    ck.ratio = max(ck.mu_ratio, ck.vu_ratio, ck.defl_ratio)
+    w_own = weight * A_ * ps.b  # per panel
+    M_own = w_own * l * l / 8.0
+    M_sup = (sup + live) * ps.b * l * l / 8.0
+    if d.shored:
+        ft = ps.bottom_stress(0.0, M_own + M_sup)
+    else:
+        ft = ps.bottom_stress(M_own, M_sup)
+    cls = ps.service_class(ft)
+    up = ps.camber(l) - 5.0 * w_own * l ** 4 / (384.0 * ps.Ec * ps.I_unit) if ps.I_unit > 0 else 0.0
+    ck.calc = {"phi_mn": ps.phi_mn, "phi_vc": vc, "camber": up, "cls": cls}
+    if cls != "U":
+        ck.notes.append(f"Class {cls} (bottom tension over 0.62 sqrt(f'c)): the deflection on the gross section is "
+                        "not valid (24.2.3.9)")
+    ck.notes += ps.notes
+    ck.status = "NG" if ck.problems else "OK"
+
+
 def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[dict] = None) -> List[DeckCheck]:
     """The check of every span of every panel of the deck floors (``areas``: these only;
     ``decks``: {section: product} tried in place of the sections' own).  A span fails (NG)
@@ -516,6 +608,8 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
         w, _ = superimposed_load(model, an)
         mat = model.materials.get(model.shell_sections[a.section].material)
         wts = deck_weight(d, float(getattr(mat, "weight_density", 0.0) or 0.0) if mat is not None else 0.0)
+        designed = getattr(d, "design", True)
+        ps = precast_strength(model, d, model.shell_sections[a.section].material) if designed else None
         for pan in lay.panels:
             vm = 0.5 * (pan.v0 + pan.v1)
             narrow = []
@@ -542,6 +636,16 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
                     out.append(DeckCheck(an, a.section, pan.index, k, pc.u1 - pc.u0, 0, w, None, None, "Cantilever",
                                          cut=pan.cut, problems=probs))
                     continue
+                if not designed:  # (owner's ask: not designed - it only carries its load)
+                    out.append(DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "Not designed",
+                                         cut=pan.cut, problems=probs))
+                    continue
+                if ps is not None:  # a typed precast unit: its own computed strength
+                    ck = DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "OK", cut=pan.cut,
+                                   problems=probs)
+                    _precast(model, an, d, pc, ck, wts, ps)
+                    out.append(ck)
+                    continue
                 allow, shore, how = allowable_load(d, L, pc.n_spans)
                 if allow is None and getattr(d, "capacity", "table") == "chosen":
                     # (a capacity chosen that does not reach the span: the span fails, said why)
@@ -553,6 +657,9 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
                 if allow is None:
                     ck = DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "No capacity",
                                    shore, cut=pan.cut, problems=probs)
+                    if not d.tables and (d.edited or not d.product):
+                        ck.notes.append("metal deck typed in: not designed here (a catalog's tables)"
+                                        if d.kind == "metal_deck" else "give the strands and f'c of the units")
                     _strength(model, an, d, pc, ck, wts)
                     if ck.mu_ratio is not None or ck.vu_ratio is not None:  # (a typed strength: its result)
                         ck.status = "NG" if ck.problems else "OK"
@@ -727,7 +834,7 @@ def _precast_runs(model, layouts) -> List[List[tuple]]:
     for an, lay in layouts.items():
         sn = model.areas[an].section
         d = model.shell_sections[sn].deck
-        if d.kind == "metal_deck" or not d.topping:
+        if d.kind == "metal_deck" or not d.topping or not getattr(d, "design", True):
             continue
         for pan in lay.panels:
             vm = 0.5 * (pan.v0 + pan.v1)

@@ -349,6 +349,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         # floors and walls have their own commands (pier / spandrel / wall hinge are
         # wall-only, deck / diaphragm / floor mesh slab-only); the common ones in both
         ("Slab", [("Slab Section...", "assign.slab_section"), ("Deck / Precast Section...", "assign.deck_section"),
+                  ("Deck / Precast Layout...", "assign.deck_layout"),
                   ("Openings...", "assign.slab_openings"),
                   ("Stiffness Modifiers...", "assign.slab_modifiers"),
                   ("Thickness Overwrites...", "assign.thickness"),

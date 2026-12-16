@@ -125,6 +125,29 @@ class DeckData:
     layout_from: str = "start"  # panels laid from the "start" / "end" of local 2, or "center"
     layout_offset: float = q("length", 0.0)
     notes: str = ""
+    # (2026-12-16, owner's asks) ``design`` False: not designed - the floor only carries its load
+    # (its weight from the geometry); a typed (manual) precast unit's strands and concrete, from
+    # which its strength is computed (structstudio.design.precast): ``unit_fc`` f'c of the
+    # units, ``strands`` per panel of area ``strand_area`` each (diameter ``strand_d`` for the
+    # drawing), ``strand_cover`` from the bottom to their centre, ``strand_fpu``, gamma_p of Table
+    # 20.3.2.3.1 (0.28: fpy / fpu >= 0.90), ``strand_fpi`` the initial stress / fpu, ``losses`` in
+    # percent; the topping's crack control: ``mesh`` "none" / "mesh" (wires ``mesh_d``) / "bars"
+    # (size ``mesh_bar``) at ``mesh_s`` of ``mesh_material``
+    design: bool = True
+    unit_fc: Optional[float] = q("stress", None)
+    strands: int = 0
+    strand_area: float = q("area", 0.0)
+    strand_d: float = q("length", 0.0)
+    strand_cover: float = q("length", 0.0)
+    strand_fpu: float = q("stress", 0.0)
+    strand_gamma_p: float = 0.28
+    strand_fpi: float = 0.70
+    losses: float = 20.0
+    mesh: str = "none"
+    mesh_d: float = q("length", 0.0)
+    mesh_bar: str = ""
+    mesh_s: float = q("length", 0.0)
+    mesh_material: str = ""
 
 
 DECK_TYPES = (DeckLoadTable, DeckData)

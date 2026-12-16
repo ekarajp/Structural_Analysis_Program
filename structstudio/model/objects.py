@@ -246,6 +246,11 @@ class Area:
     story: Optional[str] = None
     diaphragm: Optional[str] = None
     angle: float = 0.0  # local axes rotation (degrees)
+    # (2026-12-16) a deck / precast floor's own arrangement of panels (Assign > Slab > Deck / Precast
+    # Layout): "start" / "end" / "center" / "manual" (the first joint ``deck_offset`` from the start
+    # of local 2); None: the section's
+    deck_layout: Optional[str] = None
+    deck_offset: float = q("length", 0.0)
     modifiers: Optional["ShellModifiers"] = None
     # object-level modifiers of the lateral load cases (see ShellSection.lateral_modifiers):
     # None = the same as ``modifiers``
