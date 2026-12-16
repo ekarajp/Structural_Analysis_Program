@@ -57,6 +57,33 @@ class ConcreteFramePrefs:
     seismic_frame: str = "special"
 
 
+@dataclass
+class ColumnSlenderness:
+    """(2026-12-16) A column's slenderness data (the Interaction Diagram window): ``lu`` the
+    unsupported length (None: the length less the deepest beam at the top), ``k2`` / ``k3`` the
+    effective length factors for M2 / M3 (None: 1.0 nonsway, the alignment chart sway),
+    ``sway2`` / ``sway3`` the column sways for M2 / M3 (ACI 318-19 6.6.4.1 - the user's
+    designation), ``transverse`` loads along the column (Cm 1.0; None: from its loads)."""
+
+    lu: Optional[float] = q("length", None)
+    k2: Optional[float] = None
+    k3: Optional[float] = None
+    sway2: bool = False
+    sway3: bool = False
+    transverse: Optional[bool] = None
+
+
+@dataclass
+class SlendernessPrefs:
+    """(2026-12-16) Slenderness of concrete columns (ACI 318-19 6.6.4) in the interaction diagram:
+    ``on``, ``ei`` the (EI)eff of 6.6.4.4.4 ("a": 0.4 Ec Ig, "b": 0.2 Ec Ig + Es Ise), the
+    columns' own data."""
+
+    on: bool = True
+    ei: str = "a"
+    columns: Dict[str, ColumnSlenderness] = field(default_factory=dict)
+
+
 def _project_settings():
     from .project_settings import ProjectSettings
     return ProjectSettings()
@@ -72,6 +99,12 @@ class DesignPreferences:
     # (2026-12-16) Deck / Precast Floor Check: the strength combinations (none: all the model's;
     # the model has none: ACI 318-19 5.3.1 (a)-(c) from the patterns' types)
     deck_combos: List[str] = field(default_factory=list)
+    # (2026-12-16) the top bars over the supports of precast floors (the check's Top Bars tab):
+    # their size and material ("": a 12 mm bar or the nearest, the project's rebar)
+    deck_top_bar: str = ""
+    deck_top_material: str = ""
+    # (2026-12-16) slenderness of the columns in the interaction diagram (ACI 318-19 6.6.4)
+    slenderness: SlendernessPrefs = field(default_factory=SlendernessPrefs)
     # reinforcement marks of the beam / column schedules (model.reinforcement); assigned to
     # the frames by Frame.reinforcement - a frame with a mark is checked with its bars
     beam_reinforcement: Dict[str, BeamReinforcement] = field(default_factory=dict)

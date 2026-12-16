@@ -642,3 +642,297 @@ def suggest_products(model, catalogs=None) -> List[Tuple[str, str, Optional[str]
                 break
         out.append((sn, d.variant, pick, "" if pick else "no variant passes every span"))
     return out
+
+
+# ------------------------------------------------------------- top bars over the supports
+@dataclass
+class TopBars:
+    """(2026-12-16) The top bars in the topping over a support where a precast floor runs on into
+    the next span: the negative moment of the continuous floor (per metre of width), the bars it
+    needs and how far they run past the support's centre each way.  SI: N, m (Mu in N m / m,
+    areas in m2 / m)."""
+
+    support: str
+    areas: List[str]
+    section: str
+    left: float  # centre-to-centre spans each side
+    right: float
+    mu: float = 0.0
+    combo: str = ""
+    d: float = 0.0
+    as_req: float = 0.0
+    as_min: float = 0.0
+    bar: str = ""
+    spacing: float = 0.0
+    as_prov: float = 0.0
+    ext_left: float = 0.0
+    ext_right: float = 0.0
+    ld: float = 0.0
+    status: str = "OK"
+    notes: List[str] = field(default_factory=list)
+
+
+def three_moment(L: Sequence[float], w: Sequence[float]) -> List[float]:
+    """The moments at the supports of a continuous beam on pin supports, the ends free to turn
+    (sagging +, hogging -): uniform loads ``w`` on spans ``L``, one EI throughout -
+    M(i-1) L(i) + 2 M(i) (L(i) + L(i+1)) + M(i+1) L(i+1) = -(w(i) L(i)^3 + w(i+1) L(i+1)^3) / 4."""
+    import numpy as np
+    n = len(L)
+    if n < 2:
+        return [0.0, 0.0]
+    A = np.zeros((n - 1, n - 1))
+    b = np.zeros(n - 1)
+    for i in range(1, n):
+        r = i - 1
+        A[r, r] = 2.0 * (L[i - 1] + L[i])
+        if r > 0:
+            A[r, r - 1] = L[i - 1]
+        if r < n - 2:
+            A[r, r + 1] = L[i]
+        b[r] = -(w[i - 1] * L[i - 1] ** 3 + w[i] * L[i] ** 3) / 4.0
+    M = np.linalg.solve(A, b)
+    return [0.0] + [float(v) for v in M] + [0.0]
+
+
+def _inflection(L: float, Ma: float, Mb: float, w: float, from_end: bool) -> float:
+    """Distance from the end (``from_end``: the right one) where the moment of a span (ends Ma, Mb,
+    uniform w) first changes sign from hogging; the whole span when it stays hogging."""
+    import numpy as np
+    xs = np.linspace(0.0, L, 401)
+    M = Ma + (Mb - Ma) * xs / L + w * xs * (L - xs) / 2.0
+    if from_end:
+        xs, M = (L - xs)[::-1], M[::-1]
+    if M[0] >= 0:
+        return 0.0
+    for k in range(1, len(xs)):
+        if M[k] >= 0:
+            t = -M[k - 1] / (M[k] - M[k - 1])
+            return float(xs[k - 1] + t * (xs[k] - xs[k - 1]))
+    return float(L)
+
+
+def _precast_runs(model, layouts) -> List[List[tuple]]:
+    """The runs of precast spans (a topping over the units) that go on over a support into the
+    next span - the next piece of the strip, or of the next floor of the same section and span
+    direction: [[(area, panel, piece)] in order along the span]."""
+    import numpy as np
+    ends, pieces, axes = [], {}, {}
+    for an, lay in layouts.items():
+        sn = model.areas[an].section
+        d = model.shell_sections[sn].deck
+        if d.kind == "metal_deck" or not d.topping:
+            continue
+        for pan in lay.panels:
+            vm = 0.5 * (pan.v0 + pan.v1)
+            for k, pc in enumerate(pan.pieces):
+                if not (pc.supports[0] and pc.supports[1]):
+                    continue
+                key = (an, pan.index, k)
+                pieces[key] = pc
+                axes[key] = (lay.origin + lay.e1 * 0.5 * (pc.u0 + pc.u1) + lay.e2 * vm, lay.e1)
+                for e, (u, f) in enumerate(((pc.u0, pc.supports[0]), (pc.u1, pc.supports[1]))):
+                    ends.append((key, f, lay.origin + lay.e1 * u + lay.e2 * vm, lay.e1, sn, 0.5 * lay.width))
+    nb: Dict[tuple, set] = {k: set() for k in pieces}
+    for i, (ka, fa, pa, da, sa, wa) in enumerate(ends):
+        for kb, fb, pb, db, sb, wb in ends[i + 1:]:
+            if ka == kb or fa != fb or sa != sb or abs(float(da @ db)) < 0.985:
+                continue
+            if float(np.linalg.norm(pa - pb)) > max(wa, wb) + 1e-6:
+                continue
+            nb[ka].add((kb, fa))
+            nb[kb].add((ka, fa))
+    seen, runs = set(), []
+    for k in pieces:
+        if k in seen:
+            continue
+        comp, stack = [], [k]
+        while stack:
+            x = stack.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            comp.append(x)
+            stack += [y for y, _ in nb[x]]
+        if len(comp) < 2:
+            continue
+        o, e = axes[comp[0]]
+        comp.sort(key=lambda x: float((axes[x][0] - o) @ e))
+        runs.append(comp)
+    return runs
+
+
+def _span_loads(model, an: str, d, weight: float):
+    """[(combination, w all spans, w live (patterned))] per metre width of floor ``an`` (force /
+    area): the loads put on after the topping has set - the area loads (the floor's own weight
+    too when it is shored)."""
+    loads = area_gravity_loads(model, an)
+    ptype = {n: p.type for n, p in model.load_patterns.items()}
+    out = []
+    for name, s in strength_combos(model):
+        wd = wl = 0.0
+        for p, f in s.items():
+            v = f * loads.get(p, 0.0)
+            if ptype.get(p) in LIVE_TYPES + ROOF_TYPES:
+                wl += v
+            else:
+                wd += v
+            pat = model.load_patterns.get(p)
+            if d.shored and pat is not None and pat.self_weight_multiplier:
+                wd += f * float(pat.self_weight_multiplier) * weight
+        out.append((name, wd, wl))
+    return out
+
+
+def development_length(db: float, fy: float, fc: float, clear_spacing: float, clear_cover: float,
+                       below: float) -> Tuple[float, str]:
+    """ld of a deformed bar in tension, ACI 318-19 25.4.2.1 / Table 25.4.2.3 (SI): normalweight
+    (lambda 1.0), uncoated (psi_e 1.0), psi_t 1.3 with more than 300 mm of concrete cast below the
+    bar, psi_g by fy (Table 25.4.2.5), sqrt(f'c) at most 8.3 MPa (25.4.1.4)."""
+    fy_m, rt = fy / 1e6, min(math.sqrt(fc / 1e6), 8.3)
+    psi_t = 1.3 if below > 0.300 else 1.0
+    psi_g = 1.0 if fy_m <= 420.0 + 1e-6 else (1.15 if fy_m <= 550.0 + 1e-6 else 1.3)
+    small = db <= 0.0191 + 1e-9
+    if clear_spacing >= 2.0 * db and clear_cover >= db:
+        k, row = (2.1 if small else 1.7), "spacing >= 2 db, cover >= db"
+    else:
+        k, row = (1.4 if small else 1.1), "other cases"
+    return max(fy_m * psi_t * psi_g / (k * rt) * db, 0.300), row
+
+
+def deck_top_bars(model, bar: Optional[str] = None, material: Optional[str] = None) -> List[TopBars]:
+    """(2026-12-16) The top bars over the supports of precast floors with a topping that run on
+    into the next span (CYPECAD's negatives): per metre of width, the continuous floor on pin
+    supports at the supports' centres (spans centre to centre, one EI) under the loads put on
+    after the topping has set (the area loads; the floor's own weight too when shored), the
+    strength combinations of the deck check, the live loads (live, roof live, snow) on all the
+    spans and on the two spans next to the support (ACI 318-19 6.4.2(c)); the moment at the
+    support's centre (not reduced to its face).  As: rectangular section 1 m wide, d = the unit's
+    depth + the topping - the slab cover (to the bars' centre), the concrete of the section,
+    phi 0.90 (tension-controlled checked: eps_t >= 0.005), at least 0.0018 x the topping
+    (24.4.3.2); the bars ``bar`` of ``material`` (default: the project's rebar, a 12 mm bar or
+    the nearest) at most min(3 h, 450 mm) apart (7.7.2.3); each way past the support's centre:
+    the farthest point of inflection + max(d, 12 db, ln / 16) (7.7.3.8.4, taken for all the
+    bars), and at least half the support + ld (25.4.2.1, Table 25.4.2.3)."""
+    import numpy as np
+    from ..model.deck import deck_weight
+    from ..model.project_settings import default_material
+    from ..model.rebar_defaults import default_cover
+    L_ = model.units.factor("length")
+    F_ = model.units.factor("force")
+    S_ = model.units.factor("stress")
+    A_ = model.units.factor("force") / model.units.factor("length") ** 2  # force / area -> N / m2
+    material = material or getattr(model.design, "deck_top_material", "") or None
+    bar = bar or getattr(model.design, "deck_top_bar", "") or None
+    mat_name = material or default_material(model, "rebar")
+    bm = model.materials.get(mat_name)
+    sizes = model.rebar_sizes
+    if not bar or bar not in sizes:
+        bar = min(sizes, key=lambda n: (abs(sizes[n].diameter * L_ - 0.012), n)) if sizes else ""
+    layouts = {}
+    for an in model.areas:
+        lay = deck_layout(model, an)
+        if lay is not None:
+            layouts[an] = lay
+    out: Dict[tuple, TopBars] = {}
+    for run in _precast_runs(model, layouts):
+        pcs = [layouts[an].panels[pi].pieces[k] for an, pi, k in run]
+        Ls = [(p.u1 - p.u0) * L_ for p in pcs]
+        an0 = run[0][0]
+        sn = model.areas[an0].section
+        sec = model.shell_sections[sn]
+        d = sec.deck
+        mat = model.materials.get(sec.material)
+        wts = {}
+        for an, _pi, _k in run:
+            if an not in wts:
+                m_ = model.materials.get(model.shell_sections[model.areas[an].section].material)
+                wts[an] = _span_loads(model, an, d, deck_weight(d, float(getattr(m_, "weight_density", 0.0) or 0.0)
+                                                                 if m_ is not None else 0.0))
+        n = len(pcs)
+        ncombo = len(wts[an0])
+        for j in range(1, n):  # interior support between span j-1 and j
+            shared = [x for x in pcs[j - 1].supports if x and x in pcs[j].supports]
+            if not shared:
+                continue
+            f = shared[0]
+            best = (0.0, "", None)
+            reach = [0.0, 0.0]
+            for c in range(ncombo):
+                wd = [wts[an][c][1] * A_ for an, _pi, _k in run]
+                wl = [wts[an][c][2] * A_ for an, _pi, _k in run]
+                for pattern in ("all", "adjacent"):
+                    w = [wd[i] + (wl[i] if pattern == "all" or i in (j - 1, j) else 0.0) for i in range(n)]
+                    M = three_moment(Ls, w)
+                    if M[j] < -1e-9:
+                        reach[0] = max(reach[0], _inflection(Ls[j - 1], M[j - 1], M[j], w[j - 1], True))
+                        reach[1] = max(reach[1], _inflection(Ls[j], M[j], M[j + 1], w[j], False))
+                    if -M[j] > best[0]:
+                        best = (-M[j], wts[an0][c][0], pattern)
+            if best[0] <= 0:
+                continue
+            key = (tuple(sorted({run[j - 1][0], run[j][0]})), f)
+            row = out.get(key)
+            if row is not None and row.mu >= best[0]:
+                continue
+            row = TopBars(f, list(key[0]), sn, Ls[j - 1], Ls[j], best[0],
+                          f"{best[1]} (live: {'all spans' if best[2] == 'all' else 'the two spans'})")
+            _design_top_bars(model, row, d, mat, bm, bar, mat_name, reach, pcs[j - 1], pcs[j], f, L_, S_)
+            out[key] = row
+    return sorted(out.values(), key=lambda r: (r.areas, str(r.support)))
+
+
+def _design_top_bars(model, row: TopBars, d, mat, bm, bar, mat_name, reach, left, right, f, L_, S_) -> None:
+    from ..model.rebar_defaults import default_cover
+    from .interaction import beta1
+    h = (float(d.h) + float(d.topping)) * L_
+    top = float(d.topping) * L_
+    cover = default_cover(model, "Slab") * L_
+    row.d = h - cover
+    fc = float(getattr(mat, "fc", 0.0) or 0.0) * S_ if mat is not None else 0.0
+    fy = float(getattr(bm, "fy", 0.0) or 0.0) * S_ if bm is not None else 0.0
+    if fc <= 0 or fy <= 0 or row.d <= 0:
+        row.status = "NG"
+        row.notes.append("no f'c of the section's concrete" if fc <= 0 else
+                         (f"no fy of the bars ({mat_name or 'no rebar material'})" if fy <= 0 else "no depth"))
+        return
+    b = 1.0
+    Rn = row.mu / (0.9 * b * row.d ** 2)
+    k = 2.0 * Rn / (0.85 * fc)
+    if k >= 1.0:
+        row.status = "NG"
+        row.notes.append("the section is too shallow for this moment")
+        return
+    row.as_req = 0.85 * fc / fy * (1.0 - math.sqrt(1.0 - k)) * b * row.d
+    a = row.as_req * fy / (0.85 * fc * b)
+    c = a / beta1(fc)
+    eps_t = 0.003 * (row.d - c) / c if c > 0 else math.inf
+    if eps_t < 0.005:
+        row.status = "NG"
+        row.notes.append(f"not tension-controlled (eps_t {eps_t:.4f} < 0.005)")
+    row.as_min = 0.0018 * top * b
+    need = max(row.as_req, row.as_min)
+    rs = model.rebar_sizes.get(bar)
+    if rs is None:
+        row.status = "NG"
+        row.notes.append("no bar size")
+        return
+    Ab, db = rs.area * L_ * L_, rs.diameter * L_
+    smax = min(3.0 * h, 0.450)
+    s = min(math.floor(Ab / need / 0.005 + 1e-9) * 0.005, smax)
+    if s < max(2 * db, 0.05):
+        row.status = "NG"
+        row.notes.append(f"{bar} would be closer than {max(2 * db, 0.05) * 1000:.0f} mm: a larger bar")
+        s = max(s, 1e-3)
+    row.bar, row.spacing, row.as_prov = bar, s, Ab / s
+    ld, why = development_length(db, fy, fc, s - db, cover - db / 2, top - cover)
+    row.ld = ld
+    ext = max(row.d, 12 * db)
+    out = []
+    for side, (reach_i, pc) in enumerate(((reach[0], left), (reach[1], right))):
+        ln = pc.clear * L_ if pc.clear > 0 else (pc.u1 - pc.u0) * L_
+        half = 0.5 * _frame_width(model, f) * L_
+        e = max(reach_i + max(ext, ln / 16.0), half + ld)
+        out.append(math.ceil(e / 0.05 - 1e-9) * 0.05)
+    row.ext_left, row.ext_right = out
+    if why != "spacing >= 2 db, cover >= db":
+        row.notes.append(f"ld: {why}")

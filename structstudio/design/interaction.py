@@ -169,15 +169,9 @@ def interaction_surface(sec: ColumnSection, n_theta: int = 72, n_c: int = 60) ->
     return surf
 
 
-def meridian(surf: Surface, alpha: float, factored: bool = True) -> Tuple[np.ndarray, np.ndarray]:
-    """The capacity curve in the plane of the P axis and the moment direction ``alpha`` (M3 axis
-    = 0, M2 axis = pi/2): (P, M) with M >= 0 the moment along alpha, from the axial tension
-    strength to the compression cap, the points in order of the neutral axis depth."""
-    if factored:
-        P = surf.phi * surf.P
-        M2, M3 = surf.phi * surf.M2, surf.phi * surf.M3
-    else:
-        P, M2, M3 = surf.P, surf.M2, surf.M3
+def _raw_meridian(P, M2, M3, alpha: float):
+    """The points of the surface arrays (n_theta, n_c) in the meridian of ``alpha``: for each depth
+    the point where the moment's direction is alpha (interpolated between the angles)."""
     ang = np.arctan2(M2, M3)
     mag = np.hypot(M2, M3)
     nth, nc = P.shape
@@ -202,6 +196,23 @@ def meridian(surf: Surface, alpha: float, factored: bool = True) -> Tuple[np.nda
         if best is not None:
             outP.append(best[0])
             outM.append(best[1])
+    return outP, outM
+
+
+def meridian(surf: Surface, alpha: float, factored: bool = True) -> Tuple[np.ndarray, np.ndarray]:
+    """The capacity curve in the plane of the P axis and the moment direction ``alpha`` (M3 axis
+    = 0, M2 axis = pi/2): (P, M) with M >= 0 the moment along alpha, from the axial tension
+    strength to the compression cap, the points in order of the neutral axis depth.  A composite
+    surface (AISC 360): :func:`structstudio.design.composite.meridian`."""
+    if getattr(surf, "composite", False):
+        from .composite import meridian as composite_meridian
+        return composite_meridian(surf, alpha, factored)
+    if factored:
+        P = surf.phi * surf.P
+        M2, M3 = surf.phi * surf.M2, surf.phi * surf.M3
+    else:
+        P, M2, M3 = surf.P, surf.M2, surf.M3
+    outP, outM = _raw_meridian(P, M2, M3, alpha)
     pt = (0.9 if factored else 1.0) * surf.Pt
     # the compression end: phi Pn,max (factored) or Po (nominal)
     cap = surf.phi_c * surf.Pn_max if factored else surf.Po
@@ -225,7 +236,12 @@ def meridian(surf: Surface, alpha: float, factored: bool = True) -> Tuple[np.nda
 def ratio(surf: Surface, Pu: float, Mu2: float, Mu3: float) -> float:
     """|demand| / |capacity| along the ray from the origin (in the meridian of the demand's
     moment direction); for bars not symmetric about both axes the largest of the four signs."""
-    signs = [(1, 1)] if symmetric(surf.sec) else [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+    if getattr(surf, "composite", False):
+        from .composite import _doubly_symmetric
+        sym = _doubly_symmetric(surf.sec)
+    else:
+        sym = symmetric(surf.sec)
+    signs = [(1, 1)] if sym else [(1, 1), (1, -1), (-1, 1), (-1, -1)]
     return max(_ratio_one(surf, Pu, s2 * Mu2, s3 * Mu3) for s2, s3 in signs)
 
 
@@ -284,7 +300,7 @@ def column_section(model, frame: str, r=None) -> ColumnSection:
     if sec.shape == "Section Designer":
         raise NotSupported(f"{frame}: a Section Designer section - not done yet")
     if composite_steel(model, sec.name):
-        raise NotSupported(f"{frame}: a composite section (steel inside) - AISC 360 is not done yet")
+        raise NotSupported(f"{frame}: a composite section (steel inside): see design_surface (AISC 360)")
     L = model.units.factor("length")
     S = model.units.factor("stress")
     lay = _column_layout(model, r, sec.name)
@@ -311,6 +327,32 @@ def column_section(model, frame: str, r=None) -> ColumnSection:
         notes.append(f"{sec.shape}: taken as its t3 x t2 rectangle")
     return ColumnSection(outline, bars, mat.fc * S, bm.fy * S, (bm.E or 200e9 / S) * S,
                          spiral=getattr(r, "ties_kind", "") == "spiral", name=sec.name, notes=notes)
+
+
+def design_surface(model, frame: str, r=None, prefs=None):
+    """(2026-12-16) The design surface of column ``frame``: ACI 318-19 for a concrete section, AISC
+    360 for an encased composite one (its length effects from the slenderness data ``prefs``, the
+    model's by default: lu, k; nonsway k 1.0, sway the alignment chart)."""
+    from . import composite as CP
+    if not CP.is_composite(model, frame):
+        return interaction_surface(column_section(model, frame, r))
+    from . import slenderness as SL
+    sec = CP.column_section(model, frame, r)
+    lam, why = 1.0, []
+    if SL.is_vertical(model, frame):
+        inp = SL.column_input(model, frame, prefs)
+        lu = inp.lu or SL.auto_lu(model, frame)
+        Pn = sec.Pno
+        for ax, sw, k in (("3", inp.sway3, inp.k3), ("2", inp.sway2, inp.k2)):
+            kk = SL.k_of(model, frame, ax, sw, k)
+            Pn = min(Pn, CP.axial_Pn(sec, kk * lu, ax)[0] if math.isfinite(kk) else 0.0)
+            why.append(f"M{ax}: Lc {kk * lu:.2f} m" if math.isfinite(kk) else f"M{ax}: k infinite")
+        lam = Pn / sec.Pno if sec.Pno > 0 else 0.0
+    else:
+        why.append("not vertical: no length effect taken")
+    surf = CP.composite_surface(sec, lam)
+    surf.notes = [f"lambda = Pn / Pno {lam:.3f} ({', '.join(why)})"]
+    return surf
 
 
 def column_demands(model, results, frame: str, cases: Optional[Sequence[str]] = None):

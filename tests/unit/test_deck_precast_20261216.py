@@ -7,6 +7,7 @@ The catalogs of this test are SYNTHETIC (made-up numbers, for the arithmetic onl
 manufacturers' catalogs are not in the repository."""
 import copy
 import json
+import math
 import os
 
 import pytest
@@ -314,8 +315,8 @@ def test_check_dialog_tabs(app, cats):
     m = _model(xs=(3.0,))
     _assign(m, _deck(m, cats))
     dl = DeckCheckDialog(m)
-    # (Spans, Quantities, Product Selection; Combinations added on purpose 16 Dec 2026)
-    assert dl.tabs.count() == 4 and dl.qty_table.rowCount() == 1
+    # (Spans, Quantities, Product Selection; Combinations, Top Bars added on purpose 16 Dec 2026)
+    assert dl.tabs.count() == 5 and dl.qty_table.rowCount() == 1
     assert dl.combo_list.count() == len(m.load_combinations) and not dl.combo_btn.isEnabled()  # (no document)
     dl.find_variants()
     assert dl.sel_table.rowCount() == 1 and dl.sel_table.item(0, 2).text() == "1.00 mm"
@@ -377,3 +378,79 @@ def test_continuous_deck_strength_from_the_tables(cats):
     _assign(m, d)
     cs = DC.deck_checks(m)
     assert all(c.mu_ratio is None and "from the tables" in " ".join(c.notes) for c in cs)
+
+
+# --------------------------------------------- top bars over the supports (CYPECAD's negatives)
+def _with_bars(m):
+    import math as _m
+    from structstudio.model import RebarSize
+    from structstudio.model.properties import Material
+    m.materials[next(iter(m.materials))].fc = 28e3
+    m.materials["SD40"] = Material("SD40", type="Rebar", E=200e6, fy=400e3, fu=560e3)
+    for n, dd in (("DB12", 0.012), ("DB16", 0.016)):
+        m.rebar_sizes[n] = RebarSize(n, dd, _m.pi * dd * dd / 4)
+
+
+def test_three_moment_equation():
+    # two equal spans: -w L^2 / 8; three: -w L^2 / 10 at the inner supports
+    assert DC.three_moment([5.0, 5.0], [1.0, 1.0]) == pytest.approx([0.0, -3.125, 0.0])
+    assert DC.three_moment([4.0, 4.0, 4.0], [2.0, 2.0, 2.0]) == pytest.approx([0.0, -3.2, -3.2, 0.0])
+    # live on the first two of three spans: -0.1167 w L^2 at the first inner support
+    assert DC.three_moment([1.0, 1.0, 1.0], [1.0, 1.0, 0.0])[1] == pytest.approx(-7.0 / 60.0)
+
+
+def test_top_bars_over_the_supports_of_precast(cats):
+    """HC 150 + 50 topping on three 5 m bays, unshored: the loads after the topping sets - 1.5 kPa
+    Dead and 3 kPa Live; 1.2D + 1.6L governs with the live on the two spans next to the support:
+    Mu- = 0.100 x 1.8 x 25 + 0.1167 x 4.8 x 25 = 18.5 kN-m/m.  d = 200 - 30 = 170 mm."""
+    m = _model(xs=(5.0, 5.0, 5.0), ys=(4.8,))
+    _with_bars(m)
+    _assign(m, _hc(m, cats), "HC")
+    for a in m.areas:
+        m.add_area_load(a, "Live", 3.0)
+        m.add_area_load(a, "Dead", 1.5)
+    rows = DC.deck_top_bars(m)
+    assert len(rows) == 2 and {r.support for r in rows} == {"B8", "B9"}
+    r = rows[0]
+    mu = (0.1 * 1.8 + 7.0 / 60.0 * 4.8) * 25.0 * 1e3
+    assert r.mu == pytest.approx(mu) and "the two spans" in r.combo and r.d == pytest.approx(0.17)
+    Rn = mu / (0.9 * 0.17 ** 2)
+    As = 0.85 * 28e6 / 400e6 * (1 - (1 - 2 * Rn / (0.85 * 28e6)) ** 0.5) * 0.17
+    assert r.as_req == pytest.approx(As) and r.as_min == pytest.approx(0.0018 * 0.05)
+    Ab = 3.14159265 * 0.012 ** 2 / 4
+    assert r.bar == "DB12" and r.spacing == pytest.approx(int(Ab / As / 0.005) * 0.005) and r.as_prov >= As
+    # ld (Table 25.4.2.3, <= No. 19, spacing >= 2 db, cover >= db): fy / (2.1 sqrt f'c) db, >= 300 mm
+    assert r.ld == pytest.approx(max(400 / (2.1 * 28 ** 0.5) * 0.012, 0.3))
+    # past the support: the farthest point of inflection + max(d, 12 db, ln / 16); the end span with
+    # its own live load and the inner support's moment of the two-spans pattern
+    beam_w = m.frame_sections[m.frames["B8"].section].t2
+    ln = 5.0 - beam_w
+    wl, Mb = 1.8 + 4.8, -mu / 1e3
+    x = 5.0 - (wl * 5.0 / 2 + Mb / 5.0) / (wl / 2)  # M(x) = Mb x / L + w x (L - x) / 2 = 0, from B8
+    left = {rr.support: rr for rr in rows}["B8"]
+    assert left.ext_left >= x + max(0.17, 12 * 0.012, ln / 16) - 1e-9
+    assert left.ext_left == pytest.approx(math.ceil((x + max(0.17, 0.144, ln / 16)) / 0.05 - 1e-9) * 0.05, abs=0.051)
+    assert r.status == "OK" and not r.notes
+    # a larger bar: wider apart, at most min(3h, 450 mm) (7.7.2.3)
+    r16 = DC.deck_top_bars(m, bar="DB16")[0]
+    assert r16.bar == "DB16" and r16.spacing == pytest.approx(0.45)
+    # no topping: the units rest simply supported - no top bars
+    _assign(m, _hc(m, cats, topping=0.0), "HC0")
+    assert DC.deck_top_bars(m) == []
+
+
+def test_top_bars_tab(app, cats):
+    from structstudio.app.deck_check_dialog import DeckCheckDialog
+    from structstudio.app.document import Document
+    m = _model(xs=(5.0, 5.0), ys=(4.8,))
+    _with_bars(m)
+    _assign(m, _hc(m, cats), "HC")
+    for a in m.areas:
+        m.add_area_load(a, "Live", 3.0)
+    doc = Document(m)
+    dl = DeckCheckDialog(m, doc=doc)
+    assert dl.top_table.rowCount() == 1 and dl.top_table.item(0, 2).text() == "B6"
+    assert dl.top_table.item(0, 8).text().startswith("DB12 @ ")
+    dl.top_bar.setCurrentIndex(dl.top_bar.findData("DB16"))
+    assert dl.top_table.item(0, 8).text().startswith("DB16 @ ") and doc.model.design.deck_top_bar == "DB16"
+    dl.close()

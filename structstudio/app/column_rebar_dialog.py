@@ -342,7 +342,7 @@ class _ColumnTab(QtWidgets.QWidget):
         from .interaction_dialog import InteractionDialog
         r = self.dialog.column_value(self.frame)
         InteractionDialog(self.dialog.section_model(), [self.frame], getattr(self.dialog.doc, "results", None),
-                          self, rebar=r).exec()
+                          self, rebar=r, doc=getattr(self.dialog, "doc", None)).exec()
 
     def _edit_spiral(self):
         """(2026-12-16) The spiral's details: extra turns at the ends, its splice."""

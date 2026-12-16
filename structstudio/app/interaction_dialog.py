@@ -9,7 +9,10 @@ from typing import List, Optional
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
+import copy
+
 from ..design import interaction as IA
+from ..design import slenderness as SL
 from ..display_units import DisplayUnits
 
 
@@ -325,6 +328,10 @@ class SectionSketch(QtWidgets.QWidget):
         p.setPen(QtGui.QPen(QtGui.QColor(200, 60, 30), 1, QtCore.Qt.DashLine))
         L = 1.3 * span
         p.drawLine(Q(-n[1] * L, n[0] * L), Q(n[1] * L, -n[0] * L))
+        for P, _fy in getattr(s, "steel", None) or []:  # (2026-12-16: a composite section's steel)
+            p.setPen(QtGui.QPen(QtGui.QColor(40, 70, 130), 1))
+            p.setBrush(QtGui.QColor(110, 140, 190))
+            p.drawPolygon(QtGui.QPolygonF([Q(a, b) for a, b in P]))
         Ab = max(b[2] for b in s.bars) if s.bars else 1.0
         for y2, y3, A in s.bars:
             r = max(2.5, k * math.sqrt(A / math.pi) * 1.0)
@@ -346,10 +353,35 @@ class SectionSketch(QtWidgets.QWidget):
                    f"{s.name}, {len(s.bars)} bars")
 
 
+def SL_prefs():
+    from ..model.design import SlendernessPrefs
+    return SlendernessPrefs()
+
+
+def _num(v: float) -> str:
+    return f"{v:.2f}" if math.isfinite(v) else "inf"
+
+
+def _dc_text(dc: float) -> str:
+    return f"{dc:.3f}" if math.isfinite(dc) else "unstable"
+
+
+def _delta_text(a) -> str:
+    """delta (sway: delta_s x delta) of an axis; "-": slenderness neglected (6.2.5.1)."""
+    if a.neglected:
+        return "-"
+    if not math.isfinite(a.delta) or not math.isfinite(a.delta_s):
+        return "inf"
+    return f"{a.delta_s:.2f} x {a.delta:.2f}" if a.sway else f"{a.delta:.2f}"
+
+
 class InteractionDialog(QtWidgets.QDialog):
-    def __init__(self, model, frames: List[str], results=None, parent=None, rebar=None):
+    def __init__(self, model, frames: List[str], results=None, parent=None, rebar=None, doc=None):
         super().__init__(parent)
-        self.model, self.results, self.rebar = model, results, rebar
+        self.model, self.results, self.rebar, self.doc = model, results, rebar, doc
+        # the slenderness data worked on here; kept in the model's design data on closing
+        self.sprefs = copy.deepcopy(getattr(model.design, "slenderness", None) or SL_prefs())
+        self.slender = []
         self.setWindowTitle("Interaction Diagram")
         self.resize(1150, 680)
         du = DisplayUnits.of(model)
@@ -388,6 +420,7 @@ class InteractionDialog(QtWidgets.QDialog):
         self.shell_box = QtWidgets.QCheckBox("3D: shaded shell (off: lines)")
         self.shell_box.setChecked(True)
         top.addRow("", self.shell_box)
+        top.addRow(self._slender_box())
         head = QtWidgets.QHBoxLayout()
         head.addLayout(top, 1)
         # the section with its bars, the compression side of the direction drawn (owner's ask)
@@ -410,9 +443,9 @@ class InteractionDialog(QtWidgets.QDialog):
         self.head = QtWidgets.QLabel("")
         self.head.setWordWrap(True)
         right.addWidget(self.head)
-        self.table = QtWidgets.QTableWidget(0, 6)
+        self.table = QtWidgets.QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(("Combination", "Station", f"Pu ({self.lP})", f"Mu2 ({self.lM})",
-                                              f"Mu3 ({self.lM})", "D/C"))
+                                              f"Mu3 ({self.lM})", "D/C", "delta2", "delta3", "Note"))
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -423,8 +456,11 @@ class InteractionDialog(QtWidgets.QDialog):
             "phi 0.65 ties / 0.75 spiral to 0.90 (Table 21.2.2); phi Pn,max = phi 0.80 Po (ties) / 0.85 Po "
             "(spiral). D/C along the ray from the origin to the force, in the plane of its moment's direction; "
             "bars not symmetric about both axes: the worst of the four signs. The curve drawn is the one of the "
-            "direction chosen; each force's D/C is in its own direction. Slenderness is not included (the "
-            "moments are those of the analysis).")
+            "direction chosen; each force's D/C is in its own direction. Slenderness (ACI 318-19 6.6.4, moment "
+            "magnification): Station Mc, the magnified moments of each combination; off: the moments of the "
+            "analysis at the stations. A composite section (steel inside): AISC 360 - plastic stress distribution "
+            "(I1.2a), length effects Pn / Pno (I2), Method 2 simplified (Commentary I5); slenderness by Appendix 8 "
+            "(B1, B2).")
         note.setWordWrap(True)
         right.addWidget(note)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
@@ -440,35 +476,80 @@ class InteractionDialog(QtWidgets.QDialog):
     def _load(self, *_):
         name = self.frame.currentText()
         self.surface, self.demands = None, []
+        self._slender_fields()
+        self._surface()
+        self._forces()
+
+    def _surface(self):
+        """The design surface of the column shown (a composite one's length effects come from the
+        slenderness data)."""
+        name = self.frame.currentText()
+        self.surface = None
         try:
-            sec = IA.column_section(self.model, name, self.rebar)
-            self.surface = IA.interaction_surface(sec)
+            self.surface = IA.design_surface(self.model, name, self.rebar, self.sprefs)
         except (IA.NotSupported, KeyError) as exc:
             self.info.setText(str(exc))
-        if self.surface is not None:
-            s = self.surface.sec
-            self.info.setText(f"{s.name}: Ag {s.Ag * 1e4:.0f} cm², Ast {s.Ast * 1e4:.1f} cm² "
-                              f"(rho {100 * s.Ast / s.Ag:.2f} %), f'c {s.fc / 1e6:.1f} MPa, fy {s.fy / 1e6:.0f} MPa, "
-                              f"{'spiral' if s.spiral else 'ties'}; phi Pn,max "
-                              f"{self.surface.phi_c * self.surface.Pn_max * self.fP:.1f} {self.lP}"
-                              + ("; " + "; ".join(s.notes) if s.notes else ""))
-            if self.results is not None:
+        if self.surface is None:
+            return
+        s = self.surface
+        sec = s.sec
+        if getattr(s, "composite", False):
+            self.info.setText(f"{sec.name}: encased composite, {sec.code}: As {sec.As * 1e4:.1f} cm², Asr "
+                              f"{sec.Ast * 1e4:.1f} cm², Ac {sec.Ac * 1e4:.0f} cm², f'c {sec.fc / 1e6:.1f} MPa; Pno "
+                              f"{sec.Pno * self.fP:.1f} {self.lP}; phi_c Pn {s.phi_c * s.Pn_max * self.fP:.1f} "
+                              f"{self.lP}; " + "; ".join(s.notes + sec.notes))
+        else:
+            self.info.setText(f"{sec.name}: Ag {sec.Ag * 1e4:.0f} cm², Ast {sec.Ast * 1e4:.1f} cm² "
+                              f"(rho {100 * sec.Ast / sec.Ag:.2f} %), f'c {sec.fc / 1e6:.1f} MPa, fy "
+                              f"{sec.fy / 1e6:.0f} MPa, {'spiral' if sec.spiral else 'ties'}; phi Pn,max "
+                              f"{s.phi_c * s.Pn_max * self.fP:.1f} {self.lP}"
+                              + ("; " + "; ".join(sec.notes) if sec.notes else ""))
+
+    def _forces(self):
+        """The forces on the column and their D/C: with slenderness the magnified moments of each
+        combination (station "Mc"), else the analysis' at the stations."""
+        name = self.frame.currentText()
+        self.demands, self.slender = [], []
+        extra = []  # (delta2, delta3, note) per row
+        why = ""
+        if self.surface is not None and self.results is not None:
+            if self.sbox.isChecked():
+                try:
+                    self.slender = SL.magnified(self.model, self.results, name, rebar=self.rebar, prefs=self.sprefs)
+                except SL.SlenderError as exc:
+                    why = str(exc)
+            if self.slender:
+                for res in self.slender:
+                    if not res.axes:
+                        continue
+                    a2, a3 = res.axes["2"], res.axes["3"]
+                    # (unstable: drawn at the first-order moments, D/C "unstable")
+                    M2 = math.copysign(a2.Mc if math.isfinite(a2.Mc) else a2.M_first, a2.M2 or 1.0)
+                    M3 = math.copysign(a3.Mc if math.isfinite(a3.Mc) else a3.M_first, a3.M2 or 1.0)
+                    dc = math.inf if res.unstable else IA.ratio(self.surface, res.Pu, M2, M3)
+                    self.demands.append((res.combo, None, res.Pu, M2, M3, dc))
+                    extra.append((_delta_text(a2), _delta_text(a3), "; ".join(res.notes)))
+            else:
                 for cn, st, P, M2, M3 in IA.column_demands(self.model, self.results, name):
                     self.demands.append((cn, st, P, M2, M3, IA.ratio(self.surface, P, M2, M3)))
-                self.demands.sort(key=lambda d: -d[5])
+                    extra.append(("", "", why))
+            order = sorted(range(len(self.demands)), key=lambda i: -self.demands[i][5])
+            self.demands = [self.demands[i] for i in order]
+            extra = [extra[i] for i in order]
         self.head.setText(("No analysis results: the capacity only (run the analysis to see the forces)."
                            if self.results is None else
                            f"{len(self.demands)} force(s); the largest D/C "
-                           f"{self.demands[0][5]:.3f}" if self.demands else "No forces for this column."))
+                           f"{_dc_text(self.demands[0][5])}" if self.demands else "No forces for this column.")
+                          + (f" Slenderness: {why}" if why else ""))
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.demands))
         du = DisplayUnits.of(self.model)
         for r, (cn, st, P, M2, M3, dc) in enumerate(self.demands):
-            vals = (cn, f"{st * du.factor('coordinates'):.3f}", f"{P * self.fP:.2f}", f"{M2 * self.fM:.2f}",
-                    f"{M3 * self.fM:.2f}", f"{dc:.3f}")
+            stt = "Mc" if st is None else f"{st * du.factor('coordinates'):.3f}"
+            vals = (cn, stt, f"{P * self.fP:.2f}", _num(M2 * self.fM), _num(M3 * self.fM), _dc_text(dc)) + extra[r]
             for k, t in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(t)
-                if k == 5 and dc > 1.0:
+                if (k == 5 and dc > 1.0) or (k == 8 and t):
                     it.setForeground(QtGui.QColor(200, 30, 30))
                 self.table.setItem(r, k, it)
         self.table.resizeColumnsToContents()
@@ -476,6 +557,147 @@ class InteractionDialog(QtWidgets.QDialog):
         if self.demands:
             self.table.selectRow(0)
         self._draw()
+
+    # ------------------------------------------------------------------- slenderness
+    def _slender_box(self):
+        """(2026-12-16) ACI 318-19 6.6.4 for the column shown: sway or not about each axis, k, lu,
+        (EI)eff, loads along the column."""
+        box = QtWidgets.QGroupBox("Slenderness (ACI 318-19 6.6.4)")
+        box.setCheckable(True)
+        box.setChecked(bool(self.sprefs.on))
+        g = QtWidgets.QGridLayout(box)
+        g.setVerticalSpacing(3)
+        self.sway3, self.sway2 = QtWidgets.QCheckBox("Sway M3"), QtWidgets.QCheckBox("Sway M2")
+        self.sway3.setToolTip("The story sways along local 2 (M3); your designation (ACI 6.6.4.1); unticked: nonsway")
+        self.sway2.setToolTip("The story sways along local 3 (M2); your designation (ACI 6.6.4.1); unticked: nonsway")
+        self.k3, self.k2 = QtWidgets.QDoubleSpinBox(), QtWidgets.QDoubleSpinBox()
+        for w, ax in ((self.k3, "M3"), (self.k2, "M2")):
+            w.setRange(0.0, 20.0)
+            w.setDecimals(3)
+            w.setSingleStep(0.05)
+            w.setSpecialValueText("auto")
+            w.setToolTip("Effective length factor k (auto: 1.0 nonsway; sway from the alignment chart)")
+        for row, (sw, kw) in enumerate(((self.sway3, self.k3), (self.sway2, self.k2))):
+            g.addWidget(sw, row, 0)
+            kr = QtWidgets.QHBoxLayout()
+            kr.addWidget(QtWidgets.QLabel("k"))
+            kr.addWidget(kw, 1)
+            g.addLayout(kr, row, 1)
+        du = DisplayUnits.of(self.model)
+        self.lf, ll = du.si_factor("coordinates"), du.label("coordinates")
+        self.lu = QtWidgets.QDoubleSpinBox()
+        self.lu.setRange(0.0, 1e6)
+        self.lu.setDecimals(3)
+        self.lu.setSpecialValueText("auto")
+        self.lu.setSuffix(f" {ll}")
+        self.lu.setToolTip("Unsupported length (auto: the length less the deepest beam at the top)")
+        self.transverse = QtWidgets.QComboBox()
+        self.transverse.addItems(("Span loads: auto", "Span loads: yes (Cm 1.0)", "Span loads: no"))
+        self.transverse.setToolTip("Loads along the column (Cm 1.0); auto: from its loads")
+        lu_row = QtWidgets.QHBoxLayout()
+        lu_row.addWidget(QtWidgets.QLabel("lu"))
+        lu_row.addWidget(self.lu, 1)
+        g.addLayout(lu_row, 2, 0)
+        g.addWidget(self.transverse, 2, 1)
+        self.ei = QtWidgets.QComboBox()
+        self.ei.addItems(("(EI)eff (a) 0.4 Ec Ig", "(EI)eff (b) 0.2 Ec Ig + Es Ise"))
+        self.ei.setCurrentIndex(1 if self.sprefs.ei == "b" else 0)
+        self.ei.setToolTip("ACI 318-19 6.6.4.4.4, divided by 1 + beta_dns (a composite column: AISC (EI)eff)")
+        g.addWidget(self.ei, 3, 0, 1, 2)
+        self.sinfo = QtWidgets.QLabel("")
+        self.sinfo.setWordWrap(True)
+        g.addWidget(self.sinfo, 4, 0, 1, 2)
+        g.setColumnStretch(0, 1)
+        g.setColumnStretch(1, 1)
+        self.sbox = box
+        box.toggled.connect(self._slender_changed)
+        for w in (self.sway3, self.sway2):
+            w.toggled.connect(self._slender_changed)
+        for w in (self.k3, self.k2, self.lu):
+            w.valueChanged.connect(self._slender_changed)
+        for w in (self.ei, self.transverse):
+            w.currentIndexChanged.connect(self._slender_changed)
+        self._filling = False
+        return box
+
+    def _slender_fields(self):
+        """The fields of the column shown."""
+        from ..model.design import ColumnSlenderness
+        name = self.frame.currentText()
+        rec = self.sprefs.columns.get(name) or ColumnSlenderness()
+        L = self.model.units.factor("length")
+        self._filling = True
+        try:
+            self.sway3.setChecked(bool(rec.sway3))
+            self.sway2.setChecked(bool(rec.sway2))
+            self.k3.setValue(rec.k3 or 0.0)
+            self.k2.setValue(rec.k2 or 0.0)
+            self.lu.setValue((rec.lu or 0.0) * L * self.lf)
+            self.transverse.setCurrentIndex(0 if rec.transverse is None else (1 if rec.transverse else 2))
+        finally:
+            self._filling = False
+        self._slender_info()
+
+    def _slender_info(self):
+        name = self.frame.currentText()
+        comp = False
+        try:
+            from ..design.composite import is_composite
+            comp = name in self.model.frames and is_composite(self.model, name)
+        except Exception:
+            pass
+        self.sbox.setTitle("Slenderness (AISC 360 Appendix 8)" if comp else "Slenderness (ACI 318-19 6.6.4)")
+        self.ei.setEnabled(not comp)
+        txt = ""
+        try:
+            if name in self.model.frames and SL.is_vertical(self.model, name):
+                inp = SL.column_input(self.model, name, self.sprefs)
+                lu = inp.lu or SL.auto_lu(self.model, name)
+                parts = []
+                for ax, sw, k in (("3", inp.sway3, inp.k3), ("2", inp.sway2, inp.k2)):
+                    kk = SL.k_of(self.model, name, ax, sw, k)
+                    r = SL.radius(self.model, name, ax)
+                    parts.append(f"M{ax}: k {kk:.2f}, k lu / r {kk * lu / r:.1f}" if r > 0 else f"M{ax}: -")
+                txt = f"lu {lu * self.lf:.3f}; " + "; ".join(parts)
+            elif name in self.model.frames:
+                txt = "Not vertical: slenderness not done"
+        except Exception as exc:  # (an incomplete model: the window still opens)
+            txt = str(exc)
+        self.sinfo.setText(txt)
+
+    def _slender_changed(self, *_):
+        if getattr(self, "_filling", True):
+            return
+        from ..model.design import ColumnSlenderness
+        name = self.frame.currentText()
+        L = self.model.units.factor("length")
+        self.sprefs.on = self.sbox.isChecked()
+        self.sprefs.ei = "b" if self.ei.currentIndex() == 1 else "a"
+        rec = ColumnSlenderness(lu=(self.lu.value() / self.lf / L) or None, k2=self.k2.value() or None,
+                                k3=self.k3.value() or None, sway2=self.sway2.isChecked(),
+                                sway3=self.sway3.isChecked(),
+                                transverse=(None, True, False)[self.transverse.currentIndex()])
+        if rec == ColumnSlenderness():
+            self.sprefs.columns.pop(name, None)
+        else:
+            self.sprefs.columns[name] = rec
+        self._slender_info()
+        if getattr(self.surface, "composite", False):  # (its length effects follow lu and k)
+            self._surface()
+        if self.surface is not None:
+            self._forces()
+
+    def done(self, r):
+        """Closing: the slenderness data go into the model's design data (undoable; the
+        analysis results are kept - they do not depend on it)."""
+        cur = getattr(self.model.design, "slenderness", None)
+        if self.doc is not None and cur is not None and self.sprefs != cur:
+            new = copy.deepcopy(self.sprefs)
+            try:
+                self.doc.edit_design(lambda m: setattr(m.design, "slenderness", new))
+            except Exception as exc:  # (never block closing the window)
+                QtWidgets.QMessageBox.warning(self, "Interaction Diagram", f"Slenderness data not kept: {exc}")
+        super().done(r)
 
     def _shell(self, on):
         self.view3d.shell = bool(on)

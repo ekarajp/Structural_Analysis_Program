@@ -24,7 +24,8 @@ from .objects import (Area, AreaLoad, DesignStrip, LabelRules, Diaphragm, Frame,
                       LineSpring, PanelLoad, PanelLoadCase, Point, PointLoad, Story, Tendon, TendonLoad,
                       TendonPoint, Tower, FREE)
 from .properties import FrameModifiers, FrameSection, Material, RebarSize, ShellModifiers, ShellSection
-from .design import ConcreteFramePrefs, DesignPreferences, SlabColumnDriftPrefs, SlabDesignModelPrefs
+from .design import (ColumnSlenderness, ConcreteFramePrefs, DesignPreferences, SlabColumnDriftPrefs,
+                     SlabDesignModelPrefs, SlendernessPrefs)
 from .project_settings import ProjectSettings
 from .beam_rebar import REBAR_SPAN_TYPES
 from .column_rebar import COLUMN_REBAR_TYPES
@@ -242,6 +243,7 @@ _TYPE_REGISTRY = {
         ResponseSpectrumFunction, TimeHistoryFunction, LinearStaticCase, ModalCase, ResponseSpectrumCase,
         PDeltaCase, LinearBucklingCase, ComboItem, LoadCombination, SpectrumLoad,
         DesignPreferences, ConcreteFramePrefs, ProjectSettings, SlabColumnDriftPrefs, SlabDesignModelPrefs, CadReference,
+        SlendernessPrefs, ColumnSlenderness,
     ) + NONLINEAR_TYPES + REINFORCEMENT_TYPES + REBAR_SPAN_TYPES + COLUMN_REBAR_TYPES + DECK_TYPES
 }
 

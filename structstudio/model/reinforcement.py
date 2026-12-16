@@ -1233,6 +1233,11 @@ def is_round(sec) -> bool:
 def composite_steel(model, section: str) -> List[list]:
     """(2026-12-16) The steel shapes in a composite section (the composite form's: a steel I in the
     concrete): [[(y2, y3)] m] from the middle of the concrete (y2 up, y3 across); [] none."""
+    return [P for P, _m in composite_steel_parts(model, section)]
+
+
+def composite_steel_parts(model, section: str) -> List[tuple]:
+    """(2026-12-16) :func:`composite_steel` with each shape's material: [([(y2, y3)] m, name)]."""
     s = model.frame_sections.get(section)
     if s is None or s.shape != "Composite" or not s.geometry:
         return []
@@ -1252,7 +1257,7 @@ def composite_steel(model, section: str) -> List[list]:
     xs = [float(q[0]) for P in conc for q in P]
     ys = [float(q[1]) for P in conc for q in P]
     x0, y0 = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
-    return [[((float(y) - y0) * L, (float(x) - x0) * L) for x, y in P]
+    return [([((float(y) - y0) * L, (float(x) - x0) * L) for x, y in P], k or s.material)
             for k, (sol, _h) in parts.items() if not concrete(k or s.material) for P in sol]
 
 

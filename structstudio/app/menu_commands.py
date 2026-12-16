@@ -1517,7 +1517,7 @@ class MenuCommandsMixin:
             return QtWidgets.QMessageBox.information(
                 self, "Interaction Diagram", "No column has bars yet (Design > Concrete Frame Design > "
                 "Add/Edit Column Rebar).")
-        InteractionDialog(m, sel or cols, getattr(self.doc, "results", None), self).exec()
+        InteractionDialog(m, sel or cols, getattr(self.doc, "results", None), self, doc=self.doc).exec()
 
     def design_deck_check(self):
         """Design > Deck / Precast Floor Check: the superimposed load on each panel span against

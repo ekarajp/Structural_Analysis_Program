@@ -52,6 +52,27 @@ def quantity_rows(model):
              f"{q.area * af:.2f}"] for q in D.deck_quantities(model)]
 
 
+TOP_COLUMNS = ("Floors", "Section", "Support", "Spans", "Mu-", "d", "As req.", "As min.", "Bars", "As prov.",
+               "Past the support", "ld", "Result", "Combination", "Note")
+
+
+def top_bar_rows(model, bar=None, material=None):
+    """(2026-12-16) The top bars over the supports of precast floors with a topping, as text."""
+    du = DisplayUnits.of(model)
+    cf = du.si_factor("coordinates")
+    mf, ml = du.si_factor("moment"), du.label("moment")
+    out = []
+    for r in D.deck_top_bars(model, bar, material):
+        bars = f"{r.bar} @ {r.spacing * 1000:.0f} mm" if r.bar else "-"
+        out.append([", ".join(r.areas), r.section, D.support_text(r.support),
+                    f"{r.left * cf:.2f} / {r.right * cf:.2f}", f"{r.mu * mf:.2f}", f"{r.d * 1000:.0f}",
+                    f"{r.as_req * 1e6:.0f}", f"{r.as_min * 1e6:.0f}", bars, f"{r.as_prov * 1e6:.0f}",
+                    f"{r.ext_left * cf:.2f} / {r.ext_right * cf:.2f}", f"{r.ld * 1000:.0f}", r.status, r.combo,
+                    "; ".join(r.notes)])
+    units = f"Mu- {ml} per m width; d, ld mm; As mm²/m; spans, lengths {du.label('coordinates')}"
+    return out, units
+
+
 def _table(headers, rows):
     t = QtWidgets.QTableWidget(len(rows), len(headers))
     t.setHorizontalHeaderLabels(headers)
@@ -140,6 +161,53 @@ class DeckCheckDialog(QtWidgets.QDialog):
         self.tabs.addTab(cmb, "Combinations")
         self.found = []
 
+        # (2026-12-16) the top bars over the supports of precast floors that run on (owner's ask)
+        top = QtWidgets.QWidget()
+        tv = QtWidgets.QVBoxLayout(top)
+        pick = QtWidgets.QHBoxLayout()
+        self.top_bar = QtWidgets.QComboBox()
+        sizes = sorted(model.rebar_sizes.items(), key=lambda kv: (kv[1].diameter, kv[0]))
+        self.top_bar.addItem("Auto (12 mm)", "")
+        for n, _rs in sizes:
+            self.top_bar.addItem(n, n)
+        self.top_mat = QtWidgets.QComboBox()
+        self.top_mat.addItem("Project's rebar", "")
+        for n, mm in model.materials.items():
+            if (getattr(mm, "type", "") or "") == "Rebar":
+                self.top_mat.addItem(n, n)
+        for cb, val in ((self.top_bar, getattr(model.design, "deck_top_bar", "")),
+                        (self.top_mat, getattr(model.design, "deck_top_material", ""))):
+            i = cb.findData(val or "")
+            cb.setCurrentIndex(max(i, 0))
+        pick.addWidget(QtWidgets.QLabel("Bar"))
+        pick.addWidget(self.top_bar)
+        pick.addWidget(QtWidgets.QLabel("Material"))
+        pick.addWidget(self.top_mat)
+        pick.addStretch(1)
+        tv.addLayout(pick)
+        self.top_units = QtWidgets.QLabel("")
+        tv.addWidget(self.top_units)
+        self.top_table = QtWidgets.QTableWidget(0, len(TOP_COLUMNS))
+        self.top_table.setHorizontalHeaderLabels(TOP_COLUMNS)
+        self.top_table.verticalHeader().setVisible(False)
+        self.top_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        tv.addWidget(self.top_table, 1)
+        tnote = QtWidgets.QLabel(
+            "Precast units with a topping that run on over a beam or wall into the next span: the floor taken as "
+            "continuous on pin supports at their centres (one EI) for the loads put on after the topping has set "
+            "(the area loads; its own weight too when shored), the strength combinations of the Combinations tab, "
+            "live on all spans and on the two spans next to the support (ACI 318-19 6.4.2); Mu- at the support's "
+            "centre. As: 1 m wide, d to the bars' centre (slab cover), phi 0.90 tension-controlled, at least 0.0018 "
+            "x topping (24.4.3.2), spacing at most 3h and 450 mm (7.7.2.3). Past the support's centre: the "
+            "farthest point of inflection + max(d, 12 db, ln/16) (7.7.3.8.4, all the bars), at least half the "
+            "support + ld (Table 25.4.2.3). Not checked: the units' own negative-moment capacity, the joint "
+            "between unit and topping, a metal deck's crack-control bars.")
+        tnote.setWordWrap(True)
+        tv.addWidget(tnote)
+        self.tabs.addTab(top, "Top Bars")
+        self.top_bar.currentIndexChanged.connect(self._top_pick)
+        self.top_mat.currentIndexChanged.connect(self._top_pick)
+
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
@@ -176,6 +244,31 @@ class DeckCheckDialog(QtWidgets.QDialog):
         lay.addWidget(self.qty_table)
         lay.addWidget(QtWidgets.QLabel("A metal deck: one panel per strip of each floor; precast units: one per "
                                        "span between two beams. Lengths along the span, between support centres."))
+        self._top_refresh()
+
+    def _top_refresh(self):
+        rows, units = top_bar_rows(self.model, self.top_bar.currentData() or None, self.top_mat.currentData() or None)
+        self.top_units.setText(units if rows else
+                               "No precast floor with a topping runs on over a support into another span.")
+        self.top_table.setRowCount(len(rows))
+        res = TOP_COLUMNS.index("Result")
+        for r, row in enumerate(rows):
+            for k, text in enumerate(row):
+                it = QtWidgets.QTableWidgetItem(text)
+                if k == res and text != "OK":
+                    it.setForeground(QtGui.QColor(200, 30, 30))
+                self.top_table.setItem(r, k, it)
+        self.top_table.resizeColumnsToContents()
+
+    def _top_pick(self, *_):
+        bar, mat = self.top_bar.currentData() or "", self.top_mat.currentData() or ""
+        if self.doc is not None and (bar, mat) != (getattr(self.model.design, "deck_top_bar", ""),
+                                                   getattr(self.model.design, "deck_top_material", "")):
+            def mutate(model):
+                model.design.deck_top_bar, model.design.deck_top_material = bar, mat
+            self.doc.edit_design(mutate)
+            self.model = self.doc.model
+        self._top_refresh()
 
     def _filter(self, on):
         for r in range(self.table.rowCount()):

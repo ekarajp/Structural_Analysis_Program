@@ -135,6 +135,10 @@ def test_window(app):
     from structstudio.app.interaction_dialog import InteractionDialog, _ticks
     m, r = _analysed()
     dl = InteractionDialog(m, ["C12", "C0"], r)
+    # (changed on purpose 16 Dec 2026: slenderness - ACI 318-19 6.6.4 - is on by default: one row per
+    # combination with its magnified moments; off: the analysis' moments at the stations, as before)
+    assert dl.sbox.isChecked() and dl.table.rowCount() == 1 and dl.table.item(0, 1).text() == "Mc"
+    dl.sbox.setChecked(False)
     assert dl.table.rowCount() == len(IA.column_demands(m, r, "C12")) and dl.plot.curves
     dcs = [float(dl.table.item(k, 5).text()) for k in range(dl.table.rowCount())]
     assert dcs == sorted(dcs, reverse=True) and "the largest D/C" in dl.head.text()
