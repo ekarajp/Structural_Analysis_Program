@@ -590,10 +590,10 @@ class InteractionDialog(QtWidgets.QDialog):
             w.setSpecialValueText("auto")
             w.setToolTip("Effective length factor k (auto: 1.0 nonsway; sway from the alignment chart)")
         for row, (sw, kw, txt, tip) in enumerate((
-                (self.sway3, self.k3, "M3 (about axis 3)",
+                (self.sway3, self.k3, "M3",
                  "M3: bending about local axis 3 - the column bends in its 1-2 plane, across its depth t3; "
                  "the story sways along local 2"),
-                (self.sway2, self.k2, "M2 (about axis 2)",
+                (self.sway2, self.k2, "M2",
                  "M2: bending about local axis 2 - the column bends in its 1-3 plane, across its width t2; "
                  "the story sways along local 3")), start=1):
             lab = QtWidgets.QLabel(txt)
