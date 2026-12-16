@@ -88,11 +88,23 @@ def panel_bounds(vmin: float, vmax: float, width: float, layout_from: str = "sta
 
 
 def _frame_width(model, fname: str) -> float:
+    """The width of a support: a beam's t2, a wall's thickness (a wall's top edge)."""
+    from ..mesh.panel_loads import is_wall_support, wall_of_support
+    if is_wall_support(fname):
+        w = model.areas.get(wall_of_support(fname))
+        sec = model.shell_sections.get(w.section) if w is not None and w.section else None
+        return float(getattr(sec, "thickness", 0.0) or 0.0) if sec is not None else 0.0
     f = model.frames.get(fname)
     sec = model.frame_sections.get(f.section) if f is not None else None
     if sec is None:
         return 0.0
     return float(sec.t2 or sec.t3 or 0.0)
+
+
+def support_text(name: str) -> str:
+    """A support as written for the user: a beam's name, "wall W1" for a wall's top edge."""
+    from ..mesh.panel_loads import is_wall_support, wall_of_support
+    return f"wall {wall_of_support(name)}" if is_wall_support(name) else str(name)
 
 
 def deck_layout(model, aname: str, deck=None) -> Optional[DeckLayout]:
@@ -102,7 +114,7 @@ def deck_layout(model, aname: str, deck=None) -> Optional[DeckLayout]:
     ``deck``: this product in place of the section's (a product tried by the design)."""
     import numpy as np
     from ..mesh.geometry import shell_axes
-    from ..mesh.panel_loads import clip_segment_to_polygon, load_frame_ends, receivers_in_panel
+    from ..mesh.panel_loads import clip_segment_to_polygon, load_ends_with_walls, receivers_in_panel
     a = model.areas.get(aname)
     sec = model.shell_sections.get(a.section) if a is not None and a.section else None
     d = getattr(sec, "deck", None) if sec is not None else None
@@ -127,7 +139,7 @@ def deck_layout(model, aname: str, deck=None) -> Optional[DeckLayout]:
     tol = max(getattr(model.options, "merge_tolerance", 1e-3), 1e-9)
     to2 = lambda p3: np.array([(p3 - o) @ e1, (p3 - o) @ e2])  # noqa: E731
     P2 = np.array(poly2)
-    recs = receivers_in_panel(P2, load_frame_ends(model), to2, 2.0 * tol, n, o)
+    recs = receivers_in_panel(P2, load_ends_with_walls(model), to2, 2.0 * tol, n, o)  # (beams and walls' tops)
     # (the frames across the span: along local 2, at least 10 degrees off local 1)
     across = [r for r in recs if abs((r.b - r.a)[1]) > 0.17 * np.linalg.norm(r.b - r.a)]
     umin, umax = float(P2[:, 0].min()), float(P2[:, 0].max())
@@ -173,7 +185,7 @@ def deck_layout(model, aname: str, deck=None) -> Optional[DeckLayout]:
             pan.pieces += run
         lay.panels.append(pan)
     if not across:
-        lay.notes.append("no beam crosses the span (local 1) of the floor")
+        lay.notes.append("no beam or wall crosses the span (local 1) of the floor")
     return lay
 
 
@@ -337,7 +349,7 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
                         q = lay.origin + lay.e1 * (u + sgn * (0.5 * t2 + 2 * tol)) + lay.e2 * vm
                         bearing = 0.5 * t2 if _beyond(layouts, q, tol) else t2
                         if bearing < float(d.min_bearing) * (1 - 1e-9):
-                            probs.append(f"bearing on {f} shorter than the product's minimum")
+                            probs.append(f"bearing on {support_text(f)} shorter than the product's minimum")
                 if not fa and not fb:
                     out.append(DeckCheck(an, a.section, pan.index, k, L, 0, w, None, None, "No support", cut=pan.cut,
                                          problems=probs))

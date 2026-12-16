@@ -297,6 +297,8 @@ class Mesher:
 
         # 4a. line springs -> nodal springs by tributary length along the line
         self._apply_line_springs()
+        # 4a'. floors resting on walls: their loads on the walls' top edges -> nodal loads
+        self._apply_wall_top_loads()
 
         # 4b. ETABS-style automatic restraints of generated nodes at the base level
         if m.options.auto_base_restraints and m.stories:
@@ -388,6 +390,65 @@ class Mesher:
                 node.add_global_spring(np.diag(k * trib))
                 if kr:
                     node.add_global_spring(kr * trib * np.outer(e, e), 3)
+
+    def _apply_wall_top_loads(self):
+        """The loads a membrane floor / a load panel gives to the top edge of a wall
+        (panel_loads.WALL_LOADS: per pattern a line load along the edge, model units) as
+        nodal loads on the nodes of the mesh along that edge: each node takes the load of
+        the half segments either side of it (the load integrated against the linear shape
+        function of the node - the line load's resultant and its moment are kept)."""
+        from .panel_loads import WALL_LOADS
+        if not WALL_LOADS:
+            return
+        am = self.am
+        Lf = self.U.factor("length")
+        qf = self.U.factor("force_per_length")
+        lost = 0.0
+        for pattern, wall, a3, b3, st, vals, dvec in WALL_LOADS:
+            a, b = np.asarray(a3, float) * Lf, np.asarray(b3, float) * Lf
+            L = float(np.linalg.norm(b - a))
+            if L <= self.tol:
+                continue
+            hits = {}
+            for t_end, xyz in ((0.0, a), (1.0, b)):  # (the edge's ends: the wall's corners)
+                nid = self._find_node(xyz)
+                if nid is not None:
+                    hits[t_end] = nid
+            for node in am.nodes:
+                if node.is_master:
+                    continue
+                t = point_on_segment(node.xyz, a, b, self.tol)
+                if t is not None:
+                    hits.setdefault(round(t, 12), node.id)
+            ts = sorted(hits)
+            q = np.asarray(vals, float) * qf  # force per length (SI) at the stations st
+            if len(ts) < 2 or ts[0] > 1e-9 or ts[-1] < 1 - 1e-9:
+                lost += float(np.trapezoid(q, np.asarray(st) * L)) if hasattr(np, "trapezoid") else \
+                    float(np.trapz(q, np.asarray(st) * L))
+                continue
+            # fine sampling of the load (piecewise linear in st) against each node's hat function
+            xs = np.unique(np.concatenate([np.asarray(st, float), np.asarray(ts, float),
+                                           np.linspace(0.0, 1.0, 401)]))
+            qx = np.interp(xs, st, q)
+            for i, t in enumerate(ts):
+                lo = ts[i - 1] if i > 0 else t
+                hi = ts[i + 1] if i + 1 < len(ts) else t
+                hat = np.zeros_like(xs)
+                if t > lo:
+                    m = (xs >= lo) & (xs <= t)
+                    hat[m] = (xs[m] - lo) / (t - lo)
+                if hi > t:
+                    m = (xs >= t) & (xs <= hi)
+                    hat[m] = (hi - xs[m]) / (hi - t)
+                y = qx * hat
+                F = float(np.sum(0.5 * (y[1:] + y[:-1]) * np.diff(xs))) * L
+                if F:
+                    vec = np.zeros(6)
+                    vec[:3] = F * np.asarray(dvec, float)
+                    am.add_nodal_load(pattern, hits[t], vec)
+        if lost:
+            am.warnings.append(f"Floors on walls: {abs(lost) / self.U.factor('force'):.4g} of load on a wall's top "
+                               f"edge found no mesh nodes along it (not applied)")
 
     # ============================================================ helpers
     def _xyz(self, p: Point) -> np.ndarray:

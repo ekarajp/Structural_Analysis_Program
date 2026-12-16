@@ -1145,7 +1145,7 @@ def one_way_layout(model, aname: str, strips: int = 60) -> Optional[OneWayLayout
         return None
     a = model.areas[aname]
     P = np.array([model.points[p].xyz for p in a.points], float)
-    frame_ends = load_frame_ends(model)
+    frame_ends = load_ends_with_walls(model)
     key = (aname, strips, P.tobytes(), span.tobytes(),
            tuple(sorted((k, v[0].tobytes(), v[1].tobytes()) for k, v in frame_ends.items())))
     if key in _LAYOUT_CACHE:
@@ -1175,7 +1175,7 @@ def panel_one_way_layout(model, pname: str, strips: int = 60) -> Optional[OneWay
     if np.linalg.norm(span) <= 0:
         return None
     span = span / np.linalg.norm(span)
-    frame_ends = load_frame_ends(model)
+    frame_ends = load_ends_with_walls(model)
     if pl.receivers is not None:
         keep = set(pl.receivers)
         fe = FrameEnds({k: v for k, v in frame_ends.items() if k in keep})
@@ -1313,7 +1313,7 @@ def two_way_layout(model, aname: str) -> Optional[TwoWayLayout]:
             or a.is_opening or getattr(sec, "one_way_load", False):
         return None
     P = np.array([model.points[q].xyz for q in a.points], float)
-    frame_ends = load_frame_ends(model)
+    frame_ends = load_ends_with_walls(model)
     walls = []
     for w in model.areas.values():
         if w.type == "Wall" and not w.is_opening and len(w.points) >= 3:
@@ -1392,6 +1392,51 @@ def load_frame_ends(model) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
     return frame_ends
 
 
+WALL_PREFIX = "@wall:"
+WALL_LOADS: List[tuple] = []  # (pattern, wall, a3, b3, stations, values, direction) of the last panel_loads_to_members
+
+
+def wall_tops(model) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """The top edges of the walls (an edge at the wall's highest level, the wall reaching below
+    it): ``"@wall:<area>:<k>" -> (end, end)`` (model units).  A floor in the plane of such an
+    edge rests on the wall there; a wall standing on a floor (its bottom edge in the floor's
+    plane) does not carry it."""
+    out = {}
+    tol = max(getattr(model.options, "merge_tolerance", 1e-3), 1e-9)
+    for w in model.areas.values():
+        if w.type != "Wall" or w.is_opening or len(w.points) < 3:
+            continue
+        W = [np.asarray(model.points[q].xyz, float) for q in w.points]
+        zs = [q[2] for q in W]
+        top, bot = max(zs), min(zs)
+        if top - bot <= tol:
+            continue
+        for k in range(len(W)):
+            a, b = W[k], W[(k + 1) % len(W)]
+            if abs(a[2] - top) <= tol and abs(b[2] - top) <= tol and np.linalg.norm(b - a) > tol:
+                out[f"{WALL_PREFIX}{w.name}:{k}"] = (a, b)
+    return out
+
+
+def load_ends_with_walls(model) -> "FrameEnds":
+    """:func:`load_frame_ends` and the walls' top edges (:func:`wall_tops`): what a membrane
+    floor or a load panel rests on (2026-12-16: the walls were left out - a floor on a wall
+    gave its load to the beams only)."""
+    ends = load_frame_ends(model)
+    out = FrameEnds(ends)
+    out.joints = getattr(ends, "joints", {})
+    out.update(wall_tops(model))
+    return out
+
+
+def is_wall_support(name: str) -> bool:
+    return str(name).startswith(WALL_PREFIX)
+
+
+def wall_of_support(name: str) -> str:
+    return str(name)[len(WALL_PREFIX):].rsplit(":", 1)[0]
+
+
 def membrane_floors_without_beams(model) -> List[str]:
     """Membrane floors no frame lies under (in their plane, some part inside them): their
     loads and self weight have nowhere to go (a membrane carries nothing out of its
@@ -1399,7 +1444,7 @@ def membrane_floors_without_beams(model) -> List[str]:
     floors = membrane_floors(model)
     if not floors:
         return []
-    frame_ends = load_frame_ends(model)
+    frame_ends = load_ends_with_walls(model)
     tol = max(getattr(model.options, "merge_tolerance", 1e-3), 1e-6) * 2.0
     out = []
     for name in floors:
@@ -1445,6 +1490,7 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
     report: Dict[str, Dict[str, Tuple[float, float]]] = {}
     del NOTES[:]
     del EDGE_NOTES[:]
+    del WALL_LOADS[:]
     del EDGE_RAW[:]
     membranes = membrane_floors(model)
     if not getattr(model, "panel_loads", None) and not membranes:
@@ -1460,13 +1506,19 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
         metre = 1.0
     pts = model.points
     frame_ends = load_frame_ends(model)
+    ends_walls = load_ends_with_walls(model)  # (what the loads go to: the frames and the walls' tops)
 
     def ends_for(P):
-        return frame_ends
+        return ends_walls
     area_polys = {a.name: np.array([pts[p].xyz for p in a.points], float) for a in model.areas.values()}
     tol = max(getattr(model.options, "merge_tolerance", 1e-3), 1e-6) * 2.0
     def to_frames(res, pattern, dvec):
         for bl in res.bar_loads:
+            if is_wall_support(bl.frame):  # on a wall's top edge: nodal loads along it (the mesher)
+                a3, b3 = ends_walls[bl.frame]
+                WALL_LOADS.append((pattern, wall_of_support(bl.frame), a3, b3, np.asarray(bl.stations, float),
+                                   np.asarray(bl.values, float), np.asarray(bl.direction, float)))
+                continue
             f = model.frames[bl.frame]
             for ra, rb, va, vb in simplify(bl.values, bl.stations):
                 frame_loads.setdefault(f.name, []).append(
@@ -1569,6 +1621,8 @@ def panel_loads_to_members(model, strips: int = 60, notes: Optional[list] = None
         dvec = None
         for ov in ovs:
             dvec = ov.direction
+            if is_wall_support(ov.frame):
+                continue  # (a part cantilevering past a wall: its force goes to the wall, its moment is not followed)
             a3, b3 = frame_ends[ov.frame]
             ns = len(ov.stations)
             eh = (b3 - a3) / (np.linalg.norm(b3 - a3) or 1.0)
@@ -1850,7 +1904,7 @@ def floor_may_cantilever(model, P, frame_ends, wall_edges, reach: float, plane_t
         return False
     segs = []
     for name, (a3, b3) in frame_ends.items():
-        if model.frames[name].type == "Rigid":
+        if not is_wall_support(name) and model.frames[name].type == "Rigid":
             continue
         if abs(float((a3 - o) @ n)) <= plane_tol and abs(float((b3 - o) @ n)) <= plane_tol:
             segs.append((a3, b3))
