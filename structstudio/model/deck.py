@@ -33,7 +33,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .base import q, qlist
 
-DECK_KINDS = ("metal_deck", "hollow_core", "solid_plank", "double_tee")
+# (2026-12-17, owner's ask) the double-T is no longer offered; a file or catalog that has one still
+# reads (LEGACY_KINDS) and is shown as it is
+DECK_KINDS = ("metal_deck", "hollow_core", "solid_plank")
+LEGACY_KINDS = ("double_tee",)
 KIND_TITLES = {"metal_deck": "Metal deck + concrete", "hollow_core": "Hollow core",
                "solid_plank": "Solid plank", "double_tee": "Double-T"}
 LAYOUT_FROM = ("start", "end", "center")
@@ -148,6 +151,10 @@ class DeckData:
     mesh_bar: str = ""
     mesh_s: float = q("length", 0.0)
     mesh_material: str = ""
+    # (2026-12-17, owner's ask) the yield strength of the mesh's wires and of the bars, each its own
+    # (None: not given; ACI 318-19 24.4.3.2 asks 0.0018 for every fy, Table 20.2.2.4(a) caps it)
+    mesh_fy: Optional[float] = q("stress", None)
+    bar_fy: Optional[float] = q("stress", None)
 
 
 DECK_TYPES = (DeckLoadTable, DeckData)
@@ -227,6 +234,73 @@ def refresh_decks(model) -> None:
             apply_deck(model, sec)
 
 
+# ------------------------------------------------------------------- typical values (Manual)
+# (2026-12-17, owner's ask) what a Manual section of each kind starts from: values in common use
+# in Thailand, SI (m, Pa), each with where it comes from.  Read from the documents named; the
+# ones marked "assumed" are not given by any of them - check them with the manufacturer.
+TYPICAL = {
+    "solid_plank": {
+        "width": 0.350, "h": 0.050, "topping": 0.050,
+        "strands": 5, "strand_d": 0.004, "strand_area": 12.6e-6, "strand_fpu": 1670e6, "strand_gamma_p": 0.40,
+        "strand_fpi": 0.70, "losses": 20.0, "strand_cover": 0.025, "unit_fc": 350 * 98066.5,
+        "mesh": "mesh", "mesh_d": 0.004, "mesh_s": 0.200,
+    },
+    "hollow_core": {
+        "width": 0.600, "h": 0.120, "topping": 0.050, "cores": 5, "core_d": 0.078,
+        "strands": 6, "strand_d": 0.005, "strand_area": 19.6e-6, "strand_fpu": 1670e6, "strand_gamma_p": 0.40,
+        "strand_fpi": 0.70, "losses": 20.0, "strand_cover": 0.030, "unit_fc": 350 * 98066.5,
+        "mesh": "mesh", "mesh_d": 0.004, "mesh_s": 0.200,
+    },
+    "metal_deck": {
+        "width": 0.914, "h": 0.051, "topping": 0.049, "rib_top": 0.178, "rib_bottom": 0.127, "pitch": 0.305,
+        "sheet_t": 0.0009,
+    },
+}
+TYPICAL_SOURCES = {
+    "solid_plank": "350 x 50 mm, topping 50 mm, 5 wires of 4 mm, wire mesh 4 mm @ 200: CPAC Smart Structure Plank "
+                   "leaflet (2020); wire 4 mm 12.6 mm2, 1670 N/mm2 (the lower grade), 0.2 % proof 17.9 of 21.0 kN "
+                   "(fpy / fpu 0.85: gamma_p 0.40): TIS 95-2540 Table 2; pulled to 70 % of the strength: the "
+                   "manufacturers' pages; f'c 350 ksc (cylinder): a maker's specification of TIS 828-2546 planks "
+                   "(SPT); strands at mid-depth and 20 % losses: assumed",
+    "hollow_core": "HC 120 x 600, 5 cores (their size from the section's area, 478 cm2), topping 50 mm, 6 wires of "
+                   "5 mm: CPAC Hollow Core brochure; wire 5 mm 19.6 mm2, 1670 N/mm2, gamma_p 0.40: TIS 95-2540 "
+                   "Table 2; f'c 350 ksc: CPAC; strands 30 mm from the bottom and 20 % losses: assumed",
+    "metal_deck": "Lysaght W-Deck 2W, 0.90 mm, slab 100 mm (Lysaght W-Deck Design Guide); the steel's weight from "
+                  "its profile",
+}
+
+
+def typical_deck(kind: str, units, d: Optional["DeckData"] = None) -> "DeckData":
+    """``d`` (a new one if None) given the typical values of ``kind`` (model ``units``); the
+    concrete, the layout and the check settings of ``d`` are kept."""
+    out = d if d is not None else DeckData()
+    out.kind = kind
+    vals = TYPICAL.get(kind, {})
+    L = units.factor("length")
+    S = units.factor("stress")
+    for k, v in vals.items():
+        if k in ("strands", "cores"):
+            setattr(out, k, int(v))
+        elif k in ("strand_gamma_p", "strand_fpi", "losses", "mesh"):
+            setattr(out, k, v)
+        elif k in ("strand_fpu", "unit_fc"):
+            setattr(out, k, v / S)
+        elif k == "strand_area":
+            setattr(out, k, v / (L * L))
+        else:
+            setattr(out, k, v / L)
+    if kind == "metal_deck":  # the sheet's weight from its developed length (steel 7850 kg/m3)
+        pitch, top, bot, hr = vals["pitch"], vals["rib_top"], vals["rib_bottom"], vals["h"]
+        crest = pitch - top
+        web = math.hypot(hr, (top - bot) / 2.0)
+        dev = (crest + bot + 2.0 * web) / pitch
+        out.unit_weight = 7850.0 * STANDARD_GRAVITY * vals["sheet_t"] * dev / units.factor("force_per_area")
+    out.source = "Typical values: " + TYPICAL_SOURCES.get(kind, "")
+    out.total_weight = None
+    out.tables = []
+    return out
+
+
 # ---------------------------------------------------------------------------- catalogs
 def catalog_dirs() -> List[str]:
     """Folders read for deck catalogs, in order: $STRUCTSTUDIO_DECK_CATALOGS (several,
@@ -278,7 +352,7 @@ def check_catalog(data, label: str = "catalog") -> dict:
         raise CatalogError(f"{label}: units must give 'length' ({', '.join(LENGTH_UNITS)}) and "
                            f"'load' ({', '.join(LOAD_UNITS)})")
     for i, p in enumerate(data["products"]):
-        if not isinstance(p, dict) or not p.get("name") or p.get("kind") not in DECK_KINDS:
+        if not isinstance(p, dict) or not p.get("name") or p.get("kind") not in DECK_KINDS + LEGACY_KINDS:
             raise CatalogError(f"{label}: product {i + 1} needs a name and a kind ({', '.join(DECK_KINDS)})")
         for t in p.get("load_tables", []):
             sp, ld = t.get("spans", []), t.get("loads", [])

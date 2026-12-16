@@ -713,6 +713,26 @@ def _draw(name: str, p: QtGui.QPainter):
             p.setBrush(col.darker(120))
             p.drawPolygon(QtGui.QPolygonF([q(22, 9), q(26, 7), q(26, 26), q(22, 28)]))
             p.drawPolygon(QtGui.QPolygonF([q(8, 5), q(12, 3), q(26, 7), q(22, 9)]))
+    elif name == "deck_sections":  # (17 Dec 2026) a topping over precast panels with their strands
+        col = SLAB
+        p.setPen(_pen(col.darker(140), 1.2))
+        p.setBrush(col)
+        p.drawPolygon(QtGui.QPolygonF([q(3, 12), q(19, 6), q(29, 11), q(13, 17)]))  # the topping
+        p.setBrush(col.darker(115))
+        p.drawPolygon(QtGui.QPolygonF([q(13, 17), q(29, 11), q(29, 14), q(13, 20)]))
+        p.drawPolygon(QtGui.QPolygonF([q(3, 12), q(13, 17), q(13, 20), q(3, 15)]))
+        unit = QtGui.QColor(175, 180, 190)
+        p.setBrush(unit)
+        p.setPen(_pen(unit.darker(150), 1.0))
+        for k in range(2):  # two panels side by side under it (their joint)
+            x0 = 3 + k * 5
+            p.drawPolygon(QtGui.QPolygonF([q(x0, 15 + k * 2.5), q(x0 + 5, 17.5 + k * 2.5),
+                                           q(x0 + 5, 25 + k * 2.5), q(x0, 22.5 + k * 2.5)]))
+        p.drawPolygon(QtGui.QPolygonF([q(13, 20), q(29, 14), q(29, 21.5), q(13, 27.5)]))
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(RED)
+        for i in range(4):  # strands along the panel
+            _dot(p, 15.5 + i * 4, 24.6 - i * 1.5, RED, 1.3)
     elif name in ("load_patterns", "load_cases", "combos"):
         p.setPen(_pen(INK, 1.3))
         p.setBrush(QtGui.QColor(255, 255, 255))
@@ -859,6 +879,7 @@ ICON_NAMES = ("joint_load", "frame_load", "area_load", "select", "select_window"
               "zoom_out", "zoom_window", "zoom_full", "grid", "select_all", "select_previous", "select_clear", "palette",
               "tables", "properties_panel", "copy", "reshape", "rotate", "mirror", "offset", "trim", "extend",
               "file_new", "file_open", "file_save", "materials", "frame_sections", "slab_sections", "wall_sections",
+              "deck_sections",
               "load_patterns", "load_cases", "combos", "undeformed", "deformed", "reactions", "frame_forces",
               "lock", "unlock", "check_mesh", "check_model", "view_limits", "rebar_beam", "rebar_column",
               "rebar_labels", "rebar_3d")

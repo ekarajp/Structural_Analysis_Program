@@ -174,6 +174,8 @@ def main(argv=None) -> int:
     app = QtWidgets.QApplication(argv)
     app.setApplicationName("Structural Studio")
     app.setStyle("Fusion")
+    from . import enter_guard
+    enter_guard.install(app)  # (Enter finishes a field; it never presses a window's OK)
     _log(f"start {' '.join(argv)}")
     _log(version_line())
     _start_hang_watchdog(app)

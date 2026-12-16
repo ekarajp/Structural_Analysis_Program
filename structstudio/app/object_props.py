@@ -37,7 +37,7 @@ SECTION_COMMANDS = ("frame_section", "slab_section", "deck_section", "wall_secti
 class ObjectPropertiesPanel(QtWidgets.QWidget):
     """The form; ``state.settings`` (a DrawSettings) holds the values.  Assign and load
     commands show their form here too ("Assign - Restraints"): Apply assigns and keeps
-    the box for the next set, OK / Enter assigns and ends, Cancel leaves."""
+    the box for the next set, OK assigns and ends (Enter in the window does not: 17 Dec 2026), Cancel leaves."""
 
     title_changed = QtCore.Signal(str)  # the box's (dock's) title
 
@@ -81,7 +81,7 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         self.hint.setStyleSheet("color: gray")
         lay.addWidget(self.hint)
         # assign / load commands (their own window): Apply (assign, keep the window for the next
-        # set) | OK (= Enter: assign if anything is picked, close) | Cancel (close, change nothing)
+        # set) | OK (assign if anything is picked, close) | Cancel (close, change nothing)
         self.picked_label = QtWidgets.QLabel("")
         self.picked_label.setStyleSheet("font-weight: 600")
         self.picked_label.setVisible(False)
@@ -94,7 +94,7 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
                                      "(right-click in the model does the same)")
         self.apply_button.clicked.connect(self._apply_load)
         self.ok_button = QtWidgets.QPushButton("OK")
-        self.ok_button.setToolTip("Assign to the picked objects (if any) and close (Enter)")
+        self.ok_button.setToolTip("Assign to the picked objects (if any) and close")
         self.ok_button.clicked.connect(self._ok)
         self.cancel_button = QtWidgets.QPushButton("Cancel")
         self.cancel_button.setToolTip("Close without assigning (Esc)")
@@ -389,7 +389,7 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         # (13 Dec 2026: one short line - what Apply / OK / Cancel do is on the buttons)
         self.hint.setText(f"Values of the {n} picked {tool.plural(n)}." if n else
                           f"Pick {tool.plural()}: click / window.")
-        self.hint.setToolTip("Apply: assign and pick the next set. OK / Enter: assign and close. "
+        self.hint.setToolTip("Apply: assign and pick the next set. OK: assign and close. "
                              "Cancel / Esc: close.")
         self.table.setVisible(False)
         if spec.widget is not None:
@@ -797,9 +797,8 @@ class AssignWindow(QtWidgets.QDialog):
         super().reject()
 
     def keyPressEvent(self, ev):
-        if ev.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter) and not isinstance(
-                QtWidgets.QApplication.focusWidget(), (QtWidgets.QPlainTextEdit, QtWidgets.QTextEdit)):
-            self.panel._ok()  # Enter = OK
+        if ev.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+            ev.accept()  # (owner's ask, 17 Dec 2026: Enter finishes a field, it does not press OK)
             return
         super().keyPressEvent(ev)
 

@@ -1,5 +1,5 @@
 """Define > Deck / Precast Sections: floors laid in panels - a metal deck with concrete over
-it, or precast hollow core, solid plank or double-T units.
+it, or precast hollow core or solid plank units (the double-T no longer offered, 17 Dec 2026).
 
 (Redone 16 Dec 2026, owner's asks.)  Two ways, nothing else to fill in:
 
@@ -25,7 +25,7 @@ from ..model import deck as D
 from ..model.base import ModelError
 from ..model.properties import ShellSection
 
-PRECAST = ("hollow_core", "solid_plank", "double_tee")
+PRECAST = ("hollow_core", "solid_plank", "double_tee")  # (a double-T: files of before 17 Dec 2026)
 # (field, symbol, label, kinds) - the symbols are those drawn on the section
 GEOMETRY = [
     ("width", "b", "Panel width", D.DECK_KINDS),
@@ -39,10 +39,6 @@ GEOMETRY = [
     ("sheet_t", "ts", "Sheet thickness", ("metal_deck",)),
     ("cores", "n", "Number of cores", ("hollow_core",)),
     ("core_d", "D", "Core diameter", ("hollow_core",)),
-    ("flange_t", "tf", "Flange thickness", ("double_tee",)),
-    ("stem_top", "st", "Stem width, top", ("double_tee",)),
-    ("stem_bottom", "sb", "Stem width, bottom", ("double_tee",)),
-    ("pitch", "p", "Stem spacing", ("double_tee",)),
 ]
 GAMMA_P = ((0.28, "fpy/fpu >= 0.90 (low relaxation)"), (0.40, "fpy/fpu >= 0.85"), (0.55, "fpy/fpu >= 0.80"))
 LAYOUTS = (("start", "Full panels from the start, the remainder at the end"),
@@ -52,19 +48,62 @@ LAYOUTS = (("start", "Full panels from the start, the remainder at the end"),
 
 
 class DeckPreview(QtWidgets.QWidget):
-    """The section across the span: two panels side by side, the concrete over them, the strands,
-    and the symbols of the fields with their values."""
+    """The section across the span with every field's dimension drawn (owner's ask, 17 Dec 2026):
+    b over the panel, the depths at the right, the strands' c at the left and ds by a leader, a
+    core's D and their number n, a metal deck's p, bt, bb and ts; values in the unit shown."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.deck: Optional[D.DeckData] = None
         self.scale_text = ""
         self.dim_f = 1000.0  # model length -> the unit shown
-        self.setMinimumHeight(190)
+        self.setMinimumHeight(250)
 
     def set_deck(self, d: Optional[D.DeckData], scale_text: str = ""):
         self.deck, self.scale_text = d, scale_text
         self.update()
+
+    # ---- drawing helpers (pixels)
+    @staticmethod
+    def _arrow(p, x, y, dx, dy, size=5.0):
+        n = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / n, dy / n
+        a = QtGui.QPolygonF([QtCore.QPointF(x, y),
+                             QtCore.QPointF(x - ux * size - uy * size * 0.45, y - uy * size + ux * size * 0.45),
+                             QtCore.QPointF(x - ux * size + uy * size * 0.45, y - uy * size - ux * size * 0.45)])
+        p.drawPolygon(a)
+
+    def _dim_h(self, p, x0, x1, y, text, ext=(), above=True):
+        """A horizontal dimension from x0 to x1 at y; ``ext``: [(x, y_from)] extension lines."""
+        for xe, ye in ext:
+            p.drawLine(QtCore.QPointF(xe, ye), QtCore.QPointF(xe, y + (-3 if ye > y else 3)))
+        p.drawLine(QtCore.QPointF(x0, y), QtCore.QPointF(x1, y))
+        self._arrow(p, x0, y, -1, 0)
+        self._arrow(p, x1, y, 1, 0)
+        fm = p.fontMetrics()
+        w = fm.horizontalAdvance(text)
+        if w + 4 > abs(x1 - x0):  # (too narrow: the text beside it)
+            p.drawText(QtCore.QPointF(max(x0, x1) + 6, y + 4), text)
+        else:
+            p.drawText(QtCore.QPointF((x0 + x1 - w) / 2, y - 3 if above else y + fm.ascent() + 2), text)
+
+    def _dim_v(self, p, x, y0, y1, text, ext=(), left=False):
+        for xe, ye in ext:
+            p.drawLine(QtCore.QPointF(xe, ye), QtCore.QPointF(x + (3 if xe < x else -3), ye))
+        p.drawLine(QtCore.QPointF(x, y0), QtCore.QPointF(x, y1))
+        self._arrow(p, x, max(y0, y1), 0, 1)
+        self._arrow(p, x, min(y0, y1), 0, -1)
+        fm = p.fontMetrics()
+        ym = (y0 + y1) / 2 + fm.ascent() / 2 - 1
+        if left:
+            p.drawText(QtCore.QPointF(x - 4 - fm.horizontalAdvance(text), ym), text)
+        else:
+            p.drawText(QtCore.QPointF(x + 4, ym), text)
+
+    @staticmethod
+    def _leader(p, x0, y0, x1, y1, text):
+        p.drawLine(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1))
+        p.drawText(QtCore.QPointF(x1 + 3, y1 + 4), text)
 
     def paintEvent(self, _ev):
         p = QtGui.QPainter(self)
@@ -72,27 +111,32 @@ class DeckPreview(QtWidgets.QWidget):
         pal = self.palette()
         p.fillRect(self.rect(), pal.color(QtGui.QPalette.Base))
         d = self.deck
+        txt = pal.color(QtGui.QPalette.Text)
         if d is None or d.width <= 0 or d.h <= 0:
-            p.setPen(pal.color(QtGui.QPalette.Text))
+            p.setPen(txt)
             p.drawText(self.rect(), QtCore.Qt.AlignCenter, "Give b (panel width) and the depth")
             return
-        W = 2.0 * d.width
+        f = self.dim_f
+        deck = d.kind == "metal_deck"
+        # what is drawn: a metal deck one sheet; precast two panels (a wide one: 1.3 panels, cut)
+        H0 = d.h + max(d.topping, 0.0)
+        W = d.width if deck else (1.3 * d.width if d.width > 5.0 * H0 else 2.0 * d.width)
         H = d.h + max(d.topping, 0.0)
-        m = 14.0
-        right = 120.0  # room for the depths
-        s = min((self.width() - 2 * m - right) / W, (self.height() - 2 * m - 52) / H)
-        x0 = m + (self.width() - 2 * m - right - W * s) / 2
-        yb = self.height() - m - 30  # bottom of the units
+        ml, mr, mt, mb = 72.0, 112.0, 40.0, 72.0
+        s = min((self.width() - ml - mr) / W, (self.height() - mt - mb) / H)
+        x0 = ml + (self.width() - ml - mr - W * s) / 2
+        yb = mt + (self.height() - mt - mb + H * s) / 2  # bottom of the units
         X = lambda x: x0 + x * s  # noqa: E731
         Y = lambda y: yb - y * s  # noqa: E731
         conc = QtGui.QColor(205, 205, 200)
         unit = QtGui.QColor(175, 180, 190)
         steel = QtGui.QColor(40, 60, 130)
         edge = QtGui.QPen(QtGui.QColor(60, 60, 60), 1)
-        txt = pal.color(QtGui.QPalette.Text)
-        f = self.dim_f
-        if d.kind == "metal_deck":
-            pts = self._deck_profile(d)
+        fmt = lambda v: f"{v * f:.2f}".rstrip("0").rstrip(".") if v * f < 10 else f"{v * f:.0f}"  # noqa: E731
+        p.save()
+        p.setClipRect(QtCore.QRectF(X(0) - 1, 0, W * s + 2, self.height()))
+        if deck:
+            pts = self._deck_profile(d, W)
             poly = QtGui.QPolygonF([QtCore.QPointF(X(x), Y(y)) for x, y in pts]
                                    + [QtCore.QPointF(X(W), Y(H)), QtCore.QPointF(X(0), Y(H))])
             p.setPen(edge)
@@ -109,26 +153,12 @@ class DeckPreview(QtWidgets.QWidget):
                 ox = k * d.width
                 p.setPen(edge)
                 p.setBrush(unit)
-                if d.kind == "double_tee":
-                    p.drawRect(QtCore.QRectF(X(ox), Y(d.h), d.width * s, max(d.flange_t, 0.0) * s))
-                    sp = d.pitch if d.pitch > 0 else d.width / 2
-                    for c in (ox + d.width / 2 - sp / 2, ox + d.width / 2 + sp / 2):
-                        top, bot = d.stem_top or d.stem_bottom, d.stem_bottom or d.stem_top
-                        stem = QtGui.QPolygonF([QtCore.QPointF(X(c - top / 2), Y(d.h - d.flange_t)),
-                                                QtCore.QPointF(X(c + top / 2), Y(d.h - d.flange_t)),
-                                                QtCore.QPointF(X(c + bot / 2), Y(0)),
-                                                QtCore.QPointF(X(c - bot / 2), Y(0))])
-                        p.drawPolygon(stem)
-                else:
-                    p.drawRect(QtCore.QRectF(X(ox) + 1, Y(d.h), d.width * s - 2, d.h * s))
-                    if d.kind == "hollow_core" and d.cores > 0 and d.core_d > 0:
-                        p.setBrush(pal.color(QtGui.QPalette.Base))
-                        step = d.width / d.cores
-                        for i in range(d.cores):
-                            cx = ox + step * (i + 0.5)
-                            r = d.core_d / 2 * s
-                            p.drawEllipse(QtCore.QPointF(X(cx), Y(d.h / 2)), r, r)
-                # the strands (owner's ask): in the webs, at their cover
+                p.drawRect(QtCore.QRectF(X(ox) + 1, Y(d.h), d.width * s - 2, d.h * s))
+                if d.kind == "hollow_core" and d.cores > 0 and d.core_d > 0:
+                    p.setBrush(pal.color(QtGui.QPalette.Base))
+                    for cx in self.core_x(d, ox):
+                        r = d.core_d / 2 * s
+                        p.drawEllipse(QtCore.QPointF(X(cx), Y(d.h / 2)), r, r)
                 n = int(getattr(d, "strands", 0) or 0)
                 if n > 0 and getattr(d, "strand_cover", 0):
                     p.setPen(QtGui.QPen(QtGui.QColor(150, 20, 20), 1))
@@ -136,48 +166,81 @@ class DeckPreview(QtWidgets.QWidget):
                     rr = max(2.5, (getattr(d, "strand_d", 0) or 0) / 2 * s)
                     for xs in self.strand_x(d, ox):
                         p.drawEllipse(QtCore.QPointF(X(xs), Y(d.strand_cover)), rr, rr)
-        p.setPen(QtGui.QPen(QtGui.QColor(200, 40, 40), 1, QtCore.Qt.DashLine))
-        p.drawLine(QtCore.QPointF(X(d.width), Y(0) + 4), QtCore.QPointF(X(d.width), Y(H) - 4))
-        # the symbols and values: b over the first panel, the depths at the right end, the rest below
+            p.setPen(QtGui.QPen(QtGui.QColor(200, 40, 40), 1, QtCore.Qt.DashLine))  # the joint
+            p.drawLine(QtCore.QPointF(X(d.width), Y(0) + 4), QtCore.QPointF(X(d.width), Y(H) - 4))
+        p.restore()
+        if not deck and W < 2.0 * d.width - 1e-12:  # the second panel cut: a break line
+            p.setPen(QtGui.QPen(txt, 1))
+            xb = X(W)
+            p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(xb, Y(H) - 6), QtCore.QPointF(xb, Y(H * 0.6)),
+                                            QtCore.QPointF(xb - 5, Y(H * 0.5)), QtCore.QPointF(xb + 5, Y(H * 0.45)),
+                                            QtCore.QPointF(xb, Y(H * 0.35)), QtCore.QPointF(xb, Y(0) + 6)]))
+        # ---- the dimensions
         p.setPen(QtGui.QPen(txt, 1))
-        yt = Y(H) - 7
-        p.drawLine(QtCore.QPointF(X(0), yt), QtCore.QPointF(X(d.width), yt))
-        for xx in (X(0), X(d.width)):
-            p.drawLine(QtCore.QPointF(xx, yt - 4), QtCore.QPointF(xx, yt + 4))
-        p.drawText(QtCore.QRectF(X(0), yt - 18, d.width * s, 14), QtCore.Qt.AlignCenter, f"b = {d.width * f:.0f}")
-        xr = X(W) + 4
-        marks = [(0.0, d.h, "hr" if d.kind == "metal_deck" else "h")]
-        if d.topping > 0:
-            marks.append((d.h, H, "tc" if d.kind == "metal_deck" else "t"))
-        for y0_, y1_, name in marks:
-            p.drawLine(QtCore.QPointF(xr, Y(y0_)), QtCore.QPointF(xr, Y(y1_)))
-            p.drawText(QtCore.QPointF(xr + 3, (Y(y0_) + Y(y1_)) / 2 + 4), f"{name} = {(y1_ - y0_) * f:.0f}")
-        below = []
-        if d.kind == "metal_deck" and d.pitch > 0:
-            below.append(f"p = {d.pitch * f:.0f}, bt = {d.rib_top * f:.0f}, bb = {d.rib_bottom * f:.0f}, "
-                         f"ts = {d.sheet_t * f:.2f}")
-        if d.kind == "hollow_core" and d.cores:
-            below.append(f"n = {d.cores} cores" + (f", D = {d.core_d * f:.0f}" if d.core_d else ""))
-        if d.kind == "double_tee":
-            below.append(f"tf = {d.flange_t * f:.0f}, st / sb = {d.stem_top * f:.0f} / {d.stem_bottom * f:.0f}, "
-                         f"p = {d.pitch * f:.0f}")
-        n = int(getattr(d, "strands", 0) or 0)
-        if d.kind != "metal_deck" and n:
-            below.append(f"{n} strands, ds = {(d.strand_d or 0) * f:.1f}, c = {(d.strand_cover or 0) * f:.0f}")
-        if d.kind != "metal_deck" and d.strand_cover and n:
-            xc = X(2 * d.width - d.width / max(n, 1) / 2)
-            p.drawLine(QtCore.QPointF(xc + 10, Y(0)), QtCore.QPointF(xc + 10, Y(d.strand_cover)))
-            p.drawText(QtCore.QPointF(xc + 13, Y(d.strand_cover / 2) + 4), "c")
-        if below:
-            p.drawText(QtCore.QRectF(0, yb + 2, self.width(), 14), QtCore.Qt.AlignCenter, ";  ".join(below))
-        p.setPen(pal.color(QtGui.QPalette.Text))
+        p.setBrush(txt)
+        yt = Y(H) - 16
+        self._dim_h(p, X(0), X(d.width), yt, f"b = {fmt(d.width)}", ext=[(X(0), Y(H)), (X(d.width), Y(H))])
+        xr = X(W) + 14
+        if deck:
+            self._dim_v(p, xr, Y(0), Y(d.h), f"hr = {fmt(d.h)}", ext=[(X(W), Y(0)), (X(W), Y(d.h))])
+            if d.topping > 0:
+                self._dim_v(p, xr, Y(d.h), Y(H), f"tc = {fmt(d.topping)}", ext=[(X(W), Y(H))])
+            pitch = d.pitch if d.pitch > 0 else d.width / 3
+            top, bot = d.rib_top or pitch / 2, d.rib_bottom or d.rib_top or pitch / 2
+            crest = max(pitch - top, 0.0)
+            c0 = crest / 2 + top / 2  # the first rib's centre
+            # bb at the bottom of the first rib, p between the first two ribs' centres, below
+            yb1, yb2 = Y(0) + 16, Y(0) + 36
+            self._dim_h(p, X(c0 - bot / 2), X(c0 + bot / 2), yb1, f"bb = {fmt(bot)}", above=False,
+                        ext=[(X(c0 - bot / 2), Y(0)), (X(c0 + bot / 2), Y(0))])
+            if c0 + pitch <= W:
+                self._dim_h(p, X(c0), X(c0 + pitch), yb2, f"p = {fmt(pitch)}", above=False,
+                            ext=[(X(c0), Y(0) + 3), (X(c0 + pitch), Y(0) + 3)])
+            # bt at the top of the rib, inside the concrete
+            yt2 = Y(d.h) - 1
+            self._dim_h(p, X(c0 - top / 2), X(c0 + top / 2), yt2, f"bt = {fmt(top)}")
+            # ts by a leader from the sheet
+            xs_ = min(c0 + pitch, W - pitch / 4)  # (the bottom of the next rib)
+            self._leader(p, X(xs_), Y(0), X(xs_) + 14, Y(0) + 56, f"ts = {fmt(d.sheet_t)}")
+        else:
+            self._dim_v(p, xr, Y(0), Y(d.h), f"h = {fmt(d.h)}", ext=[(X(W), Y(0)), (X(W), Y(d.h))])
+            if d.topping > 0:
+                self._dim_v(p, xr, Y(d.h), Y(H), f"t = {fmt(d.topping)}", ext=[(X(W), Y(H))])
+            n = int(getattr(d, "strands", 0) or 0)
+            xs = self.strand_x(d, 0.0) if n > 0 and getattr(d, "strand_cover", 0) else []
+            if xs:
+                # c from the bottom to the strands' centre (left of the first panel)
+                xl = X(0) - 14
+                self._dim_v(p, xl, Y(0), Y(d.strand_cover), f"c = {fmt(d.strand_cover)}", left=True,
+                            ext=[(X(xs[0]), Y(d.strand_cover)), (X(0), Y(0))])
+                # ds by a leader from a strand, below
+                xa = X(xs[min(1, len(xs) - 1)])
+                self._leader(p, xa, Y(d.strand_cover), xa + 18, Y(0) + 24,
+                             f"ds = {fmt(d.strand_d or 0.0)}  ({n} per panel)")
+            if d.kind == "hollow_core" and d.cores > 0 and d.core_d > 0:
+                cx = self.core_x(d, 0.0)
+                c1 = cx[-1] if len(cx) > 1 else cx[0]
+                yd = Y(0) + 46
+                self._dim_h(p, X(c1 - d.core_d / 2), X(c1 + d.core_d / 2), yd, f"D = {fmt(d.core_d)}", above=False,
+                            ext=[(X(c1 - d.core_d / 2), Y(d.h / 2)), (X(c1 + d.core_d / 2), Y(d.h / 2))])
+                r_ = d.core_d / 2
+                self._leader(p, X(cx[0]), Y(d.h / 2 - r_), X(cx[0]) - 4, Y(0) + 46, "")
+                fm_ = p.fontMetrics()
+                lab = f"n = {d.cores} cores per panel"
+                p.drawText(QtCore.QPointF(X(cx[0]) - 4 - fm_.horizontalAdvance(lab) / 2, Y(0) + 46 + fm_.ascent()), lab)
+        p.setPen(txt)
         p.drawText(QtCore.QRectF(0, self.height() - 16, self.width(), 16), QtCore.Qt.AlignCenter,
                    self.scale_text or "")
 
     @staticmethod
+    def core_x(d, ox: float = 0.0):
+        step = d.width / d.cores if d.cores else d.width
+        return [ox + step * (i + 0.5) for i in range(int(d.cores or 0))]
+
+    @staticmethod
     def strand_x(d, ox: float = 0.0):
-        """The strands across one panel: in the webs between the cores of a hollow core, in the
-        stems of a double-T, else equally spaced."""
+        """The strands across one panel: in the webs between the cores of a hollow core, else
+        equally spaced."""
         n = int(getattr(d, "strands", 0) or 0)
         if n <= 0:
             return []
@@ -188,21 +251,17 @@ class DeckPreview(QtWidgets.QWidget):
             if n <= len(webs):
                 idx = [round(i * (len(webs) - 1) / max(n - 1, 1)) for i in range(n)] if n > 1 else [len(webs) // 2]
                 return [webs[i] for i in idx]
-        if d.kind == "double_tee":
-            sp = d.pitch if d.pitch > 0 else d.width / 2
-            cs = [ox + d.width / 2 - sp / 2, ox + d.width / 2 + sp / 2]
-            return [cs[i % 2] + (i // 2 - (n // 2 - 1) / 2) * 0.0 for i in range(n)]
         return [ox + d.width * (i + 0.5) / n for i in range(n)]
 
     @staticmethod
-    def _deck_profile(d: D.DeckData):
-        """The deck line over two panels: troughs (concrete ribs) down, crests up."""
+    def _deck_profile(d: D.DeckData, W: Optional[float] = None):
+        """The deck line over ``W`` (troughs - the concrete ribs - down, crests up)."""
         pitch = d.pitch if d.pitch > 0 else d.width / 3
         top, bot = d.rib_top or pitch / 2, d.rib_bottom or d.rib_top or pitch / 2
         crest = max(pitch - top, 0.0)
         side = max((top - bot) / 2, 0.0)
         pts, x = [], 0.0
-        W = 2 * d.width
+        W = 2 * d.width if W is None else W
         pts.append((0.0, d.h))
         while x < W - 1e-9:
             xs = [x + crest / 2, x + crest / 2 + side, x + crest / 2 + side + bot, x + crest / 2 + top]
@@ -274,11 +333,17 @@ def _spin(dec=2, suffix="", hi=1e9):
     return w
 
 
+READ_ONLY_STYLE = "background-color: palette(window); color: palette(dark);"
+
+
 def _read_only(w, on: bool):
-    """A field shown but not edited (catalog values)."""
-    if isinstance(w, QtWidgets.QAbstractSpinBox):
+    """A field shown but not edited (catalog values): grey, so it is not taken for one to fill in
+    (owner's ask, 17 Dec 2026)."""
+    if isinstance(w, (QtWidgets.QAbstractSpinBox, QtWidgets.QLineEdit)):
         w.setReadOnly(on)
-        w.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons if on else QtWidgets.QAbstractSpinBox.UpDownArrows)
+        if isinstance(w, QtWidgets.QAbstractSpinBox):
+            w.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons if on else QtWidgets.QAbstractSpinBox.UpDownArrows)
+        w.setStyleSheet(READ_ONLY_STYLE if on else "")
     else:
         w.setEnabled(not on)
 
@@ -332,7 +397,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
 
         top = QtWidgets.QFormLayout()
         self.name = QtWidgets.QLineEdit()
-        self.name.setReadOnly(True)
+        _read_only(self.name, True)
         top.addRow("Name", self.name)
         self.material = QtWidgets.QComboBox()
         self.material.addItems([n for n, m in self.model.materials.items()
@@ -377,7 +442,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         form.addWidget(g)
 
         # ---- section (the symbols are drawn on the section)
-        g2 = QtWidgets.QGroupBox("Section (the letters are those of the drawing)")
+        g2 = QtWidgets.QGroupBox("Section")
         self.geo_form = QtWidgets.QFormLayout(g2)
         self.geo: Dict[tuple, QtWidgets.QWidget] = {}
         self.geo_rows = []
@@ -436,13 +501,27 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         form.addWidget(self.g_ps)
 
         # ---- capacity
-        g3 = QtWidgets.QGroupBox("Capacity")
+        g3 = QtWidgets.QGroupBox("Capacity check")
         f3 = QtWidgets.QFormLayout(g3)
-        self.design = QtWidgets.QCheckBox("Design this floor (unticked: not designed - it only carries its "
-                                          "weight and loads)")
-        self.design.toggled.connect(self._changed)
-        f3.addRow(self.design)
-        self.shored = QtWidgets.QCheckBox("Shored while the topping is poured")
+        # (owner's ask, 17 Dec 2026: one of two, plainly - and it is a check, not a design)
+        crow = QtWidgets.QHBoxLayout()
+        self.check_on = QtWidgets.QRadioButton("Check")
+        self.check_off = QtWidgets.QRadioButton("No check (load only)")
+        self.check_on.setToolTip("Design > Deck / Precast Floor Check compares the loads on each span with this "
+                                 "product's capacity")
+        self.check_off.setToolTip("The floor only carries its weight (from its geometry) and its loads to the "
+                                  "beams; no capacity is checked")
+        self.check_group = QtWidgets.QButtonGroup(self)
+        for b in (self.check_on, self.check_off):
+            self.check_group.addButton(b)
+            crow.addWidget(b)
+        crow.addStretch(1)
+        self.check_on.toggled.connect(self._changed)
+        f3.addRow(crow)
+        self.shored = QtWidgets.QCheckBox("Shored until the topping sets")
+        self.shored.setToolTip("Temporary props under the panels while the topping is poured, kept until it has "
+                               "set: the weight of the panels and the topping is then carried by the panel and "
+                               "topping together (the catalog's shored table; unticked: the panels alone carry it)")
         self.shored.toggled.connect(self._changed)
         f3.addRow(self.shored)
         self.defl = QtWidgets.QComboBox()
@@ -450,6 +529,27 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.defl.addItem("L/480 (partitions likely damaged)", 480.0)
         self.defl.currentIndexChanged.connect(self._changed)
         f3.addRow("Deflection after partitions", self.defl)
+        # (owner's ask, 17 Dec 2026) the spans of the computed table, and a button to compute it
+        srow = QtWidgets.QHBoxLayout()
+        cu = self.du.label("coordinates")
+        self.span_from, self.span_to, self.span_step = (_spin(2, cu, 100.0), _spin(2, cu, 100.0),
+                                                        _spin(2, cu, 100.0))
+        cf0 = self.du.si_factor("coordinates")  # (m -> the unit shown)
+        self.span_from.setValue(2.0 * cf0)
+        self.span_to.setValue(6.0 * cf0)
+        self.span_step.setValue(0.25 * cf0)
+        self.calc_btn = QtWidgets.QPushButton("Calculate")
+        self.calc_btn.setToolTip("The allowable live load of this unit at each span, from its strands and concrete")
+        self.calc_btn.clicked.connect(self._refresh)
+        for lab, w in (("Spans", self.span_from), ("to", self.span_to), ("step", self.span_step)):
+            srow.addWidget(QtWidgets.QLabel(lab))
+            srow.addWidget(w)
+        srow.addWidget(self.calc_btn)
+        srow.addStretch(1)
+        self.span_row = QtWidgets.QWidget()
+        self.span_row.setLayout(srow)
+        srow.setContentsMargins(0, 0, 0, 0)
+        f3.addRow(self.span_row)
         self.cap_label = QtWidgets.QLabel("")
         self.cap_label.setWordWrap(True)
         f3.addRow(self.cap_label)
@@ -470,13 +570,20 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         for n, rs in sorted(self.model.rebar_sizes.items(), key=lambda kv: (kv[1].diameter, kv[0])):
             self.mesh_bar.addItem(n, n)
         self.mesh_s = _spin(0, self.dim_label)
-        for w in (self.mesh, self.mesh_bar):
-            w.currentIndexChanged.connect(self._changed)
-        for w in (self.mesh_d, self.mesh_s):
+        # (owner's ask, 17 Dec 2026) the wires' fy and the bars' fy, each its own
+        self.mesh_fy = _spin(1, sl)
+        self.bar_fy = _spin(1, sl)
+        self.mesh_fy.setToolTip("Yield strength of the mesh's wires (from the mill certificate)")
+        self.bar_fy.setToolTip("Yield strength of the bars")
+        self.mesh.currentIndexChanged.connect(self._mesh_kind)
+        self.mesh_bar.currentIndexChanged.connect(self._changed)
+        for w in (self.mesh_d, self.mesh_s, self.mesh_fy, self.bar_fy):
             w.valueChanged.connect(self._changed)
         fm.addRow("Type", self.mesh)
         fm.addRow("Wire diameter", self.mesh_d)
+        fm.addRow("Wire fy", self.mesh_fy)
         fm.addRow("Bar", self.mesh_bar)
+        fm.addRow("Bar fy", self.bar_fy)
         fm.addRow("Spacing (each way)", self.mesh_s)
         self.mesh_info = QtWidgets.QLabel("")
         self.mesh_info.setWordWrap(True)
@@ -514,11 +621,13 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.product.currentIndexChanged.connect(self._fill_variants)
         self.variant.currentIndexChanged.connect(self._pick)
         self.top_choice.currentIndexChanged.connect(self._pick)
-        self.kind.currentIndexChanged.connect(self._changed)
+        self.kind.currentIndexChanged.connect(self._kind_changed)
         self.material.currentIndexChanged.connect(self._changed)
         self._fill_countries()
         for n in self.table:
             self.list.addItem(n)
+        if not self.table:  # (owner's ask, 17 Dec 2026: a plank 50 + 50 mm to start from)
+            self._add_default()
         if self.list.count():
             self.list.setCurrentRow(0)
         else:
@@ -548,6 +657,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         for i, (path, c) in enumerate(self.cats):
             if c["country"] == self.country.currentText() and c["company"] == self.company.currentText():
                 for j, p in enumerate(c["products"]):
+                    if p["kind"] not in D.DECK_KINDS:  # (a double-T: no longer offered)
+                        continue
                     self.product.addItem(f"{p['name']}  ({D.KIND_TITLES.get(p['kind'], p['kind'])})", (i, j))
         self.product.blockSignals(False)
         self._fill_variants()
@@ -590,7 +701,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
                                 self.model.units, path)
         old = self.table[self.current].deck
         for k in ("layout_from", "layout_offset", "shored", "design", "defl_total", "mesh", "mesh_d", "mesh_bar",
-                  "mesh_s", "mesh_material"):
+                  "mesh_s", "mesh_material", "mesh_fy", "bar_fy"):
             setattr(d, k, getattr(old, k))
         self.table[self.current].deck = d
         self._load(self.current)
@@ -632,6 +743,18 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         if self.cats:
             self.from_cat.setChecked(True)
             self._pick()
+
+    def _add_default(self):
+        """A solid plank 50 mm + topping 50 mm, Manual, of the typical values (D.TYPICAL)."""
+        from ..model.project_settings import default_material
+        mat = default_material(self.model, "concrete_slab") or (self.material.itemText(0) if self.material.count() else "")
+        if not mat:
+            return
+        name = "PLANK50+50" if "PLANK50+50" not in set(self.model.shell_sections) else self._new_name("PLANK")
+        sec = ShellSection(name, mat, type="Deck", model_type="Membrane", one_way_load=True)
+        sec.deck = D.typical_deck("solid_plank", self.model.units)
+        self.table[name] = sec
+        self.list.addItem(name)
 
     def copy(self):
         if self.current is None:
@@ -685,6 +808,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             self.typed.setChecked(not from_cat)
             if from_cat:
                 self._select_catalog(d)
+            if self.kind.findData(d.kind) < 0:  # (a kind no longer offered, from an older file)
+                self.kind.addItem(D.KIND_TITLES.get(d.kind, d.kind), d.kind)
             self.kind.setCurrentIndex(max(self.kind.findData(d.kind), 0))
             for (fld, _sym), w in self.geo.items():
                 val = getattr(d, fld)
@@ -703,7 +828,9 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             self.gamma.setCurrentIndex(max(self.gamma.findData(float(d.strand_gamma_p or 0.28)), 0))
             self.fpi.setValue(float(d.strand_fpi or 0.70))
             self.losses.setValue(float(d.losses if d.losses is not None else 20.0))
-            self.design.setChecked(bool(getattr(d, "design", True)))
+            on = bool(getattr(d, "design", True))
+            self.check_on.setChecked(on)
+            self.check_off.setChecked(not on)
             self.shored.setChecked(bool(d.shored))
             self.defl.setCurrentIndex(max(self.defl.findData(float(d.defl_total or 240.0)), 0))
             self.mesh.setCurrentIndex(max(self.mesh.findData(d.mesh or "none"), 0))
@@ -712,6 +839,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             if i >= 0:
                 self.mesh_bar.setCurrentIndex(i)
             self.mesh_s.setValue(float(d.mesh_s or 0.0) * self.dim_f)
+            self.mesh_fy.setValue(float(getattr(d, "mesh_fy", None) or 0.0) * sf)
+            self.bar_fy.setValue(float(getattr(d, "bar_fy", None) or 0.0) * sf)
             mode = d.layout_from if d.layout_from in dict(LAYOUTS) else "start"
             if mode == "start" and d.layout_offset:
                 mode = "manual"
@@ -748,8 +877,45 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             self._pick()  # back to the catalog's values
         else:
             self._store()  # (Manual: the values stay, now editable)
-            self.table[self.current].deck.edited = True
-            self._refresh()
+            d = self.table[self.current].deck
+            d.edited = True
+            self._fill_typical_strands(d)
+            self._load(self.current)
+
+    def _kind_changed(self, *_):
+        """(owner's ask, 17 Dec 2026) Manual, another kind: its typical values to start from."""
+        if self._loading or self.current is None or self.from_cat.isChecked():
+            return
+        self._store()
+        sec = self.table[self.current]
+        sec.deck = D.typical_deck(self.kind.currentData(), self.model.units, sec.deck)
+        sec.deck.edited, sec.deck.product = True, ""
+        self._load(self.current)
+
+    def _fill_typical_strands(self, d):
+        """The strands and the units' concrete a catalog does not give: the kind's typical values
+        (owner's ask) - only those not given."""
+        if d.kind not in D.TYPICAL or d.kind == "metal_deck":
+            return
+        t = D.typical_deck(d.kind, self.model.units)
+        if not d.strands:
+            for k in ("strands", "strand_area", "strand_d", "strand_cover", "strand_fpu", "strand_gamma_p",
+                      "strand_fpi", "losses"):
+                setattr(d, k, getattr(t, k))
+        if not d.unit_fc:
+            d.unit_fc = t.unit_fc
+
+    def _mesh_kind(self, *_):
+        """Bars chosen with no fy yet: the fy of the project's rebar to start from."""
+        if not self._loading and (self.mesh.currentData() == "bars") and self.bar_fy.value() <= 0:
+            from ..model.project_settings import default_material
+            mat = self.model.materials.get(default_material(self.model, "rebar"))
+            fy = getattr(mat, "fy", None) if mat is not None else None
+            if fy:
+                self._loading = True
+                self.bar_fy.setValue(float(fy) * self.du.factor("stress"))
+                self._loading = False
+        self._changed()
 
     def _changed(self, *_):
         if self._loading or self.current is None:
@@ -781,13 +947,16 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             d.strand_gamma_p = float(self.gamma.currentData() or 0.28)
             d.strand_fpi = self.fpi.value()
             d.losses = self.losses.value()
-        d.design = self.design.isChecked()
+        d.design = self.check_on.isChecked()
         d.shored = self.shored.isChecked()
         d.defl_total = float(self.defl.currentData() or 240.0)
         d.mesh = self.mesh.currentData() or "none"
         d.mesh_d = self.mesh_d.value() / self.dim_f
         d.mesh_bar = self.mesh_bar.currentData() or ""
         d.mesh_s = self.mesh_s.value() / self.dim_f
+        sf_ = self.du.factor("stress")
+        d.mesh_fy = self.mesh_fy.value() / sf_ if self.mesh_fy.value() > 0 else None
+        d.bar_fy = self.bar_fy.value() / sf_ if self.bar_fy.value() > 0 else None
         mode = self.lay_from.currentData() or "start"
         d.layout_from = "start" if mode == "manual" else mode
         d.layout_offset = self.lay_off.value() / self.du.factor("coordinates") if mode == "manual" else 0.0
@@ -832,13 +1001,18 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.defl.setVisible(not cat)
         self.f3_label(self.defl, not cat)
         self.shored.setEnabled(d.design)
+        self.span_row.setVisible(not cat and d.design and kind in PRECAST)
         self.g_mesh.setVisible(d.topping > 0)
         self.lay_sketch.set_mode(self.lay_from.currentData() or "start")
         self.lay_off.setVisible((self.lay_from.currentData() or "") == "manual")
         self.f4_label(self.lay_off, (self.lay_from.currentData() or "") == "manual")
         df = self.dim_f
-        self.preview.set_deck(d, f"{D.KIND_TITLES[d.kind]}: depth {d.h * df:.0f} + {d.topping * df:.0f} "
-                                 f"{self.dim_label}, panel {d.width * df:.0f} {self.dim_label} (two panels shown)")
+        H0 = d.h + max(d.topping, 0.0)
+        shown = ("one sheet shown" if kind == "metal_deck" else
+                 "part of the next panel shown" if d.width > 5.0 * H0 else "two panels shown")
+        self.preview.set_deck(d, f"{D.KIND_TITLES.get(d.kind, d.kind)}: depth {d.h * df:.0f} + {d.topping * df:.0f} "
+                                 f"{self.dim_label}, panel {d.width * df:.0f} {self.dim_label} ({shown}; "
+                                 f"dimensions in {self.dim_label})")
         # (owner's ask: the catalog's source and notes are not written out - in the tooltip)
         detail = [f"Source: {d.source}" if d.source else "Typed in"]
         if d.load_basis:
@@ -867,7 +1041,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         al, cl = self.du.label("area_load"), self.du.label("coordinates")
         cf, lf = self.du.factor("coordinates"), self.du.factor("area_load")
         if not d.design:
-            self.cap_label.setText("Not designed: the floor carries its weight (from its geometry) and its loads to "
+            self.cap_label.setText("No check: the floor carries its weight (from its geometry) and its loads to "
                                    "the supports; no capacity is checked.")
             tw.setVisible(False)
             return
@@ -875,8 +1049,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             want = "shored" if d.shored else "unshored"
             rows = [t for t in d.tables if t.shoring in (want, "")] or list(d.tables)
             if not rows:
-                self.cap_label.setText("The catalog gives no load table for this product: not designed here. Tick "
-                                       "Manual and give the strands to design it.")
+                self.cap_label.setText("The catalog gives no load table for this product: it cannot be checked "
+                                       "from the catalog. Choose Manual and give the strands to check it.")
                 tw.setVisible(False)
                 return
             spans = sorted({s for t in rows for s in t.spans})
@@ -897,8 +1071,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         else:
             from ..design import precast as PC
             if d.kind not in PC.PRECAST_KINDS:
-                self.cap_label.setText("A metal deck typed in is not designed here: use a catalog's product (its "
-                                       "tables), or untick Design.")
+                self.cap_label.setText("A metal deck typed in is not checked here: use a catalog's product (its "
+                                       "tables), or choose No check.")
                 tw.setVisible(False)
                 return
             mat = self.model.materials.get(self.material.currentText())
@@ -916,15 +1090,17 @@ class DeckSectionsDialog(QtWidgets.QDialog):
                 tw.setVisible(False)
                 return
             A_ = self.model.units.factor("force") / self.model.units.factor("length") ** 2
-            rows = PC.load_table(ps, D.deck_weight(d, wd) * A_)
+            rows = PC.load_table(ps, D.deck_weight(d, wd) * A_, self._spans())
             tw.setColumnCount(len(rows))
-            tw.setRowCount(2)
+            tw.setRowCount(3)
             tw.setHorizontalHeaderLabels([f"{r[0] * self.du.si_factor('coordinates'):g}" for r in rows])
-            tw.setVerticalHeaderLabels([f"Live ({al})", "Governs"])
+            tw.setVerticalHeaderLabels([f"Live ({al})", "Governs", f"phi Vc at h/2 ({self.du.label('force')}/m)"])
             af = self.du.si_factor("area_load")
+            vf_ = self.du.si_factor("force")
             for k, (sp, wl, why) in enumerate(rows):
                 tw.setItem(0, k, QtWidgets.QTableWidgetItem(f"{wl * af:.3g}"))
                 tw.setItem(1, k, QtWidgets.QTableWidgetItem(why))
+                tw.setItem(2, k, QtWidgets.QTableWidgetItem(f"{ps.phi_vc((ps.h + ps.t) / 2, sp) * vf_:.3g}"))
             mf, vf = self.du.si_factor("moment"), self.du.si_factor("force")
             self.ps_note.setText(
                 f"phi Mn {ps.phi_mn * mf:.2f} {self.du.label('moment')}/m (phi {ps.phi:.2f}, fps "
@@ -934,11 +1110,21 @@ class DeckSectionsDialog(QtWidgets.QDialog):
                 + ("; " + "; ".join(ps.notes) if ps.notes else ""))
             self.cap_label.setText(f"Computed (ACI 318-19): the allowable superimposed live load ({al}) of a simple "
                                    f"span ({cl}) - 1.2 D + 1.6 L, D its own weight; moment, shear at h/2, live "
-                                   "deflection L/360. The check takes each span as drawn and the floor's own loads.")
+                                   "deflection L/360. The check takes each span as drawn and the floor's own loads. "
+                                   "A preliminary check, not the manufacturer's design.")
         tw.resizeColumnsToContents()
         h = tw.horizontalHeader().height() + sum(tw.rowHeight(r) for r in range(tw.rowCount())) + 2 * tw.frameWidth() + 18
         tw.setFixedHeight(max(60, min(h, 170)))
         tw.setVisible(True)
+
+    def _spans(self):
+        """The spans of the computed table (SI, m), from the span range given."""
+        k = self.du.si_factor("coordinates")
+        a, b, st = self.span_from.value() / k, self.span_to.value() / k, self.span_step.value() / k
+        if st <= 0 or b < a or a <= 0:
+            return None
+        n = min(int(round((b - a) / st)) + 1, 200)
+        return [round(a + i * st, 9) for i in range(n)]
 
     def _mesh_info(self, d):
         from ..design import precast as PC
@@ -947,6 +1133,10 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.f3_label(self.mesh_d, kind == "mesh")
         self.mesh_bar.setVisible(kind == "bars")
         self.f3_label(self.mesh_bar, kind == "bars")
+        self.mesh_fy.setVisible(kind == "mesh")
+        self.f3_label(self.mesh_fy, kind == "mesh")
+        self.bar_fy.setVisible(kind == "bars")
+        self.f3_label(self.bar_fy, kind == "bars")
         self.mesh_s.setVisible(kind != "none")
         self.f3_label(self.mesh_s, kind != "none")
         L = self.model.units.factor("length")
@@ -969,10 +1159,17 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         if area <= 0 or s <= 0:
             self.mesh_info.setText(base + " Give the size and the spacing.")
             return
-        _req, _smax, dc, ok = PC.crack_control(t, area / s, s)
+        fy_ = getattr(d, "mesh_fy", None) if kind == "mesh" else getattr(d, "bar_fy", None)
+        fy_si = float(fy_) * self.model.units.factor("stress") if fy_ else None
+        _req, _smax, dc, ok = PC.crack_control(t, area / s, s, fy_si)
         best = min(smax, math.floor(area / req / 0.005 + 1e-9) * 0.005) if req > 0 else smax
+        fy_txt = ""
+        if fy_si is None:
+            fy_txt = " fy not given (0.0018 holds for every fy: R24.4.3.2)."
+        elif fy_si > PC.FY_SHRINKAGE_MAX * (1 + 1e-9):
+            fy_txt = f" fy {fy_si / 1e6:.0f} MPa over 690 MPa (Table 20.2.2.4(a)): NG."
         self.mesh_info.setText(base + f" Provided: {area / s * 1e6:.0f} mm²/m at {s * 1000:.0f} mm - D/C {dc:.2f} "
-                               f"{'OK' if ok else 'NG'}; this size will do at {best * 1000:.0f} mm or closer.")
+                               f"{'OK' if ok else 'NG'}; this size will do at {best * 1000:.0f} mm or closer." + fy_txt)
         # (owner's ask: pass or fail seen at once - green / red)
         self.mesh_info.setStyleSheet("color: rgb(20, 130, 40); font-weight: bold" if ok else
                                      "color: rgb(200, 30, 30); font-weight: bold")

@@ -294,10 +294,17 @@ def load_table(ps: PrecastStrength, w_self: float, spans=None) -> List[Tuple[flo
 
 
 # --------------------------------------------------------------- the topping's crack control
-def crack_control(t: float, area_per_m: float, spacing: float) -> Tuple[float, float, float, bool]:
+def crack_control(t: float, area_per_m: float, spacing: float, fy: Optional[float] = None
+                  ) -> Tuple[float, float, float, bool]:
     """Shrinkage and temperature reinforcement of a topping ``t`` (m): (As required 0.0018 t per
-    metre (24.4.3.2), the spacing allowed min(5 t, 450 mm) (24.4.3.3), D/C, OK)."""
+    metre (24.4.3.2 - for every fy: R24.4.3.2), the spacing allowed min(5 t, 450 mm) (24.4.3.3),
+    D/C, OK).  ``fy`` (Pa), when given, is at most 690 MPa (Table 20.2.2.4(a), shrinkage and
+    temperature, other than special seismic systems): over it the reinforcement is NG."""
     req = 0.0018 * t
     smax = min(5.0 * t, 0.450)
     dc = max(req / area_per_m if area_per_m > 0 else math.inf, spacing / smax if smax > 0 else math.inf)
-    return req, smax, dc, dc <= 1.0 + 1e-9
+    ok = dc <= 1.0 + 1e-9 and not (fy is not None and fy > FY_SHRINKAGE_MAX * (1 + 1e-9))
+    return req, smax, dc, ok
+
+
+FY_SHRINKAGE_MAX = 690e6  # Table 20.2.2.4(a): shrinkage and temperature, other than special seismic

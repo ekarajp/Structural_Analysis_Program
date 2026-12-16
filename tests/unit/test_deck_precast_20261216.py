@@ -494,8 +494,9 @@ def test_capacity_table_in_the_form(app, cats):
     assert dl.cap_table.rowCount() == 1 and dl.cap_table.columnCount() == 3 and "manufacturer" in dl.cap_label.text()
     assert dl.cap_table.selectionMode() == QtWidgets.QAbstractItemView.NoSelection
     assert dl.g_ps.isHidden() and dl.unit_w.isHidden()  # (no strands, no sheet weight to type)
-    dl.design.setChecked(False)
-    assert "Not designed" in dl.cap_label.text() and dl.cap_table.isHidden()
+    # (changed on purpose 17 Dec 2026, owner's ask: Check / No check, one of two)
+    dl.check_off.setChecked(True)
+    assert "No check" in dl.cap_label.text() and dl.cap_table.isHidden()
     dl.accept()
     assert doc.model.shell_sections["DECK1"].deck.design is False
 
@@ -564,7 +565,7 @@ def test_manual_precast_checked_by_its_strength():
     assert c.mu_ratio == pytest.approx(wu * 1e3 * l * l / 8 / ps.phi_mn)
     # not designed: no check at all
     d.design = False
-    assert {r.status for r in DC.deck_checks(m)} == {"Not designed"}
+    assert {r.status for r in DC.deck_checks(m)} == {"Not checked"}  # (renamed on purpose 17 Dec 2026)
 
 
 def test_manual_form_computes_the_table(app, cats):
@@ -578,11 +579,14 @@ def test_manual_form_computes_the_table(app, cats):
     dl.company.setCurrentText("Synthetic Precast Co")
     dl.top_choice.setCurrentIndex(dl.top_choice.findData(50.0))
     dl.typed.setChecked(True)  # Manual from the catalog's values
-    assert not dl.g_ps.isHidden() and "Give the strands" in dl.cap_label.text()
+    # (changed on purpose 17 Dec 2026, owner's ask: the strands a catalog does not give start from
+    # the kind's typical values, so the table is computed at once)
+    assert not dl.g_ps.isHidden() and dl.strands.value() == 6 and "Computed" in dl.cap_label.text()
     for w, v in ((dl.unit_fc, 40000.0), (dl.strands, 8), (dl.strand_area, 98.7), (dl.strand_d, 12.7),
                  (dl.strand_cover, 40.0), (dl.strand_fpu, 1860000.0)):
         w.setValue(v)
-    assert "Computed" in dl.cap_label.text() and dl.cap_table.rowCount() == 2 and dl.cap_table.columnCount() > 3
+    # (3 rows from 17 Dec 2026, on purpose: phi Vc at h/2 added under the live load and what governs)
+    assert "Computed" in dl.cap_label.text() and dl.cap_table.rowCount() == 3 and dl.cap_table.columnCount() > 3
     assert "phi Mn" in dl.ps_note.text()
     dl.mesh.setCurrentIndex(dl.mesh.findData("mesh"))
     dl.mesh_d.setValue(6.0)

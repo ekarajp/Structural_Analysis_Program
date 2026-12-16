@@ -636,8 +636,8 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
                     out.append(DeckCheck(an, a.section, pan.index, k, pc.u1 - pc.u0, 0, w, None, None, "Cantilever",
                                          cut=pan.cut, problems=probs))
                     continue
-                if not designed:  # (owner's ask: not designed - it only carries its load)
-                    out.append(DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "Not designed",
+                if not designed:  # (owner's ask: not checked - it only carries its load)
+                    out.append(DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "Not checked",
                                          cut=pan.cut, problems=probs))
                     continue
                 if ps is not None:  # a typed precast unit: its own computed strength

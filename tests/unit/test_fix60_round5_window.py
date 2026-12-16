@@ -160,8 +160,8 @@ def test_u07_the_three_forms_and_their_buttons_are_on_this_screen(app, window):
 
 @gui
 def test_u07_keys_reach_the_main_buttons_of_the_drift_form(app, window):
-    """Enter presses Run Check (the default button), Esc closes: the keyboard works whatever
-    the size."""
+    """Run Check is the default button - pressed by Enter with it in focus (17 Dec 2026: Enter in a
+    field no longer presses it), Esc closes: the keyboard works whatever the size."""
     from PySide6 import QtTest
     from structstudio.app.slab_drift_dialog import SlabColumnDriftDialog
     if os.environ.get("DISPLAY") is None:
@@ -176,7 +176,13 @@ def test_u07_keys_reach_the_main_buttons_of_the_drift_form(app, window):
     d.show()
     _pump(app)
     assert d.run_btn.isDefault()
+    # (changed on purpose 17 Dec 2026, owner's ask: Enter in a window never presses its default
+    # button - only a click, or Enter with the button itself in focus)
     QtTest.QTest.keyClick(d, QtCore.Qt.Key_Return)
+    _pump(app, 2)
+    assert ran == []
+    d.run_btn.setFocus()
+    QtTest.QTest.keyClick(d.run_btn, QtCore.Qt.Key_Return)
     _pump(app, 2)
     assert ran == [1]
     QtTest.QTest.keyClick(d, QtCore.Qt.Key_Escape)

@@ -44,9 +44,9 @@ def check_rows(model):
                     r3(c.ratio), r3(c.mu_ratio), r3(c.vu_ratio), r3(c.defl_ratio), c.status, "; ".join(notes)])
     n_ng = sum(1 for r in out if r[RESULT] == "NG")
     n_none = sum(1 for r in out if r[RESULT] in ("No capacity", "No support"))
-    n_nd = sum(1 for r in out if r[RESULT] == "Not designed")
+    n_nd = sum(1 for r in out if r[RESULT] == "Not checked")
     summary = (f"{len(floors)} floor(s), {len(out)} span(s): {n_ng} fail, {n_none} without a "
-               f"capacity or a support" + (f", {n_nd} not designed" if n_nd else "")
+               f"capacity or a support" + (f", {n_nd} not checked" if n_nd else "")
                + f".  Loads: {du.label('area_load')}, spans: {du.label('coordinates')}.")
     return out, summary
 

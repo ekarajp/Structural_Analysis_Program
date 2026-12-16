@@ -237,6 +237,10 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
     def __init__(self, document: Optional[Document] = None, settings: Optional[QtCore.QSettings] = None):
         super().__init__()
         use_english_numbers()
+        from . import enter_guard  # (Enter never presses a window's OK - the program's windows too)
+        app_ = QtWidgets.QApplication.instance()
+        if app_ is not None:
+            enter_guard.install(app_)
         from . import dialog_release
         dialog_release.install()  # forms run with exec() are freed when they are done with
         self.doc = document or Document()
@@ -787,6 +791,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         add_cmds(dfn, (("define.materials", "materials", "Material Properties"),
                        ("define.frame_sections", "frame_sections", "Frame Sections"),
                        ("define.slab_sections", "slab_sections", "Slab / Wall Sections")))
+        # (owner's ask, 17 Dec 2026) the menu's Deck / Precast Sections with an icon like its neighbours
+        a_ = self.menu_actions.get("define.deck_sections")
+        if a_ is not None:
+            a_.setIcon(icon("deck_sections"))
+            a_.setProperty("icon_name", "deck_sections")
         loads = bar("Loads", "loads")
         # workflow order: define the load patterns / cases / combinations, then assign loads
         add_cmds(loads, (("define.load_patterns", "load_patterns", "Load Patterns"),
