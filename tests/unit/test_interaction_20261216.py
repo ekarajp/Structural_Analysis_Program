@@ -138,6 +138,13 @@ def test_window(app):
     assert dl.table.rowCount() == len(IA.column_demands(m, r, "C12")) and dl.plot.curves
     dcs = [float(dl.table.item(k, 5).text()) for k in range(dl.table.rowCount())]
     assert dcs == sorted(dcs, reverse=True) and "the largest D/C" in dl.head.text()
+    # the 3D view: 24 meridians and rings at round values of P, a point per force
+    v = dl.view3d
+    assert len(v.lines) > 24 and len(v.points) == dl.table.rowCount()
+    assert max(abs(q[2]) for q in v.lines[0]) == pytest.approx(dl.surface.phi_c * dl.surface.Pn_max)
+    yaw = v.yaw
+    v.mouseDoubleClickEvent(None)
+    assert v.yaw == pytest.approx(yaw)
     dl.frame.setCurrentText("C0")
     assert dl.surface is not None
     dl.close()

@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 from typing import List, Optional
 
+import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..design import interaction as IA
@@ -96,6 +97,133 @@ class InteractionPlot(QtWidgets.QWidget):
                 p.drawEllipse(QtCore.QPointF(X(m), Y(P)), 9, 9)
 
 
+class Surface3DView(QtWidgets.QWidget):
+    """The P-M2-M3 design surface turned in 3D: meridians every 15 degrees and rings at round
+    values of P, the forces as points (green: D/C <= 1, red: over).  Drag to turn, wheel to
+    zoom, double-click to go back to the first view."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.lines = []  # [[(M3, M2, P), ...], ...] SI
+        self.points = []  # [(M3, M2, P, colour, selected)]
+        self.yaw, self.pitch, self.zoom = math.radians(35), math.radians(20), 1.0
+        self.fP, self.fM, self.lP, self.lM = 1e-3, 1e-3, "kN", "kN-m"
+        self._drag = None
+        self.setMinimumSize(420, 380)
+
+    def reset(self):
+        self.yaw, self.pitch, self.zoom = math.radians(35), math.radians(20), 1.0
+        self.update()
+
+    def set_surface(self, surf, demands, selected=()):
+        self.lines, self.points = [], []
+        if surf is None:
+            self.update()
+            return
+        mer = []
+        for k in range(24):
+            a = math.radians(15 * k)
+            P, M = IA.meridian(surf, a, True)
+            mer.append((a, P, M))
+            self.lines.append([(m * math.cos(a), m * math.sin(a), p) for p, m in zip(P, M)])
+        lo = max(min(P.min() for _, P, _ in mer), -1e30)
+        hi = min(max(P.max() for _, P, _ in mer), 1e30)
+        for pv in _ticks(lo * self.fP, hi * self.fP, 8):
+            p = pv / self.fP
+            ring = []
+            for a, P, M in mer:
+                m = float(np.interp(p, P, M)) if P.min() <= p <= P.max() else 0.0
+                ring.append((m * math.cos(a), m * math.sin(a), p))
+            self.lines.append(ring + ring[:1])
+        for r, (cn, st, P, M2, M3, dc) in enumerate(demands):
+            col = QtGui.QColor(200, 30, 30) if dc > 1.0 else QtGui.QColor(20, 150, 60)
+            self.points.append((M3, M2, P, col, r in selected))
+        self.update()
+
+    def _project(self):
+        allp = [q for ln in self.lines for q in ln] + [(x, y, z) for x, y, z, _, _ in self.points]
+        if not allp:
+            return None
+        A = np.array(allp, float)
+        mspan = max(float(np.abs(A[:, :2]).max()), 1e-9)
+        pspan = max(float(np.ptp(A[:, 2])), 1e-9)
+        pmid = 0.5 * (A[:, 2].max() + A[:, 2].min())
+        cy, sy, cp, sp = math.cos(self.yaw), math.sin(self.yaw), math.cos(self.pitch), math.sin(self.pitch)
+        s = 0.42 * min(self.width(), self.height()) * self.zoom
+
+        def pr(x, y, z):
+            # moments scaled to 1, P scaled to 1.2 (the surface reads as a solid, not a needle)
+            X, Y, Z = x / mspan, y / mspan, 1.2 * (z - pmid) / pspan
+            u = X * cy - Y * sy
+            w = X * sy + Y * cy
+            v = Z * cp - w * sp
+            return QtCore.QPointF(self.width() / 2 + s * u, self.height() / 2 - s * v), w * cp + Z * sp
+        return pr, mspan, pspan, pmid
+
+    def paintEvent(self, _ev):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        pal = self.palette()
+        p.fillRect(self.rect(), pal.color(QtGui.QPalette.Base))
+        got = self._project()
+        txt = pal.color(QtGui.QPalette.Text)
+        if got is None:
+            p.setPen(txt)
+            p.drawText(self.rect(), QtCore.Qt.AlignCenter, "No diagram")
+            return
+        pr, mspan, pspan, pmid = got
+        # axes through the origin
+        ax = QtGui.QPen(QtGui.QColor(140, 140, 140), 1)
+        for (a, b, label) in (((-mspan, 0, 0), (mspan, 0, 0), "M3"), ((0, -mspan, 0), (0, mspan, 0), "M2"),
+                              ((0, 0, pmid - 0.6 * pspan), (0, 0, pmid + 0.6 * pspan), "P")):
+            p.setPen(ax)
+            pa, pb = pr(*a)[0], pr(*b)[0]
+            p.drawLine(pa, pb)
+            p.setPen(txt)
+            p.drawText(pb + QtCore.QPointF(4, -4), label)
+        blue = QtGui.QColor(30, 80, 200)
+        for k, ln in enumerate(self.lines):
+            pen = QtGui.QPen(blue if k < 24 else QtGui.QColor(110, 140, 220), 1.2 if k < 24 else 1.0)
+            p.setPen(pen)
+            p.drawPolyline(QtGui.QPolygonF([pr(*q)[0] for q in ln]))
+        for x, y, z, col, sel in self.points:
+            q = pr(x, y, z)[0]
+            p.setPen(QtGui.QPen(col, 1))
+            p.setBrush(col)
+            r = 5 if sel else 3
+            p.drawEllipse(q, r, r)
+            if sel:
+                p.setBrush(QtCore.Qt.NoBrush)
+                p.drawEllipse(q, 9, 9)
+        p.setPen(txt)
+        p.drawText(QtCore.QRectF(6, 4, self.width() - 12, 18), QtCore.Qt.AlignLeft,
+                   f"phi Pn - phi Mn2 - phi Mn3; M range +/- {mspan * self.fM:.0f} {self.lM}; "
+                   f"drag to turn, wheel to zoom, double-click: first view")
+
+    def mousePressEvent(self, ev):
+        self._drag = ev.position()
+
+    def mouseMoveEvent(self, ev):
+        if self._drag is None:
+            return
+        d = ev.position() - self._drag
+        self._drag = ev.position()
+        self.yaw += d.x() * 0.01
+        self.pitch = max(-1.5, min(1.5, self.pitch + d.y() * 0.01))
+        self.update()
+
+    def mouseReleaseEvent(self, _ev):
+        self._drag = None
+
+    def mouseDoubleClickEvent(self, _ev):
+        self.reset()
+
+    def wheelEvent(self, ev):
+        self.zoom *= 1.1 if ev.angleDelta().y() > 0 else 1 / 1.1
+        self.zoom = max(0.2, min(8.0, self.zoom))
+        self.update()
+
+
 class InteractionDialog(QtWidgets.QDialog):
     def __init__(self, model, frames: List[str], results=None, parent=None, rebar=None):
         super().__init__(parent)
@@ -124,8 +252,13 @@ class InteractionDialog(QtWidgets.QDialog):
         top.addRow("", self.nominal)
         left.addLayout(top)
         self.plot = InteractionPlot()
-        self.plot.fP, self.plot.fM, self.plot.lP, self.plot.lM = self.fP, self.fM, self.lP, self.lM
-        left.addWidget(self.plot, 1)
+        self.view3d = Surface3DView()
+        for w in (self.plot, self.view3d):
+            w.fP, w.fM, w.lP, w.lM = self.fP, self.fM, self.lP, self.lM
+        self.views = QtWidgets.QTabWidget()
+        self.views.addTab(self.plot, "P-M (one direction)")
+        self.views.addTab(self.view3d, "3D (P-M2-M3)")
+        left.addWidget(self.views, 1)
         self.info = QtWidgets.QLabel("")
         self.info.setWordWrap(True)
         left.addWidget(self.info)
@@ -216,6 +349,7 @@ class InteractionDialog(QtWidgets.QDialog):
         if s is None:
             self.plot.title = "No diagram"
             self.plot.update()
+            self.view3d.set_surface(None, [])
             return
         a = math.radians(self.alpha.value())
         blue = QtGui.QPen(QtGui.QColor(30, 80, 200), 2)
@@ -236,6 +370,7 @@ class InteractionDialog(QtWidgets.QDialog):
             m = math.copysign(mag, m) if mag else 0.0
             col = QtGui.QColor(200, 30, 30) if dc > 1.0 else QtGui.QColor(20, 150, 60)
             self.plot.points.append((m, P, col, r in sel))
+        self.view3d.set_surface(s, self.demands, sel)
         self.plot.title = (f"{self.frame.currentText()} - moment direction {self.alpha.value():.1f}° "
                            f"(0: M3, 90: M2); blue: phi Pn - phi Mn" + ("; dashed: nominal" if self.nominal.isChecked() else ""))
         self.plot.update()
