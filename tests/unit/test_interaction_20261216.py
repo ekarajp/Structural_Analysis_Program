@@ -172,3 +172,47 @@ def test_window(app):
     assert no.table.rowCount() == 0 and "No analysis results" in no.head.text()
     no.close()
     assert _ticks(-247, 247) == [-200, -100, 0, 100, 200]
+
+
+def test_bars_named_in_the_section_picture(app):
+    """(owner's ask) The section's title says which bars: "8-DB20"; mixed sizes largest first."""
+    m, r = _analysed()
+    s = IA.column_section(m, "C12")
+    assert IA.bars_text(s) == "8-DB20"
+    s2 = IA.ColumnSection(s.outline, s.bars[:2] + [(0.0, 0.0, math.pi * 0.016 ** 2 / 4)] * 2, s.fc, s.fy,
+                          sizes=["DB20", "DB20", "DB16", "DB16"])
+    assert IA.bars_text(s2) == "2-DB20 + 2-DB16"
+    assert IA.bars_text(IA.ColumnSection(s.outline, s.bars, s.fc, s.fy)) == "8 bars"  # (no names)
+    from structstudio.app.interaction_dialog import InteractionDialog
+    dl = InteractionDialog(m, ["C12"], r)
+    assert dl.sketch.sec.sizes == ["DB20"] * 8
+    dl.close()
+
+
+def test_the_menu_opens_for_columns_only(app, monkeypatch):
+    """(owner's ask) A beam or floor picked has no P-M diagram here: with no column among the picked
+    the window is not opened (told why); with columns, the others are left out and told."""
+    from types import SimpleNamespace
+    from structstudio.app import interaction_dialog as ID
+    from structstudio.app.menu_commands import MenuCommandsMixin
+    m, r = _analysed()
+    opened, told, said = [], [], []
+
+    class FakeDialog:
+        def __init__(self, model, frames, results, parent, doc=None):
+            opened.append(list(frames))
+
+        def exec(self):
+            return 0
+    monkeypatch.setattr(ID, "InteractionDialog", FakeDialog)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information", lambda *a: told.append(a[2]))
+    me = SimpleNamespace(doc=SimpleNamespace(model=m, results=r), state=SimpleNamespace(frames=[], areas=[]),
+                         _info=said.append)
+    MenuCommandsMixin.concrete_interaction(me)  # nothing picked: every column with bars
+    assert opened[-1] == ["C0", "C6", "C12"] and not told
+    me.state.frames = ["B0"]  # a beam alone: not opened
+    MenuCommandsMixin.concrete_interaction(me)
+    assert len(opened) == 1 and "for columns with bars" in told[-1] and "1 beam" in told[-1]
+    me.state.frames, me.state.areas = ["B0", "C6"], []
+    MenuCommandsMixin.concrete_interaction(me)
+    assert opened[-1] == ["C6"] and "left out 1 beam" in said[-1]

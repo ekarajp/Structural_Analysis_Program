@@ -39,6 +39,7 @@ class ColumnSection:
     spiral: bool = False
     name: str = ""
     notes: List[str] = field(default_factory=list)
+    sizes: List[str] = field(default_factory=list)  # the bars' size names, as ``bars`` (2026-12-16)
 
     @property
     def Ag(self) -> float:
@@ -47,6 +48,20 @@ class ColumnSection:
     @property
     def Ast(self) -> float:
         return float(sum(b[2] for b in self.bars))
+
+
+def bars_text(sec) -> str:
+    """(2026-12-16, owner's ask) The bars of a section as written in the drawings: "4-DB20 + 4-DB16"
+    (sizes from the largest; without names: "8 bars")."""
+    sizes = list(getattr(sec, "sizes", None) or [])
+    if not sizes or len(sizes) != len(sec.bars):
+        return f"{len(sec.bars)} bars"
+    area = {}
+    count = {}
+    for (_y2, _y3, A), n in zip(sec.bars, sizes):
+        count[n] = count.get(n, 0) + 1
+        area[n] = A
+    return " + ".join(f"{count[n]}-{n}" for n in sorted(count, key=lambda n: (-area[n], n)))
 
 
 def beta1(fc: float) -> float:
@@ -326,7 +341,8 @@ def column_section(model, frame: str, r=None) -> ColumnSection:
     if sec.shape not in ("Rectangular", "Circular", "General", "") and not is_round(sec):
         notes.append(f"{sec.shape}: taken as its t3 x t2 rectangle")
     return ColumnSection(outline, bars, mat.fc * S, bm.fy * S, (bm.E or 200e9 / S) * S,
-                         spiral=getattr(r, "ties_kind", "") == "spiral", name=sec.name, notes=notes)
+                         spiral=getattr(r, "ties_kind", "") == "spiral", name=sec.name, notes=notes,
+                         sizes=[sz for _y2, _y3, sz, _ in lay[0]])
 
 
 def design_surface(model, frame: str, r=None, prefs=None):

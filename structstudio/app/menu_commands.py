@@ -1512,11 +1512,29 @@ class MenuCommandsMixin:
         from .interaction_dialog import InteractionDialog
         m = self.doc.model
         cols = [n for n, f in m.frames.items() if f.type == "Column" and own_bars(f) is not None]
-        sel = [n for n in self.state.frames if n in cols]
         if not cols:
             return QtWidgets.QMessageBox.information(
                 self, "Interaction Diagram", "No column has bars yet (Design > Concrete Frame Design > "
                 "Add/Edit Column Rebar).")
+        # (2026-12-16, owner's ask) columns only: a beam, brace or floor picked is not drawn as if it
+        # had a P-M diagram - left out and told; nothing but those picked: not opened
+        frames = [n for n in self.state.frames if n in m.frames]
+        areas = [n for n in self.state.areas if n in m.areas]
+        sel = [n for n in frames if n in cols]
+        others = []
+        for kind, k in (("beam", sum(1 for n in frames if m.frames[n].type == "Beam")),
+                        ("brace / other frame", sum(1 for n in frames if m.frames[n].type not in ("Beam", "Column"))),
+                        ("column without bars", sum(1 for n in frames if m.frames[n].type == "Column" and n not in cols)),
+                        ("floor / wall", len(areas))):
+            if k:
+                others.append(f"{k} {kind}{'' if k == 1 else '(s)'}")
+        if others and not sel:
+            return QtWidgets.QMessageBox.information(
+                self, "Interaction Diagram", "The interaction diagram (P-M) is for columns with bars. The "
+                f"selection has none ({', '.join(others)}).\n\nSelect columns, or nothing for all the columns "
+                "with bars.")
+        if others:
+            self._info(f"Interaction Diagram: columns only - left out {', '.join(others)}")
         InteractionDialog(m, sel or cols, getattr(self.doc, "results", None), self, doc=self.doc).exec()
 
     def design_deck_check(self):

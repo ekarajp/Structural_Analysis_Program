@@ -350,7 +350,7 @@ class SectionSketch(QtWidgets.QWidget):
         p.drawLine(Q(0, 0), tip)
         p.setPen(txt)
         p.drawText(QtCore.QRectF(4, 2, self.width() - 8, 16), QtCore.Qt.AlignLeft,
-                   f"{s.name}, {len(s.bars)} bars")
+                   f"{s.name}, {IA.bars_text(s)}")
 
 
 def SL_prefs():

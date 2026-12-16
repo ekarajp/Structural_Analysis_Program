@@ -46,6 +46,7 @@ class CompositeSection:
     Es: float = ES
     spiral: bool = False
     composite: bool = True
+    sizes: List[str] = field(default_factory=list)  # the bars' size names, as ``bars``
 
     @property
     def Ag(self) -> float:
@@ -286,7 +287,8 @@ def column_section(model, frame: str, r=None) -> CompositeSection:
     else:
         notes.append("Ec: the material's E (its unit weight is not 1500 - 2500 kg/m3)")
     cs = CompositeSection(outline, bars, steel, fc, (bm.fy * S) if bars else 0.0, composite_code(model), Ec,
-                          sec.name, notes)
+                          sec.name, notes,
+                          sizes=[sz for _y2, _y3, sz, _ in (lay[0] if lay else [])])
     if not _doubly_symmetric(cs):
         cs.notes.append("not doubly symmetric: I2.1b and Method 2 are for doubly symmetric sections")
     return cs
