@@ -146,6 +146,10 @@ class DeckData:
     strand_gamma_p: float = 0.28
     strand_fpi: float = 0.70
     losses: float = 20.0
+    # (20 Dec 2026) for the strands' spacing (ACI 318-19 25.2.4 / 25.2.5): "wire" or "strand"
+    # (7-wire); the aggregate's largest size (None: not given - that part not checked)
+    strand_form: str = "wire"
+    dagg: Optional[float] = q("length", None)
     mesh: str = "none"
     mesh_d: float = q("length", 0.0)
     mesh_bar: str = ""
@@ -247,7 +251,7 @@ TYPICAL = {
     },
     "hollow_core": {
         "width": 0.600, "h": 0.120, "topping": 0.050, "cores": 5, "core_d": 0.078,
-        "strands": 6, "strand_d": 0.005, "strand_area": 19.6e-6, "strand_fpu": 1670e6, "strand_gamma_p": 0.40,
+        "strands": 4, "strand_d": 0.005, "strand_area": 19.6e-6, "strand_fpu": 1670e6, "strand_gamma_p": 0.40,
         "strand_fpi": 0.70, "losses": 20.0, "strand_cover": 0.030, "unit_fc": 350 * 98066.5,
         "mesh": "mesh", "mesh_d": 0.004, "mesh_s": 0.200,
     },
@@ -262,9 +266,11 @@ TYPICAL_SOURCES = {
                    "(fpy / fpu 0.85: gamma_p 0.40): TIS 95-2540 Table 2; pulled to 70 % of the strength: the "
                    "manufacturers' pages; f'c 350 ksc (cylinder): a maker's specification of TIS 828-2546 planks "
                    "(SPT); strands at mid-depth and 20 % losses: assumed",
-    "hollow_core": "HC 120 x 600, 5 cores (their size from the section's area, 478 cm2), topping 50 mm, 6 wires of "
-                   "5 mm: CPAC Hollow Core brochure; wire 5 mm 19.6 mm2, 1670 N/mm2, gamma_p 0.40: TIS 95-2540 "
-                   "Table 2; f'c 350 ksc: CPAC; strands 30 mm from the bottom and 20 % losses: assumed",
+    "hollow_core": "HC 120 x 600, 5 cores (round, their size from the section's area, 478 cm2), topping 50 mm: CPAC "
+                   "Hollow Core brochure; wires of 5 mm, 19.6 mm2, 1670 N/mm2, gamma_p 0.40: TIS 95-2540 Table 2; "
+                   "f'c 350 ksc: CPAC; 4 wires - one in each inner web, what the round cores leave room for with "
+                   "20 mm of cover (CPAC lists 6 and 8: its cores are shaped, not round - give the maker's "
+                   "section); strands 30 mm from the bottom and 20 % losses: assumed",
     "metal_deck": "Lysaght W-Deck 2W, 0.90 mm, slab 100 mm (Lysaght W-Deck Design Guide); the steel's weight from "
                   "its profile",
 }
@@ -527,6 +533,14 @@ def deck_from_product(cat: dict, product: dict, variant: str, topping: float, un
 
 
 # ---------------------------------------------------------------------------- capacity
+def tables_for(d: DeckData) -> List[DeckLoadTable]:
+    """The tables of the way ``d`` is built: shored or unshored, and those that say neither.  A
+    table of the other way is never used (20 Dec 2026: before, with none of its own way, all were
+    used - an unshored floor could take a shored table's larger value)."""
+    want = "shored" if d.shored else "unshored"
+    return [t for t in d.tables if t.shoring in (want, "")]
+
+
 def allowable_load(d: DeckData, span: float, n_spans: int = 1) -> Tuple[Optional[float], bool, str]:
     """(allowable superimposed load, shoring needed while poured, how it was found) for a
     panel of ``span`` (in the tables' basis) continuous over ``n_spans`` spans.  The tables
@@ -543,10 +557,15 @@ def allowable_load(d: DeckData, span: float, n_spans: int = 1) -> Tuple[Optional
         if d.max_span is not None and span > d.max_span + tol:
             return None, False, "span over that of the capacity chosen"
         return float(d.allowable), False, "capacity chosen"
-    rows = list(d.tables)
-    want = "shored" if d.shored else "unshored"
-    if any(t.shoring for t in rows):
-        rows = [t for t in rows if t.shoring in (want, "")] or rows
+    rows = tables_for(d)
+    if d.tables and not rows:
+        # (20 Dec 2026, a reviewer's finding) the catalog's tables are all of the other way of
+        # building: none is used - no capacity, not the other table's value
+        other = sorted({t.shoring for t in d.tables if t.shoring})
+        if d.allowable is not None and (d.max_span is None or span <= d.max_span + tol):
+            return float(d.allowable), False, "typed capacity"
+        return None, False, (f"no table for {'shored' if d.shored else 'unshored'} construction (the catalog's: "
+                             f"{', '.join(other)})")
     have = sorted({t.n_spans for t in rows})
     if any(n > 0 for n in have):
         n = min(max(int(n_spans), 1), max(have))

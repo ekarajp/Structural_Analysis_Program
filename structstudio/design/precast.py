@@ -92,9 +92,135 @@ def unit_shape(kind, b, h, cores=0, core_d=0.0, flange_t=0.0, stem_top=0.0, stem
         return s
     s = Shape([_rect(0.0, 0.0, b, h)])
     if kind == "hollow_core" and cores > 0 and core_d > 0:
-        step = b / cores
-        s.holes = [_circle(step * (i + 0.5), h / 2, core_d / 2) for i in range(cores)]
+        s.holes = [_circle(x, h / 2, core_d / 2) for x in core_centres(b, cores, core_d)]
     return s
+
+
+def core_centres(b: float, cores: int, core_d: float) -> List[float]:
+    """The cores across a hollow core panel: webs of one width between them and at both edges
+    (20 Dec 2026; before, the cores were at equal steps b / cores - narrower edge webs).  Only
+    the drawing and the strands' positions depend on it (the section's area and inertia do not)."""
+    n = int(cores or 0)
+    if n <= 0:
+        return []
+    w = (b - n * core_d) / (n + 1)
+    if w <= 0:  # (cores wider than the panel: as before, equal steps)
+        return [b / n * (i + 0.5) for i in range(n)]
+    return [w + core_d / 2 + i * (core_d + w) for i in range(n)]
+
+
+def strand_positions(kind: str, b: float, cores: int, core_d: float, n: int, c: float) -> List[Tuple[float, float]]:
+    """Where the strands of one panel are taken (x across the panel, y = c from its bottom).
+    Hollow core: one in each web - the inner webs first (spread evenly), then the two edge webs;
+    more strands than webs: the rest under the cores' centres (the check then says whether they
+    fit).  Otherwise equally spaced."""
+    n = int(n or 0)
+    if n <= 0:
+        return []
+    if kind == "hollow_core" and cores > 0 and core_d > 0:
+        xc = core_centres(b, cores, core_d)
+        inner = [(xc[i] + xc[i + 1]) / 2 for i in range(len(xc) - 1)]
+        w = (b - len(xc) * core_d) / (len(xc) + 1)
+        edges = [w / 2, b - w / 2] if w > 0 else []
+        if n <= len(inner):
+            idx = [len(inner) // 2] if n == 1 else [round(i * (len(inner) - 1) / (n - 1)) for i in range(n)]
+            xs = [inner[i] for i in idx]
+        else:
+            xs = inner + edges[:max(0, min(2, n - len(inner)))]
+            rest = n - len(xs)
+            if rest > 0:
+                idx = [round(i * (len(xc) - 1) / max(rest - 1, 1)) for i in range(rest)] if rest > 1 else [len(xc) // 2]
+                xs += [xc[i] for i in idx]
+        return [(x, c) for x in sorted(xs)]
+    return [(b * (i + 0.5) / n, c) for i in range(n)]
+
+
+COVER_STRAND_PRECAST = 0.020  # Table 20.5.1.3.3: plant precast, not exposed, slabs, strands <= 40 mm
+
+
+@dataclass
+class StrandCheck:
+    ok: bool
+    lines: List[str]  # each rule: what was found against what is asked (SI in text: mm)
+    positions: List[Tuple[float, float]]
+    bad: List[int]  # the strands that fail a rule (their index in ``positions``)
+
+
+def strand_check(kind: str, b: float, h: float, cores: int, core_d: float, n: int, c: float, db: float,
+                 form: str = "wire", dagg: Optional[float] = None,
+                 cover: float = COVER_STRAND_PRECAST) -> StrandCheck:
+    """The strands of one panel against ACI 318-19 (SI, m) - owner's ask, 20 Dec 2026:
+    * clear cover to the bottom and the panel's sides at least ``cover`` (Table 20.5.1.3.3, precast
+      under plant conditions, not exposed to weather, slabs, strands and tendons <= 40 mm: 20 mm);
+    * clear concrete to a core at least the same 20 mm - ACI gives no figure for an inner void: the
+      cover is taken there too (our reading, on the safe side); a strand cutting into a core fails;
+    * centre-to-centre spacing at least: wires 5 db (25.2.5); strands 4 db (Table 25.2.4 - its
+      value for f'ci < 28 MPa, the largest, as f'ci is not asked); both also (4/3) dagg + db when
+      the aggregate's size is given (else that part is not checked - said)."""
+    pos = strand_positions(kind, b, cores, core_d, n, c)
+    lines: List[str] = []
+    bad = set()
+    if not pos or db <= 0:
+        return StrandCheck(True, ["no strands or no diameter: nothing to check"], pos, [])
+    mm = lambda v: f"{v * 1000:.1f}".rstrip("0").rstrip(".")  # noqa: E731
+    r = db / 2
+    # bottom
+    cb = c - r
+    if cb < cover - 1e-9:
+        bad.update(range(len(pos)))
+    lines.append(f"cover to the bottom {mm(cb)} mm, at least {mm(cover)} (Table 20.5.1.3.3): "
+                 + ("OK" if cb >= cover - 1e-9 else "NG"))
+    # top of a solid unit (no topping counted: the strands sit in the unit)
+    ct = h - c - r
+    if ct < cover - 1e-9:
+        bad.update(range(len(pos)))
+        lines.append(f"cover to the unit's top {mm(ct)} mm, at least {mm(cover)}: NG")
+    # sides
+    cs = min(min(x - r, b - x - r) for x, _ in pos)
+    for i, (x, _) in enumerate(pos):
+        if min(x - r, b - x - r) < cover - 1e-9:
+            bad.add(i)
+    lines.append(f"cover to the panel's sides {mm(cs)} mm, at least {mm(cover)}: " + ("OK" if cs >= cover - 1e-9 else "NG"))
+    # cores
+    if kind == "hollow_core" and cores > 0 and core_d > 0:
+        xc = core_centres(b, cores, core_d)
+        worst = math.inf
+        for i, (x, y) in enumerate(pos):
+            g = min(math.hypot(x - cx, y - h / 2) for cx in xc) - core_d / 2 - r
+            worst = min(worst, g)
+            if g < cover - 1e-9:
+                bad.add(i)
+        txt = "cuts into a core" if worst < 0 else f"{mm(worst)} mm"
+        lines.append(f"concrete to the cores {txt}, at least {mm(cover)} (the cover taken at the voids): "
+                     + ("OK" if worst >= cover - 1e-9 else "NG"))
+    # spacing
+    if len(pos) > 1:
+        xs = sorted(x for x, _ in pos)
+        s = min(b2 - a2 for a2, b2 in zip(xs, xs[1:]))
+        k, rule = (5.0, "25.2.5") if form == "wire" else (4.0, "Table 25.2.4, f'ci < 28 MPa")
+        need = k * db
+        why = f"{k:g} db ({rule})"
+        if dagg:
+            if 4.0 / 3.0 * dagg + db > need:
+                need, why = 4.0 / 3.0 * dagg + db, "(4/3) dagg + db"
+        if s < need - 1e-9:
+            for i in range(len(pos)):
+                if i + 1 < len(pos) and pos[i + 1][0] - pos[i][0] < need - 1e-9:
+                    bad.update((i, i + 1))
+        lines.append(f"spacing {mm(s)} mm, at least {mm(need)} = {why}: " + ("OK" if s >= need - 1e-9 else "NG")
+                     + ("" if dagg else " (aggregate size not given: (4/3) dagg + db not checked)"))
+    return StrandCheck(not bad, lines, pos, sorted(bad))
+
+
+def strand_check_deck(d, units) -> Optional[StrandCheck]:
+    """:func:`strand_check` of a deck section's typed precast product (model units in)."""
+    if d.kind not in PRECAST_KINDS or d.kind == "double_tee" or not int(getattr(d, "strands", 0) or 0):
+        return None
+    L = units.factor("length")
+    dagg = getattr(d, "dagg", None)
+    return strand_check(d.kind, d.width * L, d.h * L, int(d.cores or 0), (d.core_d or 0.0) * L, int(d.strands),
+                        (d.strand_cover or 0.0) * L, (d.strand_d or 0.0) * L, getattr(d, "strand_form", "wire") or "wire",
+                        dagg * L if dagg else None)
 
 
 def web_width(kind, b, cores=0, core_d=0.0, stem_top=0.0, stem_bottom=0.0) -> float:

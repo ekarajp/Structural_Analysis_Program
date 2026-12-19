@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..model.deck import SUPERIMPOSED_TYPES, allowable_load, deck_weight
+from . import precast as PC
 
 
 # ----------------------------------------------------------------------------- layout
@@ -641,8 +642,11 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
                                          cut=pan.cut, problems=probs))
                     continue
                 if ps is not None:  # a typed precast unit: its own computed strength
+                    sc = PC.strand_check_deck(d, model.units)  # (20 Dec 2026: the strands' cover and spacing)
+                    sprobs = ([f"strands: {x}" for x in sc.lines if ": NG" in x]
+                              if sc is not None and not sc.ok else [])
                     ck = DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "OK", cut=pan.cut,
-                                   problems=probs)
+                                   problems=probs + sprobs)
                     _precast(model, an, d, pc, ck, wts, ps)
                     out.append(ck)
                     continue
@@ -652,6 +656,13 @@ def deck_checks(model, areas: Optional[Sequence[str]] = None, decks: Optional[di
                     ck = DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "NG", False, "",
                                    pan.cut, probs + [how])
                     _strength(model, an, d, pc, ck, wts)
+                    out.append(ck)
+                    continue
+                if allow is None and how.startswith("no table for"):
+                    # (20 Dec 2026) the catalog has tables, but only of the other way of building: no
+                    # capacity is taken from them, and nothing turns this into OK
+                    ck = DeckCheck(an, a.section, pan.index, k, L, pc.n_spans, w, None, None, "No capacity",
+                                   False, how, pan.cut, probs)
                     out.append(ck)
                     continue
                 if allow is None:

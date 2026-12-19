@@ -84,7 +84,7 @@ def test_a_plank_to_start_from_and_typical_values_per_kind(app, tmp_path, monkey
     # another kind in Manual: its typical values
     dl.kind.setCurrentIndex(dl.kind.findData("hollow_core"))
     d = dl._deck_from_form()
-    assert d.kind == "hollow_core" and d.cores == 5 and d.strands == 6 and d.h == pytest.approx(0.12)
+    assert d.kind == "hollow_core" and d.cores == 5 and d.strands == 4 and d.h == pytest.approx(0.12)  # (4: 20 Dec)
     # the double-T is not offered
     assert dl.kind.findData("double_tee") < 0
     dl.accept()
@@ -132,7 +132,7 @@ def test_catalog_fields_grey_and_strands_filled_in_manual(app, cats):
     dl.typed.setChecked(True)
     assert not w.isReadOnly() and w.styleSheet() == ""
     d = dl._deck_from_form()
-    assert d.h == pytest.approx(0.15) and d.strands == 6 and d.unit_fc == pytest.approx(350 * 98.0665)
+    assert d.h == pytest.approx(0.15) and d.strands == 4 and d.unit_fc == pytest.approx(350 * 98.0665)  # (4: 20 Dec)
     dl.reject()
 
 

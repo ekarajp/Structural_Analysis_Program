@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -57,6 +57,7 @@ class DeckPreview(QtWidgets.QWidget):
         self.deck: Optional[D.DeckData] = None
         self.scale_text = ""
         self.dim_f = 1000.0  # model length -> the unit shown
+        self.bad: List[int] = []  # strands that fail the cover / spacing check (marked)
         self.setMinimumHeight(250)
 
     def set_deck(self, d: Optional[D.DeckData], scale_text: str = ""):
@@ -164,8 +165,14 @@ class DeckPreview(QtWidgets.QWidget):
                     p.setPen(QtGui.QPen(QtGui.QColor(150, 20, 20), 1))
                     p.setBrush(QtGui.QColor(200, 40, 40))
                     rr = max(2.5, (getattr(d, "strand_d", 0) or 0) / 2 * s)
-                    for xs in self.strand_x(d, ox):
+                    for i, xs in enumerate(self.strand_x(d, ox)):
                         p.drawEllipse(QtCore.QPointF(X(xs), Y(d.strand_cover)), rr, rr)
+                        if i in self.bad:  # (fails the cover / spacing check: a ring round it)
+                            p.save()
+                            p.setPen(QtGui.QPen(QtGui.QColor(230, 120, 0), 2))
+                            p.setBrush(QtCore.Qt.NoBrush)
+                            p.drawEllipse(QtCore.QPointF(X(xs), Y(d.strand_cover)), rr + 4, rr + 4)
+                            p.restore()
             p.setPen(QtGui.QPen(QtGui.QColor(200, 40, 40), 1, QtCore.Qt.DashLine))  # the joint
             p.drawLine(QtCore.QPointF(X(d.width), Y(0) + 4), QtCore.QPointF(X(d.width), Y(H) - 4))
         p.restore()
@@ -234,24 +241,15 @@ class DeckPreview(QtWidgets.QWidget):
 
     @staticmethod
     def core_x(d, ox: float = 0.0):
-        step = d.width / d.cores if d.cores else d.width
-        return [ox + step * (i + 0.5) for i in range(int(d.cores or 0))]
+        from ..design import precast as PC
+        return [ox + x for x in PC.core_centres(d.width, int(d.cores or 0), d.core_d or 0.0)]
 
     @staticmethod
     def strand_x(d, ox: float = 0.0):
-        """The strands across one panel: in the webs between the cores of a hollow core, else
-        equally spaced."""
-        n = int(getattr(d, "strands", 0) or 0)
-        if n <= 0:
-            return []
-        if d.kind == "hollow_core" and d.cores > 0:
-            step = d.width / d.cores
-            webs = [ox + step * k for k in range(1, d.cores)] + [ox + step * 0.25, ox + d.width - step * 0.25]
-            webs.sort()
-            if n <= len(webs):
-                idx = [round(i * (len(webs) - 1) / max(n - 1, 1)) for i in range(n)] if n > 1 else [len(webs) // 2]
-                return [webs[i] for i in idx]
-        return [ox + d.width * (i + 0.5) / n for i in range(n)]
+        """The strands across one panel - where the check takes them (precast.strand_positions)."""
+        from ..design import precast as PC
+        return [ox + x for x, _ in PC.strand_positions(d.kind, d.width, int(d.cores or 0), d.core_d or 0.0,
+                                                        int(getattr(d, "strands", 0) or 0), 0.0)]
 
     @staticmethod
     def _deck_profile(d: D.DeckData, W: Optional[float] = None):
@@ -482,10 +480,18 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             self.gamma.addItem(t, v)
         self.fpi = _spin(2, "x fpu", 1.0)
         self.losses = _spin(1, "%", 100.0)
+        # (20 Dec 2026) for the strands' spacing: wire or 7-wire strand, and the aggregate's size
+        self.form = QtWidgets.QComboBox()
+        self.form.addItem("Wire", "wire")
+        self.form.addItem("7-wire strand", "strand")
+        self.dagg = _spin(1, self.dim_label)
+        self.dagg.setToolTip("Largest size of the aggregate (0: not given - the (4/3) dagg + db part of the "
+                             "spacing is not checked)")
         for w in (self.unit_fc, self.strands, self.strand_area, self.strand_d, self.strand_cover, self.strand_fpu,
-                  self.fpi, self.losses):
+                  self.fpi, self.losses, self.dagg):
             w.valueChanged.connect(self._changed)
         self.gamma.currentIndexChanged.connect(self._changed)
+        self.form.currentIndexChanged.connect(self._changed)
         fp.addRow("f'c of the units", self.unit_fc)
         fp.addRow("Strands per panel", self.strands)
         fp.addRow("Area of one strand", self.strand_area)
@@ -493,8 +499,13 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         fp.addRow("c  bottom to strand centre", self.strand_cover)
         fp.addRow("fpu", self.strand_fpu)
         fp.addRow("Strand type", self.gamma)
+        fp.addRow("Wire or strand", self.form)
+        fp.addRow("Max aggregate size", self.dagg)
         fp.addRow("Initial stress fpi", self.fpi)
         fp.addRow("Total losses", self.losses)
+        self.strand_info = QtWidgets.QLabel("")  # (20 Dec 2026: cover and spacing, red / green)
+        self.strand_info.setWordWrap(True)
+        fp.addRow(self.strand_info)
         self.ps_note = QtWidgets.QLabel("")
         self.ps_note.setWordWrap(True)
         fp.addRow(self.ps_note)
@@ -828,6 +839,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             self.gamma.setCurrentIndex(max(self.gamma.findData(float(d.strand_gamma_p or 0.28)), 0))
             self.fpi.setValue(float(d.strand_fpi or 0.70))
             self.losses.setValue(float(d.losses if d.losses is not None else 20.0))
+            self.form.setCurrentIndex(max(self.form.findData(getattr(d, "strand_form", "wire") or "wire"), 0))
+            self.dagg.setValue(float(getattr(d, "dagg", None) or 0.0) * self.dim_f)
             on = bool(getattr(d, "design", True))
             self.check_on.setChecked(on)
             self.check_off.setChecked(not on)
@@ -900,7 +913,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         t = D.typical_deck(d.kind, self.model.units)
         if not d.strands:
             for k in ("strands", "strand_area", "strand_d", "strand_cover", "strand_fpu", "strand_gamma_p",
-                      "strand_fpi", "losses"):
+                      "strand_fpi", "losses", "strand_form"):
                 setattr(d, k, getattr(t, k))
         if not d.unit_fc:
             d.unit_fc = t.unit_fc
@@ -947,6 +960,8 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             d.strand_gamma_p = float(self.gamma.currentData() or 0.28)
             d.strand_fpi = self.fpi.value()
             d.losses = self.losses.value()
+            d.strand_form = self.form.currentData() or "wire"
+            d.dagg = self.dagg.value() / self.dim_f if self.dagg.value() > 0 else None
         d.design = self.check_on.isChecked()
         d.shored = self.shored.isChecked()
         d.defl_total = float(self.defl.currentData() or 240.0)
@@ -1024,6 +1039,21 @@ class DeckSectionsDialog(QtWidgets.QDialog):
         self.cat_note.setToolTip("\n".join(detail))
         self._capacity(d, cat, wd)
         self._mesh_info(d)
+        self._strand_info(d, cat)
+
+    def _strand_info(self, d, cat: bool):
+        """The strands' cover and spacing (ACI 318-19), red / green, and the failing ones marked in
+        the drawing (20 Dec 2026)."""
+        from ..design import precast as PC
+        sc = None if cat else PC.strand_check_deck(d, self.model.units)
+        self.preview.bad = list(sc.bad) if sc is not None else []
+        self.preview.update()
+        if sc is None:
+            self.strand_info.setText("")
+            return
+        self.strand_info.setText(("Strands fit: " if sc.ok else "Strands do not fit: ") + "; ".join(sc.lines))
+        self.strand_info.setStyleSheet("color: rgb(20,130,40); font-weight: bold;" if sc.ok
+                                       else "color: rgb(200,30,30); font-weight: bold;")
 
     def f3_label(self, w, show):
         lab = w.parentWidget().layout().labelForField(w) if w.parentWidget() else None
@@ -1034,6 +1064,7 @@ class DeckSectionsDialog(QtWidgets.QDialog):
 
     # ------------------------------------------------------------------ capacity
     def _capacity(self, d, cat: bool, wd: float):
+        self.cap_label.setStyleSheet("")
         tw = self.cap_table
         tw.clear()
         tw.setRowCount(0)
@@ -1046,8 +1077,15 @@ class DeckSectionsDialog(QtWidgets.QDialog):
             tw.setVisible(False)
             return
         if cat:
-            want = "shored" if d.shored else "unshored"
-            rows = [t for t in d.tables if t.shoring in (want, "")] or list(d.tables)
+            rows = D.tables_for(d)
+            if d.tables and not rows:  # (20 Dec 2026: never the other way of building's table)
+                other = ", ".join(sorted({t.shoring for t in d.tables if t.shoring}))
+                self.cap_label.setText(f"No table for {'shored' if d.shored else 'unshored'} construction: the "
+                                       f"catalog gives {other} only. No capacity is taken - the check shows No "
+                                       "capacity. Build it the catalog's way, or use the maker's table for yours.")
+                self.cap_label.setStyleSheet("color: rgb(200,30,30); font-weight: bold;")
+                tw.setVisible(False)
+                return
             if not rows:
                 self.cap_label.setText("The catalog gives no load table for this product: it cannot be checked "
                                        "from the catalog. Choose Manual and give the strands to check it.")

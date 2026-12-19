@@ -538,8 +538,11 @@ def test_precast_strength_by_hand():
 
 
 def _manual_hc(m):
+    # (5 strands from 20 Dec 2026, on purpose: of the 8 before, one sat inside a core - the strand
+    # check now says so; 5 fill the inner webs with the cover asked)
     d = D.DeckData(kind="hollow_core", h=0.2, width=1.2, cores=6, core_d=0.15, topping=0.05, unit_fc=40e3,
-                   strands=8, strand_area=98.7e-6, strand_d=0.0127, strand_cover=0.04, strand_fpu=1860e3)
+                   strands=5, strand_area=98.7e-6, strand_d=0.0127, strand_cover=0.04, strand_fpu=1860e3,
+                   strand_form="strand")
     _assign(m, d, "HCM")
     return d
 
@@ -581,7 +584,8 @@ def test_manual_form_computes_the_table(app, cats):
     dl.typed.setChecked(True)  # Manual from the catalog's values
     # (changed on purpose 17 Dec 2026, owner's ask: the strands a catalog does not give start from
     # the kind's typical values, so the table is computed at once)
-    assert not dl.g_ps.isHidden() and dl.strands.value() == 6 and "Computed" in dl.cap_label.text()
+    # (4 from 20 Dec 2026, on purpose: the typical hollow core's wires - what fits its webs)
+    assert not dl.g_ps.isHidden() and dl.strands.value() == 4 and "Computed" in dl.cap_label.text()
     for w, v in ((dl.unit_fc, 40000.0), (dl.strands, 8), (dl.strand_area, 98.7), (dl.strand_d, 12.7),
                  (dl.strand_cover, 40.0), (dl.strand_fpu, 1860000.0)):
         w.setValue(v)
