@@ -264,13 +264,33 @@ class HingeProperty:
     # the standard, the member and the row's parameters (design.hinges_dpt1303.table_values);
     # {} typed by the user
     table: Dict[str, Any] = field(default_factory=dict)
+    # (20 Dec 2026, ETABS parity) the yield force from the member it is assigned to (its bars):
+    # the curve is then in My of each hinge, worked out when the analysis model is built
+    # (``force_sf`` not used); only for a table hinge of a concrete member
+    yield_from_member: bool = False
+    # scale factors of the negative side (0: those of the positive side)
+    force_sf_neg: float = 0.0
+    deformation_sf_neg: float = 0.0
+    # names of the backbone points (the default B C D E; with extra points between B-C and
+    # C-D, e.g. B BC C CD D E): the state A-B ... >E is read at B, C, D, E
+    point_labels: Optional[List[str]] = None
+    # "ductile" (deformation controlled) or "brittle" (force controlled: rigid up to the
+    # maximum force - ``max_force_ratio`` of the yield force ``force_sf``, or ``max_force`` when
+    # given; then it loses all its force if ``lose_at_max``, else stays elastic); acceptance
+    # (IO, LS, CP) as force / maximum force
+    behavior: str = "ductile"
+    max_force_ratio: float = 1.0
+    max_force_ratio_neg: float = 0.0
+    max_force: float = 0.0
+    max_force_neg: float = 0.0
+    lose_at_max: bool = False
 
     @property
     def is_pmm(self) -> bool:
         return self.dof.upper().replace("-", "") in ("PMM", "PM2M3", "FIBER")
 
     def _quantities(self):
-        if self.dof.upper() == "P":
+        if self.dof.upper() in ("P", "V2", "V3"):
             return "force", "length"
         return "moment", None
 
@@ -283,10 +303,13 @@ class HingeProperty:
             return self
         fq, dq = self._quantities()
         normalized = bool(self.force_sf)
+        extra = dict(force_sf_neg=_conv(self.force_sf_neg, fq, src, dst),
+                     deformation_sf_neg=_conv(self.deformation_sf_neg, dq, src, dst),
+                     max_force=_conv(self.max_force, fq, src, dst), max_force_neg=_conv(self.max_force_neg, fq, src, dst))
         if normalized:
             return dataclasses.replace(self, force_sf=_conv(self.force_sf, fq, src, dst),
                                        deformation_sf=_conv(self.deformation_sf, dq, src, dst),
-                                       auto_params=_conv_auto(self.auto_params, src, dst))
+                                       auto_params=_conv_auto(self.auto_params, src, dst), **extra)
 
         def cp(pts):
             if pts is None:
@@ -296,9 +319,11 @@ class HingeProperty:
         def ca(a):
             return None if a is None else tuple(_conv(v, dq, src, dst) for v in a)
 
+        if self.behavior == "brittle":  # (acceptance as force ratios: no unit)
+            ca = (lambda a: a)  # noqa: E731
         return dataclasses.replace(self, points=cp(self.points), points_neg=cp(self.points_neg),
                                    acceptance=ca(self.acceptance), acceptance_neg=ca(self.acceptance_neg),
-                                   auto_params=_conv_auto(self.auto_params, src, dst))
+                                   auto_params=_conv_auto(self.auto_params, src, dst), **extra)
 
 
 _AUTO_QUANTITY = {"fy": "stress", "fc": "stress", "My": "moment", "Py": "force", "V": "force", "d": "length"}

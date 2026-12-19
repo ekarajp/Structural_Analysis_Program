@@ -242,20 +242,59 @@ class NonlinearBuilder:
         elif dof == "P":
             k_el = el.E * el.A / fe.kin.L
             fq, dq = U.factor("force"), U.factor("length")
+        elif dof == "T":  # (20 Dec 2026) torsion: on the twist of the member
+            k_el = el.G * el.J / fe.kin.L
+            fq, dq = U.factor("moment"), 1.0
+        elif dof in ("V2", "V3"):  # shear: on the end shear, slip in series
+            EI = el.I33 if dof == "V2" else el.I22
+            k_el = 12.0 * el.E * EI / Lf ** 3
+            fq, dq = U.factor("force"), U.factor("length")
         else:
             raise ModelError("HINGE_DOF", f"Hinge {prop.name}: unsupported DOF {prop.dof!r}")
+        labels = [x.upper() for x in (prop.point_labels or [])]
+        brittle = None
         if prop.auto:
             pts, acc = self._auto_hinge(prop, fe, frame_obj, k_el)
             pts_n, acc_n = None, None
         else:
-            sf_f = prop.force_sf * fq if prop.force_sf else fq
+            if getattr(prop, "yield_from_member", False):
+                my_p, my_n = self._member_yield(prop, fe, frame_obj, end)
+                sf_f, sf_fn = my_p, my_n
+            else:
+                sf_f = prop.force_sf * fq if prop.force_sf else fq
+                sf_fn = prop.force_sf_neg * fq if getattr(prop, "force_sf_neg", 0.0) else sf_f
             sf_d = prop.deformation_sf * dq if prop.deformation_sf else dq
-            if not prop.points:
-                raise ModelError("HINGE_POINTS", f"Hinge {prop.name}: no backbone points")
-            pts = [(d * sf_d, f * sf_f) for d, f in prop.points]
-            pts_n = None if prop.points_neg is None else [(abs(d) * sf_d, abs(f) * sf_f) for d, f in prop.points_neg]
-            acc = None if prop.acceptance is None else tuple(a * sf_d for a in prop.acceptance)
-            acc_n = None if prop.acceptance_neg is None else tuple(a * sf_d for a in prop.acceptance_neg)
+            sf_dn = prop.deformation_sf_neg * dq if getattr(prop, "deformation_sf_neg", 0.0) else sf_d
+            if getattr(prop, "behavior", "ductile") == "brittle":
+                # force controlled: rigid up to Fmax, then all lost (lose_at_max) or elastic
+                fmax = prop.max_force * fq if prop.max_force else prop.max_force_ratio * sf_f
+                fmax_n = (prop.max_force_neg * fq if prop.max_force_neg else
+                          (prop.max_force_ratio_neg * sf_fn if prop.max_force_ratio_neg else
+                           (fmax if prop.max_force else prop.max_force_ratio * sf_fn)))
+                if fmax <= 0 or fmax_n <= 0:
+                    raise ModelError("HINGE_POINTS", f"Hinge {prop.name}: a force-controlled hinge needs its maximum "
+                                                     "force (or the yield force and a ratio)")
+                if prop.lose_at_max:
+                    pts, pts_n = [(0.0, fmax), (0.0, 0.0)], [(0.0, fmax_n), (0.0, 0.0)]
+                else:
+                    pts, pts_n = [(0.0, 1e6 * fmax)], [(0.0, 1e6 * fmax_n)]
+                acc = prop.acceptance
+                acc_n = prop.acceptance_neg
+                brittle = {"fmax": fmax, "fmax_neg": fmax_n, "lose": bool(prop.lose_at_max)}
+            else:
+                if not prop.points:
+                    raise ModelError("HINGE_POINTS", f"Hinge {prop.name}: no backbone points")
+                pts = [(d * sf_d, f * sf_f) for d, f in prop.points]
+                if prop.points_neg is not None:
+                    pts_n = [(abs(d) * sf_dn, abs(f) * sf_fn) for d, f in prop.points_neg]
+                elif (sf_fn, sf_dn) != (sf_f, sf_d):
+                    pts_n = [(d * sf_dn, f * sf_fn) for d, f in prop.points]
+                else:
+                    pts_n = None
+                acc = None if prop.acceptance is None else tuple(a * sf_d for a in prop.acceptance)
+                acc_n = None if prop.acceptance_neg is None else tuple(a * sf_dn for a in prop.acceptance_neg)
+                if acc_n is None and pts_n is not None and acc is not None and sf_dn != sf_d:
+                    acc_n = tuple(a * sf_dn for a in prop.acceptance)
         kh = prop.rigid_factor * k_el
         # member stiffness seen by the hinge (4EI/L or EA/L): a load drop steeper than half
         # of it would make the member snap back; CSI's vertical drops C-D and after E are
@@ -298,6 +337,9 @@ class NonlinearBuilder:
                 out.append((out[-1][0] * 10.0 + 1.0, out[-1][1]))
             return (out, drops) if vertical else out
 
+        if pts_n and prop.hysteresis.lower() == "kinematic" and pts_n != pts:
+            self.warnings.append(f"Hinge {prop.name}: the Kinematic hysteresis is symmetric (built on the positive "
+                                 "side) - its negative side is used with Takeda or Elastic")
         pos = total(pts)
         neg = total(pts_n) if pts_n else None
         vpos, dpos = total(pts, True)
@@ -308,9 +350,37 @@ class NonlinearBuilder:
         if dpos or dneg:
             vertical = {"pos": vpos, "neg": vneg, "drops_pos": dpos, "drops_neg": dneg}
         mat = HingeMaterial(pos, neg, prop.hysteresis, drop=False, vertical=vertical)
+
+        def state_pts(points):
+            """Total deformations of B, C, D, E when the curve has extra points between them."""
+            if not labels or points is None or len(labels) != len(points):
+                return None
+            out = []
+            for name in ("B", "C", "D", "E"):
+                if name in labels:
+                    dp, f = points[labels.index(name)]
+                    out.append(dp + abs(f) / kh)
+            return out
         return FrameHinge(dof, end, mat, name=prop.name, acceptance=acc, yield_deformation=pos[0][0],
                           backbone_points=pos, acceptance_neg=acc_n,
-                          yield_deformation_neg=neg[0][0] if neg else None, backbone_points_neg=neg)
+                          yield_deformation_neg=neg[0][0] if neg else None, backbone_points_neg=neg,
+                          state_points=state_pts(pts), state_points_neg=state_pts(pts_n), brittle=brittle)
+
+    def _member_yield(self, prop, fe, frame_obj, end):
+        """(My+, My-) in SI of a table hinge taking the yield force from its member's bars."""
+        from ...design.hinges_dpt1303 import member_yield
+        if frame_obj is None:
+            raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the yield force from the member needs a frame")
+        # the frame end nearest the element end the hinge is on
+        try:
+            src = self.am.frames[fe.el.id]
+        except (AttributeError, IndexError, TypeError):
+            src = fe.el
+        rd = getattr(src, "rel_start", 0.0) if end == "I" else getattr(src, "rel_end", 1.0)
+        try:
+            return member_yield(self.model, frame_obj.name, prop.dof.upper(), "I" if rd <= 0.5 else "J", prop.table)
+        except ValueError as exc:
+            raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: {exc}") from None
 
     def _auto_hinge(self, prop, fe, frame_obj, k_el):
         """Backbone (plastic deformation, force) in SI and acceptance for automatic hinges."""

@@ -463,6 +463,23 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   from the table (shown, not typed), B-C flat, the curve in My (typed). Other standards are offered
   once read from their source documents (`hinges_dpt1303.TABLE_STANDARDS`). An Auto hinge shows
   Source "Auto (from the member)". No Auto button in Define or in Assign > Hinges.
+- ETABS parity of Define (seen in ETABS 21's Frame Hinge Property Data, 20 Dec 2026):
+  - DOF P, V2, V3, T, M2, M3. V2 / V3 hinges act on the end shear (the row of B^T plus the span
+    loads' simply supported shear), their slip in series with the member (ElasticHingeFrame: each
+    hinge a row b of the basic forces, force b.q + c, deformation adding b^T h); T on the twist.
+  - Deformation controlled (ductile) or force controlled (brittle): rigid up to the maximum force
+    (a ratio of the yield force Force SF, or a force; + and -), then all lost ("loses all its force at
+    the maximum": state >E, performance >CP) or elastic; IO / LS / CP as force / maximum.
+  - Extra points between B-C and C-D (`point_labels`); the state is read at B, C, D, E.
+  - Beyond E: drops to a part of E's force, or extrapolated (`drop_after_e` False).
+  - Scale factors of the negative side (`force_sf_neg`, `deformation_sf_neg`, 0: as the positive).
+    The Kinematic hysteresis is symmetric (built on the positive side): the builder warns when an
+    unsymmetric hinge uses it.
+  - Table hinges: "Yield force from the member (its bars)" (`yield_from_member`, ETABS's "Use Yield
+    Force"): My+ / My- of each member end it is assigned to, worked out when the analysis model is
+    built (`hinges_dpt1303.member_yield`: beams at P 0, columns at the table row's P / (Ag f'c));
+    Define > Generated... lists them by frame + H + number (ETABS's generated names); a member without
+    bars says why.
   Assign > Frame > Hinges: a property, where (both ends, start, end, at x L), Add; the list is what
   the frames get (the frames with different hinges: added unless Replace is ticked); a sketch of
   the member shows the hinges.

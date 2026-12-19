@@ -536,17 +536,33 @@ class FrameHinge:
     the backbone (to report plastic deformations)."""
 
     _INDEX = {("M3", "I"): (1, -1.0), ("M3", "J"): (2, 1.0), ("M2", "I"): (3, 1.0), ("M2", "J"): (4, -1.0),
-              ("P", "I"): (0, 1.0), ("P", "J"): (0, 1.0)}
+              ("P", "I"): (0, 1.0), ("P", "J"): (0, 1.0), ("T", "I"): (5, 1.0), ("T", "J"): (5, 1.0)}
+    # (20 Dec 2026) shear hinges act on the end shear: the local end-force row (B^T q + R_ss) of
+    # that end; the internal shear sign (CSI V2 / V3 at a station: minus the force on the I end)
+    _LOCAL = {("V2", "I"): (1, -1.0), ("V2", "J"): (7, 1.0), ("V3", "I"): (2, -1.0), ("V3", "J"): (8, 1.0)}
 
     def __init__(self, dof: str, end: str, material: UniaxialMaterial, name: str = "",
                  acceptance: Optional[Tuple[float, float, float]] = None, yield_deformation: float = 0.0,
                  backbone_points: Optional[Sequence[Tuple[float, float]]] = None,
                  acceptance_neg: Optional[Tuple[float, float, float]] = None, yield_deformation_neg: Optional[float] = None,
-                 backbone_points_neg: Optional[Sequence[Tuple[float, float]]] = None):
+                 backbone_points_neg: Optional[Sequence[Tuple[float, float]]] = None,
+                 state_points: Optional[Sequence[float]] = None, state_points_neg: Optional[Sequence[float]] = None,
+                 brittle: Optional[dict] = None):
         self.dof, self.end = dof.upper(), end.upper()
-        if (self.dof, self.end) not in self._INDEX:
+        if (self.dof, self.end) in self._INDEX:
+            self.index, self.sign = self._INDEX[(self.dof, self.end)]
+            self.local = None
+        elif (self.dof, self.end) in self._LOCAL:
+            self.index = None
+            self.local, self.sign = self._LOCAL[(self.dof, self.end)]
+        else:
             raise ValueError(f"Unsupported hinge {dof}/{end}")
-        self.index, self.sign = self._INDEX[(self.dof, self.end)]
+        # deformations of B, C, D, E (total) where the state changes (extra points between them
+        # are not states); None: the first four backbone points
+        self.state_points = list(state_points) if state_points else None
+        self.state_points_neg = list(state_points_neg) if state_points_neg else None
+        # force controlled: {"fmax": F+, "fmax_neg": F-, "lose": bool} - performance as |F| / Fmax
+        self.brittle = brittle
         self.material = material
         self.name = name
         self.acceptance = acceptance
@@ -567,17 +583,42 @@ class FrameHinge:
 
     def state_label(self, d: float) -> str:
         """CSI hinge state (A-B, B-C, C-D, D-E, >E) from the backbone points."""
+        if self.brittle is not None:  # (rigid up to the maximum force; lost: beyond E)
+            return ">E" if abs(d) > self._brittle_tol() else "A to B"
         if not self.backbone_points:
             return ""
-        pts = self.backbone_points  # positive side (B, C, D, E) deformations
-        if d < 0 and self.backbone_points_neg:
-            pts = self.backbone_points_neg
+        if d < 0 and (self.state_points_neg or self.backbone_points_neg):
+            ds = self.state_points_neg or [p[0] for p in self.backbone_points_neg]
+        else:
+            ds = self.state_points or [p[0] for p in self.backbone_points]
         a = abs(d)
         labels = ["A to B", "B to C", "C to D", "D to E"]
-        for lab, (dd, _) in zip(labels, pts):
+        for lab, dd in zip(labels, ds):
             if a <= dd:
                 return lab
         return ">E"
+
+    def _brittle_tol(self) -> float:
+        return 1e-6 * max(abs(self.yield_deformation), 1e-9) + 1e-12
+
+    def performance_force(self, d: float, F: float) -> str:
+        """Force-controlled hinge: |F| / Fmax against IO / LS / CP (lost: >CP)."""
+        b = self.brittle
+        if abs(d) > self._brittle_tol() and b.get("lose"):
+            return ">CP"
+        acc = self.acceptance_neg if (F < 0 and self.acceptance_neg) else self.acceptance
+        fmax = b["fmax_neg"] if (F < 0 and b.get("fmax_neg")) else b["fmax"]
+        if not acc or not fmax:
+            return ""
+        r = abs(F) / fmax
+        io, ls, cp = acc
+        if r <= io:
+            return "<IO"
+        if r <= ls:
+            return "IO to LS"
+        if r <= cp:
+            return "LS to CP"
+        return ">CP"
 
     def performance(self, d: float) -> str:
         acc, yd = self.acceptance, self.yield_deformation
@@ -624,14 +665,27 @@ class ElasticHingeFrame(NLFrame):
         self._rel_idx, self._rel_k = self._basic_releases(el)
         self.kel_clamped = kel
         self.kel = self._condense_releases(kel)
-        # one hinge per basic DOF (an axial hinge at either end acts on the elongation)
-        seen = {}
+        # one hinge per basic DOF (an axial or torsion hinge at either end acts on the
+        # elongation / twist); shear hinges (20 Dec 2026) on the end shear: each hinge is a row
+        # b of the basic forces (its force b.q + c, c the span loads' share; its deformation
+        # adds b^T h to the basic deformations - in series)
+        seen, kept = set(), []
         for h in hinges:
-            if h.index in seen:
+            key = h.index if h.index is not None else ("V", h.dof, h.end)
+            if key in seen:
                 raise ValueError(f"frame element {self.id}: two hinges act on the same DOF ({h.dof} {h.end})")
-            seen[h.index] = h
-        self.hinges = list(seen.values())
-        self.idx = np.array([h.index for h in self.hinges], dtype=int)
+            seen.add(key)
+            kept.append(h)
+        self.hinges = kept
+        rows = np.zeros((len(kept), 6))
+        for n, h in enumerate(kept):
+            if h.index is not None:
+                rows[n, h.index] = 1.0
+            else:
+                rows[n] = self.B.T[h.local]
+        self.Bh = rows
+        self.ch = np.zeros(len(kept))
+        self.idx = np.array([h.index if h.index is not None else -1 for h in self.hinges], dtype=int)
         self.sgn = np.array([h.sign for h in self.hinges])
         self.max_iters, self.tol = max_iters, tol
         m = len(self.hinges)
@@ -680,6 +734,9 @@ class ElasticHingeFrame(NLFrame):
         return Kc
 
     def _loads_changed(self):
+        # span loads' share of a shear hinge's force (the simply supported end shear)
+        if hasattr(self, "Bh"):
+            self.ch = np.array([0.0 if h.index is not None else float(self.R_ss[h.local]) for h in self.hinges])
         q0 = self._clamped_basic_forces()
         r = self._rel_idx
         if r.size:  # the span loads with the ends released: q0 - K_r (D + K_rr)^-1 q0_r
@@ -696,11 +753,10 @@ class ElasticHingeFrame(NLFrame):
         return self._condensed(kh)
 
     def _condensed(self, kh):
-        K = self.kel
-        i = self.idx
-        J = np.diag(kh) + K[np.ix_(i, i)]
-        X = np.linalg.solve(J, K[i, :])
-        return K - K[:, i] @ X
+        K, Bh = self.kel, self.Bh
+        J = np.diag(kh) + Bh @ K @ Bh.T
+        X = np.linalg.solve(J, Bh @ K)
+        return K - K @ Bh.T @ X
 
     def _hinge_eval(self, h):
         f = np.zeros(len(h))
@@ -712,12 +768,11 @@ class ElasticHingeFrame(NLFrame):
         return f, k
 
     def _residual(self, v, h):
-        K, i = self.kel, self.idx
+        K, Bh = self.kel, self.Bh
         f, kh = self._hinge_eval(h)
-        vel = v.copy()
-        vel[i] -= h
+        vel = v - Bh.T @ h
         qel = K @ vel + self.q0
-        return f - qel[i], f, kh, qel
+        return f - (Bh @ qel + self.ch), f, kh, qel
 
     def _solve_hinges(self, v, h0):
         """Hinge deformations h with M_hinge(h) = q(v - h).
@@ -729,14 +784,15 @@ class ElasticHingeFrame(NLFrame):
            Gauss-Seidel over the hinges of the member.  Each equation is monotone
            in its own deformation because the hinge drops are regularised to at
            most half the member stiffness, so the bracket always exists."""
-        K, i = self.kel, self.idx
+        K, Bh = self.kel, self.Bh
+        BKB = Bh @ K @ Bh.T
         h = h0.copy()
         for _ in range(15):
             g, f, kh, qel = self._residual(v, h)
-            scale = np.abs(qel[i]).max() + np.abs(f).max() + 1.0
+            scale = np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0
             if np.abs(g).max() <= 1e-11 * scale:
                 return h, f, kh
-            J = np.diag(kh) + K[np.ix_(i, i)]
+            J = np.diag(kh) + BKB
             try:
                 h = h - np.linalg.solve(J, g)
             except np.linalg.LinAlgError:
@@ -747,11 +803,11 @@ class ElasticHingeFrame(NLFrame):
             for k in range(len(h)):
                 h[k] = self._scalar_root(v, h, k)
             g, f, kh, qel = self._residual(v, h)
-            scale = np.abs(qel[i]).max() + np.abs(f).max() + 1.0
+            scale = np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0
             if np.abs(g).max() <= 1e-10 * scale:
                 # Newton polish (quadratic once the branches are settled)
                 for _ in range(3):
-                    J = np.diag(kh) + K[np.ix_(i, i)]
+                    J = np.diag(kh) + BKB
                     hn = h - np.linalg.solve(J, g)
                     gn, fn, khn, qn = self._residual(v, hn)
                     if np.abs(gn).max() < np.abs(g).max():
@@ -762,7 +818,7 @@ class ElasticHingeFrame(NLFrame):
             if np.abs(h - h_old).max() <= 1e-15 * (np.abs(h).max() + 1e-12):
                 break
         g, f, kh, qel = self._residual(v, h)
-        scale = np.abs(qel[i]).max() + np.abs(f).max() + 1.0
+        scale = np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0
         if np.abs(g).max() <= 1e-8 * scale:
             return h, f, kh
         return None
@@ -779,7 +835,8 @@ class ElasticHingeFrame(NLFrame):
         g0 = gk(x0)
         if g0 == 0.0:
             return x0
-        Kkk = max(self.kel[self.idx[k], self.idx[k]], 1e-12 * float(np.abs(np.diag(self.kel_clamped)).max()))
+        bk = self.Bh[k]
+        Kkk = max(float(bk @ self.kel @ bk), 1e-12 * float(np.abs(np.diag(self.kel_clamped)).max()))
         step = abs(g0) / Kkk + 1e-12
         # g is increasing in x: move against the sign of g to bracket the root
         a, ga = x0, g0
@@ -826,8 +883,7 @@ class ElasticHingeFrame(NLFrame):
         h, f, kh = sol
         self.Th = h
         self._hf, self._hk = f, kh
-        vel = v.copy()
-        vel[self.idx] -= h
+        vel = v - self.Bh.T @ h
         q = self.kel @ vel + self.q0
         return q, self._condensed(kh)
 
@@ -859,9 +915,10 @@ class ElasticHingeFrame(NLFrame):
         for n, (hg, s) in enumerate(zip(self.hinges, self.sgn)):
             d = float(s * self.Th[n])
             F = float(hg.material.stress[0]) if hg.material.n else 0.0
+            perf = hg.performance_force(d, F) if hg.brittle is not None else hg.performance(d)
             out.append({"element": self.id, "dof": hg.dof, "end": hg.end, "name": hg.name, "deformation": d,
                         "force": F, "plastic_deformation": max(0.0, abs(d) - hg.yield_of(d)) * np.sign(d),
-                        "state": hg.state_label(d), "performance": hg.performance(d),
+                        "state": hg.state_label(d), "performance": perf,
                         "max_deformation": hg.max_def, "min_deformation": hg.min_def})
         return out
 

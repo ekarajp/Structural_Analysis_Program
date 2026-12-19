@@ -186,6 +186,69 @@ def table_points(vals) -> List[Tuple[float, float]]:
     return [(0.0, 1.0), (a, 1.0), (a, c), (max(b, a), c)]
 
 
+def member_yield(model, frame: str, dof: str, end: str, table: dict) -> Tuple[float, float]:
+    """(My+, My-) in N m of a table hinge whose yield force comes from its member (ETABS's "Use
+    Yield Force"): the nominal moments of the member's section with its bars at that end (phi 1,
+    specified strengths) - beams at P = 0 (M3: + sagging, the bottom bars in tension), columns at
+    P = P/(Ag f'c) of the table row.  Raises ValueError with the reason when it cannot."""
+    from .interaction import ColumnSection, NotSupported, column_section
+    t = dict(TABLE_DEFAULTS)
+    t.update(table or {})
+    dof = dof.upper()
+    if dof not in ("M2", "M3"):
+        raise ValueError("the yield force from the member is for M2 / M3 hinges")
+    fr = model.frames.get(frame)
+    if fr is None:
+        raise ValueError(f"no frame {frame}")
+    U = model.units
+    L, S = U.factor("length"), U.factor("stress")
+    th = (0.0, math.pi) if dof == "M3" else (math.pi / 2, 3 * math.pi / 2)
+    if t["member"] == "column":
+        try:
+            cs = column_section(model, frame)
+        except NotSupported as exc:
+            raise ValueError(str(exc)) from None
+        P = float(t["p_ratio"]) * cs.Ag * cs.fc
+        return mn_at(cs, P, th[0]), mn_at(cs, P, th[1])
+    from ..model.beam_lines import beam_lines
+    sec = model.frame_sections.get(fr.section)
+    mat = model.materials.get(sec.material) if sec is not None else None
+    if sec is None or mat is None or not getattr(mat, "fc", None):
+        raise ValueError("not a concrete section with f'c")
+    ends = _beam_ends(model, frame, beam_lines(model, [frame]))
+    if not ends:
+        raise ValueError("no beam bars (Design > Concrete Frame Design > Beam Rebar)")
+    bars, _tie, _sec, r = ends["I" if end == "I" else "J"]
+    bm = _mat(model, r.long_material)
+    if bm is None or not bm.fy:
+        raise ValueError("the beam bars have no material with fy")
+    cs = ColumnSection(_rect((sec.t2 or 0.0) * L, (sec.t3 or 0.0) * L), bars, mat.fc * S, bm.fy * S,
+                       (bm.E or 0.0) * S or 200e9)
+    return mn_at(cs, 0.0, th[0]), mn_at(cs, 0.0, th[1])
+
+
+def generated_hinges(model) -> List[dict]:
+    """The hinges whose yield force comes from their member, per frame and place (what the
+    analysis will use): [{frame, property, place, dof, My+, My- (model units) or error}]."""
+    out = []
+    fM = model.units.factor("moment")
+    for fname, fr in model.frames.items():
+        for k, asg in enumerate(fr.hinges):
+            hp = model.hinge_properties.get(asg.property)
+            if hp is None or not getattr(hp, "yield_from_member", False):
+                continue
+            end = "I" if asg.relative_distance <= 0.5 else "J"
+            row = {"frame": fname, "property": hp.name, "name": f"{fname}H{k + 1}", "place": asg.relative_distance,
+                   "dof": hp.dof}
+            try:
+                mp, mn = member_yield(model, fname, hp.dof, end, hp.table)
+                row.update(my_pos=mp / fM, my_neg=mn / fM)
+            except ValueError as exc:
+                row["error"] = str(exc)
+            out.append(row)
+    return out
+
+
 def _rect(b, h):
     return [(-h / 2, -b / 2), (h / 2, -b / 2), (h / 2, b / 2), (-h / 2, b / 2)]
 

@@ -846,8 +846,8 @@ class Results:
         out = []
         for x in hs:
             el = self.am.frames[x["element"]]
-            fq = "force" if x["dof"] == "P" else "moment"
-            dq = self.U.factor("length") if x["dof"] == "P" else 1.0
+            fq = "force" if x["dof"] in ("P", "V2", "V3") else "moment"
+            dq = self.U.factor("length") if x["dof"] in ("P", "V2", "V3") else 1.0
             extra = {}
             if x["dof"] == "PMM":
                 extra = {"P": x["P"] / self.U.factor("force"), "M2": x["M2"] / self.U.factor("moment"),
