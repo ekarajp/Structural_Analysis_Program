@@ -1,0 +1,598 @@
+"""Automatic frame hinges of the Thai standard DPT 1303-57 (มยผ. 1303-57, the evaluation and
+retrofit of buildings for earthquakes) - owner's ask, 20 Dec 2026.
+
+Read from the standard itself (office NAS, 2014 edition, pages as printed):
+
+* Figure 7.2-1 (p.101): the force-deformation relation A-B-C-D-E: B the effective yield
+  (Q/Qy = 1.0), B-C a slope of 0 to 10 % of the initial one (7.2.1.2.2, p.102), ``a`` the plastic
+  rotation at C, ``b`` at E, ``c`` the residual strength ratio (D-E).
+* Table 7.3-1 (pp.111-112): RC beams - modelling parameters a, b, c and the acceptance
+  criteria IO, and LS / CP of primary and of secondary components, by (rho - rho') / rho_bal,
+  the transverse reinforcement (C conforming: stirrups at no more than d / 3 in the hinge
+  region and Vs >= 0.75 V; else NC) and V / (bw d sqrt(f'c)) (SI, MPa); and the rows of beams
+  controlled by shear (stirrups at <= d / 2 or > d / 2).
+* Table 7.3-2 (pp.113-114): RC columns - by P / (Ag f'c), rho = Av / (bw s) and
+  V / (bw d sqrt(f'c)): flexure, flexure and shear, shear; for P / (Ag f'c) > 0.7 no plastic
+  rotation unless the ties have 135-degree hooks at no more than d / 3 and Vs >= 0.75 V.
+* Linear interpolation between the rows is allowed; where several failure modes are
+  possible the lowest values govern (the notes under both tables).
+* Eq. 7.3-1 (p.116): the column's shear strength Vn = k Av fy d / s + lambda k (0.5 sqrt(f'c) /
+  (M / V d) sqrt(1 + Nu / (0.5 sqrt(f'c) Ag))) 0.8 Ag (SI), M / V d between 2 and 4, d = 0.8 h
+  allowed (p.117).
+* 5.2.8 (pp.50-51): the gravity load QG = 1.1 (QD + QL), QL 25 % of the unreduced design live
+  load (Eq. 5.2-4).
+* 7.2.2.2 (p.103): deformation-controlled actions at the expected strength with phi = 1.
+
+What this module takes as its own reading (said in each hinge's note): the expected strengths
+are the specified ones times the factors given (1.0 unless set); the moment strengths are
+those of the bars in the section at the frame end (ACI 318-19 rectangular block, eps_cu
+0.003), the slab not counted; the shear that classifies a member is the one when both its ends
+yield: V = Vgravity + (Mn+ + Mn-) / clear span for a beam, 2 Mn / clear height for a column; a
+beam's shear strength is 0.17 sqrt(f'c) bw d + Av fyt d / s (ACI 318-19 22.5); a column's is
+Eq. 7.3-1 with k = 1 and M / V d = clear height / 2 d; a column's flexure and flexure-shear rows
+both being possible when the shear does not govern, the lower of the two is taken (the "lowest
+values" note); the 135-degree hooks of a column with P / (Ag f'c) > 0.7 are not known here - its
+ties are taken as such only when their spacing and Vs meet the rule.
+"""
+from __future__ import annotations
+
+import copy
+import math
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+SOURCE = "DPT 1303-57"
+
+# Table 7.3-1, flexure-controlled beams: ((rho - rho')/rho_bal, conforming, V/(bw d sqrt f'c))
+# -> (a, b, c, IO, LS primary, CP primary, LS secondary, CP secondary)
+BEAM_FLEXURE = {
+    (0.0, True, 0.25): (0.025, 0.05, 0.2, 0.010, 0.02, 0.025, 0.025, 0.05),
+    (0.0, True, 0.5): (0.02, 0.04, 0.2, 0.005, 0.01, 0.02, 0.02, 0.04),
+    (0.5, True, 0.25): (0.02, 0.03, 0.2, 0.005, 0.01, 0.02, 0.02, 0.03),
+    (0.5, True, 0.5): (0.015, 0.02, 0.2, 0.005, 0.005, 0.015, 0.015, 0.02),
+    (0.0, False, 0.25): (0.02, 0.03, 0.2, 0.005, 0.01, 0.02, 0.02, 0.03),
+    (0.0, False, 0.5): (0.01, 0.015, 0.2, 0.0015, 0.005, 0.01, 0.01, 0.015),
+    (0.5, False, 0.25): (0.01, 0.015, 0.2, 0.005, 0.01, 0.01, 0.01, 0.015),
+    (0.5, False, 0.5): (0.005, 0.01, 0.2, 0.0015, 0.005, 0.005, 0.005, 0.01),
+}
+# Table 7.3-1, shear-controlled beams: stirrups at <= d/2 (True) or > d/2
+BEAM_SHEAR = {
+    True: (0.0030, 0.02, 0.2, 0.0015, 0.0020, 0.0030, 0.01, 0.02),
+    False: (0.0030, 0.01, 0.2, 0.0015, 0.0020, 0.0030, 0.005, 0.01),
+}
+# Table 7.3-2, columns, flexure: (P/(Ag f'c), rho = Av/(bw s))
+COLUMN_FLEXURE = {
+    (0.1, 0.006): (0.035, 0.060, 0.2, 0.005, 0.026, 0.035, 0.045, 0.060),
+    (0.6, 0.006): (0.010, 0.010, 0.0, 0.003, 0.008, 0.009, 0.009, 0.010),
+    (0.1, 0.002): (0.027, 0.034, 0.2, 0.005, 0.020, 0.027, 0.027, 0.034),
+    (0.6, 0.002): (0.005, 0.005, 0.0, 0.002, 0.003, 0.004, 0.004, 0.005),
+}
+# flexure and shear: (P/(Ag f'c), rho, V/(bw d sqrt f'c))
+COLUMN_FLEXURE_SHEAR = {
+    (0.1, 0.006, 0.25): (0.032, 0.060, 0.2, 0.005, 0.024, 0.032, 0.045, 0.060),
+    (0.1, 0.006, 0.5): (0.025, 0.060, 0.2, 0.005, 0.019, 0.025, 0.045, 0.060),
+    (0.6, 0.006, 0.25): (0.010, 0.010, 0.0, 0.003, 0.008, 0.009, 0.009, 0.010),
+    (0.6, 0.006, 0.5): (0.008, 0.008, 0.0, 0.003, 0.006, 0.007, 0.007, 0.008),
+    (0.1, 0.0005, 0.25): (0.012, 0.012, 0.0, 0.005, 0.009, 0.010, 0.010, 0.012),
+    (0.1, 0.0005, 0.5): (0.006, 0.006, 0.0, 0.004, 0.005, 0.005, 0.005, 0.006),
+    (0.6, 0.0005, 0.25): (0.004, 0.004, 0.0, 0.002, 0.003, 0.003, 0.003, 0.004),
+    (0.6, 0.0005, 0.5): (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+}
+# shear: (P/(Ag f'c), rho)
+COLUMN_SHEAR = {
+    (0.1, 0.006): (0.0, 0.060, 0.0, 0.0, 0.0, 0.0, 0.045, 0.060),
+    (0.6, 0.006): (0.0, 0.008, 0.0, 0.0, 0.0, 0.0, 0.007, 0.008),
+    (0.1, 0.0005): (0.0, 0.006, 0.0, 0.0, 0.0, 0.0, 0.005, 0.006),
+    (0.6, 0.0005): (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+}
+
+
+def _lerp(x, x0, x1):
+    """Where ``x`` is between x0 and x1 (0..1), held at the ends (the tables' "<=" / ">=")."""
+    if x1 == x0:
+        return 0.0
+    return min(max((x - x0) / (x1 - x0), 0.0), 1.0)
+
+
+def _mix(a, b, t):
+    return tuple((1 - t) * x + t * y for x, y in zip(a, b))
+
+
+def _pick(vals, primary: bool) -> Tuple[float, ...]:
+    """(a, b, c, IO, LS, CP) of a primary or a secondary component."""
+    a, b, c, io, lsp, cpp, lss, cps = vals
+    return (a, b, c, io, lsp, cpp) if primary else (a, b, c, io, lss, cps)
+
+
+def beam_params(rho_ratio: float, conforming: bool, v_index: float, primary: bool = True,
+                shear_controlled: bool = False, s_over_d: float = 0.0) -> Tuple[Tuple[float, ...], str]:
+    """((a, b, c, IO, LS, CP), the row) of Table 7.3-1."""
+    if shear_controlled:
+        close = s_over_d <= 0.5 + 1e-9
+        return _pick(BEAM_SHEAR[close], primary), f"shear controlled, stirrups {'<=' if close else '>'} d/2"
+    tr = _lerp(rho_ratio, 0.0, 0.5)
+    tv = _lerp(v_index, 0.25, 0.5)
+    lo = _mix(BEAM_FLEXURE[(0.0, conforming, 0.25)], BEAM_FLEXURE[(0.0, conforming, 0.5)], tv)
+    hi = _mix(BEAM_FLEXURE[(0.5, conforming, 0.25)], BEAM_FLEXURE[(0.5, conforming, 0.5)], tv)
+    return _pick(_mix(lo, hi, tr), primary), (f"flexure, (rho-rho')/rho_bal {rho_ratio:.2f}, "
+                                              f"{'C' if conforming else 'NC'}, V/(bw d sqrt f'c) {v_index:.2f}")
+
+
+def column_params(p_ratio: float, rho_t: float, v_index: float, primary: bool = True,
+                  shear_controlled: bool = False, hoops_ok: bool = False) -> Tuple[Tuple[float, ...], str]:
+    """((a, b, c, IO, LS, CP), the rows used) of Table 7.3-2."""
+    tp = _lerp(p_ratio, 0.1, 0.6)
+    if shear_controlled:
+        tr = _lerp(rho_t, 0.0005, 0.006)
+        lo = _mix(COLUMN_SHEAR[(0.1, 0.0005)], COLUMN_SHEAR[(0.1, 0.006)], tr)
+        hi = _mix(COLUMN_SHEAR[(0.6, 0.0005)], COLUMN_SHEAR[(0.6, 0.006)], tr)
+        vals, row = _mix(lo, hi, tp), "shear controlled"
+    else:
+        tr = _lerp(rho_t, 0.002, 0.006)
+        lo = _mix(COLUMN_FLEXURE[(0.1, 0.002)], COLUMN_FLEXURE[(0.1, 0.006)], tr)
+        hi = _mix(COLUMN_FLEXURE[(0.6, 0.002)], COLUMN_FLEXURE[(0.6, 0.006)], tr)
+        flex = _mix(lo, hi, tp)
+        tr2 = _lerp(rho_t, 0.0005, 0.006)
+        tv = _lerp(v_index, 0.25, 0.5)
+
+        def fs(p):
+            a = _mix(COLUMN_FLEXURE_SHEAR[(p, 0.0005, 0.25)], COLUMN_FLEXURE_SHEAR[(p, 0.0005, 0.5)], tv)
+            b = _mix(COLUMN_FLEXURE_SHEAR[(p, 0.006, 0.25)], COLUMN_FLEXURE_SHEAR[(p, 0.006, 0.5)], tv)
+            return _mix(a, b, tr2)
+        fsh = _mix(fs(0.1), fs(0.6), tp)
+        # (both modes possible: the lower values govern - the note under the table)
+        vals = tuple(min(x, y) for x, y in zip(flex, fsh))
+        row = "flexure / flexure-shear (the lower)"
+    row += f", P/(Ag f'c) {p_ratio:.2f}, rho {rho_t:.4f}, V/(bw d sqrt f'c) {v_index:.2f}"
+    out = _pick(vals, primary)
+    if p_ratio > 0.7 and not hoops_ok:
+        out = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        row += "; P/(Ag f'c) > 0.7: no plastic rotation (the note under Table 7.3-2)"
+    return out, row
+
+
+# ------------------------------------------------------------------ section strength
+def _rect(b, h):
+    return [(-h / 2, -b / 2), (h / 2, -b / 2), (h / 2, b / 2), (-h / 2, b / 2)]
+
+
+def mn_at(sec, P: float, theta: float) -> float:
+    """The nominal moment (N m, >= 0) of ``sec`` (interaction.ColumnSection, SI) at the axial
+    force ``P`` (N, compression +), the compression side towards ``theta`` (0: +local 2,
+    M3 sagging for a beam)."""
+    from .interaction import section_point
+    lo, hi = 1e-6, 50.0 * max(max(abs(p[0]) for p in sec.outline), max(abs(p[1]) for p in sec.outline))
+    p_lo = section_point(sec, theta, lo)[0]
+    p_hi = section_point(sec, theta, hi)[0]
+    if P <= p_lo:
+        c = lo
+    elif P >= p_hi:
+        c = hi
+    else:
+        for _ in range(80):
+            c = 0.5 * (lo + hi)
+            if section_point(sec, theta, c)[0] < P:
+                lo = c
+            else:
+                hi = c
+        c = 0.5 * (lo + hi)
+    _P, M2, M3, _e = section_point(sec, theta, c)
+    return abs(M3 * math.cos(theta) + M2 * math.sin(theta))
+
+
+def beta1(fc: float) -> float:
+    from .interaction import beta1 as b1
+    return b1(fc)
+
+
+def rho_balanced(fc: float, fy: float) -> float:
+    """0.85 beta1 f'c / fy x 600 / (600 + fy) (SI, MPa)."""
+    fcm, fym = fc / 1e6, fy / 1e6
+    return 0.85 * beta1(fc) * fcm / fym * 600.0 / (600.0 + fym)
+
+
+# ------------------------------------------------------------------ the hinges
+@dataclass
+class AutoOptions:
+    primary: bool = True
+    fy_factor: float = 1.0  # expected / specified
+    fc_factor: float = 1.0
+    beams: bool = True
+    columns: bool = True
+    replace: bool = True  # the frames' hinges replaced (else added)
+
+
+@dataclass
+class AutoHinge:
+    frame: str
+    end: str  # I | J
+    dof: str  # M3 | M2
+    name: str
+    my_pos: float  # N m
+    my_neg: float
+    params: Tuple[float, ...]  # a, b, c, IO, LS, CP
+    params_neg: Optional[Tuple[float, ...]]
+    row: str
+    notes: List[str] = field(default_factory=list)
+
+
+@dataclass
+class AutoReport:
+    hinges: List[AutoHinge] = field(default_factory=list)
+    skipped: List[Tuple[str, str]] = field(default_factory=list)  # (frame, why)
+    notes: List[str] = field(default_factory=list)
+
+
+def gravity_case_loads(model) -> Dict[str, float]:
+    """QG = 1.1 (QD + QL), QL 25 % of the unreduced live load (5.2.8, Eq. 5.2-4): {pattern: scale}."""
+    out = {}
+    for n, p in model.load_patterns.items():
+        t = p.type
+        if t in ("Dead", "SuperDead"):
+            out[n] = 1.1
+        elif t in ("Live", "ReducibleLive", "RoofLive"):
+            out[n] = 1.1 * 0.25
+    return out
+
+
+def gravity_forces(model, loads: Dict[str, float]):
+    """Linear analysis of the gravity ``loads`` on a copy of the model: a Results object, its
+    case "__QG"."""
+    from ..engine.solvers import Engine
+    from ..mesh.mesher import build_analysis_model
+    from ..model.loads import LinearStaticCase
+    from ..results import Results
+    m = copy.deepcopy(model)
+    m.load_cases = {"__QG": LinearStaticCase("__QG", dict(loads))}
+    if hasattr(m, "combinations"):
+        m.combinations = {}
+    am = build_analysis_model(m)
+    eng = Engine(m, am)
+    res = eng.run(["__QG"])
+    return Results(m, am, res, eng)
+
+
+def _beam_ends(model, frame, lines):
+    """{end: (bars [(y2, y3, area m2)], stirrup (size area m2, legs, spacing m), section)} at
+    the frame's two ends (its beam line's bars there)."""
+    from ..model.beam_lines import line_of
+    from ..model.beam_rebar import section_at
+    line = line_of(lines, frame)
+    if line is None:
+        return None
+    a, b = line.frame_stations(frame)
+    fr = model.frames[frame]
+    i = line.frames.index(frame)
+    forward = line.points[i] == fr.point_i
+    L = model.units.factor("length")
+    sizes = model.rebar_sizes
+    eps = 1e-3 * max(b - a, 1e-9)
+    out = {}
+    for end in ("I", "J"):
+        st = (a + eps if forward else b - eps) if end == "I" else (b - eps if forward else a + eps)
+        cut = section_at(model, line, st)
+        r = cut.get("r")
+        if r is None or not cut["pattern"]:
+            return None
+        bars = [(y2, y3, (sizes[sz].area if sz in sizes else 0.0) * L * L) for y2, y3, _db, sz in cut["pattern"]]
+        zk = cut["zones"][0] or cut["zones"][1]
+        z = r.zones.get(zk) if zk else None
+        tie = None
+        if z is not None and z.stirrup_size in sizes and z.stirrup_spacing:
+            tie = (sizes[z.stirrup_size].area * L * L, int(z.stirrup_legs or 2), z.stirrup_spacing * L)
+        out[end] = (bars, tie, cut["section"], r)
+    return out
+
+
+def _mat(model, name):
+    m = model.materials.get(name or "")
+    return m
+
+
+def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> AutoReport:
+    """The hinges of DPT 1303-57 for ``frames`` (concrete beams and columns with their bars):
+    a report with each hinge (the properties are made by :func:`apply`)."""
+    from ..model.beam_lines import beam_lines
+    from .interaction import ColumnSection, NotSupported, column_section
+    from .slenderness import auto_lu
+    rep = AutoReport()
+    U = model.units
+    L = U.factor("length")
+    S = U.factor("stress")
+    beams = [f for f in frames if f in model.frames and model.frames[f].type == "Beam"] if opt.beams else []
+    cols = [f for f in frames if f in model.frames and model.frames[f].type == "Column"] if opt.columns else []
+    for f in frames:
+        if f in model.frames and model.frames[f].type not in ("Beam", "Column"):
+            rep.skipped.append((f, f"a {model.frames[f].type.lower()}: hinges of beams and columns only"))
+    lines = beam_lines(model, beams) if beams else []
+
+    def fs_of(f):
+        sec = model.frame_sections.get(model.frames[f].section)
+        mat = model.materials.get(sec.material) if sec is not None else None
+        return sec, mat
+
+    def end_forces(f):
+        if grav is None:
+            return None
+        try:
+            return grav.frame_end_forces(f, "__QG")
+        except Exception:  # noqa: BLE001 (a frame not in the analysis)
+            return None
+
+    for f in beams:
+        sec, mat = fs_of(f)
+        if sec is None or mat is None or not getattr(mat, "fc", None):
+            rep.skipped.append((f, "not a concrete section with f'c"))
+            continue
+        ends = _beam_ends(model, f, lines)
+        if not ends:
+            rep.skipped.append((f, "no beam bars (Design > Concrete Frame Design > Beam Rebar)"))
+            continue
+        b, h = (sec.t2 or 0.0) * L, (sec.t3 or 0.0) * L
+        if b <= 0 or h <= 0:
+            rep.skipped.append((f, "the section has no width or depth"))
+            continue
+        fc = mat.fc * S * opt.fc_factor
+        r0 = ends["I"][3]
+        bm = _mat(model, r0.long_material)
+        tm = _mat(model, r0.tie_material) or bm
+        if bm is None or not bm.fy:
+            rep.skipped.append((f, "choose the beam bars' material (its fy)"))
+            continue
+        fy = bm.fy * S * opt.fy_factor
+        fyt = (tm.fy * S if tm is not None and tm.fy else bm.fy * S) * opt.fy_factor
+        Es = (bm.E or 0.0) * S or 200e9
+        ef = end_forces(f)
+        Lf = _length(model, f) * L
+        half = [0.0, 0.0]
+        for k, pt in enumerate((model.frames[f].point_i, model.frames[f].point_j)):
+            for g in model.frames.values():
+                if g.type == "Column" and pt in (g.point_i, g.point_j):
+                    cs = model.frame_sections.get(g.section)
+                    if cs is not None:
+                        half[k] = max(half[k], max(cs.t2 or 0.0, cs.t3 or 0.0) * L / 2)
+        lc = max(Lf - half[0] - half[1], 0.25 * Lf)
+        mns = {}
+        for end, (bars, tie, _secname, _r) in ends.items():
+            cs = ColumnSection(_rect(b, h), bars, fc, fy, Es)
+            mp, mn = mn_at(cs, 0.0, 0.0), mn_at(cs, 0.0, math.pi)
+            mns[end] = (mp, mn, bars, tie)
+        mp_any = max(v[0] for v in mns.values())
+        mn_any = max(v[1] for v in mns.values())
+        for end, (mp, mn, bars, tie) in mns.items():
+            notes = []
+            top = [x for x in bars if x[0] > 0]
+            bot = [x for x in bars if x[0] <= 0]
+            As_t, As_b = sum(x[2] for x in top), sum(x[2] for x in bot)
+
+            def depth(group, from_top):
+                if not group:
+                    return 0.9 * h
+                A = sum(x[2] for x in group)
+                yc = sum(x[0] * x[2] for x in group) / A
+                return h / 2 - yc if not from_top else h / 2 + yc
+            d_pos = depth(bot, False)  # sagging: the bottom bars in tension, from the top
+            d_neg = depth(top, True)  # hogging: the top bars, from the bottom
+            rb = rho_balanced(fc, fy)
+            vg = 0.0
+            if ef is not None:
+                vg = abs(float(ef[0 if end == "I" else 1][1])) * U.factor("force")
+            else:
+                notes.append("no gravity forces: Vgravity taken as 0")
+            V = vg + (mp_any + mn_any) / lc
+            d = max(d_pos, d_neg)
+            sq = math.sqrt(fc / 1e6)
+            v_index = V / (b * 1000 * d * 1000 * sq)
+            Vc = 0.17 * sq * b * 1000 * d * 1000
+            if tie is not None:
+                av, legs, s = tie
+                Vs = legs * av * fyt * d / s
+                s_d = s / d
+            else:
+                Vs, s_d = 0.0, math.inf
+                notes.append("no stirrups at this end")
+            shear_ctrl = V > Vc + Vs
+            conforming = tie is not None and s_d <= 1.0 / 3.0 + 1e-9 and Vs >= 0.75 * V
+            out = []
+            for sign, (As, Asp, dd) in (("+", (As_b, As_t, d_pos)), ("-", (As_t, As_b, d_neg))):
+                rr = (As - Asp) / (b * dd) / rb if rb > 0 and dd > 0 else 0.0
+                vals, row = beam_params(rr, conforming, v_index, opt.primary, shear_ctrl, s_d)
+                out.append((vals, row))
+            notes.append(f"V {V / 1e3:.1f} kN (gravity {vg / 1e3:.1f} + (Mn+ + Mn-) / clear span {lc:.2f} m), "
+                         f"Vn {(Vc + Vs) / 1e3:.1f} kN; stirrups s/d {s_d:.2f}")
+            rep.hinges.append(AutoHinge(f, end, "M3", f"{f}-M3-{end}", mp, mn, out[0][0], out[1][0],
+                                        out[0][1] + " | negative: " + out[1][1], notes))
+    for f in cols:
+        sec, mat = fs_of(f)
+        try:
+            cs0 = column_section(model, f)
+        except NotSupported as exc:
+            rep.skipped.append((f, str(exc)))
+            continue
+        except Exception as exc:  # noqa: BLE001
+            rep.skipped.append((f, str(exc)))
+            continue
+        cs = copy.deepcopy(cs0)
+        cs.fc *= opt.fc_factor
+        cs.fy *= opt.fy_factor
+        Ag = cs.Ag
+        ef = end_forces(f)
+        P = 0.0
+        notes = []
+        if ef is not None:
+            P = max(-float(ef[0][0]), -float(ef[1][0]), 0.0) * U.factor("force")  # (CSI P: tension +)
+        else:
+            notes.append("no gravity forces: P taken as 0")
+        lu = max(auto_lu(model, f), 0.1)
+        fr = model.frames[f]
+        from ..model.column_rebar import own_bars
+        r = getattr(fr, "reinforcement", None)
+        r = model.design.column_reinforcement.get(r) if isinstance(r, str) else (r or own_bars(fr))
+        sizes = model.rebar_sizes
+        tie_a = (sizes[r.tie_size].area * L * L) if (r is not None and r.tie_size in sizes) else 0.0
+        s = ((r.tie_spacing_end or r.tie_spacing) * L) if r is not None else 0.0
+        tm = _mat(model, getattr(r, "tie_material", "")) or _mat(model, getattr(r, "long_material", ""))
+        fyt = (tm.fy * S if tm is not None and tm.fy else cs.fy) * opt.fy_factor
+        sq = math.sqrt(cs.fc / 1e6)
+        for dof, theta, depth_dim, width_dim, legs in (
+                ("M3", 0.0, sec.t3, sec.t2 or sec.t3, getattr(r, "tie_legs_2", 2)),
+                ("M2", math.pi / 2, sec.t2 or sec.t3, sec.t3, getattr(r, "tie_legs_3", 2))):
+            hh, bw = depth_dim * L, width_dim * L
+            if getattr(r, "ties_kind", "") == "spiral":
+                legs = 2
+            my = mn_at(cs, P, theta)
+            my_n = mn_at(cs, P, theta + math.pi)
+            d = 0.8 * hh
+            Vp = (my + my_n) / lu
+            v_index = Vp / (bw * 1000 * d * 1000 * sq)
+            av = legs * tie_a
+            rho_t = av / (bw * s) if s > 0 and bw > 0 else 0.0
+            mvd = min(max(lu / (2 * d), 2.0), 4.0)
+            Nu = P
+            Vn = (av * fyt * d / s if s > 0 else 0.0) + (0.5 * sq / mvd * math.sqrt(
+                1 + Nu / (0.5 * sq * Ag * 1e6)) * 0.8 * Ag * 1e6)
+            Vs = av * fyt * d / s if s > 0 else 0.0
+            shear_ctrl = Vp > Vn
+            hoops = s > 0 and s <= d / 3 + 1e-9 and Vs >= 0.75 * Vp
+            p_ratio = P / (Ag * cs.fc) if cs.fc > 0 else 0.0
+            vals, row = column_params(p_ratio, rho_t, v_index, opt.primary, shear_ctrl, hoops)
+            n2 = list(notes) + [f"P {P / 1e3:.1f} kN (gravity QG), clear height {lu:.2f} m, Vp {Vp / 1e3:.1f} kN, "
+                                f"Vn {Vn / 1e3:.1f} kN (Eq. 7.3-1, k = 1)"]
+            for end in ("I", "J"):
+                rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my, my_n, vals, vals, row, n2))
+    rep.notes.append("expected strength = specified x the factors given; phi = 1 (7.2.2.2)")
+    rep.notes.append("columns: M2 and M3 hinges at the gravity axial force (their interaction while pushed is "
+                     "not followed)")
+    return rep
+
+
+def _length(model, f):
+    fr = model.frames[f]
+    a, b = model.points[fr.point_i], model.points[fr.point_j]
+    return math.dist((a.x, a.y, a.z), (b.x, b.y, b.z))
+
+
+def hardening_ratio(model, frame: str, dof: str, my: float, a: float) -> float:
+    """The force rise B -> C as a fraction of My: none - B-C flat, the lower end of the 0 to 10 %
+    of the initial slope that 7.2.1.2.2 allows (a rise from a slope of the member's stiffness
+    over the large plastic rotations of the tables would add tens of per cent to My)."""
+    return 0.0
+
+
+def make_property(model, h: AutoHinge):
+    """The hinge property of ``h`` (model units, moment normalised by My, rotation in rad)."""
+    from ..model.nonlinear import HingeProperty
+    fM = model.units.factor("moment")
+    a, b, c, io, ls, cp = h.params
+    hr = hardening_ratio(model, h.frame, h.dof, h.my_pos, a)
+    pts = [(0.0, 1.0), (a, 1.0 + hr), (a, c), (max(b, a), c)]
+    pts_n = None
+    acc_n = None
+    if h.params_neg is not None and (h.params_neg != h.params or abs(h.my_neg - h.my_pos) > 1e-6 * max(h.my_pos, 1)):
+        an, bn, cn, ion, lsn, cpn = h.params_neg
+        hrn = hardening_ratio(model, h.frame, h.dof, h.my_neg, an)
+        k = h.my_neg / h.my_pos if h.my_pos > 0 else 1.0
+        pts_n = [(0.0, k), (an, k * (1.0 + hrn)), (an, k * cn), (max(bn, an), k * cn)]
+        acc_n = (ion, lsn, cpn)
+    note = (f"Auto ({SOURCE}): My+ {h.my_pos / 1e3:.1f} kN m" + (f", My- {h.my_neg / 1e3:.1f} kN m" if pts_n else "")
+            + f"; {h.row}; " + "; ".join(h.notes))
+    return HingeProperty(h.name, dof=h.dof, points=pts, points_neg=pts_n, force_sf=h.my_pos / fM,
+                         deformation_sf=1.0, acceptance=(io, ls, cp), acceptance_neg=acc_n,
+                         hysteresis="Takeda", generated=note)
+
+
+def apply(model, rep: AutoReport, opt: AutoOptions) -> List[str]:
+    """Put the report's hinges in the model (properties named frame-DOF-end, at the frame
+    ends); the frames' former hinges replaced when ``opt.replace``.  Returns the properties."""
+    from ..model.nonlinear import FrameHingeAssignment
+    done = set()
+    names = []
+    for h in rep.hinges:
+        fr = model.frames[h.frame]
+        if opt.replace and h.frame not in done:
+            old = [x.property for x in fr.hinges]
+            fr.hinges = []
+            for p in old:  # (an automatic property no frame uses any more)
+                hp = model.hinge_properties.get(p)
+                if hp is not None and getattr(hp, "generated", "") and not any(
+                        p in [x.property for x in g.hinges] for g in model.frames.values()):
+                    del model.hinge_properties[p]
+            done.add(h.frame)
+        prop = make_property(model, h)
+        model.hinge_properties[prop.name] = prop
+        fr.hinges = [x for x in fr.hinges if x.property != prop.name] + [
+            FrameHingeAssignment(prop.name, 0.0 if h.end == "I" else 1.0)]
+        names.append(prop.name)
+    return names
+
+
+# ------------------------------------------------------------------ the cases
+@dataclass
+class CaseOptions:
+    gravity: str = "NLGRAV"
+    modal: str = ""  # "" : the model's first modal case, else a new "Modal"
+    directions: Tuple[str, ...] = ("+X", "-X", "+Y", "-Y")
+    drift: float = 0.04  # the push: this fraction of the control point's height
+    n_steps: int = 60
+    th_function: str = ""  # "" : no time history case
+    th_scale: float = 1.0  # (the function's values times this, in g)
+    th_directions: Tuple[str, ...] = ("X",)
+
+
+def control_point(model) -> Optional[str]:
+    """The joint at the roof nearest the centre of the roof's joints (DPT 1303-57 5.3.3.2.3: the
+    control node at the centre of mass of the roof level; the joints' centre taken for it)."""
+    used = set()
+    for f in model.frames.values():
+        used.update((f.point_i, f.point_j))
+    pts = [model.points[p] for p in used if p in model.points]
+    if not pts:
+        return None
+    zt = max(p.z for p in pts)
+    top = [p for p in pts if abs(p.z - zt) <= 1e-6 * max(1.0, abs(zt))]
+    cx = sum(p.x for p in top) / len(top)
+    cy = sum(p.y for p in top) / len(top)
+    return min(top, key=lambda p: (p.x - cx) ** 2 + (p.y - cy) ** 2).name
+
+
+def setup_cases(model, opt: CaseOptions) -> List[str]:
+    """The nonlinear cases of DPT 1303-57 5.3.3: the gravity QG first (5.2.8), then pushes in
+    each direction (+ and -, 5.3.3.2.1) by the fundamental mode's load (5.3.3.2.4, mode 0) to
+    ``drift`` x the control point's height, and a nonlinear time history from the gravity when
+    a function is given.  Returns the cases made (existing ones of those names replaced)."""
+    from ..model.loads import ModalCase
+    from ..model.nonlinear import NonlinearStaticCase, TimeHistoryCase, TimeHistoryLoad
+    made = []
+    modal = opt.modal or next((n for n, c in model.load_cases.items() if isinstance(c, ModalCase)), "")
+    if not modal:
+        modal = "Modal"
+        model.load_cases[modal] = ModalCase(modal, max_modes=12)
+        made.append(modal)
+    model.load_cases[opt.gravity] = NonlinearStaticCase(opt.gravity, gravity_case_loads(model), control="Load",
+                                                        n_steps=10)
+    made.append(opt.gravity)
+    cp = control_point(model)
+    if cp is None:
+        return made
+    zs = [model.points[p].z for f in model.frames.values() for p in (f.point_i, f.point_j) if p in model.points]
+    H = model.points[cp].z - min(zs)
+    for dname in opt.directions:
+        sgn = -1.0 if dname.startswith("-") else 1.0
+        dof = "UX" if dname.endswith("X") else "UY"
+        name = f"PUSH{dname}"
+        model.load_cases[name] = NonlinearStaticCase(
+            name, {}, mode_loads=[(modal, 0, sgn)], initial_case=opt.gravity, control="Displacement",
+            monitored_point=cp, monitored_dof=dof, target_displacement=sgn * opt.drift * H, n_steps=opt.n_steps)
+        made.append(name)
+    fn = model.functions.get(opt.th_function) if opt.th_function else None
+    if fn is not None and getattr(fn, "times", None):
+        t = list(fn.times)
+        dt = min((b - a for a, b in zip(t, t[1:]) if b > a), default=0.01)
+        for dname in opt.th_directions:
+            name = f"NLTH-{dname}"
+            model.load_cases[name] = TimeHistoryCase(
+                name, [TimeHistoryLoad("Acceleration", "U" + dname, opt.th_function, opt.th_scale)],
+                method="DirectIntegration", nonlinear=True, n_steps=max(int(round((t[-1] - t[0]) / dt)), 1), dt=dt,
+                initial_case=opt.gravity, modal_case=modal, monitor_points=[cp])
+            made.append(name)
+    return made

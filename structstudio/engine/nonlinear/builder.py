@@ -309,7 +309,8 @@ class NonlinearBuilder:
             vertical = {"pos": vpos, "neg": vneg, "drops_pos": dpos, "drops_neg": dneg}
         mat = HingeMaterial(pos, neg, prop.hysteresis, drop=False, vertical=vertical)
         return FrameHinge(dof, end, mat, name=prop.name, acceptance=acc, yield_deformation=pos[0][0],
-                          backbone_points=pos)
+                          backbone_points=pos, acceptance_neg=acc_n,
+                          yield_deformation_neg=neg[0][0] if neg else None, backbone_points_neg=neg)
 
     def _auto_hinge(self, prop, fe, frame_obj, k_el):
         """Backbone (plastic deformation, force) in SI and acceptance for automatic hinges."""

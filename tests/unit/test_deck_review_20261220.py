@@ -137,9 +137,13 @@ def test_strand_check_by_hand():
     assert any(f"{g * 1000:.1f}" in x for x in r.lines)
     r6 = PC.strand_check("hollow_core", 0.6, 0.12, 5, 0.078, 6, 0.030, 0.005)
     assert not r6.ok and r6.bad == [0, 5] and any("sides 15 mm" in x and x.endswith("NG") for x in r6.lines)
-    # more strands than webs: under a core's centre - it cuts into the core
+    # more strands than webs: never in a core (owner, 20 Dec 2026; before: under a core's centre) -
+    # a second wire in the middle inner webs, the two at 35/3 = 11.7 mm steps: spacing 11.7 < 25 and
+    # to the core (centre 30 mm higher) sqrt((39 + 11.67)^2 + 30^2) - 39 - 2.5 = 17.4 mm < 20: NG, said
     r8 = PC.strand_check("hollow_core", 0.6, 0.12, 5, 0.078, 8, 0.030, 0.005)
-    assert not r8.ok and any("cuts into a core" in x for x in r8.lines)
+    assert not r8.ok and not any("cuts into a core" in x for x in r8.lines)
+    assert any(x.startswith("spacing 11.7 mm") and ": NG" in x for x in r8.lines)
+    assert any("concrete to the cores 17.4 mm" in x for x in r8.lines)
     # bottom cover: c 20 mm, wire 5 mm: 17.5 < 20
     assert not PC.strand_check("solid_plank", 0.35, 0.05, 0, 0, 5, 0.020, 0.005).ok
 
@@ -196,3 +200,34 @@ def test_form_shows_the_strands_red_or_green(app, tmp_path, monkeypatch):
     d = dl._deck_from_form()
     assert d.strand_form == "strand" and d.dagg == pytest.approx(0.020)
     dl.reject()
+
+
+
+@pytest.mark.parametrize("b,h,cores,d,n,c", [
+    (0.3, 0.06, 4, 0.036, 6, 0.030),    # the owner's picture (20 Dec 2026): HC 60 x 300, 4 cores, 6 wires
+    (0.6, 0.12, 5, 0.078, 8, 0.030), (0.6, 0.12, 5, 0.078, 13, 0.030),
+    (1.2, 0.2, 6, 0.15, 1, 0.04), (1.2, 0.2, 6, 0.15, 5, 0.04), (1.2, 0.2, 6, 0.15, 7, 0.04),
+    (1.2, 0.2, 6, 0.15, 6, 0.04), (0.6, 0.12, 1, 0.078, 3, 0.030)])
+def test_strands_never_in_a_core(b, h, cores, d, n, c):
+    """A strand's centre is never within a core's circle, however many strands are typed; they
+    stay in the panel; their number is the one typed."""
+    pos = PC.strand_positions("hollow_core", b, cores, d, n, c)
+    xc = PC.core_centres(b, cores, d)
+    assert len(pos) == n
+    for x, y in pos:
+        assert 0 < x < b
+        assert all(abs(x - cx) > d / 2 for cx in xc), (x, xc)
+
+
+def test_owners_picture_case():
+    """HC 60 x 300, 4 cores of 36 mm, 6 wires of 5 mm at 30 mm: webs (300 - 144) / 5 = 31.2 mm; the
+    6th wire goes into the middle web with another - none in a core; the check fails (the cores and
+    the spacing), it does not pass."""
+    pos = PC.strand_positions("hollow_core", 0.3, 4, 0.036, 6, 0.030)
+    w = (0.3 - 4 * 0.036) / 5
+    xs = [x for x, _ in pos]
+    xc = PC.core_centres(0.3, 4, 0.036)
+    mid = [x for x in xs if xc[1] < x < xc[2]]
+    assert len(mid) == 2 and mid[1] - mid[0] == pytest.approx(w / 3)
+    r = PC.strand_check("hollow_core", 0.3, 0.06, 4, 0.036, 6, 0.030, 0.005)
+    assert not r.ok and not any("cuts into a core" in x for x in r.lines)

@@ -173,7 +173,18 @@ class NonlinearRunner:
             r = self.engine.results.get(mc)
             if r is None or r.modal is None:
                 raise ModelError("CASE_ORDER", f"Case {case.name!r}: modal case {mc!r} must be run first")
+            k_dir = None
+            if int(mode) <= 0:
+                # (20 Dec 2026) mode 0: the fundamental mode in the monitored direction - the one
+                # of the largest mass ratio in it (DPT 1303-57 5.3.3.2.4: the push load follows the
+                # fundamental mode shape in the direction considered), its sign the one of a
+                # positive participation in that direction
+                k_dir = ("UX", "UY", "UZ").index(case.monitored_dof.upper()) \
+                    if case.monitored_dof.upper() in ("UX", "UY", "UZ") else 0
+                mode = int(np.argmax(r.modal.mass_ratios[:, k_dir])) + 1
             phi = r.modal.shapes[:, int(mode) - 1].copy()
+            if k_dir is not None and r.modal.participation[int(mode) - 1, k_dir] < 0:
+                phi = -phi
             tr = phi.reshape(-1, 6)[:, :3]
             phi /= max(np.abs(tr).max(), 1e-300)
             ref_vec += sc * (dom.AfreeT @ (dom.M_full * phi))

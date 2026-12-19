@@ -87,6 +87,7 @@ class MenuCommandsMixin:
             "define.frame_sections": self.define_frame_sections,
             "define.slab_sections": self.define_shell_sections,
             "define.deck_sections": self.define_deck_sections,
+            "define.hinges": self.define_hinges,
             "define.wall_sections": self.define_shell_sections,
             "define.diaphragms": self.define_diaphragms,
             "define.groups": self.define_groups,
@@ -132,6 +133,10 @@ class MenuCommandsMixin:
             "assign.wall_section": lambda: self.load_command("wall_section"),
             "assign.deck_section": lambda: self.load_command("deck_section"),
             "assign.deck_layout": self.assign_deck_layout,
+            "assign.hinges": self.assign_hinges,
+            "assign.auto_hinges": self.assign_auto_hinges,
+            "display.pushover": self.display_pushover,
+            "display.hinges": self.display_hinge_results,
             "assign.openings": self.assign_openings,
             "assign.slab_openings": lambda: self.assign_openings("Slab"),
             "assign.wall_openings": lambda: self.assign_openings("Wall"),
@@ -1586,6 +1591,38 @@ class MenuCommandsMixin:
             self.edit_panel_load(n)
 
     # --------------------------------------------------------------- Load
+    def define_hinges(self):
+        """Define > Nonlinear Hinges > Frame Hinges (20 Dec 2026)."""
+        from .hinge_dialogs import HingePropertiesDialog
+        HingePropertiesDialog(self.doc, self, selected=list(self.state.frames)).exec()
+
+    def assign_hinges(self):
+        """Assign > Frame > Hinges: the hinges of the frames picked (Manual)."""
+        from .hinge_dialogs import AssignHingesDialog
+        frames = [f for f in self.state.frames if f in self.doc.model.frames]
+        if not frames:
+            QtWidgets.QMessageBox.information(self, "Hinges", "Select frames first.")
+            return
+        AssignHingesDialog(self.doc, frames, self).exec()
+
+    def assign_auto_hinges(self):
+        """Assign > Frame > Auto Hinges (DPT 1303-57): the beams and columns picked, or all of them;
+        the nonlinear cases with them."""
+        from .hinge_dialogs import AutoHingesDialog
+        AutoHingesDialog(self.doc, self, selected=list(self.state.frames)).exec()
+
+    def display_pushover(self):
+        from .hinge_dialogs import PushoverCurveDialog
+        if not self._need_results():
+            return
+        PushoverCurveDialog(self.doc, self).exec()
+
+    def display_hinge_results(self):
+        from .hinge_dialogs import HingeResultsDialog
+        if not self._need_results():
+            return
+        HingeResultsDialog(self.doc, self).exec()
+
     def assign_deck_layout(self):
         """Assign > Slab > Deck / Precast Layout (2026-12-16, owner's ask): the direction the panels
         of the selected deck / precast floors span and how they are arranged; a beam selected with

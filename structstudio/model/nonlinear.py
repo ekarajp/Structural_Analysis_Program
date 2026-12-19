@@ -257,6 +257,9 @@ class HingeProperty:
     # ``fiber_section`` over ``hinge_length`` (0: half the section depth t3)
     fiber_section: Optional[str] = None
     hinge_length: float = q("length", 0.0)
+    # (20 Dec 2026) made by the program (Assign > Frame > Hinges > Auto): how - its source and
+    # values; "" typed by the user
+    generated: str = ""
 
     @property
     def is_pmm(self) -> bool:
@@ -369,7 +372,8 @@ class NonlinearStaticCase:
 
     Loads: ``loads`` (pattern -> scale), ``acceleration_loads`` ("UX" -> scale of
     g, uniform pushover), ``mode_loads`` ((modal case, mode, scale): CSI "Mode"
-    load, force pattern M phi).  ``control`` = "Load" applies the full load in
+    load, force pattern M phi; mode 0: the mode of the largest mass ratio in ``monitored_dof``,
+    signed to push it the positive way).  ``control`` = "Load" applies the full load in
     ``n_steps``; "Displacement" pushes ``monitored_point`` / ``monitored_dof`` to
     ``target_displacement`` (displacement control, the load is the unknown).
     ``initial_case``: continue from the end of another nonlinear case (its loads

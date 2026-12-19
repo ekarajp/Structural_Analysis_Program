@@ -111,27 +111,37 @@ def core_centres(b: float, cores: int, core_d: float) -> List[float]:
 
 def strand_positions(kind: str, b: float, cores: int, core_d: float, n: int, c: float) -> List[Tuple[float, float]]:
     """Where the strands of one panel are taken (x across the panel, y = c from its bottom).
-    Hollow core: one in each web - the inner webs first (spread evenly), then the two edge webs;
-    more strands than webs: the rest under the cores' centres (the check then says whether they
-    fit).  Otherwise equally spaced."""
+    Hollow core: in the webs only, never under a core (owner, 20 Dec 2026) - one in each web, the
+    inner webs first (spread evenly), then the two edge webs; more strands than webs: a second
+    (third, ...) one in the webs, the middle inner webs first, the strands of a web spread evenly
+    across it (the check then says whether they fit).  Otherwise equally spaced."""
     n = int(n or 0)
     if n <= 0:
         return []
     if kind == "hollow_core" and cores > 0 and core_d > 0:
         xc = core_centres(b, cores, core_d)
-        inner = [(xc[i] + xc[i + 1]) / 2 for i in range(len(xc) - 1)]
         w = (b - len(xc) * core_d) / (len(xc) + 1)
-        edges = [w / 2, b - w / 2] if w > 0 else []
-        if n <= len(inner):
-            idx = [len(inner) // 2] if n == 1 else [round(i * (len(inner) - 1) / (n - 1)) for i in range(n)]
-            xs = [inner[i] for i in idx]
-        else:
-            xs = inner + edges[:max(0, min(2, n - len(inner)))]
-            rest = n - len(xs)
-            if rest > 0:
-                idx = [round(i * (len(xc) - 1) / max(rest - 1, 1)) for i in range(rest)] if rest > 1 else [len(xc) // 2]
-                xs += [xc[i] for i in idx]
-        return [(x, c) for x in sorted(xs)]
+        if w > 0:
+            r = core_d / 2
+            inner = [(xc[i] + r, xc[i + 1] - r) for i in range(len(xc) - 1)]
+            edges = [(0.0, xc[0] - r), (xc[-1] + r, b)]
+            if n <= len(inner):
+                idx = [len(inner) // 2] if n == 1 else [round(i * (len(inner) - 1) / (n - 1)) for i in range(n)]
+                return [((inner[i][0] + inner[i][1]) / 2, c) for i in idx]
+            webs = inner + edges
+            count = [1] * len(webs)
+            mid = (len(inner) - 1) / 2
+            order = sorted(range(len(inner)), key=lambda i: (abs(i - mid), i)) + [len(inner), len(inner) + 1]
+            k = n - len(webs)
+            if k < 0:  # (one in each inner web and in one edge web: the left one)
+                count[-1] = 0
+            j = 0
+            while k > 0:
+                count[order[j % len(order)]] += 1
+                k -= 1
+                j += 1
+            xs = [lo + (hi - lo) * (q + 1) / (m + 1) for (lo, hi), m in zip(webs, count) for q in range(m)]
+            return [(x, c) for x in sorted(xs)]
     return [(b * (i + 0.5) / n, c) for i in range(n)]
 
 

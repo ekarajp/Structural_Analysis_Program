@@ -540,7 +540,9 @@ class FrameHinge:
 
     def __init__(self, dof: str, end: str, material: UniaxialMaterial, name: str = "",
                  acceptance: Optional[Tuple[float, float, float]] = None, yield_deformation: float = 0.0,
-                 backbone_points: Optional[Sequence[Tuple[float, float]]] = None):
+                 backbone_points: Optional[Sequence[Tuple[float, float]]] = None,
+                 acceptance_neg: Optional[Tuple[float, float, float]] = None, yield_deformation_neg: Optional[float] = None,
+                 backbone_points_neg: Optional[Sequence[Tuple[float, float]]] = None):
         self.dof, self.end = dof.upper(), end.upper()
         if (self.dof, self.end) not in self._INDEX:
             raise ValueError(f"Unsupported hinge {dof}/{end}")
@@ -550,15 +552,26 @@ class FrameHinge:
         self.acceptance = acceptance
         self.yield_deformation = yield_deformation
         self.backbone_points = list(backbone_points) if backbone_points else None
+        # (20 Dec 2026) the negative side of an unsymmetric hinge (a beam's hogging): its own
+        # backbone, yield and acceptance for the state and the range of a negative deformation
+        self.acceptance_neg = acceptance_neg
+        self.yield_deformation_neg = yield_deformation_neg
+        self.backbone_points_neg = list(backbone_points_neg) if backbone_points_neg else None
         self.max_def = 0.0
         self.min_def = 0.0
         self._c_ext = (0.0, 0.0)
+
+    def yield_of(self, d: float) -> float:
+        return self.yield_deformation_neg if (d < 0 and self.yield_deformation_neg is not None) \
+            else self.yield_deformation
 
     def state_label(self, d: float) -> str:
         """CSI hinge state (A-B, B-C, C-D, D-E, >E) from the backbone points."""
         if not self.backbone_points:
             return ""
         pts = self.backbone_points  # positive side (B, C, D, E) deformations
+        if d < 0 and self.backbone_points_neg:
+            pts = self.backbone_points_neg
         a = abs(d)
         labels = ["A to B", "B to C", "C to D", "D to E"]
         for lab, (dd, _) in zip(labels, pts):
@@ -567,10 +580,15 @@ class FrameHinge:
         return ">E"
 
     def performance(self, d: float) -> str:
-        if not self.acceptance:
+        acc, yd = self.acceptance, self.yield_deformation
+        if d < 0 and self.acceptance_neg:
+            acc = self.acceptance_neg
+        if d < 0 and self.yield_deformation_neg is not None:
+            yd = self.yield_deformation_neg
+        if not acc:
             return ""
-        pl = max(0.0, abs(d) - self.yield_deformation)
-        io, ls, cp = self.acceptance
+        pl = max(0.0, abs(d) - yd)
+        io, ls, cp = acc
         if pl <= io:
             return "<IO"
         if pl <= ls:
@@ -842,7 +860,7 @@ class ElasticHingeFrame(NLFrame):
             d = float(s * self.Th[n])
             F = float(hg.material.stress[0]) if hg.material.n else 0.0
             out.append({"element": self.id, "dof": hg.dof, "end": hg.end, "name": hg.name, "deformation": d,
-                        "force": F, "plastic_deformation": max(0.0, abs(d) - hg.yield_deformation) * np.sign(d),
+                        "force": F, "plastic_deformation": max(0.0, abs(d) - hg.yield_of(d)) * np.sign(d),
                         "state": hg.state_label(d), "performance": hg.performance(d),
                         "max_deformation": hg.max_def, "min_deformation": hg.min_def})
         return out

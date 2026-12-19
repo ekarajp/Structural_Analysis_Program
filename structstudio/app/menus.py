@@ -233,8 +233,10 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
                                 ("Slab / Wall Sections...", "define.slab_sections"),
                                 ("Deck / Precast Sections...", "define.deck_sections"),
                                 "-",
-                                ("Frame Nonlinear Hinges...", "define.hinges"),
                                 ("Panel Zone...", "define.panel_zone")]),
+        # (2026-12-20, owner's choice: hinges are not section properties; frame and wall hinges
+        # together - assigning them, Auto included, is under Assign)
+        ("Nonlinear Hinges", [("Frame Hinges...", "define.hinges"), ("Wall Hinges...", "define.wall_hinges")]),
         ("Spring Properties", [("Point Springs...", "define.point_springs"), ("Line Springs...", "define.line_springs"),
                                ("Area Springs...", "define.area_springs"), ("Soil Profiles...", "define.soil"),
                                ("Isolated Column Footings...", "define.footings")]),
@@ -336,7 +338,8 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
                    ("Local Axes...", "assign.frame_axes"),
                    ("Output Stations...", "assign.output_stations"),
                    ("Tension/Compression Limits...", "assign.tc_limits"),
-                   ("Hinges...", "assign.hinges"), ("Hinge Overwrites...", "assign.hinge_overwrites"),
+                   ("Hinges...", "assign.hinges"), ("Auto Hinges (DPT 1303-57)...", "assign.auto_hinges"),
+                   ("Hinge Overwrites...", "assign.hinge_overwrites"),
                    ("Line Springs...", "assign.line_springs"),
                    ("Additional Mass...", "assign.frame_mass"),
                    ("Pier Label...", "assign.frame_pier"), ("Spandrel Label...", "assign.frame_spandrel"),
