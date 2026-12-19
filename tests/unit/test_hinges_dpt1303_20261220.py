@@ -200,12 +200,16 @@ def test_windows(app, monkeypatch):
     assert "B0-M3-I" in dd.props
     dd.accept()
     assert "H1" in doc.model.hinge_properties
-    # assign: rows replace the frames' hinges
+    # assign (owner, 20 Dec 2026: simpler): the list shows the frame's hinges; Remove one, OK
     a = HG.AssignHingesDialog(doc, ["B0"])
-    assert a.table.rowCount() == 2
-    a._remove_row() if a.table.currentRow() >= 0 else a.table.removeRow(1)
+    assert a.list.topLevelItemCount() == 2 and a.list.topLevelItem(0).text(0) == "Start (I)"
+    assert not a.replace.isVisible() and a.replace.isChecked()
+    a.list.setCurrentItem(a.list.topLevelItem(1))
+    a.remove()
     a.accept()
-    assert len(doc.model.frames["B0"].hinges) == 1
+    assert [(h.property, h.relative_distance) for h in doc.model.frames["B0"].hinges] == [("B0-M3-I", 0.0)]
+    # no Auto shortcut in the Define and Assign windows (Assign > Frame > Auto Hinges is the command)
+    assert not hasattr(HG.HingePropertiesDialog, "auto") and not hasattr(HG.AssignHingesDialog, "auto")
     # results windows
     doc.results = _run(doc.model)
     pc = HG.PushoverCurveDialog(doc)
@@ -227,3 +231,87 @@ def test_menus_define_holds_assign_puts(app):
     assign = dict((x[0], x[1]) for x in dict(M.ETABS_MENUS)["&Assign"] if isinstance(x, tuple))
     cmds = [x[1] for x in assign["Frame"] if isinstance(x, tuple)]
     assert cmds.index("assign.auto_hinges") == cmds.index("assign.hinges") + 1
+
+
+def test_assign_window_add_where(app, monkeypatch):
+    """Property + Where (both ends / start / end / at x L) + Add; frames with different hinges:
+    the list is added unless Replace is ticked; no properties: Add off and a note says so."""
+    from structstudio.app import hinge_dialogs as HG
+    from structstudio.app.document import Document
+    from structstudio.model.nonlinear import FrameHingeAssignment, HingeProperty
+    m = _portal(dead=False)
+    doc = Document(m)
+    a = HG.AssignHingesDialog(doc, ["B0", "C0"])
+    assert not a.add_btn.isEnabled() and not a.empty.isHidden()
+    a.reject()
+    m.hinge_properties["H1"] = HingeProperty("H1")
+    m.hinge_properties["H2"] = HingeProperty("H2")
+    m.frames["C0"].hinges = [FrameHingeAssignment("H2", 0.0)]
+    a = HG.AssignHingesDialog(doc, ["B0", "C0"])
+    assert a.add_btn.isEnabled() and a.list.topLevelItemCount() == 0 and not a.replace.isChecked()
+    a.prop.setCurrentText("H1")
+    a.add()  # both ends
+    a.where.button(3).setChecked(True)
+    assert a.at.isEnabled()
+    a.at.setValue(0.25)
+    a.add()
+    a.add()  # (the same again: not doubled)
+    assert [x.relative_distance for x in a.items] == [0.0, 0.25, 1.0]
+    assert [a.list.topLevelItem(i).text(0) for i in range(3)] == ["Start (I)", "0.25 L", "End (J)"]
+    a.accept()
+    assert [(h.property, h.relative_distance) for h in m.frames["B0"].hinges] == [("H1", 0.0), ("H1", 0.25), ("H1", 1.0)]
+    assert [(h.property, h.relative_distance) for h in m.frames["C0"].hinges] == [
+        ("H2", 0.0), ("H1", 0.0), ("H1", 0.25), ("H1", 1.0)]
+    assert HG.where_text(0.5) == "0.50 L"
+
+
+def test_table_values_from_define():
+    """(Owner, 20 Dec 2026) a hinge from the standard's table: the row's values, the backbone in My."""
+    vals, row = HD.table_values({"rho_ratio": 0.25})
+    assert vals[:2] == pytest.approx((0.0225, 0.04)) and "Table 7.3-1" in row
+    assert HD.table_points(vals) == [(0.0, 1.0), (0.0225, 1.0), (0.0225, 0.2), (0.04, 0.2)]
+    v, row = HD.table_values({"member": "column", "p_ratio": 0.05, "rho_t": 0.01, "v_index": 0.2})
+    assert v == (0.032, 0.060, 0.2, 0.005, 0.024, 0.032) and "Table 7.3-2" in row
+    v, _ = HD.table_values({"member": "beam", "mode": "shear", "s_close": False, "primary": False})
+    assert v == HD.beam_params(0, True, 0, False, True, 0.6)[0]
+    with pytest.raises(ValueError):
+        HD.table_values({"standard": "not read"})
+
+
+def test_define_window_table_source(app, tmp_path):
+    from structstudio.app import hinge_dialogs as HG
+    from structstudio.app.document import Document
+    from structstudio.model.model import Model
+    m = _portal(dead=False)
+    doc = Document(m)
+    d = HG.HingePropertiesDialog(doc)
+    d.add()  # (from the table by default)
+    assert d.source.currentData() == HD.SOURCE and not d.tgroup.isHidden()
+    assert d.force_label.text().startswith("My") and not d.def_sf.isEnabled()
+    d.force_sf.setValue(150.0)
+    d.t_rho.setValue(0.25)
+    p = d.props["H1"]
+    assert p.points[1][0] == pytest.approx(0.0225) and p.acceptance == pytest.approx((0.0075, 0.015, 0.0225))
+    assert d.t_rho_t.isHidden() and not d.t_rho.isHidden()
+    d.t_member.setCurrentIndex(d.t_member.findData("column"))
+    assert not d.t_rho_t.isHidden() and d.t_rho.isHidden() and "Table 7.3-2" in d.t_row.text()
+    # the backbone is the table's: not typed
+    assert d.tab_pos[1].editTriggers() == QtWidgets.QAbstractItemView.NoEditTriggers
+    # user-defined again: typed
+    d.source.setCurrentIndex(d.source.findData("user"))
+    assert d.tgroup.isHidden() and d.props["H1"].table == {}
+    assert d.tab_pos[1].editTriggers() != QtWidgets.QAbstractItemView.NoEditTriggers
+    d.source.setCurrentIndex(d.source.findData(HD.SOURCE))
+    d.accept()
+    hp = doc.model.hinge_properties["H1"]
+    assert hp.table["member"] == "column" and hp.force_sf == pytest.approx(150.0)
+    # kept through a save and reopen
+    m2 = Model.from_json(doc.model.to_json())
+    assert m2.hinge_properties["H1"].table == hp.table
+    # an Auto hinge shows its source as Auto, not a table
+    grav = HD.gravity_forces(_portal(), HD.gravity_case_loads(_portal()))
+    m3 = _portal()
+    HD.apply(m3, HD.auto_hinges(m3, ["B0"], HD.AutoOptions(), grav), HD.AutoOptions())
+    d3 = HG.HingePropertiesDialog(Document(m3))
+    assert d3.source.currentData() == "auto" and d3.tgroup.isHidden()
+    d3.reject()

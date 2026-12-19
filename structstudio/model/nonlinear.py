@@ -23,7 +23,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .base import q
 
@@ -260,6 +260,10 @@ class HingeProperty:
     # (20 Dec 2026) made by the program (Assign > Frame > Hinges > Auto): how - its source and
     # values; "" typed by the user
     generated: str = ""
+    # (20 Dec 2026, owner) taken from a standard's table in Define > Nonlinear Hinges > Frame Hinges:
+    # the standard, the member and the row's parameters (design.hinges_dpt1303.table_values);
+    # {} typed by the user
+    table: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def is_pmm(self) -> bool:

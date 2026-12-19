@@ -152,6 +152,40 @@ def column_params(p_ratio: float, rho_t: float, v_index: float, primary: bool = 
 
 
 # ------------------------------------------------------------------ section strength
+# ----------------------------------------------------------------- from a table (Define)
+TABLE_STANDARDS = (SOURCE,)  # (others offered once read from their source documents)
+TABLE_DEFAULTS = {"standard": SOURCE, "member": "beam", "mode": "flexure", "primary": True,
+                  "rho_ratio": 0.0, "conforming": True, "v_index": 0.25, "s_close": True,
+                  "p_ratio": 0.1, "rho_t": 0.006, "hoops_ok": False}
+
+
+def table_values(table: dict) -> Tuple[Tuple[float, ...], str]:
+    """((a, b, c, IO, LS, CP), the table and row) of a hinge taken from a standard's table in
+    Define > Nonlinear Hinges > Frame Hinges (owner, 20 Dec 2026: ready values from the codes,
+    not all typed).  ``table``: TABLE_DEFAULTS' keys - member "beam" (Table 7.3-1) or
+    "column" (Table 7.3-2), mode "flexure" or "shear"; V / (bw d sqrt f'c) in MPa."""
+    t = dict(TABLE_DEFAULTS)
+    t.update(table or {})
+    if t["standard"] != SOURCE:
+        raise ValueError(f"no table of {t['standard']!r}")
+    shear = t["mode"] == "shear"
+    if t["member"] == "column":
+        vals, row = column_params(float(t["p_ratio"]), float(t["rho_t"]), float(t["v_index"]), bool(t["primary"]),
+                                  shear, bool(t["hoops_ok"]))
+        name = "Table 7.3-2 (columns)"
+    else:
+        vals, row = beam_params(float(t["rho_ratio"]), bool(t["conforming"]), float(t["v_index"]), bool(t["primary"]),
+                                shear, 0.4 if t["s_close"] else 0.6)
+        name = "Table 7.3-1 (beams)"
+    return vals, f"{SOURCE} {name}, {'primary' if t['primary'] else 'secondary'}: {row}"
+
+
+def table_points(vals) -> List[Tuple[float, float]]:
+    """B, C, D, E normalised by My (rotation in rad): B-C flat, as Auto makes them."""
+    a, b, c = vals[0], vals[1], vals[2]
+    return [(0.0, 1.0), (a, 1.0), (a, c), (max(b, a), c)]
+
+
 def _rect(b, h):
     return [(-h / 2, -b / 2), (h / 2, -b / 2), (h / 2, b / 2), (-h / 2, b / 2)]
 

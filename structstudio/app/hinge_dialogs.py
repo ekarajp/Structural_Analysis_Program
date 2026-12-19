@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Sequence
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..design import hinges_dpt1303 as HD
 from ..model.nonlinear import FrameHingeAssignment, HingeProperty
 
 DOFS = ("M3", "M2", "P")
@@ -146,7 +147,8 @@ def backbone_xy(prop: HingeProperty, negative: bool = False):
 
 # ---------------------------------------------------------------------- define
 class HingePropertiesDialog(QtWidgets.QDialog):
-    """Define > Nonlinear Hinges > Frame Hinges: the hinge properties, typed (Manual) or made by Auto."""
+    """Define > Nonlinear Hinges > Frame Hinges: the hinge properties, typed (Manual) or made by Auto
+    (Assign > Frame > Auto Hinges - not from here: Define holds properties, Assign puts them on members)."""
 
     def __init__(self, doc, parent=None, selected: Sequence[str] = ()):
         super().__init__(parent)
@@ -168,11 +170,6 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             b.clicked.connect(slot)
             row.addWidget(b)
         left.addLayout(row)
-        self.auto_btn = QtWidgets.QPushButton("Auto (DPT 1303-57)...")
-        self.auto_btn.setAutoDefault(False)
-        self.auto_btn.setToolTip("Hinges of the beams and columns from their bars, and the nonlinear cases")
-        self.auto_btn.clicked.connect(self.auto)
-        left.addWidget(self.auto_btn)
         lay.addLayout(left, 1)
         right = QtWidgets.QVBoxLayout()
         form = QtWidgets.QFormLayout()
@@ -195,14 +192,22 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.residual.setRange(0.0, 1.0)
         self.residual.setDecimals(2)
         self.residual.setToolTip("Force left after E, as a part of E's")
+        self.source = QtWidgets.QComboBox()
+        self.source.addItem("User-defined", "user")
+        for s in HD.TABLE_STANDARDS:
+            self.source.addItem(f"{s} table", s)
+        self.source.setToolTip("Take a, b, c and IO / LS / CP from a standard's table, or type them")
+        self.force_label = QtWidgets.QLabel("Force SF")
         form.addRow("Name", self.name)
+        form.addRow("Source", self.source)
         form.addRow("DOF", self.dof)
-        form.addRow("Force SF", self.force_sf)
+        form.addRow(self.force_label, self.force_sf)
         form.addRow("Deformation SF", self.def_sf)
         form.addRow("Hysteresis", self.hyst)
         form.addRow("After E", self.residual)
         form.addRow(self.unsym)
         right.addLayout(form)
+        right.addWidget(self._table_group())
         tabs = QtWidgets.QHBoxLayout()
         self.tab_pos = self._table("Positive")
         self.tab_neg = self._table("Negative")
@@ -225,7 +230,121 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         for w in (self.dof, self.hyst):
             w.currentIndexChanged.connect(self._changed)
         self.unsym.toggled.connect(self._changed)
+        self.source.currentIndexChanged.connect(self._source_changed)
         self._fill()
+
+    # ---- a standard's table (owner, 20 Dec 2026: ready values, not all typed)
+    def _table_group(self):
+        g = self.tgroup = QtWidgets.QGroupBox("Table")
+        f = QtWidgets.QGridLayout(g)
+
+        def combo(items):
+            c = QtWidgets.QComboBox()
+            for text, data in items:
+                c.addItem(text, data)
+            c.currentIndexChanged.connect(self._table_changed)
+            return c
+
+        def spin(lo, hi, dec, step, tip=""):
+            s = QtWidgets.QDoubleSpinBox()
+            s.setRange(lo, hi)
+            s.setDecimals(dec)
+            s.setSingleStep(step)
+            s.setToolTip(tip)
+            s.valueChanged.connect(self._table_changed)
+            return s
+
+        def check(text):
+            c = QtWidgets.QCheckBox(text)
+            c.toggled.connect(self._table_changed)
+            return c
+        self.t_member = combo((("Concrete beam", "beam"), ("Concrete column", "column")))
+        self.t_mode = combo((("Flexure", "flexure"), ("Shear", "shear")))
+        self.t_primary = combo((("Primary", True), ("Secondary", False)))
+        self.t_rho = spin(-1.0, 2.0, 3, 0.05, "(rho - rho') / rho_bal")
+        self.t_conf = combo((("Conforming (C)", True), ("Non-conforming (NC)", False)))
+        self.t_conf.setToolTip("C: stirrups at <= d/3 in the hinge region and Vs >= 0.75 V")
+        self.t_v = spin(0.0, 3.0, 3, 0.05, "V / (bw d sqrt f'c), f'c in MPa")
+        self.t_close = check("Stirrups at <= d/2")
+        self.t_p = spin(0.0, 1.5, 3, 0.05, "P / (Ag f'c)")
+        self.t_rho_t = spin(0.0, 0.1, 4, 0.0005, "rho = Av / (bw s)")
+        self.t_hoops = check("Hoops 135 deg at <= d/3, Vs >= 0.75 V")
+        self.t_hoops.setToolTip("Asked when P / (Ag f'c) > 0.7: else no plastic rotation")
+        self.t_rows = []
+        for r, (lab, w) in enumerate((("Member", self.t_member), ("Controlled by", self.t_mode),
+                                       ("Component", self.t_primary), ("(rho - rho')/rho_bal", self.t_rho),
+                                       ("Stirrups", self.t_conf), ("P/(Ag f'c)", self.t_p), ("rho = Av/(bw s)", self.t_rho_t),
+                                       ("V/(bw d sqrt f'c)", self.t_v), ("", self.t_close), ("", self.t_hoops))):
+            lw = QtWidgets.QLabel(lab)
+            f.addWidget(lw, r // 2, (r % 2) * 2)
+            f.addWidget(w, r // 2, (r % 2) * 2 + 1)
+            self.t_rows.append((lw, w))
+        self.t_row = QtWidgets.QLabel("")
+        self.t_row.setWordWrap(True)
+        f.addWidget(self.t_row, 5, 0, 1, 4)
+        return g
+
+    def _table_dict(self) -> dict:
+        return {"standard": self.source.currentData(), "member": self.t_member.currentData(),
+                "mode": self.t_mode.currentData(), "primary": bool(self.t_primary.currentData()),
+                "rho_ratio": self.t_rho.value(), "conforming": bool(self.t_conf.currentData()),
+                "v_index": self.t_v.value(), "s_close": self.t_close.isChecked(), "p_ratio": self.t_p.value(),
+                "rho_t": self.t_rho_t.value(), "hoops_ok": self.t_hoops.isChecked()}
+
+    def _set_table(self, tb: dict):
+        t = dict(HD.TABLE_DEFAULTS)
+        t.update(tb or {})
+        for c, k in ((self.t_member, "member"), (self.t_mode, "mode"), (self.t_primary, "primary"),
+                     (self.t_conf, "conforming")):
+            i = c.findData(t[k])
+            c.setCurrentIndex(max(i, 0))
+        for s, k in ((self.t_rho, "rho_ratio"), (self.t_v, "v_index"), (self.t_p, "p_ratio"), (self.t_rho_t, "rho_t")):
+            s.setValue(float(t[k]))
+        self.t_close.setChecked(bool(t["s_close"]))
+        self.t_hoops.setChecked(bool(t["hoops_ok"]))
+
+    def _table_shown(self):
+        on = self.source.currentData() not in ("user", "auto")
+        self.tgroup.setVisible(on)
+        beam = self.t_member.currentData() == "beam"
+        shear = self.t_mode.currentData() == "shear"
+        show = {self.t_rho: beam and not shear, self.t_conf: beam and not shear, self.t_close: beam and shear,
+                self.t_p: not beam, self.t_rho_t: not beam, self.t_hoops: not beam,
+                self.t_v: not (beam and shear) and not (not beam and shear)}
+        for lw, w in self.t_rows:
+            vis = show.get(w, True)
+            lw.setVisible(vis)
+            w.setVisible(vis)
+        # the backbone and IO / LS / CP come from the table: shown, not typed
+        for g, tb, boxes in (self.tab_pos, self.tab_neg):
+            tb.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers if on else
+                               QtWidgets.QAbstractItemView.AllEditTriggers)
+            for b in boxes:
+                b.setReadOnly(on)
+        self.def_sf.setEnabled(not on)
+        self.unsym.setEnabled(not on)
+        self.force_label.setText("My (yield moment)" if on else "Force SF")
+        self.force_sf.setToolTip("The member's yield moment: the table's curve is in My" if on else
+                                 "Forces of the table times this (0: the table's forces as they are)")
+
+    def _table_changed(self, *_):
+        if self._loading:
+            return
+        self._table_shown()
+        self._changed()
+
+    def _source_changed(self, *_):
+        if self._loading or self.current is None:
+            return
+        p = self.props[self.current]
+        if self.source.currentData() not in ("user", "auto"):
+            if self.dof.currentText() not in ("M2", "M3"):
+                self.dof.setCurrentText("M3")
+            if not p.force_sf:
+                self.force_sf.setValue(1.0)
+            self.unsym.setChecked(False)
+        self._table_shown()
+        self._changed()
 
     def _table(self, title):
         g = QtWidgets.QGroupBox(title)
@@ -254,7 +373,8 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.list.blockSignals(True)
         self.list.clear()
         for n in sorted(self.props):
-            it = QtWidgets.QListWidgetItem(n + ("  (auto)" if self.props[n].generated else ""))
+            hp = self.props[n]
+            it = QtWidgets.QListWidgetItem(n + ("  (auto)" if hp.generated else "  (table)" if hp.table else ""))
             it.setData(QtCore.Qt.UserRole, n)
             self.list.addItem(it)
         self.list.blockSignals(False)
@@ -265,7 +385,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             self._load(target)
         else:
             self.current = None
-            self.plot.set_data([], message="Add a hinge, or Auto (DPT 1303-57)")
+            self.plot.set_data([], message="Add a hinge (or Assign > Frame > Auto Hinges)")
 
     def _pick(self, _text):
         it = self.list.currentItem()
@@ -297,7 +417,18 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             t.blockSignals(False)
             for b, v in zip(boxes, acc or (0.0, 0.0, 0.0)):
                 b.setValue(v)
-        self.note.setText(p.generated or "Typed (Manual)")
+        ai = self.source.findData("auto")
+        if ai >= 0:
+            self.source.removeItem(ai)
+        if p.generated and not p.table:
+            self.source.addItem("Auto (from the member)", "auto")
+            self.source.setCurrentIndex(self.source.count() - 1)
+        else:
+            i = self.source.findData((p.table or {}).get("standard", "user"))
+            self.source.setCurrentIndex(max(i, 0))
+        self._set_table(p.table)
+        self._table_shown()
+        self.note.setText(p.generated or ("" if p.table else "Typed (Manual)"))
         self._loading = False
         self._refresh()
 
@@ -326,11 +457,37 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             new.update(points_neg=pn, acceptance_neg=an)
         else:
             new.update(points_neg=None, acceptance_neg=None)
+        src = self.source.currentData()
+        if src not in ("user", "auto"):
+            tb = self._table_dict()
+            vals, row = HD.table_values(tb)
+            new.update(points=HD.table_points(vals), deformation_sf=1.0, acceptance=tuple(vals[3:6]),
+                       points_neg=None, acceptance_neg=None, table=tb)
+            if p.generated:
+                p.generated = ""
+            self.t_row.setText(f"{row}: a {vals[0]:.4g}, b {vals[1]:.4g}, c {vals[2]:.3g}, IO {vals[3]:.4g}, "
+                               f"LS {vals[4]:.4g}, CP {vals[5]:.4g}")
+        else:
+            new.update(table={})
         changed = any(getattr(p, k) != v for k, v in new.items())
         for k, v in new.items():
             setattr(p, k, v)
+        if src not in ("user", "auto") and changed:
+            self._show_points(p)
         if changed and p.generated and not p.generated.startswith("Edited"):
             p.generated = "Edited from: " + p.generated
+
+    def _show_points(self, p):
+        g, t, boxes = self.tab_pos
+        t.blockSignals(True)
+        for i, (d, f) in enumerate(p.points[:4]):
+            t.setItem(i, 0, QtWidgets.QTableWidgetItem(f"{d:.6g}"))
+            t.setItem(i, 1, QtWidgets.QTableWidgetItem(f"{f:.6g}"))
+        t.blockSignals(False)
+        for b, v in zip(boxes, p.acceptance or (0.0, 0.0, 0.0)):
+            b.blockSignals(True)
+            b.setValue(v)
+            b.blockSignals(False)
 
     def _changed(self, *_):
         if self._loading:
@@ -373,9 +530,11 @@ class HingePropertiesDialog(QtWidgets.QDialog):
     def add(self):
         self._store()
         n = self._new_name()
-        # (a typical start: normalised by My, a = 0.02, b = 0.04, c = 0.2 - to be typed)
-        self.props[n] = HingeProperty(n, "M3", [(0.0, 1.0), (0.02, 1.1), (0.02, 0.2), (0.04, 0.2)], force_sf=1.0,
-                                      deformation_sf=1.0, acceptance=(0.005, 0.01, 0.02), hysteresis="Takeda")
+        # (from the first standard's table - a conforming beam in flexure - Source: User-defined to type)
+        tb = dict(HD.TABLE_DEFAULTS)
+        vals, _row = HD.table_values(tb)
+        self.props[n] = HingeProperty(n, "M3", HD.table_points(vals), force_sf=1.0, deformation_sf=1.0,
+                                      acceptance=tuple(vals[3:6]), hysteresis="Takeda", table=tb)
         self._fill(n)
 
     def copy(self):
@@ -401,13 +560,6 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.current = None
         self._fill()
 
-    def auto(self):
-        self._store()
-        d = AutoHingesDialog(self.doc, self, selected=self.selected)
-        if d.exec():
-            self.props = copy.deepcopy(dict(self.doc.model.hinge_properties))
-            self._fill()
-
     def accept(self):
         self._store()
         props = self.props
@@ -429,87 +581,225 @@ def _interp(xs, ys, x):
 
 
 # ---------------------------------------------------------------------- assign
+def where_text(rd: float) -> str:
+    """A hinge's place along its member, in words: Start (I), End (J) or a fraction of L."""
+    if rd <= 1e-9:
+        return "Start (I)"
+    if rd >= 1 - 1e-9:
+        return "End (J)"
+    return f"{rd:.2f} L"
+
+
+class MemberSketch(QtWidgets.QWidget):
+    """A member from I to J with its hinges drawn where they are (the selected one larger)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(92)
+        self.hinges: List[tuple] = []  # [(relative distance, label)]
+        self.selected: Optional[int] = None
+
+    def set_hinges(self, hinges, selected=None):
+        self.hinges, self.selected = list(hinges), selected
+        self.update()
+
+    def paintEvent(self, _ev):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        pal = self.palette()
+        fg = pal.color(QtGui.QPalette.WindowText)
+        w, h = self.width(), self.height()
+        x0, x1, y = 40.0, w - 40.0, h / 2.0 - 6
+        p.setPen(QtGui.QPen(fg, 3))
+        p.drawLine(QtCore.QPointF(x0, y), QtCore.QPointF(x1, y))
+        p.setPen(QtGui.QPen(fg, 1))
+        for x, txt in ((x0, "I"), (x1, "J")):
+            p.drawLine(QtCore.QPointF(x, y - 8), QtCore.QPointF(x, y + 8))
+            p.drawText(QtCore.QRectF(x - 20, y - 30, 40, 16), QtCore.Qt.AlignCenter, txt)
+        if not self.hinges:
+            p.drawText(QtCore.QRectF(0, y + 12, w, 18), QtCore.Qt.AlignCenter, "No hinges")
+            return
+        groups: Dict[float, List[str]] = {}
+        for rd, lab in self.hinges:
+            groups.setdefault(round(rd, 4), []).append(lab)
+        sel_rd = round(self.hinges[self.selected][0], 4) if self.selected is not None else None
+        for rd, labs in groups.items():
+            x = x0 + (x1 - x0) * rd
+            r = 8.0 if rd == sel_rd else 6.0
+            p.setPen(QtGui.QPen(QtGui.QColor(200, 30, 30), 2))
+            p.setBrush(QtGui.QColor(255, 255, 255))
+            p.drawEllipse(QtCore.QPointF(x, y), r, r)
+            p.setPen(QtGui.QPen(fg, 1))
+            fm = p.fontMetrics()
+            for k, lab in enumerate(labs):
+                tw = fm.horizontalAdvance(lab) + 6
+                xl = min(max(x - tw / 2, 2), w - tw - 2)
+                p.drawText(QtCore.QRectF(xl, y + 12 + k * (fm.height()), tw, fm.height()), QtCore.Qt.AlignCenter, lab)
+
+
 class AssignHingesDialog(QtWidgets.QDialog):
-    """Assign > Frame > Hinges: the hinges of the frames picked (property, relative distance)."""
+    """Assign > Frame > Hinges (Manual): pick a hinge property and where it goes on the frames
+    picked - both ends, the start, the end or a place along them - Add; the list below is what the
+    frames get (owner, 20 Dec 2026: the earlier table of property / relative distance was hard to
+    follow).  Auto is its own command (Assign > Frame > Auto Hinges)."""
+
+    WHERE = (("Both ends", "both"), ("Start (I)", "i"), ("End (J)", "j"), ("At", "at"))
 
     def __init__(self, doc, frames: Sequence[str], parent=None):
         super().__init__(parent)
         self.doc, self.frames = doc, [f for f in frames if f in doc.model.frames]
         self.setWindowTitle("Frame Hinges")
-        self.resize(560, 420)
+        self.resize(560, 520)
         v = QtWidgets.QVBoxLayout(self)
-        v.addWidget(QtWidgets.QLabel(f"{len(self.frames)} frame(s) picked"))
-        self.table = QtWidgets.QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Hinge property", "Relative distance"])
-        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        v.addWidget(self.table, 1)
+        names = ", ".join(self.frames[:6]) + (" ..." if len(self.frames) > 6 else "")
+        v.addWidget(QtWidgets.QLabel(f"Frames: {names} ({len(self.frames)})"))
+        self.sketch = MemberSketch()
+        v.addWidget(self.sketch)
+
+        g = QtWidgets.QGroupBox("Add a hinge")
+        f = QtWidgets.QGridLayout(g)
+        f.addWidget(QtWidgets.QLabel("Property"), 0, 0)
+        self.prop = QtWidgets.QComboBox()
+        f.addWidget(self.prop, 0, 1, 1, 3)
+        self.define_btn = QtWidgets.QPushButton("Define...")
+        self.define_btn.setAutoDefault(False)
+        self.define_btn.clicked.connect(self.define)
+        f.addWidget(self.define_btn, 0, 4)
+        f.addWidget(QtWidgets.QLabel("Where"), 1, 0)
+        self.where = QtWidgets.QButtonGroup(self)
+        for k, (text, key) in enumerate(self.WHERE):
+            b = QtWidgets.QRadioButton(text)
+            b.setProperty("where", key)
+            self.where.addButton(b, k)
+            f.addWidget(b, 1, 1 + k)
+        self.where.button(0).setChecked(True)
+        self.at = QtWidgets.QDoubleSpinBox()
+        self.at.setRange(0.0, 1.0)
+        self.at.setDecimals(2)
+        self.at.setSingleStep(0.05)
+        self.at.setValue(0.5)
+        self.at.setSuffix(" L")
+        self.at.setToolTip("0 = start (I), 1 = end (J)")
+        f.addWidget(self.at, 2, 4)
+        self.where.idToggled.connect(lambda *_: self.at.setEnabled(self._where() == "at"))
+        self.at.setEnabled(False)
+        self.add_btn = QtWidgets.QPushButton("Add")
+        self.add_btn.setAutoDefault(False)
+        self.add_btn.clicked.connect(self.add)
+        f.addWidget(self.add_btn, 3, 4)
+        self.empty = QtWidgets.QLabel("No hinge properties yet: Define... (or Assign > Frame > Auto Hinges).")
+        self.empty.setWordWrap(True)
+        f.addWidget(self.empty, 3, 0, 1, 4)
+        v.addWidget(g)
+
+        v.addWidget(QtWidgets.QLabel("Hinges on these frames"))
+        self.list = QtWidgets.QTreeWidget()
+        self.list.setRootIsDecorated(False)
+        self.list.setHeaderLabels(["Where", "Property", "DOF"])
+        self.list.currentItemChanged.connect(lambda *_: self._draw())
+        v.addWidget(self.list, 1)
         row = QtWidgets.QHBoxLayout()
-        for text, slot in (("Add", self._add_row), ("Remove", self._remove_row)):
+        for text, slot in (("Remove", self.remove), ("Remove all", self.clear)):
             b = QtWidgets.QPushButton(text)
             b.setAutoDefault(False)
             b.clicked.connect(slot)
             row.addWidget(b)
         row.addStretch(1)
-        self.auto_btn = QtWidgets.QPushButton("Auto (DPT 1303-57)...")
-        self.auto_btn.setAutoDefault(False)
-        self.auto_btn.clicked.connect(self.auto)
-        row.addWidget(self.auto_btn)
         v.addLayout(row)
-        self.mode = QtWidgets.QComboBox()
-        self.mode.addItems(["Replace the frames' hinges", "Add to them"])
-        v.addWidget(self.mode)
+        self.replace = QtWidgets.QCheckBox("Replace the frames' current hinges")
+        v.addWidget(self.replace)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+
+        self.items: List[FrameHingeAssignment] = []
         first = doc.model.frames[self.frames[0]].hinges if self.frames else []
-        same = all([(h.property, h.relative_distance) for h in doc.model.frames[f].hinges]
-                   == [(h.property, h.relative_distance) for h in first] for f in self.frames)
-        for h in (first if same else []):
-            self._add_row(h.property, h.relative_distance)
+        same = all([(h.property, h.relative_distance) for h in doc.model.frames[fr].hinges]
+                   == [(h.property, h.relative_distance) for h in first] for fr in self.frames)
+        if same:
+            # the list is what they have: OK replaces it with the list as edited
+            self.items = [FrameHingeAssignment(h.property, h.relative_distance) for h in first]
+            self.replace.setChecked(True)
+            self.replace.setVisible(False)
+        else:
+            self.replace.setText("The frames have different hinges: replace them (else the list is added)")
+        self._props()
+        self._fill()
 
-    def _add_row(self, prop: str = "", rd: float = 0.0):
-        if isinstance(prop, bool):
-            prop = ""
-        r = self.table.rowCount()
-        self.table.insertRow(r)
-        cb = QtWidgets.QComboBox()
-        cb.addItems(sorted(self.doc.model.hinge_properties))
-        if prop:
-            cb.setCurrentText(prop)
-        sp = QtWidgets.QDoubleSpinBox()
-        sp.setRange(0.0, 1.0)
-        sp.setDecimals(3)
-        sp.setSingleStep(0.05)
-        sp.setValue(rd)
-        self.table.setCellWidget(r, 0, cb)
-        self.table.setCellWidget(r, 1, sp)
+    # ---- helpers
+    def _where(self) -> str:
+        b = self.where.checkedButton()
+        return b.property("where") if b else "both"
 
-    def _remove_row(self):
-        r = self.table.currentRow()
-        if r >= 0:
-            self.table.removeRow(r)
+    def _props(self, select: str = ""):
+        cur = select or self.prop.currentText()
+        self.prop.clear()
+        hp = self.doc.model.hinge_properties
+        for n in sorted(hp):
+            self.prop.addItem(n)
+        if cur and self.prop.findText(cur) >= 0:
+            self.prop.setCurrentText(cur)
+        has = self.prop.count() > 0
+        self.add_btn.setEnabled(has)
+        self.empty.setVisible(not has)
+
+    def _fill(self):
+        self.items.sort(key=lambda h: (h.relative_distance, h.property))
+        self.list.clear()
+        hp = self.doc.model.hinge_properties
+        for h in self.items:
+            dof = getattr(hp.get(h.property), "dof", "") if h.property in hp else "?"
+            self.list.addTopLevelItem(QtWidgets.QTreeWidgetItem([where_text(h.relative_distance), h.property, dof]))
+        self._draw()
+
+    def _draw(self):
+        it = self.list.currentItem()
+        sel = self.list.indexOfTopLevelItem(it) if it is not None else None
+        self.sketch.set_hinges([(h.relative_distance, h.property) for h in self.items], sel)
+
+    # ---- actions
+    def add(self):
+        p = self.prop.currentText()
+        if not p:
+            return
+        w = self._where()
+        rds = {"both": [0.0, 1.0], "i": [0.0], "j": [1.0], "at": [round(self.at.value(), 4)]}[w]
+        for rd in rds:
+            if not any(h.property == p and abs(h.relative_distance - rd) < 1e-9 for h in self.items):
+                self.items.append(FrameHingeAssignment(p, rd))
+        self._fill()
+
+    def remove(self):
+        it = self.list.currentItem()
+        if it is None:
+            return
+        del self.items[self.list.indexOfTopLevelItem(it)]
+        self._fill()
+
+    def clear(self):
+        self.items = []
+        self._fill()
+
+    def define(self):
+        before = set(self.doc.model.hinge_properties)
+        HingePropertiesDialog(self.doc, self, selected=self.frames).exec()
+        new = sorted(set(self.doc.model.hinge_properties) - before)
+        self._props(new[0] if new else "")
+        self.items = [h for h in self.items if h.property in self.doc.model.hinge_properties]
+        self._fill()
 
     def rows(self):
-        out = []
-        for r in range(self.table.rowCount()):
-            p = self.table.cellWidget(r, 0).currentText()
-            if p:
-                out.append(FrameHingeAssignment(p, self.table.cellWidget(r, 1).value()))
-        return out
-
-    def auto(self):
-        d = AutoHingesDialog(self.doc, self, selected=self.frames)
-        if d.exec():
-            super().accept()
+        return [FrameHingeAssignment(h.property, h.relative_distance) for h in self.items]
 
     def accept(self):
-        rows, frames, replace = self.rows(), list(self.frames), self.mode.currentIndex() == 0
+        rows, frames, replace = self.rows(), list(self.frames), self.replace.isChecked()
 
         def change(m):
-            for f in frames:
-                fr = m.frames[f]
-                fr.hinges = (list(rows) if replace else list(fr.hinges) + list(rows))
+            for fr in frames:
+                f = m.frames[fr]
+                f.hinges = list(rows) if replace else list(f.hinges) + [h for h in rows if not any(
+                    h.property == o.property and abs(h.relative_distance - o.relative_distance) < 1e-9 for o in f.hinges)]
         self.doc.edit(change)
         super().accept()
 

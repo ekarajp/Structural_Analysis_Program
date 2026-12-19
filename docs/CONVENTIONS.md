@@ -456,7 +456,16 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
 - Define > Nonlinear Hinges > Frame Hinges: hinge properties typed by hand - DOF, Force SF,
   Deformation SF, backbone B-C-D-E (plastic deformation / SF, force / SF), IO / LS / CP, its own
   negative side (Wall Hinges: planned). Define holds the properties; Assign puts them on members.
-  Assign > Frame > Hinges: property and relative distance per frame picked (replace or add).
+  Source: User-defined (typed) or a standard's table (owner, 20 Dec 2026: ready values) - DPT
+  1303-57 Table 7.3-1 (concrete beams: flexure by (rho - rho')/rho_bal, C / NC, V / (bw d sqrt f'c);
+  shear by stirrups <= d/2) or Table 7.3-2 (concrete columns: P / (Ag f'c), rho = Av / (bw s),
+  V / (bw d sqrt f'c); shear rows; hoops above 0.7), primary / secondary; a, b, c and IO / LS / CP
+  from the table (shown, not typed), B-C flat, the curve in My (typed). Other standards are offered
+  once read from their source documents (`hinges_dpt1303.TABLE_STANDARDS`). An Auto hinge shows
+  Source "Auto (from the member)". No Auto button in Define or in Assign > Hinges.
+  Assign > Frame > Hinges: a property, where (both ends, start, end, at x L), Add; the list is what
+  the frames get (the frames with different hinges: added unless Replace is ticked); a sketch of
+  the member shows the hinges.
 - Assign > Frame > Auto Hinges (DPT 1303-57) (the frames picked, or all) makes RC hinges from the
   bars the members carry:
   - beams: M3 at both ends, Mn+ and Mn- of the section (phi 1, 7.2.2.2) at specified strength x the
