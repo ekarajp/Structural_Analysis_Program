@@ -257,7 +257,8 @@ def test_assign_window_add_where(app, monkeypatch):
     a.add()
     a.add()  # (the same again: not doubled)
     assert [x.relative_distance for x in a.items] == [0.0, 0.25, 1.0]
-    assert [a.list.topLevelItem(i).text(0) for i in range(3)] == ["Start (I)", "0.25 L", "End (J)"]
+    # (22 Dec 2026) "At" is along the clear length (as ETABS's Relative to clear length): said so
+    assert [a.list.topLevelItem(i).text(0) for i in range(3)] == ["Start (I)", "0.25 clear L", "End (J)"]
     a.accept()
     assert [(h.property, h.relative_distance) for h in m.frames["B0"].hinges] == [("H1", 0.0), ("H1", 0.25), ("H1", 1.0)]
     assert [(h.property, h.relative_distance) for h in m.frames["C0"].hinges] == [

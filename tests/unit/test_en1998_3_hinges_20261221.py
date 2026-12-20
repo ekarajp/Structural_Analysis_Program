@@ -154,7 +154,10 @@ def test_define_source_en_takes_each_member(app):
     sp, _ = EN.member_hinge(doc.model, "C0", "I", "M3", p.table)
     assert sp.nu == pytest.approx(0.05, rel=1e-9) and sp.My == pytest.approx(HD.mn_at(cs, 0.05 * cs.Ag * cs.fc, 0.0))
     g = HG.GeneratedHingesDialog(doc.model)
-    assert g.table.horizontalHeaderItem(7).text() == "Rotations (rad)" and "NC" in g.table.item(0, 7).text()
+    # (22 Dec 2026) the limits it is built with, read only, named as EN 1998-3 names them (was a text column)
+    lab = [g.detail.item(i, 0).text() for i in range(g.detail.rowCount())]
+    k = lab.index("NC plastic (rad)")
+    assert float(g.detail.item(k, 1).text()) > 0 and "DL plastic (rad)" in lab
     # the analysis builds it from the member: the hinge's B and its NC plastic rotation
     from structstudio.engine.nonlinear.builder import NonlinearBuilder
     from structstudio.engine.assembly import Assembler

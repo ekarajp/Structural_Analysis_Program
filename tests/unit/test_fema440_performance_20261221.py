@@ -473,7 +473,7 @@ def test_hinge_results_names_ranges_by_standard_and_opens_the_check(std, expect,
     doc.results = res
     d = HG.HingeResultsDialog(doc)
     cols = [d.table.horizontalHeaderItem(i).text() for i in range(d.table.columnCount())]
-    kr = next(i for i, c in enumerate(cols) if c.startswith("Range") or c == "Performance")
+    kr = next(i for i, c in enumerate(cols) if c in ("Status", "Performance") or c.startswith("Range"))
     seen = {d.table.item(i, kr).text() for i in range(d.table.rowCount())} - {""}
     assert seen and seen <= expect and not seen & refuse
     pc = d.performance_check()

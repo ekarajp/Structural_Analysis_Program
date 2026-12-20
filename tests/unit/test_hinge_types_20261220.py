@@ -256,7 +256,10 @@ def test_define_window_brittle_extra_points_after_e_and_generated(app, monkeypat
     m.frames["B0"].hinges = [FrameHingeAssignment("H3", 0.0), FrameHingeAssignment("H3", 1.0)]
     g = HG.GeneratedHingesDialog(m)
     assert g.table.rowCount() == 2 and g.table.item(0, 0).text() == "B0H1"
-    assert float(g.table.item(0, 5).text()) > 0
+    # (22 Dec 2026) the yield force it is built with: in the read-only detail of the hinge picked (was column 5)
+    lab = [g.detail.item(i, 0).text() for i in range(g.detail.rowCount())]
+    k = next(i for i, x in enumerate(lab) if x.startswith("Yield force B"))
+    assert float(g.detail.item(k, 1).text()) > 0
     # the whole thing analyses (B0 hinges with My from the bars)
     from structstudio import analyze
     m.add_load_pattern("Lx") if "Lx" not in m.load_patterns else None
@@ -303,7 +306,10 @@ def test_hinge_categories_and_marks_on_the_deformed_shape(app):
     acts = scene.build_hinge_state_actors(m, res, "PUSH", 1.0, scheme="state")
     import vtk
     texts = [a.GetInput() for a in acts if isinstance(a, vtk.vtkTextActor)]
-    assert texts == ["Hinges by state (number of hinges)", ">E   1"]
+    # (22 Dec 2026) State and Status named apart, the count said to be of hinges, the step of how many
+    import re
+    assert re.fullmatch(r"Hinge state \(B, C, D, E\): number of hinges, step (\d+) of \1", texts[0])
+    assert texts[1:] == [">E   1"]
     # the legend at the top left, clear of the axes at the bottom left
     assert all(a.GetPosition()[1] > 0.5 for a in acts if isinstance(a, vtk.vtkTextActor))
     dots = [a for a in acts if isinstance(a, vtk.vtkActor) and not isinstance(a, vtk.vtkTextActor)]
@@ -327,8 +333,8 @@ def test_hinge_categories_and_marks_on_the_deformed_shape(app):
     assert len(dots) == 1 and dots[0].GetProperty().GetColor() == pytest.approx(
         tuple(c / 255 for c in HC.rgb("performance", ">CP")))
     texts = [a.GetInput() for a in acts if isinstance(a, vtk.vtkTextActor)]
-    assert texts == ["Hinges by performance (number of hinges)", ">CP   1", "B to IO   1",
-                     "one dot per member end: the most severe"]
+    assert texts[0].startswith("Hinge status (IO, LS, CP): number of hinges, step ")
+    assert texts[1:] == [">CP   1", "B to IO   1", "2 yielded hinges at 1 place: one dot per place, the most severe"]
 
 
 def test_hinge_results_window_plots_the_picked_hinge(app):

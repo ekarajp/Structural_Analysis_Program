@@ -310,7 +310,8 @@ def test_h04_table_and_view_use_one_scheme(app, pushed):
     doc.results = res
     d = HG.HingeResultsDialog(doc)
     cols = [d.table.horizontalHeaderItem(i).text() for i in range(d.table.columnCount())]
-    ir, ist = cols.index("Range"), cols.index("State")
+    # (22 Dec 2026, Codex's ETABS check: the acceptance column is the Status, as ETABS's, was "Range")
+    ir, ist = cols.index("Status"), cols.index("State")
     seen = 0
     for i, r in enumerate(d.rows):
         rng = d.table.item(i, ir).foreground().color().getRgb()[:3]
@@ -490,13 +491,17 @@ def test_h07_headers_and_graph_name_the_quantities(app, pushed):
     doc.results = res
     d = HG.HingeResultsDialog(doc)
     cols = [d.table.horizontalHeaderItem(i).text() for i in range(d.table.columnCount())]
-    assert cols[4:7] == ["Rotation (rad)", "Plastic (rad)", "Moment (kN-m)"]
+    # (22 Dec 2026) the generated name and the place (From I) before them; the title adds the name, the
+    # case and step, and the State and Status there
+    assert cols[3] == "DOF" and cols[1:3] == ["Name", "Property"] and cols[6:9] == ["Rotation (rad)", "Plastic (rad)",
+                                                                                    "Moment (kN-m)"]
     r = d.rows[d.table.currentRow()]
-    assert d.plot.title == f"{r['Frame']} / {r['Hinge']} / {r['DOF']} / {r['End']}"
+    assert d.plot.title.startswith(f"{r['Frame']} / {r['Hinge']} / {r['DOF']} / {r['End']} \u00b7 {r['Name']} \u00b7 ")
+    assert "State " in d.plot.title and "Status " in d.plot.title
     assert d.plot.xlabel == "Rotation (rad)" and d.plot.ylabel == "Moment (kN-m)"
     import re
     assert not any(re.fullmatch(r"-?0\.0+", d.table.item(i, j).text()) for i in range(d.table.rowCount())
-                   for j in range(4, 7))
+                   for j in range(6, 9))
 
 
 def test_h07_plot_keeps_marks_and_legend_inside(app):

@@ -491,9 +491,42 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
     built (`hinges_dpt1303.member_yield`: beams at P 0, columns at the table row's P / (Ag f'c));
     Define > Generated... lists them by frame + H + number (ETABS's generated names); a member without
     bars says why.
-  Assign > Frame > Hinges: a property, where (both ends, start, end, at x L), Add; the list is what
+  Assign > Frame > Hinges: a property, where (both ends, start, end, At), Add; the list is what
   the frames get (the frames with different hinges: added unless Replace is ticked); a sketch of
   the member shows the hinges.
+- Hinge workflow after Codex's check of ETABS Ultimate 21.1.0 (22 Dec 2026, report
+  Codex-ETABS-Hinge-UI; the ETABS files and pictures stay on G:, none in the repository):
+  - Place (`FrameHingeAssignment.location`, `distance`; `engine.nonlinear.hinge_place`): At is
+    "Relative to clear length" (0 the face at I, 1 the face at J; the clear length is between the
+    end offsets), "Distance from I-end offset" or "Distance from J-end offset" (a length, in the
+    unit shown). What was typed is kept, with the relative place it gave on each frame. The
+    analysis recomputes the place from the distance (end offsets may change) and, as before, puts
+    the hinge at the nearest element end, warning beyond 2 % of the clear length. Changed on purpose:
+    a relative place between the ends was along the whole length (joint to joint), now along the
+    clear length (as ETABS); 0 and 1 are where they were (the member's end elements). Reversing a
+    frame swaps from I / from J; cutting a frame makes its hinges relative (where they were).
+  - Assign's Check tab, before OK: every hinge each frame will have - generated name (frame + H +
+    number in its list, as ETABS's B10H1), property, as given, relative place, distance from the
+    I joint and clear length (unit in the header) - and the count of frames and hinges; a place
+    beyond a frame's clear length is red and OK refuses it (which frame, which hinge).
+  - Generated Hinges (Define > Frame Hinges > Generated...; read only): every hinge the analysis
+    builds, traced to frame, end, DOF, property and source, with where it falls; the hinge picked
+    shows the curve (plastic deformation, force: + and -), Force SF, Deformation SF, the yield
+    force at B and IO / LS / CP (plastic, and / SF; DL / SD / NC for EN 1998-3; force / maximum
+    for a brittle hinge) the analysis builds it with (`NonlinearBuilder.hinge(...).used`; a hinge
+    from its member: that member end's My). Nothing there is edited: change the property.
+  - Hinge Results: State (part of the curve, A-B ... >E) and Status (acceptance, <IO ... >CP;
+    was "Range") in their own columns; Name (generated) and From I (unit) per hinge; filters by
+    frame and hinge; This step or All steps (each hinge's steps together); Colours: Status or State
+    for the graph's mark and the model window; "Same in model window" (the window opened from the
+    menu stays beside the model window, which shows the case, step and colours picked) so view,
+    graph and table are of one case and step. The graph's title names the case, step, State and
+    Status of the mark. The summary counts hinges and, when fewer, the places (member ends) they
+    are at; the 3D legend says "Hinge status (IO, LS, CP)" or "Hinge state (B, C, D, E)", "number
+    of hinges", the step of how many, and "N yielded hinges at M places: one dot per place".
+  - Keyboard: Enter in a field never presses OK (the program's guard; Add / Define / Remove /
+    Performance Check are not default buttons); Tab goes in reading order (property, Define, Where,
+    the place, Add, the lists, Remove, OK).
 - Assign > Frame > Auto Hinges (DPT 1303-57, EN 1998-3, ASCE 41) (the frames picked, or all) makes RC hinges from the
   bars the members carry:
   - beams: M3 at both ends, Mn+ and Mn- of the section (phi 1, 7.2.2.2) at specified strength x the
@@ -557,7 +590,7 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   geometric nonlinearity, start case chosen from lists.
 - Hinge colours (`app.hinge_colours`, one table for the model window, Hinge Results and the
   pushover table), one scheme at a time (Display > Deformed Shape, "Hinges"): by performance
-  (the Range: No IO/LS/CP, B to IO, IO to LS, LS to CP, >CP) or by state (B to C, C to D, D to E,
+  (the Status - was "Range": No IO/LS/CP, B to IO, IO to LS, LS to CP, >CP) or by state (B to C, C to D, D to E,
   >E); A to B (elastic) not drawn, grey in the tables; no yellow. The legend at the top left
   counts hinges (not dots). Each dot inside its own member (owner, 20 Dec 2026: the column's
   hinge under the beam, the beam's beside the column - not one dot at the joint): 10 % of the
