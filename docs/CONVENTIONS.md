@@ -551,7 +551,9 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   counts hinges (not dots). Each dot inside its own member (owner, 20 Dec 2026: the column's
   hinge under the beam, the beam's beside the column - not one dot at the joint): 10 % of the
   flexible span from its end, at most 2.5 % of the model's size, on the deformed chord; one dot
-  per member end (M2 and M3 there: the most severe). The shape is the case's last step.
+  per member end (M2 and M3 there: the most severe). The shape is the case's last step, or the
+  step typed in Display > Deformed Shape ("Step of a pushover", 0 the last; 21 Dec 2026): the
+  dots and the legend are that step's.
 - EN 1998-3 Annex A hinges (21 Dec 2026, read from BS EN 1998-3:2005 + AC1): Auto (Standard "EN
   1998-3") and Define > Frame Hinges (Source "EN 1998-3 Annex A (from each member)": the values of
   each member end, worked out for the analysis; Generated... lists them). Per end and direction:
@@ -561,12 +563,14 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   suits analyses in plastic rotations) - or by (A.1) less theta_y (gamma_el 1.5 / 1.0); without
   detailing for earthquake resistance / 1.2 (A.3.2.2(3)); alpha by (A.2) (the bars restrained: the
   corners and one per tie leg), rho_sx = legs parallel to the load x leg area / (b sh), rho_d = 0;
-  SD = 3/4 theta_u (A.3.2.3), DL = theta_y (A.3.2.4) - DL, SD, NC shown as IO, LS, CP (plastic: 0,
+  SD = 3/4 theta_u (A.3.2.3), DL = theta_y (A.3.2.4) - kept as IO, LS, CP and named DL, SD, NC in
+  Hinge Results and the 3D legend when the hinge is of EN 1998-3 (plastic: 0,
   3/4 theta_u - theta_y, theta_pl). The curve: B at My, flat to NC, then all strength lost (the
   standard gives no residual). Not from the standard (said in the notes): phi_y of a cracked
   elastic section at the first tension bar's yield; w, w' on b d (only w'/w and the 0.01 floors
   enter); Lv = 0.5 x the clear length (A.3.2.4(5)); the compression layer of bars for w', the
-  rest (tension and web) for w. Not made: shear (A.3.3), lap splices (A.3.2.2(4), A.3.2.4(3)),
+  rest (tension and web) for w. Shear (A.3.3.1): in the Performance Check (below). Not made: lap
+  splices (A.3.2.2(4), A.3.2.4(3)),
   smooth bars, walls (A.11), FRP / jackets (A.4).
 - P-M hinges (21 Dec 2026): an M2 / M3 hinge of a concrete column may follow its axial force
   (`HingeProperty.pm_interaction`; Define > Frame Hinges, "P-M interaction"): the curve's moments
@@ -587,6 +591,31 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   over the hinge length (0: half the depth) at the member end (force-based element, plastic-hinge
   integration, as the fiber hinges before). The hinge's state is B to C once it has plastic
   rotation; IO / LS / CP as plastic rotations typed.
+- Performance Check (21 Dec 2026; Hinge Results > Performance Check..., Static Pushover Curve >
+  Check at dt...): the members with hinges at a step of a pushover against a level (IO / LS / CP;
+  EN 1998-3: DL / SD / NC). Flexure: the worst range of the member's hinges within the level.
+  Shear, for members whose hinges Auto made (`HingeProperty.source_info` keeps the standard, the
+  member kind and the factors): the demand |V2| (M3) or |V3| (M2) at the end face at the step
+  (`Results.frame_end_forces_at`: the element end forces saved with each step when Save Steps is
+  Multiple, the case's member loads at their final scale; N compression +); the capacity by
+  EN 1998-3 (A.12) with Vw of (A.13) - mu_pl = the hinge's plastic rotation / theta_y, x the
+  compression depth at Mn(N), rho_tot on b h, Ac = bw d, gamma_el 1.15 primary / 1.0 - and for
+  columns with Lv/h <= 2 the lower of it and (A.16); or as DPT Auto works out shear control
+  (columns: Eq. 7.3-1 with k = 1; beams: Vc + Vs). The partial factors of EN 1998-1 5.2.4 are not
+  applied (not at hand; said in the row). A member is OK when flexure and every shear check are.
+  At dt: the first step at or past dt (states not interpolated). A tool for the engineer, not a
+  certified assessment.
+- FEMA 440 (21 Dec 2026, read from FEMA 440 (2005)): in Static Pushover Curve, Method "FEMA 440
+  equivalent linearization (Ch. 6)" - Procedure A (6.4, 6.6: the next trial is the average of the
+  last trial and its result): capacity spectrum Sd = D / C0, Sa = V / (Cm W); a bilinear ending at
+  the trial point (Figure 6-7; ATC-40, which the figure refers to, not at hand: its first slope by
+  the secant at 0.6 ay and equal areas, as DPT Figure 5.3-1); beta_eff (6-4 to 6-6), Teff / T0
+  (6-10 to 6-12), B (6-17) on the 5 % spectrum (a spectrum function is needed; a typed Sa is
+  refused); notes when T0 is outside 0.2 to 2.0 s, mu > 10 or the point is past the curve. The
+  1.5 dt rule of DPT 5.3.3.2.1 is not applied to this method. Both methods add the strength limit
+  of 4.4: alpha_e = alpha_P-Delta + lambda (alpha_2 - alpha_P-Delta) (4-1; lambda 0.2 / 0.8 typed,
+  alpha_P-Delta typed, default 0), alpha_2 the slope from the peak to 0.6 Vy (Figure 4-3; to the
+  curve's end when it does not fall so far: a bound), R_max (4-2, 4-3) against R.
 - Hinge Results: the units in the headers (Rotation (rad), Moment (kN-m) ...; a Units column
   when the DOFs are mixed), the force of P / V hinges in force units, numbers with significant
   digits (never -0.00000), the graph titled Frame / Hinge / DOF / End with Moment-Rotation (or
