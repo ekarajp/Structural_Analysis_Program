@@ -469,8 +469,9 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.t_detail.setToolTip("Without: (A.1) and (A.3) divided by 1.2 (A.3.2.2(3))")
         self.t_expr = combo((("(A.3) plastic part", "A.3"), ("(A.1) total", "A.1")))
         self.t_expr.setToolTip("NC capacity: (A.3) its plastic part (suits hinges), or (A.1) the total less theta_y")
-        self.t_av = spin(0.0, 1.0, 0, 1.0, "av of (A.10a): 1 when shear cracking precedes flexural yielding "
-                                           "(My > Lv VR,c, EN 1992-1-1 6.2.2(1)), else 0")
+        self.t_av = spin(-1.0, 1.0, 0, 1.0, "av of (A.10a): 1 when shear cracking precedes flexural yielding "
+                                            "(My > Lv VR,c, EN 1992-1-1 6.2.2(1)), else 0; Auto: worked out at each end")
+        self.t_av.setSpecialValueText("Auto")
         self.t_lv = spin(0.1, 1.0, 2, 0.05, "Shear span Lv = this x the clear length (0.5: double curvature)")
         self.yield_member = check("Yield force from the member (its bars)")
         self.yield_member.setToolTip("My of each member end it is assigned to, worked out for the analysis "
@@ -1288,17 +1289,25 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.standard = QtWidgets.QComboBox()
         self.standard.addItem("DPT 1303-57 (Tables 7.3-1, 7.3-2)", HD.SOURCE)
         self.standard.addItem("EN 1998-3 (Annex A)", "EN 1998-3")
+        self.standard.addItem("ASCE 41-06 (Tables 6-7, 6-8)", "ASCE 41-06")
+        self.standard.addItem("ASCE 41-13 (Tables 10-7, 10-8)", "ASCE 41-13")
+        self.asce_detail = QtWidgets.QComboBox()
+        self.asce_detail.addItem("ACI 318 seismic, 135-degree hooks", "135")
+        self.asce_detail.addItem("Closed hoops, 90-degree hooks", "90")
+        self.asce_detail.addItem("Other (lap-spliced ...)", "other")
+        self.asce_detail.setToolTip("ASCE 41-13 Table 10-11: the columns' transverse reinforcement details")
         self.en_expr = QtWidgets.QComboBox()
         self.en_expr.addItem("(A.3) plastic part", "A.3")
         self.en_expr.addItem("(A.1) total less theta_y", "A.1")
         self.en_detail = QtWidgets.QCheckBox("Detailing for earthquake resistance (else / 1.2, A.3.2.2(3))")
         self.en_detail.setChecked(bool(getattr(m.design.concrete_frame, "seismic", False)))
         self.en_av = QtWidgets.QDoubleSpinBox()
-        self.en_av.setRange(0.0, 1.0)
+        self.en_av.setRange(-1.0, 1.0)
+        self.en_av.setSpecialValueText("Auto")
         self.en_av.setDecimals(0)
         self.en_av.setValue(1.0)
         self.en_av.setToolTip("av of (A.10a): 1 when shear cracking precedes flexural yielding (My > Lv VR,c, EN "
-                              "1992-1-1 6.2.2(1) - not worked out here), else 0")
+                              "1992-1-1 6.2.2(1)), else 0; Auto: worked out at each member end")
         self.en_lv = QtWidgets.QDoubleSpinBox()
         self.en_lv.setRange(0.1, 1.0)
         self.en_lv.setDecimals(2)
@@ -1335,6 +1344,8 @@ class AutoHingesDialog(QtWidgets.QDialog):
                        ("Lv / clear length", self.en_lv)):
             f1.addRow(lab, w)
             self.en_rows.append((f1.labelForField(w), w))
+        f1.addRow("Column hoops", self.asce_detail)
+        self.asce_rows = [(f1.labelForField(self.asce_detail), self.asce_detail)]
         self.standard.currentIndexChanged.connect(self._standard_changed)
         f1.addRow("fy factor", self.fy_f)
         f1.addRow("f'c factor", self.fc_f)
@@ -1400,14 +1411,27 @@ class AutoHingesDialog(QtWidgets.QDialog):
         v.addWidget(bb)
 
     def _standard_changed(self, *_):
-        en = str(self.standard.currentData()).startswith("EN")
+        std = str(self.standard.currentData())
+        en = std.startswith("EN")
         for lab, w in self.en_rows:
             w.setVisible(en)
             if lab is not None:
                 lab.setVisible(en)
+        for lab, w in getattr(self, "asce_rows", []):
+            w.setVisible(std == "ASCE 41-13")
+            if lab is not None:
+                lab.setVisible(std == "ASCE 41-13")
+        if std.startswith("ASCE"):
+            self.info.setText(
+                f"{std}: beams {'Table 6-7' if std.endswith('06') else 'Table 10-7'}, columns "
+                f"{'Table 6-8' if std.endswith('06') else 'Tables 10-8 and 10-11 (Vp/Vo, hoop details)'}, from the "
+                "bars given in the model; factors: expected / lower-bound strength (Table "
+                f"{'6-4' if std.endswith('06') else '10-1'}: f'c 1.50, fy 1.25); the gravity forces from a linear "
+                "analysis of QG.")
+            return
         self.info.setText(
             "EN 1998-3 Annex A from the bars, ties and shear span of each member end: theta_y (A.10a), NC, SD = 3/4 "
-            "theta_u, DL = theta_y (shown as IO, LS, CP); the strengths times the factors (mean / confidence factor); "
+            "theta_u, DL = theta_y (kept as IO, LS, CP, named DL, SD, NC); the strengths times the factors (mean / confidence factor); "
             "the gravity forces from a linear analysis of QG." if en else
             "Beams: Table 7.3-1, columns: Table 7.3-2 of DPT 1303-57, from the bars given in the model; the gravity "
             "forces from a linear analysis of QG.")
@@ -1460,7 +1484,8 @@ class AutoHingesDialog(QtWidgets.QDialog):
                              fc_factor=self.fc_f.value(), replace=self.replace.isChecked(),
                              pm_columns=self.pm_cols.isChecked(), standard=self.standard.currentData(),
                              en_expression=self.en_expr.currentData(), en_detailing=self.en_detail.isChecked(),
-                             en_av=self.en_av.value(), en_lv_ratio=self.en_lv.value())
+                             en_av=self.en_av.value(), en_lv_ratio=self.en_lv.value(),
+                             asce_detail=self.asce_detail.currentData())
         frames = self.frames()
         m = self.doc.model
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
@@ -1642,7 +1667,40 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         # (21 Dec 2026) the method; FEMA 440 4.4 strength limit for both
         self.t_method = QtWidgets.QComboBox()
         self.t_method.addItem("DPT 1303-57 (Eq. 5.3-8)", "dpt")
+        # (22 Dec 2026) read from the standards: the same coefficient method in ASCE/SEI 41-06 / 41-13
+        self.t_method.addItem("ASCE 41-06 coefficient method (Eq. 3-14)", "asce06")
+        self.t_method.addItem("ASCE 41-13 coefficient method (Eq. 7-28)", "asce13")
         self.t_method.addItem("FEMA 440 equivalent linearization (Ch. 6)", "el")
+        self.t_method.addItem("EN 1998-1 N2 (Annex B)", "n2")
+        self.t_tc = QtWidgets.QDoubleSpinBox()
+        self.t_tc.setRange(0.0, 10.0)
+        self.t_tc.setDecimals(3)
+        self.t_tc.setSuffix(" s")
+        self.t_tc.setToolTip("Tc of the elastic spectrum (EN 1998-1 Tables 3.2 / 3.3 or the National Annex): typed")
+        self.t_mech = QtWidgets.QComboBox()
+        self.t_mech.addItem("At the peak base shear", "peak")
+        self.t_mech.addItem("At the last point", "end")
+        self.t_mech.addItem("Iterate dm* = dt* (B.5, optional)", "iterate")
+        self.t_mech.setToolTip("d_m*: where the plastic mechanism forms (B.3) - the program's choice is shown")
+        self.t_cap = QtWidgets.QCheckBox("d_t* not above 3 d_et* (AC1)")
+        self.t_cap.setChecked(True)
+        self.t_c0_kind = QtWidgets.QComboBox()
+        from ..design.target_dpt1303 import C0_KINDS
+        for i_, k_ in enumerate(C0_KINDS):
+            self.t_c0_kind.addItem(k_, i_)
+        self.t_stories = QtWidgets.QSpinBox()
+        self.t_stories.setRange(1, 200)
+        self.t_stories.setPrefix("stories ")
+        self.t_c0_btn = QtWidgets.QPushButton("C0 from table")
+        self.t_c0_btn.setAutoDefault(False)
+        self.t_c0_btn.setToolTip("ASCE 41-06 Table 3-2 / 41-13 Table 7-5 (the same values), interpolated")
+        self.t_c0_btn.clicked.connect(self._c0_from_table)
+        self.t_c0_row = QtWidgets.QWidget()
+        c0r = QtWidgets.QHBoxLayout(self.t_c0_row)
+        c0r.setContentsMargins(0, 0, 0, 0)
+        c0r.addWidget(self.t_c0_kind, 1)
+        c0r.addWidget(self.t_stories)
+        c0r.addWidget(self.t_c0_btn)
         self.t_beta0 = QtWidgets.QDoubleSpinBox()
         self.t_beta0.setRange(0.5, 20.0)
         self.t_beta0.setDecimals(1)
@@ -1664,9 +1722,13 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         f.addRow("Sa", self.t_sa_src)
         f.addRow("", self.t_sa)
         f.addRow("C0", self.t_c0)
+        f.addRow("C0 table", self.t_c0_row)
         f.addRow("Cm", self.t_cm)
         f.addRow("R < 1", self.t_r1)
         f.addRow("beta_0", self.t_beta0)
+        f.addRow("Tc", self.t_tc)
+        f.addRow("d_m*", self.t_mech)
+        f.addRow("", self.t_cap)
         f.addRow("Site", self.t_lambda)
         f.addRow("alpha P-Delta", self.t_apd)
         self._form = f
@@ -1693,24 +1755,36 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         self.t_out.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         f.addRow(self.t_out)
         self.t_sa_src.currentIndexChanged.connect(lambda *_: self.t_sa.setEnabled(not self.t_sa_src.currentData()))
-        for w in (self.t_soil, self.t_sa_src, self.t_r1, self.t_method, self.t_lambda):
+        for w in (self.t_soil, self.t_sa_src, self.t_r1, self.t_method, self.t_lambda, self.t_mech):
             w.currentIndexChanged.connect(self._stale)
-        for w in (self.t_sa, self.t_c0, self.t_cm, self.t_beta0, self.t_apd):
+        for w in (self.t_sa, self.t_c0, self.t_cm, self.t_beta0, self.t_apd, self.t_tc):
             w.valueChanged.connect(self._stale)
+        self.t_cap.toggled.connect(self._stale)
         self.t_method.currentIndexChanged.connect(self._method_shown)
         self._method_shown()
         return g
 
     def _method_shown(self, *_):
-        el = self.t_method.currentData() == "el"
-        for w, on in ((self.t_soil, not el), (self.t_r1, not el), (self.t_beta0, el)):
+        m_ = self.t_method.currentData()
+        coef = m_ in ("dpt", "asce06", "asce13")
+        shown = ((self.t_soil, coef), (self.t_r1, coef), (self.t_beta0, m_ == "el"), (self.t_c0, m_ != "n2"),
+                 (self.t_cm, m_ != "n2"), (self.t_c0_row, m_ in ("asce06", "asce13")), (self.t_tc, m_ == "n2"),
+                 (self.t_mech, m_ == "n2"), (self.t_cap, m_ == "n2"), (self.t_lambda, m_ != "n2"),
+                 (self.t_apd, m_ != "n2"))
+        for w, on in shown:
             w.setVisible(on)
             lab = self._form.labelForField(w)
             if lab is not None:
                 lab.setVisible(on)
         g = self.t_soil.parentWidget()
         if g is not None:
-            g.setTitle("Target displacement (FEMA 440)" if el else "Target displacement (DPT 1303-57)")
+            g.setTitle({"el": "Target displacement (FEMA 440)", "n2": "Target displacement (EN 1998-1 N2)",
+                        "asce06": "Target displacement (ASCE 41-06)",
+                        "asce13": "Target displacement (ASCE 41-13)"}.get(m_, "Target displacement (DPT 1303-57)"))
+
+    def _c0_from_table(self):
+        from ..design.target_dpt1303 import c0_table
+        self.t_c0.setValue(c0_table(self.t_stories.value(), int(self.t_c0_kind.currentData())))
 
     def _stale(self, *_):
         """(QA H01) an input changed: the result worked out with the old inputs goes at once."""
@@ -1784,15 +1858,23 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         sa_of = (lambda T: fn.value(T)) if fn is not None else (lambda T: self.t_sa.value())
         ug = 9.80665 / res.U.factor("length")
         dname = ("X", "Y", "Z")[k_dir]
-        if self.t_method.currentData() == "el":
+        meth = self.t_method.currentData()
+        if meth == "el":
             r = self._calc_el(D, V, W, sa_of, fn, ug, mode, modal, Ti, lu, fu)
             if isinstance(r, str):
                 return fail(r)
             lines = r.lines
+        elif meth == "n2":
+            r = self._calc_n2(name, D, V, fn, lu, fu)
+            if isinstance(r, str):
+                return fail(r)
+            lines = r.lines
         else:
+            std = {"asce06": "ASCE 41-06", "asce13": "ASCE 41-13"}.get(meth, "DPT 1303-57")
             try:
                 r = TD.target_displacement(D, V, Ti, W, sa_of, self.t_soil.currentText(), self.t_c0.value(),
-                                           self.t_cm.value(), units_g=ug, r_below_1=self.t_r1.currentData())
+                                           self.t_cm.value(), units_g=ug, r_below_1=self.t_r1.currentData(),
+                                           standard=std)
             except (ValueError, StopIteration, ZeroDivisionError) as exc:
                 return fail(str(exc))
             b = r.bilinear
@@ -1811,8 +1893,9 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         if h.get("failed"):
             lines.append(f"The analysis stopped early ({h['failed']}): the curve ends at step "
                          f"{self.rows[-1].get('Step')}.")
-        if D[-1] < 1.5 * r.dt and self.t_method.currentData() != "el":
-            lines.append(f"The curve reaches {D[-1]:.4g} {lu}; 5.3.3.2.1 asks for it to 1.5 dt = {1.5 * r.dt:.4g} "
+        if D[-1] < 1.5 * r.dt and meth not in ("el", "n2"):
+            clause = {"asce06": "ASCE 41-06 3.3.3.2.1", "asce13": "ASCE 41-13 7.4.3.2.1"}.get(meth, "5.3.3.2.1")
+            lines.append(f"The curve reaches {D[-1]:.4g} {lu}; {clause} asks for it to 1.5 dt = {1.5 * r.dt:.4g} "
                          f"{lu}: push further.")
         # (QA H05) the hinges of real steps: the first step at or past dt, and the one before
         tol = 1e-9 * max(r.dt, D[-1], 1e-12)
@@ -1879,6 +1962,46 @@ class PushoverCurveDialog(QtWidgets.QDialog):
                  f"V = {e.V:.4g} {fu}"] + list(e.notes)
         lines.append(self._strength_text(D, V, bl, R, e.Teff))
         return types.SimpleNamespace(dt=e.d_roof, bilinear=bl, R=R, lines=lines, el=e)
+
+    def _calc_n2(self, name, D, V, fn, lu, fu):
+        """EN 1998-1 Annex B (N2): an object with dt (model units), bilinear, R, lines (or the reason, str)."""
+        import types
+        from ..design import n2_ec8 as N2
+        if fn is None:
+            return "the N2 method needs the elastic response spectrum function (choose it under Sa)"
+        res, m = self.doc.results, self.doc.model
+        h = res.cases[name].history if name in getattr(res, "cases", {}) else {}
+        pp = h.get("push_pattern")
+        if not pp:
+            return "the push has no lateral load per level in its result: run the analysis again"
+        case = m.load_cases.get(name)
+        pt = m.points.get(getattr(case, "monitored_point", None) or "")
+        if pt is None:
+            return "the push has no control joint"
+        fL, fF = m.units.factor("length"), m.units.factor("force")
+        try:
+            tr = N2.transformation(pp["z"], pp["force"], pp["mass"], pt.z * fL)
+            r = N2.target([d * fL for d in D], [v * fF for v in V], tr, fn.value, self.t_tc.value(),
+                          self.t_mech.currentData(), self.t_cap.isChecked())
+        except (ValueError, ZeroDivisionError) as exc:
+            return str(exc)
+        g = r.gamma
+        bl = types.SimpleNamespace(Vy=g * r.Fy_star / fF, Dy=g * r.dy_star / fL, Dd=g * r.dm_star / fL,
+                                   Vd=g * r.Fy_star / fF, Ke=r.Fy_star / r.dy_star * fL / fF)
+        lines = [f"EN 1998-1 Annex B: m* {r.m_star * 9.80665 / fF:.4g} {fu} (as weight), Gamma {g:.4g} (B.2, B.3); "
+                 f"Phi per level {', '.join(f'{x:.3g}' for x in tr.phi)}",
+                 f"Idealised (B.6): Fy* {r.Fy_star / fF:.4g} {fu}, d_y* {r.dy_star / fL:.4g} {lu}, d_m* "
+                 f"{r.dm_star / fL:.4g} {lu} ({self.t_mech.currentText().lower()}), E_m* {r.Em_star / fF / fL:.4g}",
+                 f"T* {r.T_star:.4g} s (B.7), Se(T*) {r.Se:.4g} g, Tc {self.t_tc.value():.4g} s; d_et* "
+                 f"{r.det_star / fL:.4g} {lu} (B.8)"
+                 + (f", q_u {r.qu:.4g} (B.11)" if r.qu is not None else ""),
+                 f"d_t* {r.dt_star / fL:.4g} {lu} {r.case}" + (f", limited to 3 d_et* (AC1; {r.dt_uncapped / fL:.4g} "
+                                                               f"{lu} without)" if r.capped else ""),
+                 f"Target displacement dt = Gamma d_t* = {r.dt / fL:.4g} {lu} (B.13)"]
+        lines += [n + " (SI)" if " m" in n else n for n in r.notes]
+        if pp.get("span_loads"):
+            lines.append("the push has member loads: only its joint loads are in Phi (B.1)")
+        return types.SimpleNamespace(dt=r.dt / fL, bilinear=bl, R=r.qu or 1.0, lines=lines, n2=r)
 
     def check_at_dt(self):
         """The Performance Check at the first step at or past dt (that step's states: not interpolated)."""
@@ -2252,11 +2375,45 @@ class PerformanceCheckDialog(QtWidgets.QDialog):
         row.addWidget(QtWidgets.QLabel("Level"))
         row.addWidget(self.level)
         v.addLayout(row)
+        # (22 Dec 2026) EN 1998-3 brittle checks: partial factors (EN 1998-1 5.2.4), EN 1992-1-1, joints
+        er = QtWidgets.QHBoxLayout()
+        self.partial = QtWidgets.QComboBox()
+        self.partial.addItem("5.2.4(2): persistent (1.5, 1.15)", "persistent")
+        self.partial.addItem("5.2.4(3): accidental (1.2, 1.0)", "accidental")
+        self.partial.addItem("Typed (National Annex)", "typed")
+        self.partial.setToolTip("Partial factors of EN 1998-1 5.2.4 for EN 1998-3 shear and joints of primary members "
+                                "(A.3.3.1(6)); EN 1992-1-1 Table 2.1N recommended values")
+        self.g_c = QtWidgets.QDoubleSpinBox()
+        self.g_s = QtWidgets.QDoubleSpinBox()
+        for w_, v_ in ((self.g_c, 1.5), (self.g_s, 1.15)):
+            w_.setRange(1.0, 3.0)
+            w_.setDecimals(2)
+            w_.setSingleStep(0.05)
+            w_.setValue(v_)
+            w_.setEnabled(False)
+        self.ec2 = QtWidgets.QCheckBox("Lower of EN 1992-1-1 (A.3.3.1(4))")
+        self.ec2.setChecked(True)
+        self.joints = QtWidgets.QCheckBox("Joints (A.3.4)")
+        self.joints.setChecked(True)
+        er.addWidget(QtWidgets.QLabel("EN partial factors"))
+        er.addWidget(self.partial)
+        er.addWidget(QtWidgets.QLabel("gamma_c"))
+        er.addWidget(self.g_c)
+        er.addWidget(QtWidgets.QLabel("gamma_s"))
+        er.addWidget(self.g_s)
+        er.addWidget(self.ec2)
+        er.addWidget(self.joints)
+        er.addStretch(1)
+        v.addLayout(er)
         self.summary = QtWidgets.QLabel("")
         self.summary.setWordWrap(True)
         v.addWidget(self.summary)
         self.table = QtWidgets.QTableWidget()
         v.addWidget(self.table, 1)
+        self.jtable = QtWidgets.QTableWidget()
+        self.jlabel = QtWidgets.QLabel("Beam-column joints (EN 1998-3 A.3.4.1, EN 1998-1 5.5.2.3 / 5.5.3.3)")
+        v.addWidget(self.jlabel)
+        v.addWidget(self.jtable, 1)
         self.notes = QtWidgets.QLabel("")
         self.notes.setWordWrap(True)
         v.addWidget(self.notes)
@@ -2265,12 +2422,29 @@ class PerformanceCheckDialog(QtWidgets.QDialog):
         v.addWidget(bb)
         self.step.valueChanged.connect(self._show)
         self.level.currentIndexChanged.connect(self._show)
+        self.partial.currentIndexChanged.connect(self._partial_changed)
+        for w_ in (self.g_c, self.g_s):
+            w_.valueChanged.connect(self._show)
+        self.ec2.toggled.connect(self._show)
+        self.joints.toggled.connect(self._show)
         self._show()
+
+    def _partial_changed(self, *_):
+        typed = self.partial.currentData() == "typed"
+        for w_ in (self.g_c, self.g_s):
+            w_.setEnabled(typed)
+        self._show()
+
+    def options(self):
+        from ..design import performance as PF
+        return PF.CheckOptions(partial=self.partial.currentData(), gamma_c=self.g_c.value(),
+                               gamma_s=self.g_s.value(), ec2_min=self.ec2.isChecked(), joints=self.joints.isChecked())
 
     def _show(self, *_):
         from ..design import performance as PF
+        pc = self.options()
         rows, notes = PF.check(self.doc.model, self.doc.results, self.case, self.step.value() - 1,
-                               self.level.currentIndex())
+                               self.level.currentIndex(), pc)
         self.rows = rows
         du = _du()
         fF = du.factor("force") if du else 1.0
@@ -2302,5 +2476,33 @@ class PerformanceCheckDialog(QtWidgets.QDialog):
         self.summary.setText(f"{len(rows)} members with hinges at step {self.step.value()}"
                              + (f" ({self.note})" if self.note else "") + f": {len(rows) - n_bad} within {lev}, "
                              f"{n_bad} not.")
+        self.joint_rows = PF.joint_checks(self.doc.model, self.doc.results, self.case, self.step.value() - 1, pc) \
+            if pc.joints else []
+        jt = self.jtable
+        jt.clear()
+        jcols = ["Joint", "Beams along", "Kind", f"Vjhd ({fu})", f"Capacity ({fu})", "Vjhd / capacity", "Result", "By",
+                 "Notes"]
+        jt.setColumnCount(len(jcols))
+        jt.setRowCount(len(self.joint_rows))
+        jt.setHorizontalHeaderLabels(jcols)
+        fm = self.doc.model.units.factor("force")
+        n_jbad = 0
+        for i, jr in enumerate(self.joint_rows):
+            ok = jr.ratio <= 1.0
+            n_jbad += 0 if ok else 1
+            vals = [jr.point, jr.direction, jr.kind, _num(jr.Vjhd / fm * fF), _num(jr.VR / fm * fF),
+                    _num(jr.ratio, ".3g"), "OK" if ok else "Not OK", jr.how, "; ".join(jr.notes)]
+            for k, sv in enumerate(vals):
+                it = QtWidgets.QTableWidgetItem(str(sv))
+                it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+                if k == 6:
+                    it.setForeground(QtGui.QColor(30, 130, 60) if ok else QtGui.QColor(200, 30, 30))
+                jt.setItem(i, k, it)
+        jt.resizeColumnsToContents()
+        self.jtable.setVisible(bool(self.joint_rows))
+        self.jlabel.setVisible(bool(self.joint_rows))
+        if self.joint_rows:
+            self.summary.setText(self.summary.text() + f" Joints: {len(self.joint_rows) - n_jbad} OK, {n_jbad} not.")
         self.notes.setText("; ".join(notes + ["shear checked for the members whose hinges Auto made (its standard); "
+                                              "joints for columns of EN 1998-3 hinges; "
                                               "a tool for the engineer, not a certified assessment"]))

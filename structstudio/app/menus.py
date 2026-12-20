@@ -338,7 +338,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
                    ("Local Axes...", "assign.frame_axes"),
                    ("Output Stations...", "assign.output_stations"),
                    ("Tension/Compression Limits...", "assign.tc_limits"),
-                   ("Hinges...", "assign.hinges"), ("Auto Hinges (DPT 1303-57, EN 1998-3)...", "assign.auto_hinges"),
+                   ("Hinges...", "assign.hinges"), ("Auto Hinges (DPT 1303-57, EN 1998-3, ASCE 41)...", "assign.auto_hinges"),
                    ("Hinge Overwrites...", "assign.hinge_overwrites"),
                    ("Line Springs...", "assign.line_springs"),
                    ("Additional Mass...", "assign.frame_mass"),
