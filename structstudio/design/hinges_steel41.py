@@ -81,14 +81,22 @@ class ISection:
     E: float
     G: float
     fy: float  # lower-bound (the material's)
+    kind: str = "I"  # "I" | "Box" (rectangular HSS / box: r the inside corner radius, tw each side wall)
 
     @property
     def h(self) -> float:
+        """Web clear height (AISC 360 B4.1b(d): less the fillets / inside corner radii)."""
         return self.d - 2 * self.tf - 2 * self.r
 
     @property
+    def b(self) -> float:
+        """Box: flange clear width between the webs less the inside corner radii (B4.1b(d))."""
+        return self.bf - 2 * self.tw - 2 * self.r
+
+    @property
     def lam_f(self) -> float:
-        return self.bf / (2 * self.tf)
+        """bf/2tf (I) or b/t (Box: ASCE 41 note a of the column rows)."""
+        return self.b / self.tf if self.kind == "Box" else self.bf / (2 * self.tf)
 
     @property
     def lam_w(self) -> float:
@@ -96,11 +104,20 @@ class ISection:
 
     @property
     def Z33(self) -> float:  # plates only
+        if self.kind == "Box":
+            return (self.bf * self.d ** 2 - (self.bf - 2 * self.tw) * (self.d - 2 * self.tf) ** 2) / 4
         return self.bf * self.tf * (self.d - self.tf) + self.tw * (self.d - 2 * self.tf) ** 2 / 4
 
     @property
     def Z22(self) -> float:
+        if self.kind == "Box":
+            return (self.d * self.bf ** 2 - (self.d - 2 * self.tf) * (self.bf - 2 * self.tw) ** 2) / 4
         return 2 * self.tf * self.bf ** 2 / 4 + (self.d - 2 * self.tf) * self.tw ** 2 / 4
+
+    def turned(self) -> "ISection":
+        """A box seen for bending about its minor axis (depth and width, flange and web walls swapped)."""
+        return ISection(self.bf, self.d, self.tw, self.tf, self.r, self.A, self.I22, self.I33, self.As3, self.E,
+                        self.G, self.fy, self.kind)
 
     @property
     def ry(self) -> float:
@@ -115,8 +132,8 @@ def i_section(model, sec, mat) -> ISection:
     """The ISection of a frame section and its material (model units -> SI); refuses others."""
     if sec is None or mat is None:
         raise SteelRefused("no section or material")
-    if (sec.shape or "") != "I":
-        raise SteelRefused(f"a {sec.shape or 'general'} section: I sections only (Table B4.1a cases 1, 5)")
+    if (sec.shape or "") not in ("I", "Box"):
+        raise SteelRefused(f"a {sec.shape or 'general'} section: I and box (rectangular HSS) sections only")
     if (getattr(mat, "type", "") or "").lower() != "steel" or not mat.fy:
         raise SteelRefused("not a steel material with fy")
     if (sec.t2b and abs(sec.t2b - sec.t2) > 1e-9) or (sec.tfb and abs(sec.tfb - sec.tf) > 1e-9):
@@ -127,6 +144,10 @@ def i_section(model, sec, mat) -> ISection:
         raise SteelRefused("the section's d, bf, tf, tw are not all given")
     E = mat.E * S
     G = (getattr(mat, "G", None) or 0.0) * S or E / (2 * (1 + float(getattr(mat, "nu", 0.3))))  # (as the analysis)
+    if sec.shape == "Box":  # (r: the outside corner radius; inside = outside - thickness, 0 when sharp)
+        r_in = max((sec.r or 0.0) - max(sec.tf, sec.tw), 0.0) * L
+        return ISection(sec.t3 * L, sec.t2 * L, sec.tf * L, sec.tw * L, r_in, sec.A * A, sec.I33 * I, sec.I22 * I,
+                        sec.As3 * A, E, G, mat.fy * S, "Box")
     return ISection(sec.t3 * L, sec.t2 * L, sec.tf * L, sec.tw * L, (sec.r or 0.0) * L, sec.A * A, sec.I33 * I,
                     sec.I22 * I, sec.As3 * A, E, G, mat.fy * S)
 
@@ -136,9 +157,12 @@ def pcl_360_10(s: ISection, KL2: float, KL3: float) -> Tuple[float, str]:
     """PCL (N) by AISC 360-10 E3 with phi = 1 and FyLB = the material's fy; KL about the minor (2) and
     major (3) axes (m).  Refused for a slender element (B4.1a, E7 not done)."""
     E, Fy = s.E, s.fy
-    lf, lw = 0.56 * math.sqrt(E / Fy), 1.49 * math.sqrt(E / Fy)
+    if s.kind == "Box":  # B4.1a case 6: walls of rectangular HSS and boxes
+        lf = lw = 1.40 * math.sqrt(E / Fy)
+    else:
+        lf, lw = 0.56 * math.sqrt(E / Fy), 1.49 * math.sqrt(E / Fy)
     if s.lam_f > lf or s.lam_w > lw:
-        raise SteelRefused(f"slender in compression (AISC 360-10 Table B4.1a: bf/2tf {s.lam_f:.3g} vs {lf:.3g}, "
+        raise SteelRefused(f"slender in compression (AISC 360-10 Table B4.1a: flange {s.lam_f:.3g} vs {lf:.3g}, "
                            f"h/tw {s.lam_w:.3g} vs {lw:.3g}); E7 not done")
     out = []
     for KL, r in ((KL2, s.ry), (KL3, s.rx)):
@@ -168,6 +192,8 @@ def _lines(v1, v2, tf, tw):
 # ------------------------------------------------------------------ ASCE 41-13
 def beam_13(s: ISection, Fye: float, L: float, axis: str = "33"):
     """(My, (a, b, c, IO, LS, CP) rad, row) of a beam by 41-13 (Table 9-6, Eq. 9-1, 9-3)."""
+    if s.kind == "Box":
+        raise SteelRefused("a box (rectangular HSS) beam: the tables give HSS for columns only (their note a)")
     Z, I = (s.Z33, s.I33) if axis == "33" else (s.Z22, s.I22)
     My = Z * Fye
     thy = Z * Fye * L / (6 * s.E * I)
@@ -183,6 +209,8 @@ def beam_13(s: ISection, Fye: float, L: float, axis: str = "33"):
 
 def column_13(s: ISection, Fye: float, L: float, P: float, PCL: float, axis: str = "33"):
     """(My, params rad, row) of a column by 41-13 (Table 9-6, Eq. 9-2, 9-4); P compression (N)."""
+    if s.kind == "Box" and axis == "22":
+        s, axis = s.turned(), "33"
     Z, I = (s.Z33, s.I33) if axis == "33" else (s.Z22, s.I22)
     Pye = s.A * Fye
     P = max(P, 0.0)
@@ -197,17 +225,19 @@ def column_13(s: ISection, Fye: float, L: float, P: float, PCL: float, axis: str
     else:
         f = 1 - 5.0 / 3.0 * p
         v1, v2, wl = (11 * f, 17 * f, 0.2, 0.25, 14 * f, 17 * f), (1, 1.5, 0.2, 0.25, 1.2, 1.2), (260, 400)
-    tf, tw = _t(s.lam_f * k, 52, 65), _t(s.lam_w * k, *wl)
+    fl = (110, 190) if s.kind == "Box" else (52, 65)  # (note a: b/t, 110, 190 for rectangular columns)
+    tf, tw = _t(s.lam_f * k, *fl), _t(s.lam_w * k, *wl)
     v, line = _lines(v1, v2, tf, tw)
     vals = tuple(x * thy if i != 2 else x for i, x in enumerate(v))
-    return My, vals, (f"41-13 Table 9-6 columns P/PCL {p:.3g} {line}: bf/2tf {s.lam_f:.3g}, h/tw {s.lam_w:.3g}; "
+    return My, vals, (f"41-13 Table 9-6 columns P/PCL {p:.3g} {line}: {'b/t' if s.kind == 'Box' else 'bf/2tf'} "
+                      f"{s.lam_f:.3g}, h/tw {s.lam_w:.3g}; "
                       f"thy {thy:.4g} rad (Eq. 9-2), My {My / 1e3:.1f} kN m (Eq. 9-4)")
 
 
 # ------------------------------------------------------------------ ASCE 41-17
 def _eta(s: ISection, L: float, axis: str) -> float:
     I = s.I33 if axis == "33" else s.I22
-    As = (s.d - 2 * s.tf) * s.tw if axis == "33" else s.As3
+    As = ((2 if s.kind == "Box" else 1) * (s.d - 2 * s.tf) * s.tw) if axis == "33" else s.As3  # (Eq. 9-34 As)
     return 0.0 if As <= 0 else 12 * s.E * I / (L ** 2 * s.G * As)
 
 
@@ -215,7 +245,7 @@ def _short(s: ISection, Fye: float, L: float, Mce: float, p: float, axis: str):
     """41-17 9.4.2.2.2: refused when L < 2.6 MCE/VCE (VCE of Eq. 9-34, major axis)."""
     if axis != "33":
         return
-    As = (s.d - 2 * s.tf) * s.tw
+    As = (2 if s.kind == "Box" else 1) * (s.d - 2 * s.tf) * s.tw
     V = 0.6 * Fye * As * (1.0 if p <= 0.2 else math.sqrt(max(1 - p * p, 0.0)))
     if V > 0 and L < 2.6 * Mce / V:
         raise SteelRefused(f"L {L:.3g} m < 2.6 MCE/VCE {2.6 * Mce / V:.3g} m: shear yielding (Eq. 9-33) not done")
@@ -223,6 +253,8 @@ def _short(s: ISection, Fye: float, L: float, Mce: float, p: float, axis: str):
 
 def beam_17(s: ISection, Fye: float, L: float, axis: str = "33"):
     """(My, params rad, row) of a beam by 41-17 (Table 9-7.1 with Errata 1, Eq. 9-1, 9-6)."""
+    if s.kind == "Box":
+        raise SteelRefused("a box (rectangular HSS) beam: the tables give HSS for columns only (their note a)")
     Z, I = (s.Z33, s.I33) if axis == "33" else (s.Z22, s.I22)
     Mpe = Z * Fye
     _short(s, Fye, L, Mpe, 0.0, axis)
@@ -240,7 +272,10 @@ def beam_17(s: ISection, Fye: float, L: float, axis: str = "33"):
 
 def column_17(s: ISection, Fye: float, L: float, PG: float, axis: str = "33"):
     """(My, params rad, row) of a column by 41-17 (Table 9-7.1 with Errata 1, Eq. 9-2, 9-5, 9-7); PG
-    compression + (N)."""
+    compression + (N).  A box: note a (b/t, 0.55 and 1.12 for 0.30 and 0.38), seen about the axis bent."""
+    if s.kind == "Box" and axis == "22":
+        s, axis = s.turned(), "33"
+    f_lo, f_hi = (0.55, 1.12) if s.kind == "Box" else (0.30, 0.38)
     Z, I = (s.Z33, s.I33) if axis == "33" else (s.Z22, s.I22)
     Pye = s.A * Fye
     p = abs(PG) / Pye
@@ -274,9 +309,54 @@ def column_17(s: ISection, Fye: float, L: float, PG: float, axis: str = "33"):
             w1, w2 = min(0.77 * k * (2.93 - p), 1.49 * k), max(1.12 * k * (2.33 - p), 1.49 * k)
         v1 = (a1, b1, c1, 0.5 * a1, 0.75 * b1, b1)
         v2 = (a2, b2, c2, 0.5 * a2, 0.75 * b2, b2)
-        vals, line = _lines(v1, v2, _t(bt, 0.30 * k, 0.38 * k), _t(hw, w1, w2))
-        line = f"in compression, PG/Pye {p:.3g} {line}: bf/2tf {bt:.3g}, h/tw {hw:.3g}, L/ry {Lr:.3g}"
+        vals, line = _lines(v1, v2, _t(bt, f_lo * k, f_hi * k), _t(hw, w1, w2))
+        line = (f"in compression, PG/Pye {p:.3g} {line}: {'b/t' if s.kind == 'Box' else 'bf/2tf'} {bt:.3g}, h/tw "
+                f"{hw:.3g}, L/ry {Lr:.3g}")
         if vals[0] <= 0.0:
             raise SteelRefused("a = 0: elastic for flexure (41-17 Table 9-7.1 note b)")
     return Mpce, tuple(vals), (f"41-17 Table 9-7.1 columns {line}; thy {thy:.4g} rad (Eq. 9-2, tau_b {tau:.3g}, "
                                f"eta {eta:.3g}), Mpce {Mpce / 1e3:.1f} kN m (Eq. 9-7)")
+
+
+# ------------------------------------------------------------------ shear (the Performance Check)
+def _cv2(h_t: float, kv: float, E: float, Fy: float) -> float:
+    """Cv2 of AISC 360-16 G2.2 (G2-9 to G2-11)."""
+    r = math.sqrt(kv * E / Fy)
+    if h_t <= 1.10 * r:
+        return 1.0
+    if h_t <= 1.37 * r:
+        return 1.10 * r / h_t
+    return 1.51 * kv * E / (h_t ** 2 * Fy)
+
+
+def shear_strength(std: str, s: ISection, Fye: float, dof: str) -> Tuple[float, str]:
+    """(V capacity N, how) of a steel member end for the shear with the hinge's DOF (M3: V2 along the web,
+    M2: V3) - ASCE 41-13 Eq. 9-7 (I web, h/tw <= 418/sqrt(Fy ksi)); ASCE 41-17 9.4.2.3.2 by AISC 360-16
+    Chapter G with Fye for Fy: G2.1(b) (I, kv 5.34, Cv1), G6 (I minor axis, each flange, kv 1.2, Cv2 with
+    bf/2tf), G4 (box: Aw = 2 h t, kv 5, Cv2).  Others: SteelRefused."""
+    major = dof == "M3"
+    if std == "ASCE 41-13":
+        if s.kind != "I" or not major:
+            raise SteelRefused("ASCE 41-13 gives the shear of an I section's web only (Eq. 9-7)")
+        lim = 418 / math.sqrt(s.fy / KSI)
+        if s.lam_w > lim:
+            raise SteelRefused(f"h/tw {s.lam_w:.3g} > 418/sqrt(Fy) {lim:.3g}: VCE by AISC 341 (not in the set read)")
+        V = 0.6 * Fye * s.d * s.tw
+        return V, f"ASCE 41-13 Eq. 9-7: 0.6 Fye d tw (h/tw {s.lam_w:.3g} <= {lim:.3g})"
+    if std != "ASCE 41-17":
+        raise SteelRefused(f"{std}: no steel shear strength")
+    E = s.E
+    if s.kind == "Box":
+        t = s if major else s.turned()
+        h, tw = t.h, t.tw
+        cv = _cv2(h / tw, 5.0, E, Fye)
+        V = 0.6 * Fye * 2 * h * tw * cv
+        return V, f"AISC 360-16 G4 (Fye): 0.6 Fye 2ht Cv2, h/t {h / tw:.3g}, Cv2 {cv:.3g}"
+    if major:
+        r = math.sqrt(5.34 * E / Fye)
+        cv = 1.0 if s.lam_w <= 1.10 * r else 1.10 * r / s.lam_w
+        V = 0.6 * Fye * s.d * s.tw * cv
+        return V, f"AISC 360-16 G2.1(b) (Fye): 0.6 Fye d tw Cv1, h/tw {s.lam_w:.3g}, Cv1 {cv:.3g}"
+    cv = _cv2(s.bf / (2 * s.tf), 1.2, E, Fye)
+    V = 2 * 0.6 * Fye * s.bf * s.tf * cv
+    return V, f"AISC 360-16 G6 (Fye): 2 flanges x 0.6 Fye bf tf Cv2, Cv2 {cv:.3g}"

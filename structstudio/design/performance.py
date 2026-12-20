@@ -435,6 +435,20 @@ def shear_dpt(model, frame, end, dof, info, N, V) -> ShearCheck:
     return ShearCheck(V, Vc + Vs, f"{info.get('standard', 'DPT 1303-57')} (as Auto): Vc + Vs")
 
 
+def shear_steel(model, frame, dof, info, V) -> ShearCheck:
+    """(22 Dec 2026) a steel member end's shear against its expected strength (hinges_steel41.shear_strength:
+    ASCE 41-13 Eq. 9-7 / ASCE 41-17 by AISC 360-16 Chapter G, Fye for Fy)."""
+    from . import hinges_steel41 as S41
+    fr = model.frames[frame]
+    sec = model.frame_sections.get(fr.section)
+    mat = model.materials.get(sec.material) if sec is not None else None
+    s = S41.i_section(model, sec, mat)
+    factors = tuple(info.get("factors", (1.0, 1.10)))
+    Fye = s.fy * float(factors[1] if len(factors) > 1 else 1.10)
+    Vn, how = S41.shear_strength(str(info.get("standard", "")), s, Fye, dof)
+    return ShearCheck(V, Vn, how)
+
+
 @dataclass
 class MemberRow:
     frame: str
@@ -482,12 +496,16 @@ def check(model, results, case: str, step: int, level: int,
                                                                        if k in hp.table}}
             if not info.get("standard") or ef is None:
                 continue
-            if str(info.get("member", "")).startswith("steel"):  # (22 Dec 2026)
-                w = "steel: shear not checked (ASCE 41 9.4.2.3 by AISC 360 Chapter G - not in the set read)"
-                if w not in mnotes:
-                    mnotes.append(w)
-                continue
             k = 0 if r["End"] == "I" else 1
+            if str(info.get("member", "")).startswith("steel"):  # (22 Dec 2026) ASCE 41 / AISC 360 Chapter G
+                V = abs(float(ef[k][1 if r["DOF"] == "M3" else 2])) * fF
+                try:
+                    sc = shear_steel(model, frame, r["DOF"], info, V)
+                except Exception as exc:  # noqa: BLE001 (said in the row)
+                    mnotes.append(f"{r['End']} {r['DOF']} shear: {exc}")
+                    continue
+                checks.append((f"{r['End']} {r['DOF']}", sc))
+                continue
             V = abs(float(ef[k][1 if r["DOF"] == "M3" else 2])) * fF
             N = -float(ef[k][0]) * fF  # (the station forces: CSI convention, compression -)
             try:

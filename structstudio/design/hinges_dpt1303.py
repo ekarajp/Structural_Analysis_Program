@@ -756,7 +756,7 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
 
 
 def _steel_hinges(model, frames, opt, std, grav, rep):
-    """(22 Dec 2026) The hinges of steel I beams (M3) and columns (M3, M2) by ASCE 41-13 Table 9-6 or 41-17
+    """(22 Dec 2026) The hinges of steel I / box beams (M3) and columns (M3, M2) by ASCE 41-13 Table 9-6 or 41-17
     Table 9-7.1 (hinges_steel41); other standards have no steel table here: skipped, saying so."""
     from . import hinges_steel41 as S41
     if std not in S41.EDITIONS:
@@ -816,7 +816,7 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
                 rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my, my, vals, vals, row, list(notes),
                                             p_gravity=None, strength=(1.0, opt.steel_factor), source=std,
                                             info=dict(info)))
-    rep.notes.append(f"{std} steel ({S41.TABLES[std]}): I sections; Fye = fy x {opt.steel_factor:g} (Table 9-3, 1.10 "
+    rep.notes.append(f"{std} steel ({S41.TABLES[std]}): I and box sections (box: columns only, note a); Fye = fy x {opt.steel_factor:g} (Table 9-3, 1.10 "
                      "for a material not listed); B-C flat (3 % hardening permitted, not used); the axial force of "
                      "the gravity analysis (the hinge does not follow it while pushed)"
                      + ("; PCL by AISC 360-10 E3 (phi 1, FyLB = fy)" if std == "ASCE 41-13" else ""))
