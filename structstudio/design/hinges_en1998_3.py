@@ -16,7 +16,7 @@
 * A.3.2.3 - SD: 3/4 of theta_u;  A.3.2.4 - DL: theta_y, Eq. (A.10a) for beams and columns:
   theta_y = phi_y (Lv + av z) / 3 + 0.0014 (1 + 1.5 h / Lv) + eps_y / (d - d') dbL fy / (6 sqrt fc),
   z = d - d', av = 1 when shear cracking precedes flexural yielding (My > Lv VR,c of EN 1992-1-1
-  6.2.2(1) - that standard is not at hand: av is chosen, 1 by default), eps_y = fy / Es.
+  6.2.2(1)), else 0 - chosen (1 by default) or worked out (Auto, 22 Dec 2026: vr_c_ec2), eps_y = fy / Es.
 
 Not from the standard (said where used): the yield curvature phi_y by a cracked elastic section
 (concrete linear in compression, no tension, steel elastic-plastic; phi_y at the first tension bar
@@ -43,7 +43,7 @@ class ENOptions:
     primary: bool = True
     detailing: bool = True  # detailing for earthquake resistance (else (A.1), (A.3) / 1.2)
     expression: str = "A.3"  # "A.3": the plastic part by (A.3); "A.1": the total by (A.1)
-    av: float = 1.0  # A.3.2.4: 1 when shear cracking precedes flexural yielding
+    av: float = 1.0  # A.3.2.4: 1 when shear cracking precedes flexural yielding; < 0: worked out (Auto)
     lv_ratio: float = 0.5  # Lv = this x the clear length
 
 
@@ -66,6 +66,26 @@ class ENSide:
     d: float
     d_c: float
     dbL: float
+    av: float = 1.0  # (the av used: given, or worked out - see vr_c)
+    vr_c: Optional[float] = None  # (N, when av was worked out)
+
+
+def vr_c_ec2(bw: float, d: float, As_l: float, fc: float, N: float, Ac: float) -> float:
+    """VR,c (N) of a member without shear reinforcement by EN 1992-1-1:2004 6.2.2(1), Expressions (6.2a),
+    (6.2b), (6.3N) (read from the standard, PDF p. 85-86), with SI inputs (m, m2, Pa, N; N compression +):
+    [C k (100 rho_l fc)^(1/3) + k1 sigma_cp] bw d, at least (v_min + k1 sigma_cp) bw d, k = 1 + sqrt(200/d)
+    <= 2 (d mm), rho_l = As_l/(bw d) <= 0.02, sigma_cp = N/Ac < 0.2 fc (MPa), k1 = 0.15 and
+    v_min = 0.035 k^1.5 fc^0.5 (the recommended values).  The resistance of EN 1998-3 A.3.2.4 (not a design
+    value: C = 0.18, i.e. 0.18 / gamma_c with gamma_c = 1, and fc the strength given - mean / CF - in place of
+    fck; an assumption: the standard says "VR,c, taken in accordance with EN 1992-1-1 6.2.2(1)")."""
+    d_mm, bw_mm = d * 1000.0, bw * 1000.0
+    k = min(1.0 + math.sqrt(200.0 / d_mm), 2.0)
+    rho = min(As_l / (bw * d), 0.02) if bw * d > 0 else 0.0
+    fc_m = fc / 1e6
+    scp = min(max(N, 0.0) / Ac / 1e6, 0.2 * fc_m) if Ac > 0 else 0.0
+    v = 0.18 * k * (100.0 * rho * fc_m) ** (1.0 / 3.0) + 0.15 * scp
+    vmin = 0.035 * k ** 1.5 * math.sqrt(fc_m) + 0.15 * scp
+    return max(v, vmin) * bw_mm * d_mm
 
 
 def _inside(poly: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -197,7 +217,12 @@ def side(outline, bars, fc, fy, Es, Ec, fyw, P, theta, Lv, ties, opt: ENOptions,
     phi_y = yield_curvature(outline, bars, fy, Es, Ec, P, theta)
     z = d - d_c
     ey = fy / Es
-    ty = theta_y_a10a(phi_y, Lv, opt.av, z, h, ey, d, d_c, dbL, fy_m, fc_m)
+    av, vrc = opt.av, None
+    my = mn_at(theta)
+    if av < 0:  # A.3.2.4(2): av = 1 when My > Lv VR,c (EN 1992-1-1 6.2.2(1)), else 0
+        vrc = vr_c_ec2(b, d, As_t, fc, P, b * h)
+        av = 1.0 if my > Lv * vrc else 0.0
+    ty = theta_y_a10a(phi_y, Lv, av, z, h, ey, d, d_c, dbL, fy_m, fc_m)
     det = 1.0 if opt.detailing else 1.2
     if opt.expression == "A.1":
         tu = theta_um(1.5 if opt.primary else 1.0, nu, w, w_c, fc_m, Lv / h, a_rho_f) / det
@@ -206,7 +231,7 @@ def side(outline, bars, fc, fy, Es, Ec, fyw, P, theta, Lv, ties, opt: ENOptions,
         tpl = theta_um_pl(1.8 if opt.primary else 1.0, nu, w, w_c, fc_m, Lv / h, a_rho_f) / det
         tu = ty + tpl
     sd = max(0.75 * tu - ty, 0.0)
-    return ENSide(mn_at(theta), phi_y, ty, tu, tpl, sd, nu, w, w_c, alpha, rho_sx, Lv, h, d, d_c, dbL)
+    return ENSide(my, phi_y, ty, tu, tpl, sd, nu, w, w_c, alpha, rho_sx, Lv, h, d, d_c, dbL, av, vrc)
 
 
 def column_values(model, frame: str, P: float, lu: float, opt: ENOptions, factors=(1.0, 1.0),
@@ -271,7 +296,9 @@ def params(s: ENSide) -> Tuple[float, ...]:
 def describe(s: ENSide) -> str:
     return (f"theta_y {s.theta_y:.4g} (A.10a; phi_y {s.phi_y:.4g}/m), theta_u {s.theta_u:.4g}, plastic NC "
             f"{s.theta_pl:.4g}, SD {s.sd_pl:.4g}; nu {s.nu:.3g}, w {s.w:.3g}, w' {s.w_c:.3g}, alpha {s.alpha:.3g}, "
-            f"rho_sx {s.rho_sx:.4g}, Lv {s.Lv:.3g} m, h {s.h:.3g} m")
+            f"rho_sx {s.rho_sx:.4g}, Lv {s.Lv:.3g} m, h {s.h:.3g} m; av {s.av:g}"
+            + (f" (My {s.My / 1e3:.4g} kN m vs Lv VR,c {s.Lv * s.vr_c / 1e3:.4g} kN m, EC2 6.2.2(1))"
+               if s.vr_c is not None else ""))
 
 
 def auto_hinges(model, frames: Sequence[str], opt, grav=None):
@@ -348,7 +375,7 @@ def auto_hinges(model, frames: Sequence[str], opt, grav=None):
                      "confidence factor, 3.5); theta_y Eq. (A.10a), the plastic capacity Eq. "
                      f"{'(A.3)' if en.expression == 'A.3' else '(A.1) - theta_y'}; DL = theta_y, SD = 3/4 theta_u, "
                      "NC = theta_u shown as IO, LS, CP; Lv = "
-                     f"{en.lv_ratio:g} x the clear length; av = {en.av:g}; phi_y by a cracked elastic section; "
+                     f"{en.lv_ratio:g} x the clear length; av = {format(en.av, 'g') if en.av >= 0 else 'Auto (A.3.2.4: My vs Lv VR,c)'}; phi_y by a cracked elastic section; "
                      "the curve flat to NC, then all strength lost (no residual given); shear (A.3.3) and laps not made")
     if opt.pm_columns:
         rep.notes.append("columns: My of M2 and M3 follows the axial force while pushed (P-M); theta limits stay "

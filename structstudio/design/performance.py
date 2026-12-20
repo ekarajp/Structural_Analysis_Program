@@ -10,7 +10,8 @@
     V_R,max = 4/7 (1 - 0.02 min(5; mu_pl)) / gamma_el (1 + 1.35 N/(Ac fc)) (1 + 0.45 (100 rho_tot))
               sqrt(min(40; fc)) bw z sin 2 delta,  tan delta = h / (2 Lv);  the lower governs (A.3.3.1(4)).
     mu_pl = the hinge's plastic chord rotation / theta_y (A.3.3.1(1)); N compression +, 0 in tension.
-    Not applied (EN 1998-1 5.2.4 not at hand): the partial factors on fc, fyw of primary members.
+    Primary members: fc and fyw divided by the partial factors of EN 1998-1 5.2.4 (A.3.3.1(1), (6); 22 Dec
+    2026: CheckOptions), and the lower of this and EN 1992-1-1 6.2 (A.3.3.1(4)).
     x (the compression zone depth) at Mn(N); rho_tot on b h; Ac = bw d.
   - DPT 1303-57: columns Vn of Eq. 7.3-1 (k = 1, M/Vd = lu / 2d within 2 to 4, d = 0.8 h), beams
     Vc + Vs (0.17 sqrt(f'c) bw d + Av fyt d / s) - as Auto worked out whether shear controls.
@@ -108,14 +109,85 @@ def _section_dims(cs, theta):
         float(bb[:, 2].sum())
 
 
-def shear_en(model, frame, end, dof, info, N, theta_pl, V) -> ShearCheck:
-    """EN 1998-3 A.3.3.1 at a member end (SI; N compression +)."""
+@dataclass
+class CheckOptions:
+    """(22 Dec 2026) the factors of the brittle (strength) checks of EN 1998-3 (Table 4.3: capacity of
+    brittle members = mean / CF / partial factor; the hinges' f'c, fy factors carry mean / CF)."""
+    # EN 1998-1:2004 5.2.4 (PDF p. 89): (2) the gamma of the persistent and transient situations - the
+    # recommended choice (NOTE 2) - or (3) those of the accidental situation; EN 1992-1-1:2004 Table 2.1N
+    # (PDF p. 24) recommends 1.5 / 1.15 and 1.2 / 1.0; a National Annex may give others ("typed")
+    partial: str = "persistent"  # persistent | accidental | typed
+    gamma_c: float = 1.5
+    gamma_s: float = 1.15
+    ec2_min: bool = True  # A.3.3.1(4): the lower of EN 1992-1-1 and (A.12)-(A.16)
+    joints: bool = True  # A.3.4.1: beam-column joints by EN 1998-1 5.5.2.3 / 5.5.3.3
+    gamma_rd: float = 1.2  # EN 1998-1 5.5.2.3(2): not less than 1.2
+
+    def gammas(self) -> Tuple[float, float]:
+        if self.partial == "persistent":
+            return 1.5, 1.15
+        if self.partial == "accidental":
+            return 1.2, 1.0
+        return float(self.gamma_c), float(self.gamma_s)
+
+    def label(self) -> str:
+        gc, gs = self.gammas()
+        return f"gamma_c {gc:g}, gamma_s {gs:g} (EN 1998-1 5.2.4{'(2)' if self.partial == 'persistent' else '(3)' if self.partial == 'accidental' else ': typed'})"
+
+
+def vrd_ec2(bw, d, fc, fyw, a_sw, s, N, Ac, gamma_c, gamma_s, As_l=0.0) -> Tuple[float, str]:
+    """EN 1992-1-1:2004 shear resistance (N; SI inputs, N compression +), read from the standard (PDF
+    p. 85-89): with vertical stirrups (6.2.3(3)) the lower of VRd,s = Asw/s z fywd cot(theta) (6.8) and
+    VRd,max = alpha_cw bw z nu1 fcd / (cot + tan) (6.9), z = 0.9 d (6.2.3(1)), nu1 = nu = 0.6 (1 - fck/250)
+    (6.6N), alpha_cw by (6.11aN-cN) on sigma_cp = N/Ac; cot(theta) within 1 to 2.5 (6.7N) chosen for the
+    largest resistance; without stirrups VRd,c (6.2a, 6.2b, C = 0.18 / gamma_c).  fck: the strength given
+    (mean / CF); fcd = fck / gamma_c, fywd = fyw / gamma_s."""
+    fc_m = fc / 1e6
+    fcd = fc_m / gamma_c
+    if a_sw <= 0 or s <= 0:
+        d_mm, bw_mm = d * 1000.0, bw * 1000.0
+        k = min(1.0 + math.sqrt(200.0 / d_mm), 2.0)
+        rho = min(As_l / (bw * d), 0.02) if bw * d > 0 else 0.0
+        scp = min(max(N, 0.0) / Ac / 1e6, 0.2 * fcd) if Ac > 0 else 0.0
+        v = 0.18 / gamma_c * k * (100.0 * rho * fc_m) ** (1.0 / 3.0) + 0.15 * scp
+        vmin = 0.035 * k ** 1.5 * math.sqrt(fc_m) + 0.15 * scp
+        return max(v, vmin) * bw_mm * d_mm, "EN 1992-1-1 VRd,c (6.2a/b): no stirrups"
+    z = 0.9 * d
+    nu1 = 0.6 * (1.0 - fc_m / 250.0)
+    scp = max(N, 0.0) / Ac / 1e6 if Ac > 0 else 0.0
+    if scp <= 0:
+        acw = 1.0
+    elif scp <= 0.25 * fcd:
+        acw = 1.0 + scp / fcd
+    elif scp <= 0.5 * fcd:
+        acw = 1.25
+    elif scp < fcd:
+        acw = 2.5 * (1.0 - scp / fcd)
+    else:
+        acw = 0.0
+    fywd = fyw / 1e6 / gamma_s
+    best, cbest = 0.0, 1.0
+    for k in range(0, 151):
+        c = 1.0 + 1.5 * k / 150.0
+        vs = a_sw / s * z * fywd * c * 1e6
+        vmax = acw * bw * z * nu1 * fcd / (c + 1.0 / c) * 1e6
+        v = min(vs, vmax)
+        if v > best:
+            best, cbest = v, c
+    return best, f"EN 1992-1-1 6.2.3 (6.8, 6.9): cot {cbest:.3g}, z 0.9 d"
+
+
+def shear_en(model, frame, end, dof, info, N, theta_pl, V, pc: Optional[CheckOptions] = None) -> ShearCheck:
+    """EN 1998-3 A.3.3.1 at a member end (SI; N compression +); primary members: fc and fyw divided by
+    the partial factors (A.3.3.1(1), (6); EN 1998-1 5.2.4) and the lower of EN 1992-1-1 (A.3.3.1(4))."""
     from . import hinges_en1998_3 as EN
     from .slenderness import auto_lu
+    pc = pc or CheckOptions()
     opt = EN.options_of(info)
     factors = tuple(info.get("factors", (1.0, 1.0)))
     th = 0.0 if dof == "M3" else math.pi / 2
-    notes = ["partial factors of EN 1998-1 5.2.4 not applied"]
+    gc, gs = pc.gammas() if opt.primary else (1.0, 1.0)
+    notes = [f"{pc.label()}" if opt.primary else "secondary: no partial factors (A.3.3.1(6): primary)"]
     if info.get("member") == "column":
         cs, a_leg, legs, sh, fyw = _column_parts(model, frame, dof, factors)
         lu = max(auto_lu(model, frame), 0.1)
@@ -134,11 +206,12 @@ def shear_en(model, frame, end, dof, info, N, theta_pl, V) -> ShearCheck:
     h, b, d, d_c, As_tot = _section_dims(cs, th)
     z = d - d_c
     x = compression_depth(cs, max(N, 0.0), th)
-    fc_m = cs.fc / 1e6
+    fc_m = cs.fc / 1e6 / gc
+    fyw_v = fyw / gs
     Ac = b * d
     rho_tot = As_tot / (b * h)
     rho_w = legs * a_leg / (b * sh) if sh > 0 else 0.0
-    Vw = rho_w * b * z * fyw / 1e6
+    Vw = rho_w * b * z * fyw_v / 1e6
     mu_pl = abs(theta_pl) / sp.theta_y if sp.theta_y > 0 else 0.0
     gam = 1.15 if opt.primary else 1.0
     VR = vr_a12(h, min(x, h), sp.Lv, N / 1e6, Ac, fc_m, mu_pl, rho_tot, Vw, gam) * 1e6
@@ -148,7 +221,187 @@ def shear_en(model, frame, end, dof, info, N, theta_pl, V) -> ShearCheck:
         if vmax < VR:
             VR = vmax
             how = f"EN 1998-3 (A.16) web crushing, Lv/h {sp.Lv / h:.3g}: mu_pl {mu_pl:.3g}"
-    return ShearCheck(V, VR, how, notes)
+    if pc.ec2_min:
+        # tension bars for VRd,c: the layer farthest from the compression face
+        import numpy as np
+        bb = np.asarray(cs.bars, float).reshape(-1, 3)
+        tb = bb[:, 0] * math.cos(th) + bb[:, 1] * math.sin(th)
+        dia = np.sqrt(4 * bb[:, 2] / math.pi)
+        As_l = float(bb[tb <= tb.min() + 0.5 * float(dia.max()) + 1e-4, 2].sum())
+        v2, how2 = vrd_ec2(b, d, cs.fc, fyw, legs * a_leg, sh, N, b * h, gc, gs, As_l)
+        if v2 < VR:
+            VR, how = v2, how2 + " (lower than (A.12)-(A.16): A.3.3.1(4))"
+    return ShearCheck(float(V), float(VR), how, notes)
+
+
+@dataclass
+class JointRow:
+    point: str
+    direction: str  # the beams' line through the joint (e.g. "X")
+    kind: str  # interior | exterior
+    Vjhd: float  # N
+    VR: float  # N
+    how: str
+    notes: List[str] = field(default_factory=list)
+
+    @property
+    def ratio(self) -> float:
+        return self.Vjhd / self.VR if self.VR > 0 else math.inf
+
+
+def joint_checks(model, results, case: str, step: int, pc: Optional[CheckOptions] = None) -> List[JointRow]:
+    """EN 1998-3 A.3.4.1 (22 Dec 2026): the beam-column joints of the columns whose hinges are of EN 1998-3,
+    by EN 1998-1:2004 (read from the standard, PDF p. 108-113):
+    demand 5.5.2.3(2): interior Vjhd = gamma_Rd (As1 + As2) fyd - Vc (5.22), exterior gamma_Rd As1 fyd - Vc
+    (5.23) - As1, As2 the beam top and bottom bars at the joint, taken in the most adverse sense (5.5.2.3(3):
+    interior the larger of top of one beam + bottom of the other; exterior the larger of top and bottom),
+    fyd the beam bars' fy (mean x the hinges' factor: Table 4.3, demand from mean values), Vc the shear of the
+    column above at the step (0 at a roof joint);
+    capacity 5.5.3.3(2): interior eta fcd sqrt(1 - nu_d / eta) bj hjc (5.33), exterior 80 % of it, eta =
+    0.6 (1 - fck/250), fcd = fc / gamma_c (A.3.4.1(3): A.3.3.1(5), (6)), nu_d = N/(Ac fcd) of the column above,
+    hjc the distance between the column's extreme bar layers, bj (5.34a/b).  Joint hoops (5.5.3.3(3), (4)) are
+    not checked."""
+    import numpy as np
+    from . import hinges_en1998_3 as EN
+    from .interaction import column_section
+    from .slenderness import column_axes, _xyz
+    from ..model.beam_lines import beam_lines
+    pc = pc or CheckOptions()
+    U = model.units
+    L, fF = U.factor("length"), U.factor("force")
+    col_info = {}
+    for f, fr in model.frames.items():
+        if fr.type != "Column":
+            continue
+        for a in fr.hinges or []:
+            hp = model.hinge_properties.get(a.property)
+            info = (getattr(hp, "source_info", {}) or {}) if hp is not None else {}
+            if str(info.get("standard", "")).startswith("EN") and info.get("member") == "column":
+                col_info[f] = info
+                break
+    if not col_info:
+        return []
+    rows = []
+    points = {}
+    for f, info in col_info.items():
+        fr = model.frames[f]
+        lo, hi = (fr.point_i, fr.point_j) if _xyz(model, fr.point_i)[2] <= _xyz(model, fr.point_j)[2] else (fr.point_j, fr.point_i)
+        points.setdefault(hi, {})["below"] = f
+        points.setdefault(lo, {})["above"] = f
+    lines = None
+    for pt, cc in points.items():
+        beams = [n for n, g in model.frames.items() if g.type == "Beam" and pt in (g.point_i, g.point_j)]
+        if not beams:
+            continue
+        col = cc.get("above") or cc.get("below")
+        info = col_info[col]
+        factors = tuple(info.get("factors", (1.0, 1.0)))
+        gc, _gs = pc.gammas() if info.get("primary", True) else (1.0, 1.0)
+        try:
+            cs = column_section(model, col)
+        except Exception as exc:  # noqa: BLE001
+            rows.append(JointRow(pt, "-", "-", 0.0, 0.0, "not checked", [str(exc)]))
+            continue
+        fc = cs.fc * factors[0]
+        ax = column_axes(model, col)
+        P0 = _xyz(model, pt)
+        groups: dict = {}
+        for bname in beams:
+            g = model.frames[bname]
+            other = g.point_j if g.point_i == pt else g.point_i
+            u = _xyz(model, other) - P0
+            u[2] = 0.0
+            nu = float(np.linalg.norm(u))
+            if nu <= 0:
+                continue
+            u /= nu
+            key = None
+            for k2 in groups:
+                if abs(abs(float(np.dot(groups[k2]["u"], u))) - 1.0) < 1e-3:
+                    key = k2
+            if key is None:
+                key = len(groups)
+                groups[key] = {"u": u, "+": [], "-": []}
+            groups[key]["+" if float(np.dot(groups[key]["u"], u)) > 0 else "-"].append(bname)
+        for k2, gr in groups.items():
+            u = gr["u"]
+            along2 = abs(float(np.dot(ax[1], u))) >= abs(float(np.dot(ax[2], u)))
+            bb = np.asarray(cs.bars, float).reshape(-1, 3)
+            proj = bb[:, 0] if along2 else bb[:, 1]
+            hjc = float(proj.max() - proj.min())
+            poly = np.asarray(cs.outline, float)
+            hc = float(np.ptp(poly[:, 0] if along2 else poly[:, 1]))
+            bc = float(np.ptp(poly[:, 1] if along2 else poly[:, 0]))
+            tops, bots, bws, fyds = [], [], [], []
+            notes = []
+            for side in ("+", "-"):
+                t_, b_ = 0.0, 0.0
+                for bname in gr[side]:
+                    try:
+                        if lines is None:
+                            lines = beam_lines(model, [n for n, g in model.frames.items() if g.type == "Beam"])
+                        gg = EN.beam_geometry(model, bname, lines, factors)
+                    except ValueError as exc:
+                        notes.append(f"{bname}: {exc}")
+                        continue
+                    end = "I" if model.frames[bname].point_i == pt else "J"
+                    bars = gg["ends"][end][0]
+                    t_ = max(t_, sum(x[2] for x in bars if x[0] > 0))
+                    b_ = max(b_, sum(x[2] for x in bars if x[0] <= 0))
+                    bws.append(float(np.ptp(np.asarray(gg["outline"], float)[:, 1])))
+                    fyds.append(gg["fy"])
+                tops.append(t_)
+                bots.append(b_)
+            if not fyds:
+                rows.append(JointRow(pt, _dir_name(u), "-", 0.0, 0.0, "not checked", notes))
+                continue
+            fyd = max(fyds)
+            interior = bool(gr["+"]) and bool(gr["-"])
+            if interior:
+                As = max(tops[0] + bots[1], tops[1] + bots[0])
+            else:
+                As = max(tops[0], bots[0]) if gr["+"] else max(tops[1], bots[1])
+            above = cc.get("above")
+            Vc, N = 0.0, 0.0
+            if above is not None:
+                ef = results.frame_end_forces_at(above, case, step)
+                if ef is not None:
+                    fr = model.frames[above]
+                    kk = 0 if fr.point_i == pt else 1
+                    Vc = abs(float(ef[kk][1 if along2 else 2])) * fF
+                    N = -float(ef[kk][0]) * fF
+                else:
+                    notes.append("no end forces at the step: Vc and nu_d taken as 0")
+            else:
+                notes.append("roof joint: no column above (Vc 0, nu_d 0)")
+            Vj = pc.gamma_rd * As * fyd - Vc
+            fcd = fc / 1e6 / gc
+            eta = 0.6 * (1.0 - fc / 1e6 / 250.0)
+            Ac = bc * hc
+            nud = max(N, 0.0) / (Ac * fcd * 1e6) if Ac > 0 else 0.0
+            bw = max(bws) if bws else bc
+            bj = min(bc, bw + 0.5 * hc) if bc > bw else min(bw, bc + 0.5 * hc)
+            root = 1.0 - nud / eta
+            cap = eta * fcd * 1e6 * math.sqrt(max(root, 0.0)) * bj * hjc
+            if root <= 0:
+                notes.append("nu_d above eta: no joint shear capacity by (5.33)")
+            if not interior:
+                cap *= 0.8
+            how = (f"EN 1998-1 {'(5.22)' if interior else '(5.23)'} / {'(5.33)' if interior else '0.8 (5.33)'}: "
+                   f"gamma_Rd {pc.gamma_rd:g}, As {As * 1e6:.0f} mm2, Vc {Vc / 1e3:.1f} kN, nu_d {nud:.3g}, "
+                   f"bj {bj:.3g} m, hjc {hjc:.3g} m, eta {eta:.3g}")
+            rows.append(JointRow(pt, _dir_name(u), "interior" if interior else "exterior", max(Vj, 0.0), cap, how,
+                                 notes + [pc.label()]))
+    return rows
+
+
+def _dir_name(u) -> str:
+    ax, ay = abs(float(u[0])), abs(float(u[1]))
+    if ay < 1e-6:
+        return "X"
+    if ax < 1e-6:
+        return "Y"
+    return f"{math.degrees(math.atan2(float(u[1]), float(u[0]))) % 180:.0f} deg"
 
 
 def shear_dpt(model, frame, end, dof, info, N, V) -> ShearCheck:
@@ -166,7 +419,9 @@ def shear_dpt(model, frame, end, dof, info, N, V) -> ShearCheck:
         mvd = min(max(lu / (2 * d), 2.0), 4.0)
         Vs = legs * a_leg * fyw * d / sh if sh > 0 else 0.0
         Vc = 0.5 * sq / mvd * math.sqrt(max(1 + max(N, 0.0) / (0.5 * sq * Ag * 1e6), 0.0)) * 0.8 * Ag * 1e6
-        return ShearCheck(V, Vs + Vc, f"DPT 1303-57 Eq. 7.3-1 (k 1, M/Vd {mvd:.3g})")
+        std = str(info.get("standard", "DPT 1303-57"))
+        eq = {"ASCE 41-06": "Eq. 6-4", "ASCE 41-13": "Eq. 10-3"}.get(std, "Eq. 7.3-1")
+        return ShearCheck(V, Vs + Vc, f"{std} {eq} (k 1, M/Vd {mvd:.3g})")
     from . import hinges_en1998_3 as EN
     from ..model.beam_lines import beam_lines
     from .interaction import ColumnSection
@@ -177,7 +432,7 @@ def shear_dpt(model, frame, end, dof, info, N, V) -> ShearCheck:
     a_leg, legs, sh = tie if tie is not None else (0.0, 2, 0.0)
     Vs = legs * a_leg * g["fyw"] * d / sh if sh > 0 else 0.0
     Vc = 0.17 * math.sqrt(g["fc"] / 1e6) * b * 1000 * d * 1000
-    return ShearCheck(V, Vc + Vs, "DPT 1303-57 (as Auto): Vc + Vs")
+    return ShearCheck(V, Vc + Vs, f"{info.get('standard', 'DPT 1303-57')} (as Auto): Vc + Vs")
 
 
 @dataclass
@@ -191,7 +446,8 @@ class MemberRow:
     notes: List[str] = field(default_factory=list)
 
 
-def check(model, results, case: str, step: int, level: int) -> Tuple[List[MemberRow], List[str]]:
+def check(model, results, case: str, step: int, level: int,
+          pc: Optional[CheckOptions] = None) -> Tuple[List[MemberRow], List[str]]:
     """The members with hinges at ``step`` (0-based) against ``level`` (0 IO/DL, 1 LS/SD, 2 CP/NC)."""
     notes: List[str] = []
     rows_h = results.hinge_results(case, step)
@@ -231,7 +487,7 @@ def check(model, results, case: str, step: int, level: int) -> Tuple[List[Member
             N = -float(ef[k][0]) * fF  # (the station forces: CSI convention, compression -)
             try:
                 if str(info["standard"]).startswith("EN"):
-                    sc = shear_en(model, frame, r["End"], r["DOF"], info, N, r["PlasticDeformation"], V)
+                    sc = shear_en(model, frame, r["End"], r["DOF"], info, N, r["PlasticDeformation"], V, pc)
                 else:
                     sc = shear_dpt(model, frame, r["End"], r["DOF"], info, N, V)
             except Exception as exc:  # noqa: BLE001 (said in the row)
