@@ -117,3 +117,34 @@ def yield_and_ultimate(mc: Dict[str, np.ndarray]) -> Dict[str, float]:
     if My <= 0 or My > Mu or not np.isfinite(My):
         My = Mu
     return {"My": My, "phi_y": My / K0 if K0 else 0.0, "Mu": Mu, "phi_u": ku, "EI_eff": K0}
+
+
+HINGE_LENGTH_RULES = {"": "Typed", "PP1992": "Paulay & Priestley 1992, Eq. 3.60",
+                      "PCK2007": "Priestley, Calvi & Kowalsky 2007, Eq. 4.30-4.31"}
+
+
+def plastic_hinge_length(rule: str, Lc: float, db: float, fy: float, fu: float = 0.0, fye: float = 0.0):
+    """(22 Dec 2026) Plastic hinge length of a concrete member (SI: m, Pa) and a note of its source.
+
+    PP1992 - Paulay & Priestley (1992) Eq. 3.60: lp = 0.08 l + 0.022 db fy (fy in MPa), l the length
+    from the critical section to the point of contraflexure.
+    PCK2007 - Priestley, Calvi & Kowalsky (2007) Eq. 4.30, 4.31: LSP = 0.022 fye dbl (MPa);
+    Lp = k LC + LSP >= 2 LSP, k = 0.2 (fu/fy - 1) <= 0.08 (fu/fy of the longitudinal bars).
+    The two are not mixed: each uses only its own terms."""
+    if Lc <= 0.0 or db <= 0.0 or fy <= 0.0:
+        raise ValueError("the hinge length rule needs LC, the bar diameter and fy")
+    if rule == "PP1992":
+        lp = 0.08 * Lc + 0.022 * db * fy / 1e6
+        return lp, (f"lp = 0.08 x {Lc:.3g} + 0.022 x {db * 1e3:.3g} mm x {fy / 1e6:.0f} MPa = {lp:.3g} m "
+                    "(Paulay & Priestley 1992, Eq. 3.60)")
+    if rule == "PCK2007":
+        if not fu or fu <= 0.0:
+            raise ValueError("Priestley et al. 2007 Eq. 4.31b needs fu of the bars' material")
+        if fye <= 0.0:
+            raise ValueError("Priestley et al. 2007 Eq. 4.30 needs fye")
+        k = min(0.2 * (fu / fy - 1.0), 0.08)
+        lsp = 0.022 * fye / 1e6 * db
+        lp = max(k * Lc + lsp, 2.0 * lsp)
+        return lp, (f"LSP = 0.022 x {fye / 1e6:.0f} MPa x {db * 1e3:.3g} mm = {lsp:.3g} m; k = {k:.3g}; "
+                    f"Lp = {lp:.3g} m (Priestley, Calvi & Kowalsky 2007, Eq. 4.30, 4.31)")
+    raise ValueError(f"unknown hinge length rule {rule!r}")

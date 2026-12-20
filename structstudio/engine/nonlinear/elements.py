@@ -455,7 +455,8 @@ class ForceBeamColumn(NLFrame):
                         "deformation": st["deformation"], "force": float(np.hypot(st["M3"], st["M2"])),
                         "plastic_deformation": st["plastic"], "state": "B to C" if st["plastic"] > 1e-5 else "A to B",
                         "performance": perf, "max_deformation": max(h["max"], st["deformation"]), "min_deformation": 0.0,
-                        "P": st["P"], "M2": st["M2"], "M3": st["M3"], "R2": st["R2"], "R3": st["R3"]})
+                        "P": st["P"], "M2": st["M2"], "M3": st["M3"], "R2": st["R2"], "R3": st["R3"],
+                        "lp": h["lp"]})
         return out
 
     def revert(self):

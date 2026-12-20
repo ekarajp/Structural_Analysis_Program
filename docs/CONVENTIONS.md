@@ -683,6 +683,12 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   over the hinge length (0: half the depth) at the member end (force-based element, plastic-hinge
   integration, as the fiber hinges before). The hinge's state is B to C once it has plastic
   rotation; IO / LS / CP as plastic rotations typed.
+  Hinge length rule (22 Dec 2026, `hinge_length_rule`, "From the member" only), from the largest
+  longitudinal bar (db) and its material's fy (fu): Paulay & Priestley 1992 Eq. 3.60, lp = 0.08 l +
+  0.022 db fy (MPa); or Priestley, Calvi & Kowalsky 2007 Eq. 4.30-4.31, LSP = 0.022 fye dbl, Lp = k LC
+  + LSP >= 2 LSP, k = 0.2 (fu/fy - 1) <= 0.08 - the two kept apart. LC = `lc_ratio` x the member
+  length (0.5 double curvature, 1.0 a cantilever: the user's), fye = `fye_ratio` x fy (the user's;
+  1.0 by default, i.e. nominal - said). No bars, no fu (PCK): refused. Hinge results give HingeLength.
 - Performance Check (21 Dec 2026; Hinge Results > Performance Check..., Static Pushover Curve >
   Check at dt...): the members with hinges at a step of a pushover against a level (IO / LS / CP;
   EN 1998-3: DL / SD / NC). Flexure: the worst range of the member's hinges within the level.

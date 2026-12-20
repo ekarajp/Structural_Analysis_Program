@@ -260,6 +260,13 @@ class HingeProperty:
     # (21 Dec 2026) the fiber section from the member it is assigned to (a concrete column: its
     # section and bars) instead of a fiber section defined apart
     fiber_from_member: bool = False
+    # (22 Dec 2026) the hinge length by a rule from the member's bars (fiber_from_member only):
+    # "" - hinge_length as typed (0: half the depth); "PP1992" - Paulay & Priestley 1992 Eq. 3.60;
+    # "PCK2007" - Priestley, Calvi & Kowalsky 2007 Eq. 4.30, 4.31. LC (critical section to the point
+    # of contraflexure) = lc_ratio x the member's length; fye = fye_ratio x the bars' fy (PCK 2007)
+    hinge_length_rule: str = ""
+    lc_ratio: float = 0.5
+    fye_ratio: float = 1.0
     # (20 Dec 2026) made by the program (Assign > Frame > Hinges > Auto): how - its source and
     # values; "" typed by the user
     generated: str = ""

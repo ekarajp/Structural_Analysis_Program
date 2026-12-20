@@ -160,12 +160,18 @@ class NonlinearBuilder:
             else:
                 sec[end] = self.fiber_section(prop.fiber_section, fe)
             lpe = prop.hinge_length * L
+            rule = getattr(prop, "hinge_length_rule", "") or ""
+            if rule:
+                lpe, why = self._rule_hinge_length(prop, rule, frame_obj, Lf)
+                info_note = why
+            else:
+                info_note = ""
             if lpe <= 0.0:
                 fs = self.model.frame_sections.get(frame_obj.section) if frame_obj is not None else None
                 depth = (fs.t3 * L) if fs is not None and getattr(fs, "t3", None) else 0.1 * Lf
                 lpe = 0.5 * depth
             lp[end] = lpe
-            info.append({"end": end, "name": prop.name, "acceptance": prop.acceptance})
+            info.append({"end": end, "name": prop.name, "acceptance": prop.acceptance, "lp_note": info_note})
         if 4.0 * (lp["I"] + lp["J"]) >= 0.9 * Lf:
             f = 0.9 * Lf / (4.0 * (lp["I"] + lp["J"]))
             self.warnings.append(f"Frame {frame_obj.name if frame_obj else el.object}: fiber hinge lengths reduced "
@@ -179,6 +185,35 @@ class NonlinearBuilder:
         e.fiber_hinges = info
         e.EIz, e.EIy = el.E * el.I33, el.E * el.I22
         return e
+
+    def _rule_hinge_length(self, prop, rule, frame_obj, Lf):
+        """(22 Dec 2026) the hinge length of a fiber hinge by a rule (hinges.plastic_hinge_length) from
+        the member's longitudinal bars: the largest bar, its material's fy (and fu); LC = lc_ratio x Lf."""
+        from ...design.interaction import NotSupported, column_section
+        name = prop.name
+        if not getattr(prop, "fiber_from_member", False) or prop.fiber_section or frame_obj is None:
+            raise ModelError("PMM_HINGE", f"Hinge {name}: a hinge length rule needs the fiber section from the "
+                                          "member (its bars)")
+        try:
+            cs = column_section(self.model, frame_obj.name)
+        except NotSupported as exc:
+            raise ModelError("PMM_HINGE", f"Hinge {name}: hinge length rule: {exc}") from None
+        sizes = self.model.rebar_sizes
+        Lu = self.U.factor("length")
+        db = max((sizes[z].diameter * Lu for z in cs.sizes if z in sizes), default=0.0)
+        r = getattr(frame_obj, "reinforcement", None)
+        r = self.model.design.column_reinforcement.get(r) if isinstance(r, str) else r
+        if r is None:
+            from ...model.column_rebar import own_bars
+            r = own_bars(frame_obj)
+        bm = self.model.materials.get(getattr(r, "long_material", "") or "")
+        fu = (bm.fu or 0.0) * self.U.factor("stress") if bm is not None else 0.0
+        try:
+            lp, why = H.plastic_hinge_length(rule, float(prop.lc_ratio) * Lf, db, cs.fy, fu,
+                                             float(prop.fye_ratio) * cs.fy)
+        except ValueError as exc:
+            raise ModelError("PMM_HINGE", f"Hinge {name} (frame {frame_obj.name}): {exc}") from None
+        return lp, why + f"; LC = {prop.lc_ratio:g} x {Lf:.3g} m"
 
     def member_fiber_section(self, frame_obj, fe, n: int = 24) -> S.FiberSection3D:
         """(21 Dec 2026) the fiber section of a concrete column from its own section and bars:

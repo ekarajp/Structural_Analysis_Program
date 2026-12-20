@@ -426,9 +426,36 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             if k:
                 fl.addWidget(QtWidgets.QLabel(lab), 2, 2 * k)
             fl.addWidget(b, 2, 2 * k + 1)
+        # (22 Dec 2026) the hinge length by a rule from the member's bars
+        from ..engine.nonlinear.hinges import HINGE_LENGTH_RULES
+        self.f_rule = QtWidgets.QComboBox()
+        for k, v in HINGE_LENGTH_RULES.items():
+            self.f_rule.addItem(v, k)
+        self.f_rule.setToolTip("From the member's bars (section From the member only): the largest bar, its fy "
+                               "(and fu)")
+        self.f_lc = QtWidgets.QDoubleSpinBox()
+        self.f_lc.setRange(0.01, 1.0)
+        self.f_lc.setDecimals(3)
+        self.f_lc.setValue(0.5)
+        self.f_lc.setToolTip("LC / L: critical section to the point of contraflexure (0.5 double curvature, 1.0 "
+                             "cantilever)")
+        self.f_fye = QtWidgets.QDoubleSpinBox()
+        self.f_fye.setRange(0.5, 2.0)
+        self.f_fye.setDecimals(3)
+        self.f_fye.setValue(1.0)
+        self.f_fye.setToolTip("fye / fy: expected yield of the bars (Eq. 4.30)")
+        fl.addWidget(QtWidgets.QLabel("Length rule"), 3, 0)
+        fl.addWidget(self.f_rule, 3, 1, 1, 5)
+        fl.addWidget(QtWidgets.QLabel("LC/L"), 4, 0)
+        fl.addWidget(self.f_lc, 4, 1)
+        fl.addWidget(QtWidgets.QLabel("fye/fy"), 4, 2)
+        fl.addWidget(self.f_fye, 4, 3)
+        self.f_rule.currentIndexChanged.connect(self._rule_shown)
+        self.f_rule.currentIndexChanged.connect(self._changed)
         self.f_sec.currentIndexChanged.connect(self._changed)
-        for w in [self.f_lp] + self.f_acc:
+        for w in [self.f_lp, self.f_lc, self.f_fye] + self.f_acc:
             w.valueChanged.connect(self._changed)
+        self._rule_shown()
         cleft.addWidget(fg)
         cleft.addWidget(self._brittle_group())
         cleft.addStretch(1)
@@ -614,6 +641,13 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.t_hoops.setChecked(bool(t["hoops_ok"]))
         self.t_detail.setChecked(bool(t["detailing"]))
         self.t_expr.setCurrentIndex(max(self.t_expr.findData(t["expression"]), 0))
+
+    def _rule_shown(self, *_):
+        """(22 Dec 2026) the typed length or the rule's inputs."""
+        r = self.f_rule.currentData() or ""
+        self.f_lp.setEnabled(not r)
+        self.f_lc.setEnabled(bool(r))
+        self.f_fye.setEnabled(r == "PCK2007")
 
     def _is_table(self) -> bool:
         return self.source.currentData() not in ("user", "auto")
@@ -885,6 +919,10 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                 i = self.f_sec.count() - 1
             self.f_sec.setCurrentIndex(max(i, 0))
             self.f_lp.setValue(float(p.hinge_length or 0.0))
+            self.f_rule.setCurrentIndex(max(self.f_rule.findData(getattr(p, "hinge_length_rule", "") or ""), 0))
+            self.f_lc.setValue(float(getattr(p, "lc_ratio", 0.5) or 0.5))
+            self.f_fye.setValue(float(getattr(p, "fye_ratio", 1.0) or 1.0))
+            self._rule_shown()
             for b, v in zip(self.f_acc, p.acceptance or (0.0, 0.0, 0.0)):
                 b.setValue(v)
         self._shown()
@@ -920,7 +958,9 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             acc = tuple(b.value() for b in self.f_acc)
             sec = self.f_sec.currentData() or ""
             new = dict(dof="PMM", fiber_section=sec or None, fiber_from_member=not sec,
-                       hinge_length=self.f_lp.value(), acceptance=acc if any(acc) else None, acceptance_neg=None,
+                       hinge_length=self.f_lp.value(), hinge_length_rule=(self.f_rule.currentData() or "") if not sec
+                       else "", lc_ratio=self.f_lc.value(), fye_ratio=self.f_fye.value(),
+                       acceptance=acc if any(acc) else None, acceptance_neg=None,
                        behavior="ductile", table={}, yield_from_member=False, pm_interaction=False, pm_p_ref=0.0)
             changed = any(getattr(p, k) != v for k, v in new.items())
             for k, v in new.items():
