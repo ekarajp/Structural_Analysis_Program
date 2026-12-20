@@ -13,7 +13,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..design import hinges_dpt1303 as HD
 from ..model.nonlinear import FrameHingeAssignment, HingeProperty
 
-DOFS = ("M3", "M2", "P", "V2", "V3", "T")
+DOFS = ("M3", "M2", "P", "V2", "V3", "T", "PMM")  # (PMM: fiber P-M2-M3, 21 Dec 2026)
 POINT_NAMES = ("B", "C", "D", "E")
 from . import hinge_colours as HC
 
@@ -292,6 +292,58 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         after.addStretch(1)
         dl.addLayout(after)
         right.addWidget(dg)
+        # (21 Dec 2026) P-M interaction: My follows the axial force (concrete columns)
+        pg = self.pmgroup = QtWidgets.QGroupBox("P-M interaction")
+        pl = QtWidgets.QHBoxLayout(pg)
+        self.pm_on = QtWidgets.QCheckBox("My follows the axial force (concrete column, from its bars)")
+        self.pm_on.setToolTip("While pushed, the curve's moments times Mn(P) / Mn(P of the curve) of the member's "
+                              "section and bars (isotropic, as ETABS's P-M hinges)")
+        self.pm_p = QtWidgets.QDoubleSpinBox()
+        self.pm_p.setRange(-1e12, 1e12)
+        self.pm_p.setDecimals(3)
+        self.pm_p.setToolTip("The axial force the curve is for (compression +)")
+        self.pm_p_label = QtWidgets.QLabel("P of the curve (compression +)")
+        pl.addWidget(self.pm_on)
+        pl.addStretch(1)
+        pl.addWidget(self.pm_p_label)
+        pl.addWidget(self.pm_p)
+        self.pm_on.toggled.connect(self._changed)
+        self.pm_p.valueChanged.connect(self._changed)
+        right.addWidget(pg)
+        # (21 Dec 2026) fiber P-M2-M3 hinge: the section's fibers over a hinge length
+        fg = self.fgroup = QtWidgets.QGroupBox("Fiber P-M2-M3")
+        fl = QtWidgets.QGridLayout(fg)
+        self.f_sec = QtWidgets.QComboBox()
+        self.f_sec.addItem("From the member (its concrete and bars)", "")
+        for n in sorted(getattr(doc.model, "fiber_sections", {}) or {}):
+            self.f_sec.addItem(n, n)
+        self.f_sec.setToolTip("From the member: each column's own section and bars (concrete and bar curves of their "
+                              "materials, else unconfined concrete and Menegotto-Pinto steel)")
+        self.f_lp = QtWidgets.QDoubleSpinBox()
+        self.f_lp.setRange(0.0, 1e6)
+        self.f_lp.setDecimals(4)
+        self.f_lp.setToolTip("0: half the section depth")
+        self.f_acc = []
+        for _ in range(3):
+            b = QtWidgets.QDoubleSpinBox()
+            b.setRange(0.0, 1.0)
+            b.setDecimals(4)
+            b.setSingleStep(0.001)
+            self.f_acc.append(b)
+        fl.addWidget(QtWidgets.QLabel("Section"), 0, 0)
+        fl.addWidget(self.f_sec, 0, 1, 1, 5)
+        self.f_lp_label = QtWidgets.QLabel(f"Hinge length [{doc.model.units.length}] (0: half the depth)")
+        fl.addWidget(self.f_lp_label, 1, 0, 1, 2)
+        fl.addWidget(self.f_lp, 1, 2)
+        fl.addWidget(QtWidgets.QLabel("Plastic rotation (rad): IO"), 2, 0)
+        for k, (lab, b) in enumerate(zip(("IO", "LS", "CP"), self.f_acc)):
+            if k:
+                fl.addWidget(QtWidgets.QLabel(lab), 2, 2 * k)
+            fl.addWidget(b, 2, 2 * k + 1)
+        self.f_sec.currentIndexChanged.connect(self._changed)
+        for w in [self.f_lp] + self.f_acc:
+            w.valueChanged.connect(self._changed)
+        right.addWidget(fg)
         right.addWidget(self._brittle_group())
         self.note = QtWidgets.QLabel("")
         self.note.setWordWrap(True)
@@ -437,6 +489,16 @@ class HingePropertiesDialog(QtWidgets.QDialog):
 
     def _shown(self):
         """Which parts show / are typed, from the source and the behaviour."""
+        pmm = self.dof.currentText() == "PMM"
+        self.fgroup.setVisible(pmm)
+        if pmm:  # (a fiber hinge: no curve, table, scale factors or brittle behaviour)
+            for g in (self.tgroup, self.sfgroup, self.dgroup, self.bgroup, self.pmgroup):
+                g.setVisible(False)
+            self.b_brittle.setEnabled(False)
+            self.source.setEnabled(False)
+            return
+        self.source.setEnabled(True)
+        self.sfgroup.setVisible(True)
         on = self._is_table()
         brittle = self.b_brittle.isChecked()
         self.tgroup.setVisible(on)
@@ -466,6 +528,12 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.extra_bc.setEnabled(not on)
         self.extra_cd.setEnabled(not on)
         self.tab_neg[0].setVisible(self.unsym.isChecked() and not brittle)
+        pm_ok = self.dof.currentText() in ("M2", "M3") and not brittle
+        self.pmgroup.setVisible(pm_ok)
+        # a table hinge's curve is for the row's P/(Ag f'c): no P to type
+        self.pm_p.setEnabled(self.pm_on.isChecked() and not on)
+        self.pm_p_label.setText("P of the curve: the row's P/(Ag f'c)" if on else
+                                f"P of the curve [{self.doc.model.units.label('force')}] (compression +)")
         if from_member:
             self.force_label.setText("My: from each member")
             self.force_sf.setToolTip("Worked out from the bars of each member end (Generated... lists them)")
@@ -568,9 +636,12 @@ class HingePropertiesDialog(QtWidgets.QDialog):
 
     @staticmethod
     def _kind_text(p: HingeProperty) -> str:
+        if p.is_pmm:
+            return f"Fiber P-M2-M3 · {p.fiber_section or 'from the member'}"
         src = "Auto" if p.generated else (f"{p.table.get('standard', '')} table" if p.table else "User")
         beh = "Brittle" if getattr(p, "behavior", "ductile") == "brittle" else "Ductile"
-        return f"{p.dof} · {beh} · {src}"
+        pm = " · P-M" if getattr(p, "pm_interaction", False) else ""
+        return f"{p.dof} · {beh} · {src}{pm}"
 
     def _fill(self, keep: Optional[str] = None):
         self.list.blockSignals(True)
@@ -650,6 +721,17 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             self.source.setCurrentIndex(max(i, 0))
         self._set_table(p.table)
         self.yield_member.setChecked(bool(getattr(p, "yield_from_member", False)))
+        self.pm_on.setChecked(bool(getattr(p, "pm_interaction", False)))
+        self.pm_p.setValue(float(getattr(p, "pm_p_ref", 0.0) or 0.0))
+        if p.is_pmm:
+            i = self.f_sec.findData(p.fiber_section or "")
+            if i < 0 and p.fiber_section:
+                self.f_sec.addItem(f"{p.fiber_section} (not defined)", p.fiber_section)
+                i = self.f_sec.count() - 1
+            self.f_sec.setCurrentIndex(max(i, 0))
+            self.f_lp.setValue(float(p.hinge_length or 0.0))
+            for b, v in zip(self.f_acc, p.acceptance or (0.0, 0.0, 0.0)):
+                b.setValue(v)
         self._shown()
         if p.table:
             vals, row = HD.table_values(p.table)
@@ -679,6 +761,21 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         if self.current is None or self.current not in self.props:
             return
         p = self.props[self.current]
+        if self.dof.currentText() == "PMM":
+            acc = tuple(b.value() for b in self.f_acc)
+            sec = self.f_sec.currentData() or ""
+            new = dict(dof="PMM", fiber_section=sec or None, fiber_from_member=not sec,
+                       hinge_length=self.f_lp.value(), acceptance=acc if any(acc) else None, acceptance_neg=None,
+                       behavior="ductile", table={}, yield_from_member=False, pm_interaction=False, pm_p_ref=0.0)
+            changed = any(getattr(p, k) != v for k, v in new.items())
+            for k, v in new.items():
+                setattr(p, k, v)
+            if changed and p.generated and not p.generated.startswith("Edited"):
+                p.generated = "Edited from: " + p.generated
+            it = self.list.currentItem()
+            if it is not None and it.data(QtCore.Qt.UserRole) == self.current:
+                it.setText(f"{self.current}   ({self._kind_text(p)})")
+            return
         brittle = self.b_brittle.isChecked()
         new = dict(dof=self.dof.currentText(), force_sf=self.force_sf.value(), deformation_sf=self.def_sf.value(),
                    hysteresis=self.hyst.currentText(), residual=self.residual.value(),
@@ -712,6 +809,8 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                 self._row_text(vals, row)
             else:
                 new.update(table={}, yield_from_member=False)
+        pm = (not brittle) and new["dof"] in ("M2", "M3") and self.pm_on.isChecked()
+        new.update(pm_interaction=pm, pm_p_ref=self.pm_p.value() if pm else 0.0)
         changed = any(getattr(p, k) != v for k, v in new.items())
         for k, v in new.items():
             setattr(p, k, v)
@@ -748,6 +847,11 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         if self.current is None:
             return
         p = self.props[self.current]
+        if p.is_pmm:
+            src = p.fiber_section or "the member's section and bars"
+            self.plot.set_data([], message=f"Fiber P-M2-M3 hinge ({src}): its moment and rotation follow from the "
+                                           "fibers - no curve is typed")
+            return
         if getattr(p, "behavior", "ductile") == "brittle":
             r = 1.0 if p.max_force else (p.max_force_ratio or 1.0)
             xs = [0.0, 0.0, 0.01] if not p.lose_at_max else [0.0, 0.0, 0.0, 0.01]
@@ -1143,11 +1247,16 @@ class AutoHingesDialog(QtWidgets.QDialog):
             s.setToolTip("Expected / specified strength (1.0: the specified)")
         self.replace = QtWidgets.QCheckBox("Replace their hinges")
         self.replace.setChecked(True)
+        self.pm_cols = QtWidgets.QCheckBox("Columns: My follows the axial force (P-M)")
+        self.pm_cols.setChecked(True)
+        self.pm_cols.setToolTip("While pushed, each column hinge's moment follows Mn(P) of its section and bars "
+                                "(the acceptance criteria stay those of the gravity P)")
         f1.addRow("Frames", self.which)
         f1.addRow("Members", self.member)
         f1.addRow("fy factor", self.fy_f)
         f1.addRow("f'c factor", self.fc_f)
         f1.addRow(self.replace)
+        f1.addRow(self.pm_cols)
         v.addWidget(g1)
         self.g2 = QtWidgets.QGroupBox("Nonlinear cases")
         self.g2.setCheckable(True)
@@ -1252,7 +1361,8 @@ class AutoHingesDialog(QtWidgets.QDialog):
     def accept(self):
         HD = self.HD
         opt = HD.AutoOptions(primary=bool(self.member.currentData()), fy_factor=self.fy_f.value(),
-                             fc_factor=self.fc_f.value(), replace=self.replace.isChecked())
+                             fc_factor=self.fc_f.value(), replace=self.replace.isChecked(),
+                             pm_columns=self.pm_cols.isChecked())
         frames = self.frames()
         m = self.doc.model
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
@@ -1701,7 +1811,7 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         self.plot.update()
 
 
-_DOF_WORDS = {"M2": ("Moment", "Rotation"), "M3": ("Moment", "Rotation"), "T": ("Torque", "Twist"),
+_DOF_WORDS = {"PMM": ("Moment (resultant)", "Rotation"), "M2": ("Moment", "Rotation"), "M3": ("Moment", "Rotation"), "T": ("Torque", "Twist"),
               "P": ("Axial force", "Axial deformation"), "V2": ("Shear", "Shear deformation"),
               "V3": ("Shear", "Shear deformation")}
 
@@ -1774,7 +1884,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         fq = "force" if dof in ("P", "V2", "V3") else "moment"
         fk = du.factor(fq) if du else 1.0
         fu = du.label(fq) if du else self.doc.model.units.label(fq)
-        du_ = "rad" if dof in ("M2", "M3", "T") else self.doc.model.units.length
+        du_ = "rad" if dof in ("M2", "M3", "T", "PMM") else self.doc.model.units.length
         return du_, fu, fk
 
     def _show(self, *_):
@@ -1785,9 +1895,10 @@ class HingeResultsDialog(QtWidgets.QDialog):
         all_rows = self.doc.results.hinge_results(name, self.step.value() - 1 if self.step.isEnabled() else -1)
         rows = [r for r in all_rows if not HC.elastic(r["State"])] if self.only.isChecked() else all_rows
         self.rows = rows
-        kinds = {("rot" if r["DOF"] in ("M2", "M3", "T") else "len") for r in rows}
-        moments = {("m" if r["DOF"] in ("M2", "M3", "T") else "f") for r in rows}
+        kinds = {("rot" if r["DOF"] in ("M2", "M3", "T", "PMM") else "len") for r in rows}
+        moments = {("m" if r["DOF"] in ("M2", "M3", "T", "PMM") else "f") for r in rows}
         one = len(kinds) == 1 and len(moments) == 1 and rows
+        pmcols = any("MyRatio" in r for r in rows)
         if one:
             d_u, f_u, _k = self._units(rows[0]["DOF"])
             fw, dw = _DOF_WORDS.get(rows[0]["DOF"], ("Force", "Deformation"))
@@ -1798,6 +1909,10 @@ class HingeResultsDialog(QtWidgets.QDialog):
             cols = ["Frame", "Hinge", "DOF", "End"] + heads + ["State", "Range"]
         else:
             cols = ["Frame", "Hinge", "DOF", "End", "Deformation", "Plastic", "Force", "Units", "State", "Range"]
+        if pmcols:  # (P-M hinges) the axial force and My(P) / My of the curve
+            du_ = _du()
+            pu = du_.label("force") if du_ else self.doc.model.units.label("force")
+            cols += [f"P ({pu}, tension +)", "My/My curve"]
         t = self.table
         t.clear()
         t.setColumnCount(len(cols))
@@ -1810,13 +1925,21 @@ class HingeResultsDialog(QtWidgets.QDialog):
             if not one:
                 vals.append(f"{d_u}, {f_u}")
             vals += [r["State"] or "", r["Performance"] or ""]
+            ist = len(vals) - 2
+            if pmcols:
+                if "MyRatio" in r:
+                    du_ = _du()
+                    vals += [_num(r["P"] * (du_.factor("force") if du_ else 1.0)),
+                             _num(r["MyRatio"]) + (" (axial limit)" if r.get("AxialLimit") else "")]
+                else:
+                    vals += ["", ""]
             yielded = not HC.elastic(r["State"])
             for k, s in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(str(s))
                 it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
-                if k == len(vals) - 2:  # State
+                if k == ist:  # State
                     it.setForeground(STATE_COLOURS.get(r["State"] or "", ELASTIC_COLOUR) if yielded else ELASTIC_COLOUR)
-                elif k == len(vals) - 1:  # Range: coloured once yielded (elastic: grey)
+                elif k == ist + 1:  # Range: coloured once yielded (elastic: grey)
                     it.setForeground(PERF_COLOURS.get(r["Performance"] or "", ELASTIC_COLOUR) if yielded
                                      else ELASTIC_COLOUR)
                 t.setItem(i, k, it)
