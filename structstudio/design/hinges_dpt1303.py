@@ -378,6 +378,9 @@ class AutoOptions:
     en_detailing: bool = True
     en_av: float = 1.0
     en_lv_ratio: float = 0.5
+    # (22 Dec 2026) ASCE 41-13 Table 10-11: the columns' transverse reinforcement details - "135" (ACI 318
+    # conforming seismic details with 135-degree hooks), "90" (closed hoops with 90-degree hooks), "other"
+    asce_detail: str = "135"
 
 
 @dataclass
@@ -478,6 +481,9 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
     if str(getattr(opt, "standard", SOURCE)).startswith("EN"):
         from . import hinges_en1998_3 as EN
         return EN.auto_hinges(model, frames, opt, grav)
+    std = str(getattr(opt, "standard", SOURCE))
+    asce = std if std in ("ASCE 41-06", "ASCE 41-13") else None
+    from . import hinges_asce41 as A41
     from ..model.beam_lines import beam_lines
     from .interaction import ColumnSection, NotSupported, column_section
     from .slenderness import auto_lu
@@ -582,14 +588,21 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
             out = []
             for sign, (As, Asp, dd) in (("+", (As_b, As_t, d_pos)), ("-", (As_t, As_b, d_neg))):
                 rr = (As - Asp) / (b * dd) / rb if rb > 0 and dd > 0 else 0.0
-                vals, row = beam_params(rr, conforming, v_index, opt.primary, shear_ctrl, s_d)
+                if asce:
+                    vals, row = A41.beam_params(asce, rr, conforming, A41.psi_index(v_index), opt.primary,
+                                                shear_ctrl, s_d)
+                else:
+                    vals, row = beam_params(rr, conforming, v_index, opt.primary, shear_ctrl, s_d)
                 out.append((vals, row))
             notes.append(f"V {V / 1e3:.1f} kN (gravity {vg / 1e3:.1f} + (Mn+ + Mn-) / clear span {lc:.2f} m), "
                          f"Vn {(Vc + Vs) / 1e3:.1f} kN; stirrups s/d {s_d:.2f}")
+            if asce:
+                notes.append(f"{asce}: Vn = Vc + Vs as DPT's Auto (ACI 318: 0.17 sqrt(f'c) bw d + Av fy d / s); "
+                             "conditions iii, iv (development, embedment) not detected")
             rep.hinges.append(AutoHinge(f, end, "M3", f"{f}-M3-{end}", mp, mn, out[0][0], out[1][0],
                                         out[0][1] + " | negative: " + out[1][1], notes,
-                                        strength=(opt.fc_factor, opt.fy_factor),
-                                        info={"standard": SOURCE, "member": "beam", "primary": opt.primary,
+                                        strength=(opt.fc_factor, opt.fy_factor), source=asce or SOURCE,
+                                        info={"standard": asce or SOURCE, "member": "beam", "primary": opt.primary,
                                               "factors": [opt.fc_factor, opt.fy_factor]}))
     for f in cols:
         sec, mat = fs_of(f)
@@ -644,16 +657,45 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
             shear_ctrl = Vp > Vn
             hoops = s > 0 and s <= d / 3 + 1e-9 and Vs >= 0.75 * Vp
             p_ratio = P / (Ag * cs.fc) if cs.fc > 0 else 0.0
-            vals, row = column_params(p_ratio, rho_t, v_index, opt.primary, shear_ctrl, hoops)
+            extra = []
+            if asce == "ASCE 41-06":
+                Ast = sum(b_[2] for b_ in cs.bars)
+                po = A41.po_aci(cs.fc, Ag, Ast, cs.fy)
+                vals, row, forced = A41.column_params_06(p_ratio, hoops, A41.psi_index(v_index), opt.primary,
+                                                         shear_ctrl, P / po if po > 0 else 0.0, hoops,
+                                                         s > 0 and tie_a > 0)
+                extra.append(f"Vn {Vn / 1e3:.1f} kN (Eq. 6-4, k = 1); P/Po {P / po:.3g}" if po > 0 else "")
+                if forced:
+                    extra.append("force-controlled (no plastic rotation given): check its shear as force-controlled")
+            elif asce == "ASCE 41-13":
+                vo = A41.vo_eq(av, fyt, d, s, cs.fc, lu / (2 * d), P, Ag)
+                cond, why = A41.condition_13(Vp / vo if vo > 0 else math.inf, opt.asce_detail, rho_t,
+                                             s / d if d > 0 else math.inf)
+                h135 = opt.asce_detail == "135" and s > 0 and s <= d / 3 + 1e-9 and Vs >= 0.75 * Vp
+                vals, row = A41.column_params_13(p_ratio, rho_t, A41.psi_index(v_index), cond, h135)
+                row = why + " -> " + row
+                extra.append(f"Vo {vo / 1e3:.1f} kN (Eq. 10-3, expected strengths)")
+            else:
+                vals, row = column_params(p_ratio, rho_t, v_index, opt.primary, shear_ctrl, hoops)
             n2 = list(notes) + [f"P {P / 1e3:.1f} kN (gravity QG), clear height {lu:.2f} m, Vp {Vp / 1e3:.1f} kN, "
-                                f"Vn {Vn / 1e3:.1f} kN (Eq. 7.3-1, k = 1)"]
+                                + (f"Vn {Vn / 1e3:.1f} kN (Eq. 7.3-1, k = 1)" if not asce else "; ".join(
+                                    x for x in extra if x))]
             for end in ("I", "J"):
                 rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my, my_n, vals, vals, row, n2,
                                             p_gravity=P if opt.pm_columns else None,
-                                            strength=(opt.fc_factor, opt.fy_factor),
-                                            info={"standard": SOURCE, "member": "column", "primary": opt.primary,
+                                            strength=(opt.fc_factor, opt.fy_factor), source=asce or SOURCE,
+                                            info={"standard": asce or SOURCE, "member": "column",
+                                                  "primary": opt.primary,
                                                   "factors": [opt.fc_factor, opt.fy_factor]}))
-    rep.notes.append("expected strength = specified x the factors given; phi = 1 (7.2.2.2)")
+    if asce:
+        rep.notes.append(f"{asce} ({A41.TABLES[asce]}): expected strength = specified x the factors given "
+                         f"(Table {'6-4' if asce.endswith('06') else '10-1'}: 1.50 f'c, 1.25 fy from lower-bound "
+                         "values); gravity axial force from QG of DPT 1303-57 5.2.8 (1.1 (QD + 0.25 QL))")
+        if asce == "ASCE 41-13":
+            rep.notes.append(f"Table 10-11 details of the columns' hoops: {opt.asce_detail}"
+                             + ("-degree hooks" if opt.asce_detail != "other" else " (lap-spliced and others)"))
+    else:
+        rep.notes.append("expected strength = specified x the factors given; phi = 1 (7.2.2.2)")
     if opt.pm_columns:
         rep.notes.append("columns: My of M2 and M3 follows the axial force while pushed (P-M interaction of the "
                          "section and bars, the curve scaled by Mn(P)/Mn(P gravity)); a, b, c and IO, LS, CP stay those "
