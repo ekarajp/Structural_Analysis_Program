@@ -420,3 +420,131 @@ def S41_sec(m, f):
     fr = m.frames[f]
     sec = m.frame_sections[fr.section]
     return S.i_section(m, sec, m.materials[sec.material])
+
+
+# ------------------------------------------------------------------ braces and BRBs (Table 9-7 / 9-8)
+def _pn(s, Fy, KL):
+    out = []
+    for r in (math.sqrt(s.I22 / s.A), math.sqrt(s.I33 / s.A)):
+        Fe = math.pi ** 2 * E / (KL / r) ** 2
+        out.append((0.658 ** (Fy / Fe) * Fy if Fy / Fe <= 2.25 else 0.877 * Fe) * s.A)
+    return min(out)
+
+
+def test_brace_stocky_compact_by_hand():
+    from structstudio.design import hinges_steel41 as S
+    s = _sec(d=0.25, bf=0.25, tf=0.02, tw=0.014)  # compact I: bf/2tf 6.25, h/tw 15
+    Fye = 1.10 * FY
+    L = 1.5  # KL/r = 1.5 / ry well below 2.1 sqrt(E/Fy): stocky
+    ry = math.sqrt(s.I22 / s.A)
+    assert L / ry <= 2.1 * math.sqrt(E / FY)
+    d = S.brace("ASCE 41-17", s, L, L, Fye)
+    Pc, Pt = _pn(s, Fye, L), s.A * Fye
+    dT, dc = Pt * L / (E * s.A), Pc * L / (E * s.A)
+    assert d["Pc"] == pytest.approx(Pc, rel=1e-12) and d["Pt"] == pytest.approx(Pt, rel=1e-12)
+    # compactness (341-16 D1.1, Ry 1): flange 6.25 <= 0.32 sqrt(E/Fy) 8.6, web 15 <= 1.57 sqrt(E/Fy) 42: factor 1
+    assert d["c"] == pytest.approx((1 * dc, 8 * dc, 0.5, 0.5 * dc, 7 * dc, 8 * dc), rel=1e-9)
+    assert d["t"] == pytest.approx((10 * dT, 13 * dT, 0.6, 0.5 * dT, 10 * dT, 13 * dT), rel=1e-9)
+
+
+def test_brace_between_slender_and_stocky_and_modifiers():
+    from structstudio.design import hinges_steel41 as S
+    s = _box(d=0.2, b=0.2, t=0.01)
+    Fye = 1.10 * FY
+    r = math.sqrt(s.I22 / s.A)
+    klr = 3.15 * math.sqrt(E / FY)  # halfway between 2.1 and 4.2 sqrt(E/Fy)
+    KL = klr * r
+    d = S.brace("ASCE 41-13", s, KL, KL, Fye, f26=False, tension_only=True)
+    Pc = _pn(s, Fye, KL)
+    dc = Pc * KL / (E * s.A)
+    dT = s.A * Fye * KL / (E * s.A)
+    # 41-13 compactness: HSS walls b/t 18 vs D1.1 (341-10) 0.55 sqrt(E/Fy) 14.8 and B4.1 1.40 sqrt(E/Fy) 37.7
+    lam = (0.2 - 0.02) / 0.01
+    k = math.sqrt(E / FY)
+    cf = 1 - 0.5 * (lam - 0.55 * k) / (1.40 * k - 0.55 * k)
+    st = (1, 7, 0.5, 0.5 * cf * 0.8, 6 * cf * 0.8, 7 * cf * 0.8)  # HSS stocky, note d then note b (x 0.8)
+    sl = (0.5, 9, 0.3, 0.5 * 0.8, 7 * 0.8, 9 * 0.8)  # HSS slender, note b
+    want = tuple(((x + y) / 2) * (dc if i != 2 else 1) for i, (x, y) in enumerate(zip(st, sl)))
+    assert d["c"] == pytest.approx(want, rel=1e-9)
+    # tension (HSS): note g x 0.8 except IO, note f / 2
+    tw = (9, 11, 0.6, 0.5 / 2, 8 * 0.8 / 2, 11 * 0.8 / 2)
+    assert d["t"] == pytest.approx(tuple(x * (dT if i != 2 else 1) for i, x in enumerate(tw)), rel=1e-9)
+
+
+def test_brb_by_hand_and_strain_cap():
+    from structstudio.design import hinges_steel41 as S
+    A, Fy, Ry, L = 2.0e-3, 235e6, 1.2, 6.0
+    EA = E * A
+    d = S.brb("ASCE 41-17", A, Fy, Ry, 1.1, 1.4, L, EA, tested=False)
+    Q = A * Fy * Ry
+    dy = Q * L / EA
+    assert d["Q"] == pytest.approx(Q) and d["vals"] == pytest.approx(
+        (13.3 * 0.7 * dy, 13.3 * 0.7 * dy, 1.0, 3.0 * 0.7 * dy, 10 * 0.7 * dy, 13.3 * 0.7 * dy), rel=1e-9)
+    assert 13.3 * dy + dy <= 0.025 * L  # (no cap here)
+    short = S.brb("ASCE 41-17", A, 500e6, 1.2, 1.1, 1.4, 2.0, EA, tested=True)  # dy large: the 2.5 % cap
+    dy2 = A * 500e6 * 1.2 * 2.0 / EA
+    cap = 0.025 * 2.0 - dy2
+    assert 13.3 * dy2 > cap and short["vals"][1] == pytest.approx(cap) and "note i" in short["notes"][0]
+    with pytest.raises(S.SteelRefused, match="beta and omega"):
+        S.brb("ASCE 41-17", A, Fy, Ry, 0.0, 0.0, L, EA, tested=False)
+
+
+def _braced():
+    m = _steel_portal()
+    from structstudio.model.model import Frame
+    from structstudio.model.properties import FrameSection
+    s = FrameSection("HSS", material="S275", shape="Box", t3=0.15, t2=0.15, tf=0.008, tw=0.008)
+    s.update_properties()
+    m.add_frame_section(s)
+    m.frames["D1"] = Frame("D1", "Q0", "P6", "HSS", type="Brace", story="S1")
+    return m
+
+
+def test_braced_frame_pushes_the_brace_to_its_strength():
+    """Pushed to -X the diagonal Q0 -> P6 shortens: its P hinge yields at -PCE (B-C flat, Table 9-8); pushed to
+    +X it lengthens to Pye. The engine's hinge force at the plateau is the expected strength, by hand."""
+    from structstudio import analyze
+    from structstudio.design import hinges_dpt1303 as HD
+    for sign in (-1.0, 1.0):
+        m = _braced()
+        rep, opt = _auto(m, "ASCE 41-17")
+        HD.apply(m, rep, opt)
+        hp = m.hinge_properties["D1-P"]
+        assert hp.dof == "P" and hp.points_neg is not None
+        # (to the plateau B-C, not past C: slender in compression, a = 0.5 Delta_c ~ 2 mm; in tension a = 9
+        # Delta_T ~ 0.09 m)
+        m.add_nonlinear_static_case("PUSH", {"L": sign}, control="Displacement", monitored_point="P0",
+                                    monitored_dof="UX", target_displacement=sign * (0.03 if sign > 0 else 0.008),
+                                    n_steps=20, geometric_nonlinearity="None")
+        r = analyze(m, ["PUSH"])
+        row = next(x for x in r.hinge_results("PUSH", -1) if x["Hinge"] == "D1-P")
+        sec = m.frame_sections["HSS"]
+        from structstudio.design import hinges_steel41 as S
+        s = S.i_section(m, sec, m.materials["S275"])
+        Fye = 1.10 * 275e6
+        L = math.hypot(6.0, 3.5)
+        want = s.A * Fye if sign > 0 else _pn(s, Fye, L)
+        assert row["State"] != "A to B"
+        assert abs(row["Force"]) * 1e3 == pytest.approx(want, rel=2e-3)  # (kN in the model)
+        assert (row["Force"] > 0) == (sign > 0)
+
+
+
+def test_braced_frame_compression_drops_to_the_residual():
+    """Pushed past a (0.5 Delta_c, slender HSS): the brace force falls to c PCE = 0.3 PCE (Table 9-8), by hand;
+    the hinge's hysteresis is Takeda (the engine's Kinematic is symmetric and would ignore the - side)."""
+    from structstudio import analyze
+    from structstudio.design import hinges_dpt1303 as HD
+    from structstudio.design import hinges_steel41 as S
+    m = _braced()
+    rep, opt = _auto(m, "ASCE 41-17")
+    HD.apply(m, rep, opt)
+    assert m.hinge_properties["D1-P"].hysteresis == "Takeda"
+    m.add_nonlinear_static_case("PUSH", {"L": -1.0}, control="Displacement", monitored_point="P0",
+                                monitored_dof="UX", target_displacement=-0.012, n_steps=20,
+                                geometric_nonlinearity="None")
+    r = analyze(m, ["PUSH"])
+    row = next(x for x in r.hinge_results("PUSH", -1) if x["Hinge"] == "D1-P")
+    s = S.i_section(m, m.frame_sections["HSS"], m.materials["S275"])
+    Pc = _pn(s, 1.10 * 275e6, math.hypot(6.0, 3.5))
+    assert row["State"] in ("C to D", "D to E") and -row["Force"] * 1e3 == pytest.approx(0.3 * Pc, rel=2e-3)

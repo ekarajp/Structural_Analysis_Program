@@ -385,6 +385,19 @@ class AutoOptions:
     # edition: 1.10 for a material not listed) and K of PCL (41-13: AISC 360-10 E3)
     steel_factor: float = 1.10
     steel_k: float = 1.0
+    # (22 Dec 2026) steel braces (ASCE 41-13 Table 9-7 / 41-17 Table 9-8): KL / frame length (9.5.2.3.2: 0.5 for
+    # crossing braces on a common gusset, the end-to-end length with gussets, 0.7 work point to work point with
+    # FR welded ends), connections to AISC 341 F2.6, tension-only bracing, Ry (AISC 341 Table A3.1: 41-17's
+    # compactness limits); BRBs: beta, omega (qualification tests, AISC 341 K3), tested to 9.5.4.4.3
+    braces: bool = True
+    brace_k: float = 1.0
+    brace_f26: bool = True
+    brace_tension_only: bool = False
+    brace_ry: float = 1.0
+    brb: bool = False
+    brb_beta: float = 0.0
+    brb_omega: float = 0.0
+    brb_tested: bool = False
 
 
 @dataclass
@@ -403,6 +416,9 @@ class AutoHinge:
     strength: Tuple[float, float] = (1.0, 1.0)  # (f'c, fy) factors of its section
     source: str = SOURCE
     info: Dict[str, Any] = field(default_factory=dict)
+    # (22 Dec 2026) the force rise B -> C as a fraction of B (+, -): None - flat (hardening_ratio); a BRB:
+    # omega - 1 and beta omega - 1 (ASCE 41 9.5.4.3.3)
+    hardening: Optional[Tuple[float, float]] = None
 
 
 @dataclass
@@ -512,15 +528,18 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
     S = U.factor("stress")
     beams = [f for f in frames if f in model.frames and model.frames[f].type == "Beam"] if opt.beams else []
     cols = [f for f in frames if f in model.frames and model.frames[f].type == "Column"] if opt.columns else []
-    for f in frames:
-        if f in model.frames and model.frames[f].type not in ("Beam", "Column"):
-            rep.skipped.append((f, f"a {model.frames[f].type.lower()}: hinges of beams and columns only"))
-    # (22 Dec 2026) steel beams and columns: ASCE 41-13 Table 9-6 / 41-17 Table 9-7.1 (hinges_steel41)
+    # (22 Dec 2026) steel beams and columns: ASCE 41-13 Table 9-6 / 41-17 Table 9-7.1; steel braces: Table 9-7 /
+    # 9-8 (hinges_steel41)
     def is_steel(f):
         sec = model.frame_sections.get(model.frames[f].section)
         mat = model.materials.get(sec.material) if sec is not None else None
         return mat is not None and (getattr(mat, "type", "") or "").lower() == "steel"
-    steel = [f for f in beams + cols if is_steel(f)]
+    braces = [f for f in frames if f in model.frames and model.frames[f].type == "Brace" and is_steel(f)] \
+        if getattr(opt, "braces", True) else []
+    for f in frames:
+        if f in model.frames and model.frames[f].type not in ("Beam", "Column") and f not in braces:
+            rep.skipped.append((f, f"a {model.frames[f].type.lower()}: hinges of beams, columns and steel braces only"))
+    steel = [f for f in beams + cols if is_steel(f)] + braces
     beams = [f for f in beams if f not in steel]
     cols = [f for f in cols if f not in steel]
     if steel:
@@ -779,6 +798,9 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
             continue
         Fye = s.fy * opt.steel_factor
         L = _length(model, f) * Lf
+        if fr.type == "Brace":
+            _brace_hinge(model, f, s, Fye, L, opt, std, rep)
+            continue
         ef = None
         if grav is not None:
             try:
@@ -822,6 +844,31 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
                      + ("; PCL by AISC 360-10 E3 (phi 1, FyLB = fy)" if std == "ASCE 41-13" else ""))
 
 
+def _brace_hinge(model, f, s, Fye, L, opt, std, rep):
+    """(22 Dec 2026) the axial (P) hinge of a steel brace or BRB (hinges_steel41.brace / brb), at end I."""
+    from . import hinges_steel41 as S41
+    Lm = model.units.factor("length")
+    try:
+        if getattr(opt, "brb", False):
+            d = S41.brb(std, s.A, s.fy, opt.brace_ry, opt.brb_beta, opt.brb_omega, L, s.E * s.A, opt.brb_tested)
+            vals = tuple(x / Lm if i != 2 else x for i, x in enumerate(d["vals"]))
+            h = AutoHinge(f, "I", "P", f"{f}-P", d["Q"], d["Q"], vals, vals, d["row"], list(d["notes"]),
+                          source=std, info={"standard": std, "member": "steel brb"},
+                          hardening=(d["omega"] - 1.0, d["beta"] * d["omega"] - 1.0))
+        else:
+            d = S41.brace(std, s, L, opt.brace_k * L, Fye, opt.brace_f26, opt.brace_tension_only, opt.brace_ry)
+            tv = tuple(x / Lm if i != 2 else x for i, x in enumerate(d["t"]))
+            cv = tuple(x / Lm if i != 2 else x for i, x in enumerate(d["c"]))
+            h = AutoHinge(f, "I", "P", f"{f}-P", d["Pt"], d["Pc"], tv, cv, d["row"], list(d["notes"]),
+                          source=std, info={"standard": std, "member": "steel brace"})
+    except S41.SteelRefused as exc:
+        rep.skipped.append((f, f"P: {exc}"))
+        return
+    h.notes.append(f"Fye {Fye / 1e6:.0f} MPa; L {L:.3g} m, KL = {opt.brace_k:g} L" if not getattr(opt, "brb", False)
+                   else f"L {L:.3g} m")
+    rep.hinges.append(h)
+
+
 def _length(model, f):
     fr = model.frames[f]
     a, b = model.points[fr.point_i], model.points[fr.point_j]
@@ -838,27 +885,32 @@ def hardening_ratio(model, frame: str, dof: str, my: float, a: float) -> float:
 def make_property(model, h: AutoHinge):
     """The hinge property of ``h`` (model units, moment normalised by My, rotation in rad)."""
     from ..model.nonlinear import HingeProperty
-    fM = model.units.factor("moment")
+    fM = model.units.factor("force" if h.dof in ("P", "V2", "V3") else "moment")
     a, b, c, io, ls, cp = h.params
-    hr = hardening_ratio(model, h.frame, h.dof, h.my_pos, a)
+    hr = hardening_ratio(model, h.frame, h.dof, h.my_pos, a) if h.hardening is None else h.hardening[0]
     pts = [(0.0, 1.0), (a, 1.0 + hr), (a, c), (max(b, a), c)]
     pts_n = None
     acc_n = None
     if h.params_neg is not None and (h.params_neg != h.params or abs(h.my_neg - h.my_pos) > 1e-6 * max(h.my_pos, 1)):
         an, bn, cn, ion, lsn, cpn = h.params_neg
-        hrn = hardening_ratio(model, h.frame, h.dof, h.my_neg, an)
+        hrn = hardening_ratio(model, h.frame, h.dof, h.my_neg, an) if h.hardening is None else h.hardening[1]
         k = h.my_neg / h.my_pos if h.my_pos > 0 else 1.0
         pts_n = [(0.0, k), (an, k * (1.0 + hrn)), (an, k * cn), (max(bn, an), k * cn)]
         acc_n = (ion, lsn, cpn)
-    note = (f"Auto ({h.source}): My+ {h.my_pos / 1e3:.1f} kN m" + (f", My- {h.my_neg / 1e3:.1f} kN m" if pts_n else "")
+    lab, un = ("P", "kN") if h.dof == "P" else ("My", "kN m")
+    note = (f"Auto ({h.source}): {lab}+ {h.my_pos / 1e3:.1f} {un}" + (f", {lab}- {h.my_neg / 1e3:.1f} {un}" if pts_n
+                                                                         else "")
             + f"; {h.row}; " + "; ".join(h.notes))
+    if pts_n is not None and str((h.info or {}).get("member", "")).startswith("steel"):
+        note += ("; hysteresis Takeda: the engine's Kinematic is symmetric (built on the + side) and would ignore "
+                 "this - side")
     pm = h.p_gravity is not None and h.dof in ("M2", "M3")
     if pm:
         note += "; My follows P (P-M)"
     return HingeProperty(h.name, dof=h.dof, points=pts, points_neg=pts_n, force_sf=h.my_pos / fM,
                          deformation_sf=1.0, acceptance=(io, ls, cp), acceptance_neg=acc_n,
-                         hysteresis="Kinematic" if str((h.info or {}).get("member", "")).startswith("steel")
-                         else "Takeda", generated=note, pm_interaction=pm,
+                         hysteresis=("Kinematic" if str((h.info or {}).get("member", "")).startswith("steel")
+                                     and pts_n is None else "Takeda"), generated=note, pm_interaction=pm,
                          pm_p_ref=(h.p_gravity / model.units.factor("force")) if pm else 0.0,
                          pm_strength=tuple(h.strength) if pm else (1.0, 1.0),
                          source_info=dict(h.info) if h.info else {"standard": h.source.split(" Annex")[0],

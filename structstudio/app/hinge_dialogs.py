@@ -1913,7 +1913,7 @@ class AutoHingesDialog(QtWidgets.QDialog):
         from ..design import hinges_dpt1303 as HD
         self.doc, self.HD = doc, HD
         m = doc.model
-        self.selected = [f for f in selected if f in m.frames and m.frames[f].type in ("Beam", "Column")]
+        self.selected = [f for f in selected if f in m.frames and m.frames[f].type in ("Beam", "Column", "Brace")]
         self.setWindowTitle("Auto Hinges")
         self.report = None
         v = QtWidgets.QVBoxLayout(self)
@@ -1963,10 +1963,10 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.en_lv.setValue(0.5)
         self.en_lv.setToolTip("Shear span Lv = this x the clear length")
         self.which = QtWidgets.QComboBox()
-        n_all = sum(1 for fr in m.frames.values() if fr.type in ("Beam", "Column"))
+        n_all = sum(1 for fr in m.frames.values() if fr.type in ("Beam", "Column", "Brace"))
         if self.selected:
-            self.which.addItem(f"Selected beams and columns ({len(self.selected)})", "sel")
-        self.which.addItem(f"All beams and columns ({n_all})", "all")
+            self.which.addItem(f"Selected members ({len(self.selected)})", "sel")
+        self.which.addItem(f"All beams, columns, braces ({n_all})", "all")
         self.member = QtWidgets.QComboBox()
         self.member.addItem("Primary", True)
         self.member.addItem("Secondary", False)
@@ -2013,6 +2013,14 @@ class AutoHingesDialog(QtWidgets.QDialog):
         f1.addRow("Factors: fy", fr)
         f1.addRow(self.replace)
         f1.addRow(self.pm_cols)
+        # (22 Dec 2026) steel braces and BRBs (ASCE 41-13 Table 9-7 / 41-17 Table 9-8): their options apart
+        self.brace_opts = {"brace_k": 1.0, "brace_f26": True, "brace_tension_only": False, "brace_ry": 1.0,
+                           "brb": False, "brb_beta": 0.0, "brb_omega": 0.0, "brb_tested": False}
+        self.brace_btn = QtWidgets.QPushButton("Braces...")
+        self.brace_btn.setAutoDefault(False)
+        self.brace_btn.setToolTip("Steel braces and BRBs (ASCE 41-13 / 41-17): KL, connections, BRB beta and omega")
+        self.brace_btn.clicked.connect(self.edit_braces)
+        f1.addRow(self.brace_btn)
         # (22 Dec 2026, owner: compact) the hinges and the cases side by side
         cols = QtWidgets.QHBoxLayout()
         cols.addWidget(g1, 1)
@@ -2153,11 +2161,59 @@ class AutoHingesDialog(QtWidgets.QDialog):
         else:
             self.control_info.setText("No roof joint: the model has no frames.")
 
+    def edit_braces(self):
+        """The steel braces' options (a small form; kept for this window)."""
+        d = QtWidgets.QDialog(self)
+        d.setWindowTitle("Braces (ASCE 41 steel)")
+        f = QtWidgets.QFormLayout(d)
+        o = self.brace_opts
+        k = QtWidgets.QDoubleSpinBox()
+        k.setRange(0.3, 2.0)
+        k.setDecimals(2)
+        k.setValue(o["brace_k"])
+        k.setToolTip("KL / frame length (9.5.2.3.2: 0.5 crossing braces on a common gusset; end-to-end length "
+                     "with gussets; 0.7 work point to work point with FR welded ends)")
+        f26 = QtWidgets.QCheckBox("Connections to AISC 341 F2.6")
+        f26.setChecked(o["brace_f26"])
+        to = QtWidgets.QCheckBox("Tension-only bracing")
+        to.setChecked(o["brace_tension_only"])
+        ry = QtWidgets.QDoubleSpinBox()
+        ry.setRange(1.0, 2.0)
+        ry.setDecimals(2)
+        ry.setValue(o["brace_ry"])
+        ry.setToolTip("Ry of AISC 341 Table A3.1 (41-17 compactness limits; BRB Fye = Ry Fy)")
+        is_brb = QtWidgets.QCheckBox("Buckling-restrained braces (BRB)")
+        is_brb.setChecked(o["brb"])
+        beta, omega = QtWidgets.QDoubleSpinBox(), QtWidgets.QDoubleSpinBox()
+        for w, key in ((beta, "brb_beta"), (omega, "brb_omega")):
+            w.setRange(0.0, 3.0)
+            w.setDecimals(3)
+            w.setValue(o[key])
+            w.setToolTip("From the BRB qualification tests (AISC 341 K3); 0 = not given (no hinge made)")
+        tested = QtWidgets.QCheckBox("Tested to 9.5.4.4.3 (else x 0.7)")
+        tested.setChecked(o["brb_tested"])
+        f.addRow("KL / L", k)
+        f.addRow(f26)
+        f.addRow(to)
+        f.addRow("Ry", ry)
+        f.addRow(is_brb)
+        f.addRow("beta", beta)
+        f.addRow("omega", omega)
+        f.addRow(tested)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        f.addRow(bb)
+        if d.exec() == QtWidgets.QDialog.Accepted:
+            self.brace_opts.update(brace_k=k.value(), brace_f26=f26.isChecked(), brace_tension_only=to.isChecked(),
+                                   brace_ry=ry.value(), brb=is_brb.isChecked(), brb_beta=beta.value(),
+                                   brb_omega=omega.value(), brb_tested=tested.isChecked())
+
     def frames(self):
         m = self.doc.model
         if self.which.currentData() == "sel":
             return list(self.selected)
-        return [n for n, fr in m.frames.items() if fr.type in ("Beam", "Column")]
+        return [n for n, fr in m.frames.items() if fr.type in ("Beam", "Column", "Brace")]
 
     def accept(self):
         HD = self.HD
@@ -2167,7 +2223,7 @@ class AutoHingesDialog(QtWidgets.QDialog):
                              en_expression=self.en_expr.currentData(), en_detailing=self.en_detail.isChecked(),
                              en_av=self.en_av.value(), en_lv_ratio=self.en_lv.value(),
                              asce_detail=self.asce_detail.currentData(), steel_factor=self.st_f.value(),
-                             steel_k=self.st_k.value())
+                             steel_k=self.st_k.value(), **self.brace_opts)
         frames = self.frames()
         m = self.doc.model
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)

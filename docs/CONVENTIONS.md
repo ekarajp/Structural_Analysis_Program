@@ -547,6 +547,20 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
     I web with h/tw <= 418/sqrt(Fy), else AISC 341: not checked, said); ASCE 41-17 by AISC 360-16
     Chapter G with Fye: G2.1(b) (kv 5.34, Cv1), G6 (minor axis, two flanges, kv 1.2, Cv2), G4 (box,
     Aw = 2ht, kv 5); tension field (G2.2) not counted.
+  - Steel braces (frames of type Brace, steel; not EBF), one axial P hinge at end I: ASCE 41-13 Table 9-7
+    (with AISC 341-10, 360-10) / 41-17 Table 9-8 (AISC 341-16, 360-16) - the same rows, transcribed apart.
+    Tension: Pye = Ag Fye, Delta_T = Pye L/(EA); compression: PCE by AISC 360 E3 with Fye, phi 1, KL = the K
+    given x the frame length (9.5.2.3.2 rules in the tooltip), Delta_c = PCE L/(EA); slender (KL/r >= 4.2
+    sqrt(E/Fy)) / stocky (<= 2.1) / interpolated after the modifiers: note d compactness (1.0 highly ductile by
+    AISC 341 D1.1 - 341-10: 0.30, 1.49, 0.55 sqrt(E/Fy); 341-16: 0.32, 1.57, 0.65 sqrt(E/(Ry Fy)) - 0.5 at the
+    B4.1a limit, linear between; on the stocky row), note b / g (connections not to F2.6: x 0.8; tension
+    except IO), note f (tension-only: tension acceptance / 2). W/I and rectangular HSS only (pipes, angles,
+    2L, 2C refused). BRB (option): QCE = A Fy Ry (9.5.4.3.2), C at omega QCE (tension) and beta omega QCE
+    (compression) with beta, omega from qualification tests (no hinge without them), Delta_y = QCE L/(EA),
+    note j (not tested: x 0.7), note i (core strain 2.5 %: a, b, LS, CP capped).
+  - Engine: the hinge material's Kinematic hysteresis is symmetric (built on the + side); a steel hinge
+    whose - side differs (braces, BRBs) gets Takeda so its compression backbone is used (a braced frame
+    pushed: the brace holds -PCE on B-C and falls to c PCE past C - tested).
   - ASCE 41-17 concrete: Table 10-7 (beams; its own transcription, the same numbers as 41-13's);
     Table 10-8 (10-9 for circular columns with spirals) by its equations with VyE (shear at
     flexural yielding) / VCol0E (Eq. 10-3.si, alpha_Col, k_nl 1, expected strengths), NUD the gravity
