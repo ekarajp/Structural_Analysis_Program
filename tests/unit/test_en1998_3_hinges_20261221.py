@@ -173,7 +173,9 @@ def test_auto_window_offers_the_standards(app):
     from structstudio.app import hinge_dialogs as HG
     from structstudio.app.document import Document
     d = HG.AutoHingesDialog(Document(_portal()))
-    assert [d.standard.itemData(i) for i in range(d.standard.count())] == ["DPT 1303-57", "EN 1998-3"]
+    # (22 Dec 2026, changed on purpose: ASCE 41-06 / 41-13 added after the two)
+    assert [d.standard.itemData(i) for i in range(d.standard.count())] == ["DPT 1303-57", "EN 1998-3", "ASCE 41-06",
+                                                                          "ASCE 41-13"]
     assert d.en_expr.isHidden()
     d.standard.setCurrentIndex(1)
     assert not d.en_expr.isHidden() and "EN 1998-3 Annex A" in d.info.text()

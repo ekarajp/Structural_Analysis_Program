@@ -483,7 +483,7 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   Assign > Frame > Hinges: a property, where (both ends, start, end, at x L), Add; the list is what
   the frames get (the frames with different hinges: added unless Replace is ticked); a sketch of
   the member shows the hinges.
-- Assign > Frame > Auto Hinges (DPT 1303-57, EN 1998-3) (the frames picked, or all) makes RC hinges from the
+- Assign > Frame > Auto Hinges (DPT 1303-57, EN 1998-3, ASCE 41) (the frames picked, or all) makes RC hinges from the
   bars the members carry:
   - beams: M3 at both ends, Mn+ and Mn- of the section (phi 1, 7.2.2.2) at specified strength x the
     factors given (default 1.0); parameters a, b, c and IO / LS / CP from Table 7.3-1 by
@@ -558,7 +558,8 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   1998-3") and Define > Frame Hinges (Source "EN 1998-3 Annex A (from each member)": the values of
   each member end, worked out for the analysis; Generated... lists them). Per end and direction:
   My of the section and bars (phi 1, strengths times the factors - mean / confidence factor, 3.5);
-  theta_y by (A.10a) with av (default 1: VR,c of EN 1992-1-1 6.2.2(1) not worked out) and z = d - d';
+  theta_y by (A.10a) with av (default 1; Auto, 22 Dec 2026: 1 when My > Lv VR,c, VR,c of EN 1992-1-1
+  6.2.2(1) (6.2a/b) with C = 0.18 (gamma_c 1: a resistance) and the strength given) and z = d - d';
   the NC capacity by (A.3) - its plastic part, gamma_el 1.8 / 1.0 (default; the NOTE of A.3.2.2:
   suits analyses in plastic rotations) - or by (A.1) less theta_y (gamma_el 1.5 / 1.0); without
   detailing for earthquake resistance / 1.2 (A.3.2.2(3)); alpha by (A.2) (the bars restrained: the
@@ -601,21 +602,53 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   EN 1998-3 (A.12) with Vw of (A.13) - mu_pl = the hinge's plastic rotation / theta_y, x the
   compression depth at Mn(N), rho_tot on b h, Ac = bw d, gamma_el 1.15 primary / 1.0 - and for
   columns with Lv/h <= 2 the lower of it and (A.16); or as DPT Auto works out shear control
-  (columns: Eq. 7.3-1 with k = 1; beams: Vc + Vs). The partial factors of EN 1998-1 5.2.4 are not
-  applied (not at hand; said in the row). A member is OK when flexure and every shear check are.
+  (columns: Eq. 7.3-1 with k = 1 - ASCE 41-06 Eq. 6-4 / 41-13 Eq. 10-3 the same - ; beams: Vc + Vs).
+  EN 1998-3 primary members (22 Dec 2026, EN 1998-1:2004 5.2.4 and EN 1992-1-1:2004 Table 2.1N read):
+  fc / gamma_c and fyw / gamma_s in (A.12)-(A.16) (A.3.3.1(1), (6); Table 4.3: brittle capacity = mean
+  / CF / partial factor; the hinges' f'c, fy factors carry mean / CF) - 5.2.4(2) persistent 1.5 /
+  1.15 (the recommended choice), (3) accidental 1.2 / 1.0, or typed (National Annex); and the lower
+  of that and EN 1992-1-1 (A.3.3.1(4)): with stirrups the lower of VRd,s (6.8) and VRd,max (6.9) at
+  the cot(theta) within 1 to 2.5 giving the most, z = 0.9 d, nu1 = 0.6 (1 - fck/250), alpha_cw
+  (6.11aN-cN); without, VRd,c (6.2a/b). A member is OK when flexure and every shear check are.
+  Joints (A.3.4.1, for columns with EN 1998-3 hinges): demand of EN 1998-1 5.5.2.3 (5.22) / (5.23),
+  gamma_Rd 1.2, As in the most adverse sense, fy of the beam bars (mean: Table 4.3 demand), Vc the
+  shear of the column above at the step (0 at the roof); capacity 5.5.3.3 (5.33) (exterior x 0.8),
+  eta = 0.6 (1 - fck/250), fcd = fc / gamma_c, nu_d of the column above, bj (5.34a/b), hjc the
+  column's extreme bar layers; joint hoops (5.35)-(5.37) not checked.
   At dt: the first step at or past dt (states not interpolated). A tool for the engineer, not a
   certified assessment.
 - FEMA 440 (21 Dec 2026, read from FEMA 440 (2005)): in Static Pushover Curve, Method "FEMA 440
   equivalent linearization (Ch. 6)" - Procedure A (6.4, 6.6: the next trial is the average of the
-  last trial and its result): capacity spectrum Sd = D / C0, Sa = V / (Cm W); a bilinear ending at
-  the trial point (Figure 6-7; ATC-40, which the figure refers to, not at hand: its first slope by
-  the secant at 0.6 ay and equal areas, as DPT Figure 5.3-1); beta_eff (6-4 to 6-6), Teff / T0
+  last trial and its result): capacity spectrum Sd = D / C0, Sa = V / (Cm W); the bilinear of
+  ATC-40 8.2.2.1 (22 Dec 2026, read from the scan: Figure 8-9 - the initial stiffness, then a line
+  back from the trial point with areas A1 = A2; until then the secant at 0.6 ay); beta_eff (6-4 to 6-6), Teff / T0
   (6-10 to 6-12), B (6-17) on the 5 % spectrum (a spectrum function is needed; a typed Sa is
   refused); notes when T0 is outside 0.2 to 2.0 s, mu > 10 or the point is past the curve. The
   1.5 dt rule of DPT 5.3.3.2.1 is not applied to this method. Both methods add the strength limit
   of 4.4: alpha_e = alpha_P-Delta + lambda (alpha_2 - alpha_P-Delta) (4-1; lambda 0.2 / 0.8 typed,
   alpha_P-Delta typed, default 0), alpha_2 the slope from the peak to 0.6 Vy (Figure 4-3; to the
   curve's end when it does not fall so far: a bound), R_max (4-2, 4-3) against R.
+- Target displacement, more methods (22 Dec 2026, read from the standards): ASCE 41-06
+  3.3.3.3.2 (Eq. 3-14, R of 3-15) and ASCE 41-13 7.4.3.3.2 (Eq. 7-28, mu_strength of 7-31) - the same
+  equations as DPT 1303-57's (C1, C2, a = 130 / 90 / 60), Cm = 1 when the fundamental period Ti
+  > 1 s, C0 from the mode or from Table 3-2 / 7-5 (the same values; stories interpolated, 10+), R
+  against R_max / mu_strength against mu_max (Eq. 3-16 / 7-32: the NSP is not permitted above it);
+  EN 1998-1 Annex B (N2): Phi_i = F_i / m_i of the push per level (the push's joint loads and the
+  lumped masses in its direction, saved with the result as `push_pattern`), normalised at the
+  control level; m* (B.2), Gamma (B.3), F* = Fb / Gamma, d* = dn / Gamma (B.4, B.5); elastic-perfectly
+  plastic with d_y* = 2 (d_m* - E_m*/Fy*) (B.6), d_m* at the peak base shear (the program's
+  reading of "the formation of the plastic mechanism"), at the last point, or iterated with d_t*
+  (B.5, optional); T* (B.7), d_et* (B.8), (B.9)-(B.12) with Tc typed, d_t* not above 3 d_et* (AC1,
+  can be off); dt = Gamma d_t* (B.13); the curve to 1.5 dt (4.3.3.4.2.3).
+- Auto hinges by ASCE 41-06 (Tables 6-7, 6-8, as published: Supplement 1 and the 41-06 errata not
+  read) and ASCE 41-13 (Tables 10-7, 10-8, 10-11; errata of 2018: nothing in these tables), each
+  edition its own values: beams by (rho - rho')/rho_bal, C / NC, V/(bw d sqrt f'c) in psi units
+  (3, 6; MPa x 12.04), shear control as DPT's Auto; 41-06 columns by P/(Ag f'c), C / NC, V index
+  (shear-controlled: no modelling parameters - force-controlled, a = b = 0; above 0.70 Po row iv);
+  41-13 columns by the condition of Table 10-11 (Vp/Vo, Vo of Eq. 10-3 with k = 1, the hoop details
+  chosen; note a), then Table 10-8 i / ii / iii (P/(Ag f'c), rho = Av/(bw s), V index), note c above
+  0.7 Ag f'c. Development / splice / embedment conditions are not detected; steel members are not
+  made (ASCE 41 Tables 5-6 / 9-6 need P_CL of AISC 360, not in the documents read).
 - Hinge Results: the units in the headers (Rotation (rad), Moment (kN-m) ...; a Units column
   when the DOFs are mixed), the force of P / V hinges in force units, numbers with significant
   digits (never -0.00000), the graph titled Frame / Hinge / DOF / End with Moment-Rotation (or
