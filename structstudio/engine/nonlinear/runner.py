@@ -218,6 +218,12 @@ class NonlinearRunner:
             steps.append(st)
             if case.save_steps.lower().startswith("mult"):
                 disps.append(uf.reshape(-1, 6).copy())
+                # (21 Dec 2026) the frame elements' local end forces at the step (Performance Check: the
+                # shear of each member at a step)
+                try:
+                    st["end_forces"] = dom.frame_end_forces(uf).astype(np.float32)
+                except Exception:  # noqa: BLE001 (kept without: the check says so)
+                    pass
 
         n_released = [0]
 

@@ -801,6 +801,7 @@ EXEMPT = {
     "shell_element_envelope": "the stack of shell_forces_table as a dict",
     "diaphragm_cm_displacement": "point_displacement_at at the centre of mass",
     "pushover_curve": "a nonlinear case's own history", "hinge_results": "a nonlinear case's own history",
+    "frame_end_forces_at": "a nonlinear case's own history (a step's end forces)",
     "time_history": "a time history's own record", "base_reaction_history": "a time history's own record",
     "time_history_envelope": "a time history's own record",
     "time_history_frame_envelope": "a time history's own record", "story_drift_history": "a time history's own record",

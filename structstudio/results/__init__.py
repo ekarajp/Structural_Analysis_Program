@@ -837,6 +837,32 @@ class Results:
             rows.append(row)
         return rows
 
+    def frame_end_forces_at(self, frame: str, case: str, step: int = -1) -> Optional[np.ndarray]:
+        """(21 Dec 2026) the forces at the two ends of a frame object at a step of a nonlinear static
+        case, as :meth:`frame_end_forces` gives them for its last state: [P V2 V3 T M2 M3] at the
+        first and the last output station (the faces: end offsets excluded), model units, CSI sign
+        convention - from the element end forces stored at the step with the case's own member
+        loads (a pushover pattern of member loads is taken at its final scale); None when the step
+        has none (the case saved one state)."""
+        h = self._hist(case)
+        st = h["steps"][step] if h.get("steps") else None
+        ef = st.get("end_forces") if st else None
+        if ef is None:
+            return None
+        r = self._case(case)
+        objs = self._object_stations(frame)
+        if not objs:
+            return None
+        disp = h.get("displacements")
+        out = []
+        for (eid, xs, _xo), x in ((objs[0], 0), (objs[-1], -1)):
+            fe = self.engine.asm.frames[eid]
+            d = self.engine.asm._element_dofs(fe.el.nodes)
+            u = (np.asarray(disp[step]).reshape(-1) if disp is not None else r.displacements.reshape(-1))[d]
+            f = fe.internal_forces(u, r.frame_loads.get(eid, []), xs, np.asarray(ef[eid], float), _geo(r, eid))
+            out.append(np.asarray(f)[x])
+        return np.vstack(out) * self._force_factor()
+
     def hinge_results(self, case: str, step: int = -1) -> List[dict]:
         """Hinge deformations / forces / states of a nonlinear case (model units).
         ``step``: pushover step (1-based, -1 = last); time histories report the end
