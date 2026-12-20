@@ -2925,6 +2925,14 @@ def _shown_displacements(results, case: str) -> np.ndarray:
     """The joint displacements a picture of a case shows (Results.shown_displacements): an
     Envelope shows at each joint the item that moves it most - components that occur
     together; a spectrum or a time history the larger of max and min of each component."""
+    st = (DISPLAY.get("nl_step") or {}).get(case)
+    if st is not None:  # (21 Dec 2026) a pushover's step chosen in Display > Deformed Shape
+        try:
+            disps = results.cases[case].history.get("displacements")
+            if disps is not None and -len(disps) <= st < len(disps):
+                return np.asarray(disps[st], float)
+        except (AttributeError, KeyError, TypeError):
+            pass
     if hasattr(results, "shown_displacements"):
         return results.shown_displacements(case)[0]
     env = results.displacement_envelope(case)
@@ -3491,6 +3499,7 @@ def _deformed_positions(model: Model, results, case: str):
 # hinge_colours shares with the tables and the graphs; DISPLAY["hinges"] picks it
 # (Display > Deformed Shape).
 DISPLAY.setdefault("hinges", "performance")
+DISPLAY.setdefault("nl_step", {})  # {pushover case: its step shown (0-based)}; absent: the last
 
 
 def hinge_category(state: str, performance: str, scheme: Optional[str] = None) -> Optional[str]:
@@ -3504,8 +3513,9 @@ def hinge_marks(model: Model, results, case: str, scale: float, frames: Optional
     """[(label, xyz, row)] of the yielded hinges of a nonlinear case on its deformed shape (the
     shape's scale; the hinge at its element end, on the rigid end offset); and the rows of all
     the hinges counted (for the legend)."""
+    st = (DISPLAY.get("nl_step") or {}).get(case)
     try:
-        rows = results.hinge_results(case)
+        rows = results.hinge_results(case, st if st is not None else -1)
     except Exception:  # (no hinge results: not a nonlinear case)
         return [], []
     if not rows:
@@ -3598,11 +3608,19 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
         out.append(act)
     counts = HC.counts(scheme, shown)
     y, dy = 0.97, 0.045
-    out.append(_legend_text("Hinges by " + scheme + " (number of hinges)", COLORS["text"], 0.01, y))
+    st = (DISPLAY.get("nl_step") or {}).get(case)
+    out.append(_legend_text("Hinges by " + scheme + " (number of hinges)" + (f", step {st + 1}" if st is not None
+                                                                            else ""), COLORS["text"], 0.01, y))
+    words = {}
+    if scheme == "performance" and shown:
+        from .hinge_dialogs import is_en_hinge
+        if all(is_en_hinge(model, r.get("Hinge", "")) for r in shown):
+            words = HC.EN_WORDS
     for cat in reversed(order):  # most severe on top
         if cat in counts:
             y -= dy
-            out.append(_legend_text(f"{cat}   {counts[cat]}", tuple(c / 255.0 for c in HC.rgb(scheme, cat)), 0.01, y))
+            out.append(_legend_text(f"{words.get(cat, cat)}   {counts[cat]}",
+                                    tuple(c / 255.0 for c in HC.rgb(scheme, cat)), 0.01, y))
     if counts.get("A to B"):
         y -= dy
         out.append(_legend_text(f"A to B   {counts['A to B']}  (elastic, not drawn)", COLORS["text"], 0.01, y,

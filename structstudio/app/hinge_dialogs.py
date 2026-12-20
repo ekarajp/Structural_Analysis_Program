@@ -23,6 +23,23 @@ STATE_COLOURS = {v: QtGui.QColor(*c) for _lab, v, c in HC.STATE}
 ELASTIC_COLOUR = QtGui.QColor(130, 130, 130)
 
 
+EN_RANGE = {"<IO": "<DL", "IO to LS": "DL to SD", "LS to CP": "SD to NC", ">CP": ">NC"}
+
+
+def is_en_hinge(model, name: str) -> bool:
+    """(21 Dec 2026) a hinge of EN 1998-3: its IO, LS, CP are DL, SD, NC."""
+    hp = model.hinge_properties.get(name)
+    if hp is None:
+        return False
+    std = (getattr(hp, "source_info", {}) or {}).get("standard") or (getattr(hp, "table", {}) or {}).get("standard")
+    return str(std or "").startswith("EN")
+
+
+def range_label(model, name: str, perf: str) -> str:
+    """The range as the hinge's standard names it."""
+    return EN_RANGE.get(perf, perf) if is_en_hinge(model, name) else perf
+
+
 def _num(x, fmt=".4g") -> str:
     """A number for a table: significant digits, never "-0" or "-0.00000" (QA H07)."""
     try:
@@ -1622,12 +1639,37 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         self.t_r1.addItem("C1, C2 by the equations", "equations")
         self.t_r1.addItem("C1 = C2 = 1 (elastic)", "C1 = C2 = 1")
         self.t_r1.setToolTip("Used only when R < 1. The standard gives no rule for R < 1; both values are shown.")
+        # (21 Dec 2026) the method; FEMA 440 4.4 strength limit for both
+        self.t_method = QtWidgets.QComboBox()
+        self.t_method.addItem("DPT 1303-57 (Eq. 5.3-8)", "dpt")
+        self.t_method.addItem("FEMA 440 equivalent linearization (Ch. 6)", "el")
+        self.t_beta0 = QtWidgets.QDoubleSpinBox()
+        self.t_beta0.setRange(0.5, 20.0)
+        self.t_beta0.setDecimals(1)
+        self.t_beta0.setValue(5.0)
+        self.t_beta0.setSuffix(" %")
+        self.t_beta0.setToolTip("beta_0: the damping of the spectrum (normally 5 %)")
+        self.t_lambda = QtWidgets.QComboBox()
+        self.t_lambda.addItem("Not near field (lambda 0.2)", 0.2)
+        self.t_lambda.addItem("Near field (lambda 0.8)", 0.8)
+        self.t_lambda.setToolTip("FEMA 440 Eq. 4-1")
+        self.t_apd = QtWidgets.QDoubleSpinBox()
+        self.t_apd.setRange(-1.0, 0.0)
+        self.t_apd.setDecimals(4)
+        self.t_apd.setSingleStep(0.005)
+        self.t_apd.setToolTip("alpha_P-Delta: the P-Delta part of the negative slope, over Ke (FEMA 440 4.3) - typed; "
+                              "0 if not separated")
+        f.addRow("Method", self.t_method)
         f.addRow("Soil class", self.t_soil)
         f.addRow("Sa", self.t_sa_src)
         f.addRow("", self.t_sa)
         f.addRow("C0", self.t_c0)
         f.addRow("Cm", self.t_cm)
         f.addRow("R < 1", self.t_r1)
+        f.addRow("beta_0", self.t_beta0)
+        f.addRow("Site", self.t_lambda)
+        f.addRow("alpha P-Delta", self.t_apd)
+        self._form = f
         self.t_btn = QtWidgets.QPushButton("Calculate")
         self.t_btn.setAutoDefault(False)
         self.t_btn.clicked.connect(self.calc_target)
@@ -1637,19 +1679,38 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         self.t_case_btn.setToolTip("A copy of this push that stops at dt: run it to read the hinges at dt itself")
         self.t_case_btn.clicked.connect(self.make_case_to_dt)
         brow = QtWidgets.QHBoxLayout()
+        self.t_check_btn = QtWidgets.QPushButton("Check at dt...")
+        self.t_check_btn.setAutoDefault(False)
+        self.t_check_btn.setEnabled(False)
+        self.t_check_btn.setToolTip("Performance Check of the members at the first step at or past dt")
+        self.t_check_btn.clicked.connect(self.check_at_dt)
         brow.addWidget(self.t_btn)
         brow.addWidget(self.t_case_btn)
+        brow.addWidget(self.t_check_btn)
         f.addRow(brow)
         self.t_out = QtWidgets.QLabel("")
         self.t_out.setWordWrap(True)
         self.t_out.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         f.addRow(self.t_out)
         self.t_sa_src.currentIndexChanged.connect(lambda *_: self.t_sa.setEnabled(not self.t_sa_src.currentData()))
-        for w in (self.t_soil, self.t_sa_src, self.t_r1):
+        for w in (self.t_soil, self.t_sa_src, self.t_r1, self.t_method, self.t_lambda):
             w.currentIndexChanged.connect(self._stale)
-        for w in (self.t_sa, self.t_c0, self.t_cm):
+        for w in (self.t_sa, self.t_c0, self.t_cm, self.t_beta0, self.t_apd):
             w.valueChanged.connect(self._stale)
+        self.t_method.currentIndexChanged.connect(self._method_shown)
+        self._method_shown()
         return g
+
+    def _method_shown(self, *_):
+        el = self.t_method.currentData() == "el"
+        for w, on in ((self.t_soil, not el), (self.t_r1, not el), (self.t_beta0, el)):
+            w.setVisible(on)
+            lab = self._form.labelForField(w)
+            if lab is not None:
+                lab.setVisible(on)
+        g = self.t_soil.parentWidget()
+        if g is not None:
+            g.setTitle("Target displacement (FEMA 440)" if el else "Target displacement (DPT 1303-57)")
 
     def _stale(self, *_):
         """(QA H01) an input changed: the result worked out with the old inputs goes at once."""
@@ -1658,6 +1719,7 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         had = self.target is not None or bool(self.t_out.text())
         self.target = None
         self.t_case_btn.setEnabled(False)
+        self.t_check_btn.setEnabled(False)
         if had:
             self.t_out.setText("Inputs changed: press Calculate.")
         self._draw()
@@ -1701,6 +1763,7 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         from ..design import target_dpt1303 as TD
         self.target = None
         self.t_case_btn.setEnabled(False)
+        self.t_check_btn.setEnabled(False)
         name = self.case.currentText()
 
         def fail(msg):
@@ -1719,19 +1782,26 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         V = [abs(r.get("BaseForce") or 0.0) for r in self.rows]
         fn = self.doc.model.functions.get(self.t_sa_src.currentData() or "")
         sa_of = (lambda T: fn.value(T)) if fn is not None else (lambda T: self.t_sa.value())
-        try:
-            r = TD.target_displacement(D, V, Ti, W, sa_of, self.t_soil.currentText(), self.t_c0.value(),
-                                       self.t_cm.value(), units_g=9.80665 / res.U.factor("length"),
-                                       r_below_1=self.t_r1.currentData())
-        except (ValueError, StopIteration, ZeroDivisionError) as exc:
-            return fail(str(exc))
-        b = r.bilinear
+        ug = 9.80665 / res.U.factor("length")
         dname = ("X", "Y", "Z")[k_dir]
-        lines = [f"Mode {mode} of {modal}: Ti {r.Ti:.4g} s, Ki {r.Ki:.4g} {fu}/{lu}",
-                 f"Idealised: Vy {b.Vy:.4g} {fu} at {b.Dy:.4g} {lu}, Ke {b.Ke:.4g}, Dd {b.Dd:.4g} {lu}",
-                 f"Te {r.Te:.4g} s, Sa {r.Sa:.4g} g, W {r.W:.4g} {fu}",
-                 f"R {r.R:.4g}, C0 {r.C0:.4g}, C1 {r.C1:.4g}, C2 {r.C2:.4g}, Cm {r.Cm:.4g}",
-                 f"Target displacement dt = {r.dt:.4g} {lu}"] + list(r.notes)
+        if self.t_method.currentData() == "el":
+            r = self._calc_el(D, V, W, sa_of, fn, ug, mode, modal, Ti, lu, fu)
+            if isinstance(r, str):
+                return fail(r)
+            lines = r.lines
+        else:
+            try:
+                r = TD.target_displacement(D, V, Ti, W, sa_of, self.t_soil.currentText(), self.t_c0.value(),
+                                           self.t_cm.value(), units_g=ug, r_below_1=self.t_r1.currentData())
+            except (ValueError, StopIteration, ZeroDivisionError) as exc:
+                return fail(str(exc))
+            b = r.bilinear
+            lines = [f"Mode {mode} of {modal}: Ti {r.Ti:.4g} s, Ki {r.Ki:.4g} {fu}/{lu}",
+                     f"Idealised: Vy {b.Vy:.4g} {fu} at {b.Dy:.4g} {lu}, Ke {b.Ke:.4g}, Dd {b.Dd:.4g} {lu}",
+                     f"Te {r.Te:.4g} s, Sa {r.Sa:.4g} g, W {r.W:.4g} {fu}",
+                     f"R {r.R:.4g}, C0 {r.C0:.4g}, C1 {r.C1:.4g}, C2 {r.C2:.4g}, Cm {r.Cm:.4g}",
+                     f"Target displacement dt = {r.dt:.4g} {lu}"] + list(r.notes)
+            lines.append(self._strength_text(D, V, r.bilinear, r.R, r.Te))
         if mode != dom:
             lines.append(f"Mode {mode} is not the mode of the largest mass ratio in {dname} (mode {dom}): check that "
                          "the push follows the fundamental mode (5.3.3.2.4).")
@@ -1741,7 +1811,7 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         if h.get("failed"):
             lines.append(f"The analysis stopped early ({h['failed']}): the curve ends at step "
                          f"{self.rows[-1].get('Step')}.")
-        if D[-1] < 1.5 * r.dt:
+        if D[-1] < 1.5 * r.dt and self.t_method.currentData() != "el":
             lines.append(f"The curve reaches {D[-1]:.4g} {lu}; 5.3.3.2.1 asks for it to 1.5 dt = {1.5 * r.dt:.4g} "
                          f"{lu}: push further.")
         # (QA H05) the hinges of real steps: the first step at or past dt, and the one before
@@ -1764,9 +1834,62 @@ class PushoverCurveDialog(QtWidgets.QDialog):
                              "New Case to dt.")
         self.target = r
         self.t_case_btn.setEnabled(True)
+        self.t_check_btn.setEnabled(k is not None)
+        self._dt_row = k
         self.t_out.setText("\n".join(lines))
         self._draw()
         return r
+
+    def _strength_text(self, D, V, bl, R, T) -> str:
+        """FEMA 440 4.4 (dynamic instability): R against R_max."""
+        from ..design import fema440 as FE
+        try:
+            sc = FE.strength_check(D, V, bl, R, T, float(self.t_lambda.currentData()), self.t_apd.value())
+        except (ValueError, ZeroDivisionError) as exc:
+            return f"FEMA 440 4.4: not worked out ({exc})"
+        if sc.alpha_e is None:
+            return f"FEMA 440 4.4: {sc.note}."
+        head = (f"FEMA 440 4.4: R {sc.R:.3g} {'<=' if sc.ok else '>'} R_max {sc.Rmax:.3g} (alpha_2 "
+                f"{sc.alpha_2:.3g}, alpha_e {sc.alpha_e:.3g}, t {sc.t:.3g}; {sc.note})")
+        return head + ("" if sc.ok else ": investigate dynamic instability with a nonlinear dynamic analysis")
+
+    def _calc_el(self, D, V, W, sa_of, fn, ug, mode, modal, Ti, lu, fu):
+        """FEMA 440 Ch. 6 Procedure A: an object with dt, bilinear, R, lines (or the reason, str)."""
+        import types
+        from ..design import fema440 as FE
+        from ..design import target_dpt1303 as TD
+        if fn is None:
+            return "FEMA 440 equivalent linearization needs a response spectrum function (choose it under Sa)"
+        C0, Cm = self.t_c0.value(), self.t_cm.value()
+        try:
+            TD.check_inputs(D, V, Ti, W, C0, Cm, "D")
+            e = FE.equivalent_linearization(D, V, W, C0, Cm, sa_of, self.t_beta0.value(), units_g=ug)
+        except (ValueError, ZeroDivisionError) as exc:
+            return str(exc)
+        try:
+            bl = TD.idealise(D, V, min(e.d_roof, max(D)))
+        except ValueError:
+            bl = TD.idealise(D, V, None)
+        R = float(sa_of(e.T0)) / (bl.Vy / W) * Cm
+        lines = [f"Mode {mode} of {modal}: Ti {Ti:.4g} s; capacity spectrum Sd = D / C0 ({C0:.4g}), "
+                 f"Sa = V / (Cm W) (Cm {Cm:.4g}, W {W:.4g} {fu})",
+                 f"Procedure A ({e.iterations} trials): mu {e.mu:.3g}, beta_eff {e.beta:.3g} % (Eq. 6-4 to 6-6), "
+                 f"T0 {e.T0:.4g} s, Teff {e.Teff:.4g} s (6-10 to 6-12), B {e.B:.3g} (6-17)",
+                 f"Performance point: Sd {e.sd:.4g} {lu}, Sa {e.sa:.4g} g; roof d = {e.d_roof:.4g} {lu}, "
+                 f"V = {e.V:.4g} {fu}"] + list(e.notes)
+        lines.append(self._strength_text(D, V, bl, R, e.Teff))
+        return types.SimpleNamespace(dt=e.d_roof, bilinear=bl, R=R, lines=lines, el=e)
+
+    def check_at_dt(self):
+        """The Performance Check at the first step at or past dt (that step's states: not interpolated)."""
+        k = getattr(self, "_dt_row", None)
+        if self.target is None or k is None:
+            return None
+        step = int(self.rows[k].get("Step") or (k + 1)) - 1  # (the curve's steps are 1-based)
+        d = PerformanceCheckDialog(self.doc, self.case.currentText(), step, self,
+                                   note=f"at the first step at or past dt = {self.target.dt:.4g}")
+        d.show()
+        return d
 
     def make_case_to_dt(self):
         """A copy of the push that stops at dt (same control, load, start), so its last step is the
@@ -1937,6 +2060,9 @@ class HingeResultsDialog(QtWidgets.QDialog):
         v.addWidget(split, 1)
         self.rows: List[dict] = []
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        self.check_btn = bb.addButton("Performance Check...", QtWidgets.QDialogButtonBox.ActionRole)
+        self.check_btn.setAutoDefault(False)
+        self.check_btn.clicked.connect(self.performance_check)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
         self.table.itemSelectionChanged.connect(self._plot)
@@ -2005,7 +2131,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
                     _num(r["Force"] * fk)]
             if not one:
                 vals.append(f"{d_u}, {f_u}")
-            vals += [r["State"] or "", r["Performance"] or ""]
+            vals += [r["State"] or "", range_label(self.doc.model, r["Hinge"], r["Performance"] or "")]
             ist = len(vals) - 2
             if pmcols:
                 if "MyRatio" in r:
@@ -2030,6 +2156,15 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if again >= 0:
             t.selectRow(again)
         self._plot()
+
+    def performance_check(self):
+        name = self.case.currentText()
+        if not name:
+            return None
+        step = self.step.value() - 1 if self.step.isEnabled() else -1
+        d = PerformanceCheckDialog(self.doc, name, step, self)
+        d.show()
+        return d
 
     @staticmethod
     def _summary(rows) -> str:
@@ -2088,3 +2223,84 @@ class HingeResultsDialog(QtWidgets.QDialog):
         title = f"{r['Frame']} / {key[1]} / {dof} / {key[3]}"
         self.plot.set_data([(xs, ys, QtGui.QColor(30, 90, 200), "")], f"{dw} ({d_u})", f"{fw} ({f_u})", marks,
                            title=title)
+
+
+class PerformanceCheckDialog(QtWidgets.QDialog):
+    """(21 Dec 2026) the members of a pushover at a step against a performance level: flexure from
+    their hinges' ranges, shear from the standard Auto made them by (design.performance)."""
+
+    def __init__(self, doc, case: str, step: int, parent=None, note: str = ""):
+        super().__init__(parent)
+        self.doc, self.case, self.note = doc, case, note
+        self.setWindowTitle("Performance Check")
+        self.resize(1000, 560)
+        v = QtWidgets.QVBoxLayout(self)
+        row = QtWidgets.QHBoxLayout()
+        h = doc.results.cases[case].history
+        n = len(h.get("steps", []))
+        self.step = QtWidgets.QSpinBox()
+        self.step.setRange(1, max(n, 1))
+        self.step.setValue(n if step < 0 else step + 1)
+        self.level = QtWidgets.QComboBox()
+        for a, b in __import__("structstudio.design.performance", fromlist=["LEVELS"]).LEVELS:
+            self.level.addItem(f"{a} (EN 1998-3: {b})")
+        self.level.setCurrentIndex(1)
+        row.addWidget(QtWidgets.QLabel(f"Case {case}"))
+        row.addStretch(1)
+        row.addWidget(QtWidgets.QLabel("Step"))
+        row.addWidget(self.step)
+        row.addWidget(QtWidgets.QLabel("Level"))
+        row.addWidget(self.level)
+        v.addLayout(row)
+        self.summary = QtWidgets.QLabel("")
+        self.summary.setWordWrap(True)
+        v.addWidget(self.summary)
+        self.table = QtWidgets.QTableWidget()
+        v.addWidget(self.table, 1)
+        self.notes = QtWidgets.QLabel("")
+        self.notes.setWordWrap(True)
+        v.addWidget(self.notes)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.step.valueChanged.connect(self._show)
+        self.level.currentIndexChanged.connect(self._show)
+        self._show()
+
+    def _show(self, *_):
+        from ..design import performance as PF
+        rows, notes = PF.check(self.doc.model, self.doc.results, self.case, self.step.value() - 1,
+                               self.level.currentIndex())
+        self.rows = rows
+        du = _du()
+        fF = du.factor("force") if du else 1.0
+        fu = du.label("force") if du else self.doc.model.units.label("force")
+        cols = ["Frame", "Type", "Worst range", "Flexure", "Shear at", f"V ({fu})", f"VR ({fu})", "V/VR", "Shear by",
+                "Result", "Notes"]
+        t = self.table
+        t.clear()
+        t.setColumnCount(len(cols))
+        t.setRowCount(len(rows))
+        t.setHorizontalHeaderLabels(cols)
+        n_bad = 0
+        for i, r in enumerate(rows):
+            worst = max(r.shear, key=lambda x: x[1].ratio) if r.shear else None
+            vals = [r.frame, r.kind, r.worst or "-", "OK" if r.flexure_ok else "Exceeds",
+                    worst[0] if worst else "-", _num(worst[1].V / self.doc.model.units.factor("force") * fF) if worst
+                    else "-", _num(worst[1].VR / self.doc.model.units.factor("force") * fF) if worst else "-",
+                    _num(worst[1].ratio, ".3g") if worst else "-", worst[1].how if worst else "not checked",
+                    "OK" if r.ok else "Not OK", "; ".join(r.notes + (worst[1].notes if worst else []))]
+            n_bad += 0 if r.ok else 1
+            for k, sv in enumerate(vals):
+                it = QtWidgets.QTableWidgetItem(str(sv))
+                it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+                if k == 9:
+                    it.setForeground(QtGui.QColor(30, 130, 60) if r.ok else QtGui.QColor(200, 30, 30))
+                t.setItem(i, k, it)
+        t.resizeColumnsToContents()
+        lev = self.level.currentText().split(" (")[0]
+        self.summary.setText(f"{len(rows)} members with hinges at step {self.step.value()}"
+                             + (f" ({self.note})" if self.note else "") + f": {len(rows) - n_bad} within {lev}, "
+                             f"{n_bad} not.")
+        self.notes.setText("; ".join(notes + ["shear checked for the members whose hinges Auto made (its standard); "
+                                              "a tool for the engineer, not a certified assessment"]))

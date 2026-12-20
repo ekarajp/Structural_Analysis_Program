@@ -2354,9 +2354,27 @@ class MenuCommandsMixin:
             # (21 Dec 2026, QA H04) the hinges of a nonlinear case: one colour scheme at a time
             cur = HC.SCHEME_NAMES.get(_sc.DISPLAY.get("hinges", "performance"), HC.SCHEME_NAMES["performance"])
             extra.append(("hinges", "Hinges (nonlinear cases)", cur, {"choices": list(HC.SCHEME_NAMES.values())}))
+        res = self.doc.results
+        pushes = {n: len(r.history.get("steps", [])) for n, r in getattr(res, "cases", {}).items()
+                  if getattr(r, "history", None) and r.history.get("kind") == "NonlinearStatic"
+                  and r.history.get("displacements") is not None}
+        if pushes:
+            # (21 Dec 2026) the step of a pushover to show (as ETABS's step arrows): 0 the last
+            extra.append(("nl_step", "Step of a pushover (0: the last)", 0))
         v = self._pick_case("Deformed Shape", extra)
         if v and "hinges" in v:
             _sc.DISPLAY["hinges"] = next((k for k, t in HC.SCHEME_NAMES.items() if t == v["hinges"]), "performance")
+        if v and "nl_step" in v:
+            steps = _sc.DISPLAY.setdefault("nl_step", {})
+            k = int(v.get("nl_step") or 0)
+            n = pushes.get(v["case"], 0)
+            if k <= 0 or v["case"] not in pushes:
+                steps.pop(v["case"], None)
+            else:
+                if k > n:
+                    QtWidgets.QMessageBox.information(self, "Deformed Shape", f"{v['case']} has {n} steps: the last "
+                                                                              "is shown.")
+                steps[v["case"]] = min(k, n) - 1
         if v:
             self.case_box.setCurrentText(v["case"])
             self.mode_box.setValue(0)

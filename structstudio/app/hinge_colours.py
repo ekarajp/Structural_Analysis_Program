@@ -30,6 +30,10 @@ STATE: Tuple[Tuple[str, str, Tuple[int, int, int]], ...] = (
     (">E", ">E", (30, 30, 30)),
 )
 SCHEMES = {"performance": PERFORMANCE, "state": STATE}
+# (21 Dec 2026) EN 1998-3 names its limit states DL, SD, NC: the legend's words when every hinge shown is
+# of EN 1998-3 (the colours and the ranges are the same)
+EN_WORDS = {"No IO/LS/CP": "No DL/SD/NC", "B to IO": "B to DL", "IO to LS": "DL to SD", "LS to CP": "SD to NC",
+            ">CP": ">NC"}
 SCHEME_NAMES = {"performance": "By performance (IO, LS, CP)", "state": "By state (B, C, D, E)",
                 "off": "Off"}
 
