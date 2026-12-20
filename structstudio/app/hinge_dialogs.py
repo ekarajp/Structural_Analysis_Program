@@ -1062,7 +1062,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self._store()
         m = copy.deepcopy(self.doc.model)
         m.hinge_properties = copy.deepcopy(self.props)
-        GeneratedHingesDialog(m, self).exec()
+        GeneratedHingesDialog(m, self, doc=self.doc).exec()
 
     # ---- buttons
     def _new_name(self, base="H"):
@@ -1252,7 +1252,7 @@ class HingeListDialog(QtWidgets.QDialog):
     def show_generated(self):
         m = copy.deepcopy(self.doc.model)
         m.hinge_properties = copy.deepcopy(self.props)
-        GeneratedHingesDialog(m, self).exec()
+        GeneratedHingesDialog(m, self, doc=self.doc).exec()
 
     def accept(self):
         props = self.props
@@ -1264,36 +1264,168 @@ class HingeListDialog(QtWidgets.QDialog):
 
 
 class GeneratedHingesDialog(QtWidgets.QDialog):
-    """The hinges whose yield force comes from their member (ETABS's generated properties, named
-    frame + H + number): each one's My+ / My- from the bars, or why it has none."""
+    """The hinges the analysis builds (ETABS's generated hinge properties, named frame + H +
+    number - Codex's ETABS 21.1 check, 22 Dec 2026): each one's frame, end, DOF, the property it
+    comes from and its source, where it falls, and - read only - the curve, the scale factors and
+    the IO / LS / CP it is built with (a hinge from its member: My of that member end).  To change
+    one, change its property (Define > Frame Hinges)."""
 
-    def __init__(self, model, parent=None):
+    COLS = ("Name", "Frame", "End", "DOF", "Property", "Source", "Given", "Rel. clear", "From I")
+
+    def __init__(self, model, parent=None, doc=None):
         super().__init__(parent)
-        self.setWindowTitle("Generated Hinges")
-        self.resize(720, 420)
+        self.model, self.doc = model, doc
+        self.setWindowTitle("Generated Hinges (read only)")
+        self.resize(900, 560)
+        du = _du()
+        self._lk = du.factor("length") if du else 1.0
+        self._lu = du.label("length") if du else model.units.length
         v = QtWidgets.QVBoxLayout(self)
-        rows = HD.generated_hinges(model)
-        mu = model.units.label("moment") if hasattr(model.units, "label") else ""
-        self.table = QtWidgets.QTableWidget(len(rows), 8)
-        self.table.setHorizontalHeaderLabels(["Name", "Frame", "Property", "At", "DOF", f"My+ {mu}".strip(),
-                                              f"My- {mu}".strip(), "Rotations (rad)"])
-        for i, r in enumerate(rows):
-            vals = [r["name"], r["frame"], r["property"], where_text(r["place"]), r["dof"],
-                    f"{r['my_pos']:.4g}" if "my_pos" in r else r.get("error", ""),
-                    f"{r['my_neg']:.4g}" if "my_neg" in r else "", r.get("values", "")]
-            for j, x in enumerate(vals):
+        v.setSpacing(4)
+        self.rows = self._rows()
+        n_fr = len({r["frame"] for r in self.rows})
+        self.head = QtWidgets.QLabel(
+            f"{len(self.rows)} hinge(s) on {n_fr} frame(s) - read only: the values the analysis uses. "
+            "To change one, change its property (Define > Frame Hinges)." if self.rows else
+            "No hinges assigned (or the model cannot be meshed yet).")
+        self.head.setWordWrap(True)
+        v.addWidget(self.head)
+        split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        cols = list(self.COLS)
+        cols[-1] = f"From I ({self._lu})"
+        self.table = QtWidgets.QTableWidget(len(self.rows), len(cols))
+        self.table.setHorizontalHeaderLabels(cols)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.table.verticalHeader().setVisible(False)
+        from ..engine.nonlinear.hinge_place import location_text
+        Lf = model.units.factor("length")
+        for i, r in enumerate(self.rows):
+            prop = model.hinge_properties.get(r["property"])
+            src = HingePropertiesDialog._kind_text(prop).split(" · ", 1)[-1] if prop is not None else "?"
+            vals = [r["name"], r["frame"], r["end"], r["dof"], r["property"], src,
+                    location_text(r, self._lu, self._lk), _num(r["rd"]), _num(r["x"] / Lf * self._lk)]
+            for k, x in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(str(x))
-                if "error" in r and j == 5:
+                if r.get("error"):
                     it.setForeground(QtGui.QColor(200, 30, 30))
-                self.table.setItem(i, j, it)
+                    it.setToolTip(r["error"])
+                self.table.setItem(i, k, it)
         self.table.resizeColumnsToContents()
-        v.addWidget(QtWidgets.QLabel(f"{len(rows)} hinge(s) with the yield force from their member"
-                                     if rows else "No hinge takes its yield force from its member"))
-        v.addWidget(self.table, 1)
+        split.addWidget(self.table)
+        low = QtWidgets.QWidget()
+        lh = QtWidgets.QHBoxLayout(low)
+        lh.setContentsMargins(0, 0, 0, 0)
+        self.detail = QtWidgets.QTableWidget(0, 3)
+        self.detail.setHorizontalHeaderLabels(["", "+", "-"])
+        self.detail.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.detail.verticalHeader().setVisible(False)
+        self.detail.setMinimumWidth(300)
+        lh.addWidget(self.detail)
+        self.plot = XYPlot(min_size=(320, 190))
+        lh.addWidget(self.plot, 1)
+        split.addWidget(low)
+        split.setSizes([260, 230])
+        v.addWidget(split, 1)
+        self.note = _OneLineLabel("")
+        v.addWidget(self.note)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         bb.rejected.connect(self.reject)
         bb.accepted.connect(self.accept)
         v.addWidget(bb)
+        self.table.itemSelectionChanged.connect(self._show)
+        if self.rows:
+            self.table.selectRow(0)
+        else:
+            self._show()
+
+    def _rows(self) -> List[dict]:
+        from ..engine.nonlinear.hinge_place import generated
+        doc = self.doc
+        try:
+            res = getattr(doc, "results", None) if doc is not None else None
+            if res is not None and getattr(res, "engine", None) is not None:
+                am, asm = res.am, res.engine.asm
+            else:
+                am = doc.analysis_mesh() if doc is not None else None
+                if am is None:
+                    from ..mesh.mesher import build_analysis_model
+                    am = build_analysis_model(self.model)
+                from ..engine.solvers import Engine
+                asm = Engine(self.model, am).asm
+            return generated(self.model, am, asm)
+        except Exception:  # (an incomplete model: no list)
+            return []
+
+    def _units(self, dof):
+        du = _du()
+        fq = "force" if dof in ("P", "V2", "V3") else "moment"
+        mf = self.model.units.factor(fq)
+        fk = (du.factor(fq) if du else 1.0) / mf  # SI -> shown
+        fu = du.label(fq) if du else self.model.units.label(fq)
+        if dof in ("M2", "M3", "T"):
+            return 1.0, "rad", fk, fu
+        lf = self.model.units.factor("length")
+        return self._lk / lf, self._lu, fk, fu
+
+    def _show(self):
+        i = self.table.currentRow()
+        t = self.detail
+        if i < 0 or i >= len(self.rows):
+            t.setRowCount(0)
+            self.plot.set_data([], message="Pick a hinge")
+            self.note.setText("")
+            return
+        r = self.rows[i]
+        u = r.get("used")
+        if u is None:
+            t.setRowCount(0)
+            msg = r.get("error") or r.get("note") or "no curve"
+            self.plot.set_data([], message=msg)
+            self.note.setText(msg)
+            return
+        dk, du_, fk, fu = self._units(r["dof"])
+        pos = u["points"]
+        neg = u["points_neg"] or pos
+        acc, acc_n = u["acceptance"], u["acceptance_neg"] or u["acceptance"]
+        sfd = u.get("def_sf") or None
+        sfd_n = u.get("def_sf_neg") or sfd
+        brittle = bool(u.get("brittle"))
+        lines = [(f"Force SF ({fu})", u.get("force_sf"), u.get("force_sf_neg"), fk),
+                 (f"Deformation SF ({du_})", sfd, sfd_n, dk),
+                 (f"Yield force B ({fu})", pos[0][1] if pos else None, neg[0][1] if neg else None, fk)]
+        names = ("DL", "SD", "NC") if is_en_hinge(self.model, r["property"]) else ("IO", "LS", "CP")
+        for k, lab in enumerate(names):
+            a = acc[k] if acc else None
+            b = acc_n[k] if acc_n else None
+            if brittle:
+                lines.append((f"{lab} (force / max)", a, b, 1.0))
+                continue
+            lines.append((f"{lab} plastic ({du_})", a, b, dk))
+            if sfd and a is not None:
+                lines.append((f"{lab} / SF", a / sfd, (b / sfd_n) if (b is not None and sfd_n) else None, 1.0))
+        t.setRowCount(len(lines))
+        for k, (lab, a, b, scale) in enumerate(lines):
+            for c, x in enumerate((lab, a, b)):
+                txt = lab if c == 0 else ("" if x is None else _num(x * scale))
+                t.setItem(k, c, QtWidgets.QTableWidgetItem(txt))
+        t.resizeColumnsToContents()
+        xs = [0.0] + [p[0] * dk for p in pos]
+        ys = [0.0] + [p[1] * fk for p in pos]
+        series = [(xs, ys, QtGui.QColor(30, 90, 200), "+")]
+        if u["points_neg"]:
+            series.append(([0.0] + [-p[0] * dk for p in neg], [0.0] + [-abs(p[1]) * fk for p in neg],
+                           QtGui.QColor(200, 90, 30), "-"))
+        marks = []
+        if acc and not brittle:
+            for lab, a in zip(names, acc):
+                marks.append((a * dk, _interp(xs, ys, a * dk), lab, QtGui.QColor(40, 150, 60)))
+        fw, dw = _DOF_WORDS.get(r["dof"], ("Force", "Deformation"))
+        self.plot.set_data(series, f"Plastic {dw.lower()} ({du_})", f"{fw} ({fu})", marks,
+                           title=f"{r['name']} = {r['property']} at {r['frame']} {r['end']} ({r['dof']})")
+        self.note.setText(f"{r['name']}: {r['frame']} end {r['end']}, {r['dof']}, from {r['property']} - read only"
+                          + (" · brittle: IO/LS/CP as force / maximum force" if brittle else ""))
 
 
 def _interp(xs, ys, x):
@@ -1364,24 +1496,30 @@ class MemberSketch(QtWidgets.QWidget):
 
 
 class AssignHingesDialog(QtWidgets.QDialog):
-    """Assign > Frame > Hinges (Manual): pick a hinge property and where it goes on the frames
-    picked - both ends, the start, the end or a place along them - Add; the list below is what the
-    frames get (owner, 20 Dec 2026: the earlier table of property / relative distance was hard to
-    follow).  Auto is its own command (Assign > Frame > Auto Hinges)."""
+    """Assign > Frame > Hinges: pick a hinge property and where it goes on the frames picked -
+    both ends, the start, the end, or At a place given (as ETABS 21.1, Codex's check 22 Dec 2026)
+    relative to the clear length or as a distance from the I- or J-end offset face - Add; the
+    list is what every frame picked gets.  The Check tab shows, before OK, the hinges each frame
+    will have: its generated name (frame + H + number), where it falls (relative and from the I
+    joint, with the unit) and any place beyond the frame's clear length (refused on OK)."""
 
     WHERE = (("Both ends", "both"), ("Start (I)", "i"), ("End (J)", "j"), ("At", "at"))
+    LOCATIONS = (("Relative to clear length", "relative"), ("Distance from I-end offset", "from_i"),
+                 ("Distance from J-end offset", "from_j"))
 
     def __init__(self, doc, frames: Sequence[str], parent=None):
         super().__init__(parent)
         self.doc, self.frames = doc, [f for f in frames if f in doc.model.frames]
         self.setWindowTitle("Frame Hinges")
-        # (22 Dec 2026, owner: compact as ETABS's Frame Hinge Assignment Data) property, where and Add in
-        # two rows; the list short
-        self.resize(500, 380)
+        self.resize(560, 420)
+        du = _du()
+        self._lk = du.factor("length") if du else 1.0  # model length -> shown
+        self._lu = du.label("length") if du else doc.model.units.length
         v = QtWidgets.QVBoxLayout(self)
         v.setSpacing(4)
         names = ", ".join(self.frames[:6]) + (" ..." if len(self.frames) > 6 else "")
-        v.addWidget(QtWidgets.QLabel(f"Frames: {names} ({len(self.frames)})"))
+        self.frames_label = QtWidgets.QLabel(f"Frames: {names} ({len(self.frames)})")
+        v.addWidget(self.frames_label)
         self.sketch = MemberSketch()
         self.sketch.setMaximumHeight(92)
         v.addWidget(self.sketch)
@@ -1397,73 +1535,132 @@ class AssignHingesDialog(QtWidgets.QDialog):
         f.addWidget(self.define_btn, 0, 5)
         f.addWidget(QtWidgets.QLabel("Where"), 1, 0)
         self.where = QtWidgets.QButtonGroup(self)
+        self.where_btns = []
         for k, (text, key) in enumerate(self.WHERE):
             b = QtWidgets.QRadioButton(text)
             b.setProperty("where", key)
             self.where.addButton(b, k)
+            self.where_btns.append(b)
             f.addWidget(b, 1, 1 + k)
         self.where.button(0).setChecked(True)
+        self.loc = QtWidgets.QComboBox()
+        for text, key in self.LOCATIONS:
+            self.loc.addItem(text, key)
+        self.loc.setToolTip("Clear length: between the end offsets (0 = the face at I, 1 = at J)")
+        f.addWidget(self.loc, 2, 1, 1, 3)
         self.at = QtWidgets.QDoubleSpinBox()
-        self.at.setRange(0.0, 1.0)
-        self.at.setDecimals(2)
-        self.at.setSingleStep(0.05)
-        self.at.setValue(0.5)
-        self.at.setSuffix(" L")
-        self.at.setToolTip("0 = start (I), 1 = end (J)")
-        self.at.setMaximumWidth(80)
-        f.addWidget(self.at, 1, 5)
-        self.where.idToggled.connect(lambda *_: self.at.setEnabled(self._where() == "at"))
-        self.at.setEnabled(False)
+        self.at.setDecimals(4)
+        self.at.setMaximumWidth(110)
+        f.addWidget(self.at, 2, 4)
         self.add_btn = QtWidgets.QPushButton("Add")
         self.add_btn.setAutoDefault(False)
         self.add_btn.clicked.connect(self.add)
         f.addWidget(self.add_btn, 2, 5)
         self.empty = QtWidgets.QLabel("No hinge properties yet: Define... (or Assign > Frame > Auto Hinges).")
         self.empty.setWordWrap(True)
-        f.addWidget(self.empty, 2, 0, 1, 5)
+        f.addWidget(self.empty, 3, 0, 1, 6)
         v.addLayout(f)
+        self.where.idToggled.connect(lambda *_: self._at_state())
+        self.loc.currentIndexChanged.connect(lambda *_: self._loc_changed())
 
         lr = QtWidgets.QHBoxLayout()
+        self.tabs = QtWidgets.QTabWidget()
         self.list = QtWidgets.QTreeWidget()
         self.list.setRootIsDecorated(False)
         self.list.setHeaderLabels(["Where", "Property", "DOF"])
-        self.list.setToolTip("The hinges these frames get")
+        self.list.setToolTip("The hinges every frame picked gets")
         self.list.currentItemChanged.connect(lambda *_: self._draw())
-        lr.addWidget(self.list, 1)
+        self.tabs.addTab(self.list, "Hinges")
+        self.check = QtWidgets.QTableWidget(0, 7)
+        self.check.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.check.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.check.verticalHeader().setVisible(False)
+        self.check.setHorizontalHeaderLabels(["Frame", "Name", "Property", "Given", "Rel. clear",
+                                              f"From I ({self._lu})", f"Clear L ({self._lu})"])
+        self.check.setToolTip("What OK gives each frame: generated name, where the hinge falls (from the I joint) "
+                              "and the clear length")
+        self.tabs.addTab(self.check, "Check")
+        lr.addWidget(self.tabs, 1)
         row = QtWidgets.QVBoxLayout()
+        self.remove_btns = []
         for text, slot in (("Remove", self.remove), ("Remove all", self.clear)):
             b = QtWidgets.QPushButton(text)
             b.setAutoDefault(False)
             b.clicked.connect(slot)
             row.addWidget(b)
+            self.remove_btns.append(b)
         row.addStretch(1)
         lr.addLayout(row)
         v.addLayout(lr, 1)
+        self.count = QtWidgets.QLabel("")
+        v.addWidget(self.count)
         self.replace = QtWidgets.QCheckBox("Replace the frames' current hinges")
         v.addWidget(self.replace)
-        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.bb = bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+        # (22 Dec 2026) Tab goes through the window in the order it is read
+        chain = [self.prop, self.define_btn, *self.where_btns, self.loc, self.at, self.add_btn, self.tabs, self.list,
+                 *self.remove_btns, self.replace, bb.button(QtWidgets.QDialogButtonBox.Ok),
+                 bb.button(QtWidgets.QDialogButtonBox.Cancel)]
+        for a, b in zip(chain, chain[1:]):
+            QtWidgets.QWidget.setTabOrder(a, b)
 
         self.items: List[FrameHingeAssignment] = []
         first = doc.model.frames[self.frames[0]].hinges if self.frames else []
-        same = all([(h.property, h.relative_distance) for h in doc.model.frames[fr].hinges]
-                   == [(h.property, h.relative_distance) for h in first] for fr in self.frames)
+        same = all([self._spec(h) for h in doc.model.frames[fr].hinges] == [self._spec(h) for h in first]
+                   for fr in self.frames)
         if same:
             # the list is what they have: OK replaces it with the list as edited
-            self.items = [FrameHingeAssignment(h.property, h.relative_distance) for h in first]
+            self.items = [self._copy(h) for h in first]
             self.replace.setChecked(True)
             self.replace.setVisible(False)
         else:
             self.replace.setText("The frames have different hinges: replace them (else the list is added)")
+        self.replace.toggled.connect(lambda *_: self._check())
+        self._loc_changed()
+        self._at_state()
         self._props()
         self._fill()
 
     # ---- helpers
+    @staticmethod
+    def _spec(h):
+        loc = getattr(h, "location", "relative") or "relative"
+        return (h.property, loc, round(h.relative_distance, 6) if loc == "relative"
+                else round(float(getattr(h, "distance", 0.0)), 9))
+
+    @staticmethod
+    def _copy(h) -> FrameHingeAssignment:
+        return FrameHingeAssignment(h.property, h.relative_distance, getattr(h, "location", "relative") or "relative",
+                                    float(getattr(h, "distance", 0.0)))
+
     def _where(self) -> str:
         b = self.where.checkedButton()
         return b.property("where") if b else "both"
+
+    def _at_state(self):
+        on = self._where() == "at"
+        self.loc.setEnabled(on)
+        self.at.setEnabled(on)
+
+    def _loc_changed(self):
+        key = self.loc.currentData()
+        self.at.blockSignals(True)
+        if key == "relative":
+            self.at.setRange(0.0, 1.0)
+            self.at.setSingleStep(0.05)
+            self.at.setSuffix("")
+            self.at.setValue(0.5)
+            self.at.setToolTip("0 = the face at I, 1 = the face at J")
+        else:
+            self.at.setRange(0.0, 1e6)
+            self.at.setSingleStep(0.1)
+            self.at.setSuffix(f" {self._lu}")
+            self.at.setValue(0.0)
+            self.at.setToolTip(f"Distance from the {'I' if key == 'from_i' else 'J'}-end offset face, in {self._lu}")
+        self.at.blockSignals(False)
 
     def _props(self, select: str = ""):
         cur = select or self.prop.currentText()
@@ -1477,19 +1674,84 @@ class AssignHingesDialog(QtWidgets.QDialog):
         self.add_btn.setEnabled(has)
         self.empty.setVisible(not has)
 
+    def _where_text(self, h) -> str:
+        from ..engine.nonlinear.hinge_place import location_text
+        return location_text(h, self._lu, self._lk)
+
+    def _sort_key(self, h):
+        loc = getattr(h, "location", "relative")
+        place = h.relative_distance if loc == "relative" else (0.0 if loc == "from_i" else 1.0)
+        return (place, loc, float(getattr(h, "distance", 0.0)) * (1 if loc == "from_i" else -1), h.property)
+
     def _fill(self):
-        self.items.sort(key=lambda h: (h.relative_distance, h.property))
+        self.items.sort(key=self._sort_key)
         self.list.clear()
         hp = self.doc.model.hinge_properties
         for h in self.items:
             dof = getattr(hp.get(h.property), "dof", "") if h.property in hp else "?"
-            self.list.addTopLevelItem(QtWidgets.QTreeWidgetItem([where_text(h.relative_distance), h.property, dof]))
+            self.list.addTopLevelItem(QtWidgets.QTreeWidgetItem([self._where_text(h), h.property, dof]))
         self._draw()
+        self._check()
 
     def _draw(self):
         it = self.list.currentItem()
         sel = self.list.indexOfTopLevelItem(it) if it is not None else None
-        self.sketch.set_hinges([(h.relative_distance, h.property) for h in self.items], sel)
+        pts = []
+        for h in self.items:  # (the sketch: a distance from an end drawn near that end)
+            loc = getattr(h, "location", "relative")
+            pts.append((h.relative_distance if loc == "relative" else 0.08 if loc == "from_i" else 0.92,
+                        h.property))
+        self.sketch.set_hinges(pts, sel)
+
+    def final(self, frame: str) -> List[FrameHingeAssignment]:
+        """The hinges ``frame`` has after OK."""
+        rows = [self._copy(h) for h in self.items]
+        if self.replace.isChecked():
+            return rows
+        old = [self._copy(h) for h in self.doc.model.frames[frame].hinges]
+        return old + [h for h in rows if self._spec(h) not in {self._spec(o) for o in old}]
+
+    def placed(self) -> List[dict]:
+        """Every hinge of every frame after OK, where it falls (hinge_place.targets); [] when the
+        model cannot be meshed yet."""
+        from ..engine.nonlinear.hinge_place import targets
+        am = self.doc.analysis_mesh() if hasattr(self.doc, "analysis_mesh") else None
+        if am is None:
+            return []
+        out = []
+        for fr in self.frames:
+            out += targets(self.doc.model, am, fr, self.final(fr))
+        return out
+
+    def _check(self):
+        rows = self.placed()
+        n_new = len(self.items)
+        t = self.check
+        t.setRowCount(len(rows))
+        Lf = self.doc.model.units.factor("length")
+        bad = 0
+        for i, r in enumerate(rows):
+            vals = [r["frame"], r["name"], r["property"], self._where_text(r), _num(r["rd"]),
+                    _num(r["x"] / Lf * self._lk), _num(r["clear"] / Lf * self._lk)]
+            for k, x in enumerate(vals):
+                it = QtWidgets.QTableWidgetItem(str(x))
+                if r["problem"]:
+                    it.setForeground(QtGui.QColor(200, 30, 30))
+                    it.setToolTip(r["problem"])
+                t.setItem(i, k, it)
+            bad += bool(r["problem"])
+        t.resizeColumnsToContents()
+        n_fr = len(self.frames)
+        if rows:
+            txt = f"OK gives {n_fr} frame(s) {len(rows)} hinge(s) in all"
+        elif self.frames and self.items:
+            txt = f"OK gives {n_fr} frame(s) the {n_new} hinge(s) of the list (places shown once the model meshes)"
+        else:
+            txt = f"{n_fr} frame(s); no hinges"
+        if bad:
+            txt += f" - {bad} beyond the clear length (red)"
+        self.count.setText(txt)
+        self.tabs.setTabText(1, f"Check ({len(rows)})")
 
     # ---- actions
     def add(self):
@@ -1497,10 +1759,18 @@ class AssignHingesDialog(QtWidgets.QDialog):
         if not p:
             return
         w = self._where()
-        rds = {"both": [0.0, 1.0], "i": [0.0], "j": [1.0], "at": [round(self.at.value(), 4)]}[w]
-        for rd in rds:
-            if not any(h.property == p and abs(h.relative_distance - rd) < 1e-9 for h in self.items):
-                self.items.append(FrameHingeAssignment(p, rd))
+        if w == "at":
+            key = self.loc.currentData()
+            if key == "relative":
+                new = [FrameHingeAssignment(p, round(self.at.value(), 4))]
+            else:
+                new = [FrameHingeAssignment(p, 0.0 if key == "from_i" else 1.0, key, self.at.value() / self._lk)]
+        else:
+            new = [FrameHingeAssignment(p, rd) for rd in {"both": [0.0, 1.0], "i": [0.0], "j": [1.0]}[w]]
+        have = {self._spec(h) for h in self.items}
+        for h in new:
+            if self._spec(h) not in have:
+                self.items.append(h)
         self._fill()
 
     def remove(self):
@@ -1523,16 +1793,31 @@ class AssignHingesDialog(QtWidgets.QDialog):
         self._fill()
 
     def rows(self):
-        return [FrameHingeAssignment(h.property, h.relative_distance) for h in self.items]
+        return [self._copy(h) for h in self.items]
 
     def accept(self):
-        rows, frames, replace = self.rows(), list(self.frames), self.replace.isChecked()
+        placed = self.placed()
+        bad = [r for r in placed if r["problem"]]
+        if bad:
+            QtWidgets.QMessageBox.warning(
+                self, "Frame Hinges", "Beyond the clear length of the frame:\n" + "\n".join(
+                    f"{r['frame']} {r['name']}: {self._where_text(r)} (clear length "
+                    f"{_num(r['clear'] / self.doc.model.units.factor('length') * self._lk)} {self._lu})"
+                    for r in bad[:12]))
+            self.tabs.setCurrentIndex(1)
+            return
+        rd_of = {(r["frame"], r["index"]): r["rd"] for r in placed}
+        per = {}
+        for fr in self.frames:
+            hs = self.final(fr)
+            for k, h in enumerate(hs):  # (a distance from an end: the place it gives on this frame, kept)
+                if h.location != "relative" and (fr, k) in rd_of:
+                    h.relative_distance = round(rd_of[(fr, k)], 6)
+            per[fr] = hs
 
         def change(m):
-            for fr in frames:
-                f = m.frames[fr]
-                f.hinges = list(rows) if replace else list(f.hinges) + [h for h in rows if not any(
-                    h.property == o.property and abs(h.relative_distance - o.relative_distance) < 1e-9 for o in f.hinges)]
+            for fr, hs in per.items():
+                m.frames[fr].hinges = [self._copy(h) for h in hs]
         self.doc.edit(change)
         super().accept()
 
@@ -2424,29 +2709,67 @@ _DOF_WORDS = {"PMM": ("Moment (resultant)", "Rotation"), "M2": ("Moment", "Rotat
 
 
 class HingeResultsDialog(QtWidgets.QDialog):
-    """Display > Hinge Results: each hinge's deformation, force, state and range at a step, and
-    the picked hinge's force against its deformation.  21 Dec 2026 (QA H04 / H07): the colours
-    of the shared table (state and range each its own), the units in the headers, moments and
-    rotations named as such, the frame / hinge / DOF / end on the graph."""
+    """Display > Hinge Results: each hinge's deformation, force, State and Status at a step - or
+    at every step (step by step) - and the picked hinge's force against its deformation.
 
-    def __init__(self, doc, parent=None):
+    * 21 Dec 2026 (QA H04 / H07): one colour table with the model window; the units in the headers.
+    * 22 Dec 2026 (Codex's ETABS 21.1 check): State (the part of the curve: A-B, B-C ... >E) and
+      Status (the acceptance range: <IO, IO-LS, LS-CP, >CP) each its own column, and the colours of
+      the graph's mark, the table and the model window by the one picked here (Colours); each hinge
+      named as generated (frame + H + number) with its place (from the I joint); the rows filtered by
+      frame and hinge, at this step or at every step; the case and step shown in the model window
+      too (Same in model window), so view, graph and table are of one case and step; the counts are
+      of hinges, and the places (member ends) they are at."""
+
+    def __init__(self, doc, parent=None, on_view=None):
         super().__init__(parent)
         self.doc = doc
+        self.on_view = on_view
         self.setWindowTitle("Hinge Results")
-        self.resize(940, 600)
+        self.resize(980, 620)
         v = QtWidgets.QVBoxLayout(self)
+        v.setSpacing(4)
         row = QtWidgets.QHBoxLayout()
         self.case = QtWidgets.QComboBox()
         self.case.addItems(_nl_cases(doc, "any"))
         self.step = QtWidgets.QSpinBox()
         self.step.setMinimum(1)
-        self.only = QtWidgets.QCheckBox("Yielded only")
+        self.step.setKeyboardTracking(False)
+        self.of = QtWidgets.QLabel("")
+        self.scope = QtWidgets.QComboBox()
+        self.scope.addItem("This step", "step")
+        self.scope.addItem("All steps", "all")
+        self.scope.setToolTip("All steps: one row per hinge and step (step by step)")
         row.addWidget(QtWidgets.QLabel("Case"))
         row.addWidget(self.case, 1)
         row.addWidget(QtWidgets.QLabel("Step"))
         row.addWidget(self.step)
-        row.addWidget(self.only)
+        row.addWidget(self.of)
+        row.addWidget(self.scope)
         v.addLayout(row)
+        row2 = QtWidgets.QHBoxLayout()
+        self.frame_f = QtWidgets.QComboBox()
+        self.frame_f.setToolTip("The hinges of one frame")
+        self.hinge_f = QtWidgets.QComboBox()
+        self.hinge_f.setToolTip("One hinge (generated name)")
+        self.only = QtWidgets.QCheckBox("Yielded only")
+        self.colours = QtWidgets.QComboBox()
+        self.colours.addItem("Status (IO, LS, CP)", "performance")
+        self.colours.addItem("State (B, C, D, E)", "state")
+        self.colours.setToolTip("The colours of the graph's mark and of the model window's hinges")
+        from . import scene as _sc
+        if _sc.DISPLAY.get("hinges") == "state":
+            self.colours.setCurrentIndex(1)
+        self.same = QtWidgets.QCheckBox("Same in model window")
+        self.same.setToolTip("Show this case and step, and these colours, in the model window")
+        self.same.setChecked(on_view is not None)
+        self.same.setVisible(on_view is not None)
+        for w in (QtWidgets.QLabel("Frame"), self.frame_f, QtWidgets.QLabel("Hinge"), self.hinge_f, self.only):
+            row2.addWidget(w)
+        row2.addStretch(1)
+        for w in (QtWidgets.QLabel("Colours"), self.colours, self.same):
+            row2.addWidget(w)
+        v.addLayout(row2)
         self.summary = QtWidgets.QLabel("")
         self.summary.setWordWrap(True)
         v.addWidget(self.summary)
@@ -2454,6 +2777,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         self.table = QtWidgets.QTableWidget()
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.table.verticalHeader().setVisible(False)
         split.addWidget(self.table)
         # (20 Dec 2026, as ETABS's hinge plot) the selected hinge's force against its deformation,
         # step by step, the step shown marked
@@ -2468,25 +2792,113 @@ class HingeResultsDialog(QtWidgets.QDialog):
         self.check_btn.clicked.connect(self.performance_check)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+        chain = [self.case, self.step, self.scope, self.frame_f, self.hinge_f, self.only, self.colours, self.same,
+                 self.table, self.check_btn, bb.button(QtWidgets.QDialogButtonBox.Close)]
+        for a, b in zip(chain, chain[1:]):
+            QtWidgets.QWidget.setTabOrder(a, b)
         self.table.itemSelectionChanged.connect(self._plot)
         self.case.currentTextChanged.connect(self._case)
-        self.step.valueChanged.connect(self._show)
+        self.step.valueChanged.connect(self._step_changed)
+        self.scope.currentIndexChanged.connect(self._show)
         self.only.toggled.connect(self._show)
+        self.frame_f.currentIndexChanged.connect(self._frame_changed)
+        self.hinge_f.currentIndexChanged.connect(self._show)
+        self.colours.currentIndexChanged.connect(self._colours_changed)
+        self.same.toggled.connect(lambda on: on and self._to_view())
         self._case()
+
+    # ---- case, step, filters
+    def n_steps(self) -> int:
+        name = self.case.currentText()
+        if not name:
+            return 0
+        h = self.doc.results.cases[name].history
+        return len(h.get("steps", [])) if h.get("kind") == "NonlinearStatic" else 1
+
+    def step_index(self) -> int:
+        """The step shown, as hinge_results takes it (0-based; -1 a time history's end)."""
+        return self.step.value() - 1 if self.step.isEnabled() else -1
 
     def _case(self, *_):
         name = self.case.currentText()
         if not name:
             self.summary.setText("No nonlinear results: run the analysis with a nonlinear case.")
             return
-        h = self.doc.results.cases[name].history
-        n = len(h.get("steps", [])) if h.get("kind") == "NonlinearStatic" else 1
+        n = self.n_steps()
+        from . import scene as _sc
+        shown = (_sc.DISPLAY.get("nl_step") or {}).get(name)
         self.step.blockSignals(True)
         self.step.setMaximum(max(n, 1))
-        self.step.setValue(max(n, 1))
+        self.step.setValue(min(shown + 1, n) if shown is not None and n > 1 else max(n, 1))
         self.step.setEnabled(n > 1)
         self.step.blockSignals(False)
+        self.of.setText(f"of {n}" if n > 1 else "(end)")
+        self.scope.setEnabled(n > 1)
+        self._frames()
         self._show()
+        self._to_view()
+
+    def _frames(self):
+        rows = self.doc.results.hinge_results(self.case.currentText(), self.step_index())
+        frames = sorted({r["Frame"] for r in rows})
+        cur = self.frame_f.currentData()
+        self.frame_f.blockSignals(True)
+        self.frame_f.clear()
+        self.frame_f.addItem(f"All ({len(frames)})", "")
+        for f in frames:
+            self.frame_f.addItem(f, f)
+        k = self.frame_f.findData(cur) if cur else 0
+        self.frame_f.setCurrentIndex(max(k, 0))
+        self.frame_f.blockSignals(False)
+        self._hinges(rows)
+
+    def _hinges(self, rows=None):
+        rows = rows if rows is not None else self.doc.results.hinge_results(self.case.currentText(),
+                                                                            self.step_index())
+        fr = self.frame_f.currentData()
+        names = [r.get("Name") or r["Hinge"] for r in rows if not fr or r["Frame"] == fr]
+        cur = self.hinge_f.currentData()
+        self.hinge_f.blockSignals(True)
+        self.hinge_f.clear()
+        self.hinge_f.addItem(f"All ({len(names)})", "")
+        for n in names:
+            self.hinge_f.addItem(n, n)
+        k = self.hinge_f.findData(cur) if cur else 0
+        self.hinge_f.setCurrentIndex(max(k, 0))
+        self.hinge_f.blockSignals(False)
+
+    def _frame_changed(self, *_):
+        self._hinges()
+        self._show()
+
+    def _step_changed(self, *_):
+        if self.scope.currentData() == "all":  # (all steps listed: the step only moves the mark)
+            self._plot()
+        else:
+            self._show()
+        self._to_view()
+
+    def _colours_changed(self, *_):
+        self._show()
+        self._to_view()
+
+    def _to_view(self):
+        """The model window shows this case, step and colours (Same in model window)."""
+        if not (self.on_view and self.same.isChecked() and self.case.currentText()):
+            return
+        from . import scene as _sc
+        name = self.case.currentText()
+        steps = _sc.DISPLAY.setdefault("nl_step", {})
+        if self.step.isEnabled():
+            steps[name] = self.step.value() - 1
+        else:
+            steps.pop(name, None)
+        _sc.DISPLAY["hinges"] = self.colours.currentData()
+        self.on_view(name)
+
+    def _filtered(self, rows):
+        fr, hn = self.frame_f.currentData(), self.hinge_f.currentData()
+        return [r for r in rows if (not fr or r["Frame"] == fr) and (not hn or (r.get("Name") or r["Hinge"]) == hn)]
 
     def _units(self, dof):
         """(deformation unit, force unit, force factor) of a hinge DOF in the display units."""
@@ -2502,13 +2914,30 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if not name:
             return
         keep = self._key(self.table.currentRow())
-        all_rows = self.doc.results.hinge_results(name, self.step.value() - 1 if self.step.isEnabled() else -1)
-        rows = [r for r in all_rows if not HC.elastic(r["State"])] if self.only.isChecked() else all_rows
+        res = self.doc.results
+        here = self._filtered(res.hinge_results(name, self.step_index()))
+        if self.scope.currentData() == "all" and self.step.isEnabled():
+            rows = []
+            for s in range(self.n_steps()):
+                for r in self._filtered(res.hinge_results(name, s)):
+                    rows.append(dict(r, Step=s + 1))
+            # (step by step: each hinge's steps together, as ETABS's Hinge States table)
+            order = {(r["Element"], r["Hinge"], r["DOF"], r["End"]): k for k, r in enumerate(here)}
+            rows.sort(key=lambda r: (order.get((r["Element"], r["Hinge"], r["DOF"], r["End"]), 0), r["Step"]))
+        else:
+            rows = here
+        if self.only.isChecked():
+            rows = [r for r in rows if not HC.elastic(r["State"])]
         self.rows = rows
         kinds = {("rot" if r["DOF"] in ("M2", "M3", "T", "PMM") else "len") for r in rows}
         moments = {("m" if r["DOF"] in ("M2", "M3", "T", "PMM") else "f") for r in rows}
         one = len(kinds) == 1 and len(moments) == 1 and rows
         pmcols = any("MyRatio" in r for r in rows)
+        du = _du()
+        lk = du.factor("length") if du else 1.0
+        lu = du.label("length") if du else self.doc.model.units.length
+        lead = (["Step"] if any("Step" in r for r in rows) else []) + ["Frame", "Name", "Property", "DOF", "End",
+                                                                       f"From I ({lu})"]
         if one:
             d_u, f_u, _k = self._units(rows[0]["DOF"])
             fw, dw = _DOF_WORDS.get(rows[0]["DOF"], ("Force", "Deformation"))
@@ -2516,12 +2945,11 @@ class HingeResultsDialog(QtWidgets.QDialog):
                 heads = [f"{dw} ({d_u})", f"Plastic ({d_u})", f"{fw} ({f_u})"]
             else:
                 heads = [f"Deformation ({d_u})", f"Plastic ({d_u})", f"Force ({f_u})"]
-            cols = ["Frame", "Hinge", "DOF", "End"] + heads + ["State", "Range"]
+            cols = lead + heads + ["State", "Status"]
         else:
-            cols = ["Frame", "Hinge", "DOF", "End", "Deformation", "Plastic", "Force", "Units", "State", "Range"]
+            cols = lead + ["Deformation", "Plastic", "Force", "Units", "State", "Status"]
         if pmcols:  # (P-M hinges) the axial force and My(P) / My of the curve
-            du_ = _du()
-            pu = du_.label("force") if du_ else self.doc.model.units.label("force")
+            pu = du.label("force") if du else self.doc.model.units.label("force")
             cols += [f"P ({pu}, tension +)", "My/My curve"]
         t = self.table
         t.clear()
@@ -2530,75 +2958,90 @@ class HingeResultsDialog(QtWidgets.QDialog):
         t.setHorizontalHeaderLabels(cols)
         for i, r in enumerate(rows):
             d_u, f_u, fk = self._units(r["DOF"])
-            vals = [r["Frame"], r["Hinge"], r["DOF"], r["End"], _num(r["Deformation"]), _num(r["PlasticDeformation"]),
-                    _num(r["Force"] * fk)]
+            vals = ([str(r["Step"])] if "Step" in r else []) + [
+                r["Frame"], r.get("Name", ""), r["Hinge"], r["DOF"], r["End"],
+                _num(r["Distance"] * lk) if "Distance" in r else "",
+                _num(r["Deformation"]), _num(r["PlasticDeformation"]), _num(r["Force"] * fk)]
             if not one:
                 vals.append(f"{d_u}, {f_u}")
             vals += [r["State"] or "", range_label(self.doc.model, r["Hinge"], r["Performance"] or "")]
             ist = len(vals) - 2
             if pmcols:
                 if "MyRatio" in r:
-                    du_ = _du()
-                    vals += [_num(r["P"] * (du_.factor("force") if du_ else 1.0)),
+                    vals += [_num(r["P"] * (du.factor("force") if du else 1.0)),
                              _num(r["MyRatio"]) + (" (axial limit)" if r.get("AxialLimit") else "")]
                 else:
                     vals += ["", ""]
             yielded = not HC.elastic(r["State"])
-            for k, s in enumerate(vals):
-                it = QtWidgets.QTableWidgetItem(str(s))
+            for k, x in enumerate(vals):
+                it = QtWidgets.QTableWidgetItem(str(x))
                 it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
                 if k == ist:  # State
                     it.setForeground(STATE_COLOURS.get(r["State"] or "", ELASTIC_COLOUR) if yielded else ELASTIC_COLOUR)
-                elif k == ist + 1:  # Range: coloured once yielded (elastic: grey)
+                elif k == ist + 1:  # Status: coloured once yielded (elastic: grey)
                     it.setForeground(PERF_COLOURS.get(r["Performance"] or "", ELASTIC_COLOUR) if yielded
                                      else ELASTIC_COLOUR)
                 t.setItem(i, k, it)
         t.resizeColumnsToContents()
-        self.summary.setText(self._summary(all_rows))
-        again = next((i for i in range(len(rows)) if self._key(i) == keep), 0 if rows else -1)
+        self.summary.setText(self._summary(here) + self._where_text())
+        again = next((i for i in range(len(rows)) if self._key(i) == keep), -1)
+        if again < 0 and rows:
+            # (all steps: the row of the step shown)
+            again = next((i for i in range(len(rows)) if rows[i].get("Step", self.step.value()) == self.step.value()),
+                         0)
         if again >= 0:
             t.selectRow(again)
+            t.scrollToItem(t.item(again, 0))
         self._plot()
+
+    def _where_text(self) -> str:
+        n = self.n_steps()
+        name = self.case.currentText()
+        if self.step.isEnabled():
+            return f" \u00b7 {name}, step {self.step.value()} of {n}"
+        return f" \u00b7 {name}, end of the record"
 
     def performance_check(self):
         name = self.case.currentText()
         if not name:
             return None
-        step = self.step.value() - 1 if self.step.isEnabled() else -1
-        d = PerformanceCheckDialog(self.doc, name, step, self)
+        d = PerformanceCheckDialog(self.doc, name, self.step_index(), self)
         d.show()
         return d
 
     @staticmethod
     def _summary(rows) -> str:
-        """The number of hinges: elastic, then each state and each range of the yielded ones."""
+        """The number of hinges (and of places - member ends - they are at): elastic, then each
+        state and each status of the yielded ones."""
         if not rows:
             return "No hinges."
         st = HC.counts("state", rows)
         pf = HC.counts("performance", rows)
         n_el = st.get("A to B", 0)
-        parts = [f"{len(rows)} hinges", f"elastic (A to B) {n_el}"]
+        places = len({(r.get("Element"), r.get("End")) for r in rows})
+        parts = [f"{len(rows)} hinges" + (f" at {places} places" if places != len(rows) else ""),
+                 f"elastic (A to B) {n_el}"]
         ys = ", ".join(f"{k} {st[k]}" for k in HC.order("state") if st.get(k))
         yp = ", ".join(f"{k} {pf[k]}" for k in HC.order("performance") if pf.get(k))
         if ys:
             parts.append(f"yielded by state: {ys}")
         if yp:
-            parts.append(f"yielded by range: {yp}")
+            parts.append(f"yielded by status: {yp}")
         return " \u00b7 ".join(parts)
 
     def _key(self, i):
         if i is None or i < 0 or i >= len(self.rows):
             return None
         r = self.rows[i]
-        return (r["Element"], r["Hinge"], r["DOF"], r["End"])
+        return (r["Element"], r["Hinge"], r["DOF"], r["End"]) + ((r["Step"],) if "Step" in r else ())
 
     def history(self, key) -> List[tuple]:
         """[(deformation, force)] of one hinge at every step of the case (a pushover); a time
         history: its end state only."""
+        key = tuple(key[:4])
         name = self.case.currentText()
         res = self.doc.results
-        h = res.cases[name].history
-        n = len(h.get("steps", [])) if h.get("kind") == "NonlinearStatic" else 1
+        n = self.n_steps()
         out = [(0.0, 0.0)]
         for s in range(n):
             for r in res.hinge_results(name, s if n > 1 else -1):
@@ -2619,11 +3062,22 @@ class HingeResultsDialog(QtWidgets.QDialog):
         xs, ys = [p[0] for p in pts], [p[1] * fk for p in pts]
         k = self.step.value() if self.step.isEnabled() else len(pts) - 1
         k = min(max(k, 0), len(pts) - 1)
-        r = self.rows[self.table.currentRow()]
-        col = (PERF_COLOURS.get(r["Performance"] or "", ELASTIC_COLOUR) if not HC.elastic(r["State"])
-               else ELASTIC_COLOUR)
+        # the colour and the words of the mark: of the step marked, in the colours picked
+        name = self.case.currentText()
+        at = next((x for x in self.doc.results.hinge_results(name, self.step_index())
+                   if (x["Element"], x["Hinge"], x["DOF"], x["End"]) == key[:4]), self.rows[self.table.currentRow()])
+        scheme = self.colours.currentData()
+        if HC.elastic(at["State"]):
+            col = ELASTIC_COLOUR
+        elif scheme == "state":
+            col = STATE_COLOURS.get(at["State"] or "", ELASTIC_COLOUR)
+        else:
+            col = PERF_COLOURS.get(at["Performance"] or "", ELASTIC_COLOUR)
         marks = [(xs[k], ys[k], f"step {k}", col)]
-        title = f"{r['Frame']} / {key[1]} / {dof} / {key[3]}"
+        r = self.rows[self.table.currentRow()]
+        status = range_label(self.doc.model, at["Hinge"], at["Performance"] or "") or "-"
+        title = (f"{r['Frame']} / {key[1]} / {dof} / {key[3]} \u00b7 {r.get('Name', '')} \u00b7 {name} step {k}: "
+                 f"State {at['State'] or 'A to B'}, Status {status}")
         self.plot.set_data([(xs, ys, QtGui.QColor(30, 90, 200), "")], f"{dw} ({d_u})", f"{fw} ({f_u})", marks,
                            title=title)
 

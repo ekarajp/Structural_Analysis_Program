@@ -1622,7 +1622,19 @@ class MenuCommandsMixin:
         from .hinge_dialogs import HingeResultsDialog
         if not self._need_results():
             return
-        HingeResultsDialog(self.doc, self).exec()
+        # (22 Dec 2026) beside the model window, which shows its case, step and colours
+        def view(case):
+            self.case_box.setCurrentText(case)
+            self.mode_box.setValue(0)
+            self.diagram_box.setCurrentText("None")
+            self.act_deformed.setChecked(True)
+            self._display_changed()
+        old = getattr(self, "_hinge_results_window", None)
+        if old is not None:
+            old.close()
+        d = self._hinge_results_window = HingeResultsDialog(self.doc, self, on_view=view)
+        d.setAttribute(QtCore.Qt.WA_DeleteOnClose, False)
+        d.show()
 
     def assign_deck_layout(self):
         """Assign > Slab > Deck / Precast Layout (2026-12-16, owner's ask): the direction the panels

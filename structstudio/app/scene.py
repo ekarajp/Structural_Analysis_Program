@@ -3609,8 +3609,16 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
     counts = HC.counts(scheme, shown)
     y, dy = 0.97, 0.045
     st = (DISPLAY.get("nl_step") or {}).get(case)
-    out.append(_legend_text("Hinges by " + scheme + " (number of hinges)" + (f", step {st + 1}" if st is not None
-                                                                            else ""), COLORS["text"], 0.01, y))
+    try:
+        h = results.cases[case].history
+        n = len(h.get("steps", [])) if h.get("kind") == "NonlinearStatic" else 0
+    except Exception:
+        n = 0
+    # (22 Dec 2026, Codex's ETABS 21.1 check) State (the curve's part) and Status (acceptance) named
+    # apart; the numbers are of hinges; the step of how many
+    title = "Hinge status (IO, LS, CP)" if scheme == "performance" else "Hinge state (B, C, D, E)"
+    step = (f", step {st + 1} of {n}" if st is not None else (f", step {n} of {n}" if n > 1 else ""))
+    out.append(_legend_text(f"{title}: number of hinges{step}", COLORS["text"], 0.01, y))
     words = {}
     if scheme == "performance" and shown:
         from .hinge_dialogs import is_en_hinge
@@ -3627,8 +3635,8 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
                                 bold=False))
     if len(worst) < len(marks):
         y -= dy
-        out.append(_legend_text("one dot per member end: the most severe", COLORS["text"], 0.01, y, bold=False,
-                                size=11))
+        out.append(_legend_text(f"{len(marks)} yielded hinges at {len(worst)} place{'s' if len(worst) != 1 else ''}: "
+                                "one dot per place, the most severe", COLORS["text"], 0.01, y, bold=False, size=11))
     return out
 
 
