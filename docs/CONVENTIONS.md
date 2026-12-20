@@ -483,7 +483,7 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   Assign > Frame > Hinges: a property, where (both ends, start, end, at x L), Add; the list is what
   the frames get (the frames with different hinges: added unless Replace is ticked); a sketch of
   the member shows the hinges.
-- Assign > Frame > Auto Hinges (DPT 1303-57) (the frames picked, or all) makes RC hinges from the
+- Assign > Frame > Auto Hinges (DPT 1303-57, EN 1998-3) (the frames picked, or all) makes RC hinges from the
   bars the members carry:
   - beams: M3 at both ends, Mn+ and Mn- of the section (phi 1, 7.2.2.2) at specified strength x the
     factors given (default 1.0); parameters a, b, c and IO / LS / CP from Table 7.3-1 by
@@ -552,6 +552,22 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   hinge under the beam, the beam's beside the column - not one dot at the joint): 10 % of the
   flexible span from its end, at most 2.5 % of the model's size, on the deformed chord; one dot
   per member end (M2 and M3 there: the most severe). The shape is the case's last step.
+- EN 1998-3 Annex A hinges (21 Dec 2026, read from BS EN 1998-3:2005 + AC1): Auto (Standard "EN
+  1998-3") and Define > Frame Hinges (Source "EN 1998-3 Annex A (from each member)": the values of
+  each member end, worked out for the analysis; Generated... lists them). Per end and direction:
+  My of the section and bars (phi 1, strengths times the factors - mean / confidence factor, 3.5);
+  theta_y by (A.10a) with av (default 1: VR,c of EN 1992-1-1 6.2.2(1) not worked out) and z = d - d';
+  the NC capacity by (A.3) - its plastic part, gamma_el 1.8 / 1.0 (default; the NOTE of A.3.2.2:
+  suits analyses in plastic rotations) - or by (A.1) less theta_y (gamma_el 1.5 / 1.0); without
+  detailing for earthquake resistance / 1.2 (A.3.2.2(3)); alpha by (A.2) (the bars restrained: the
+  corners and one per tie leg), rho_sx = legs parallel to the load x leg area / (b sh), rho_d = 0;
+  SD = 3/4 theta_u (A.3.2.3), DL = theta_y (A.3.2.4) - DL, SD, NC shown as IO, LS, CP (plastic: 0,
+  3/4 theta_u - theta_y, theta_pl). The curve: B at My, flat to NC, then all strength lost (the
+  standard gives no residual). Not from the standard (said in the notes): phi_y of a cracked
+  elastic section at the first tension bar's yield; w, w' on b d (only w'/w and the 0.01 floors
+  enter); Lv = 0.5 x the clear length (A.3.2.4(5)); the compression layer of bars for w', the
+  rest (tension and web) for w. Not made: shear (A.3.3), lap splices (A.3.2.2(4), A.3.2.4(3)),
+  smooth bars, walls (A.11), FRP / jackets (A.4).
 - P-M hinges (21 Dec 2026): an M2 / M3 hinge of a concrete column may follow its axial force
   (`HingeProperty.pm_interaction`; Define > Frame Hinges, "P-M interaction"): the curve's moments
   times Mn(P) / Mn(P of the curve), Mn of the member's section and bars (the ACI stress block, phi
