@@ -270,37 +270,64 @@ def test_define_window_brittle_extra_points_after_e_and_generated(app, monkeypat
 
 # ------------------------------------------------------------------ hinges on the model, hinge plot
 def test_hinge_categories_and_marks_on_the_deformed_shape(app):
-    """(As ETABS) hinges past B drawn on the deformed shape, coloured by state: B / IO / LS / CP
-    between B and C by their range, C, D, E past them; elastic ones not drawn."""
+    """Hinges past B drawn on the deformed shape; elastic ones not drawn.  (Changed on purpose 21 Dec
+    2026, QA H04: the view mixed state and range - B / IO / LS / CP by range between B and C, C / D /
+    E by state past C - so B0-I showed yellow "C" while Hinge Results showed red ">CP".  Now one
+    scheme at a time, from the colour table the tables share: by performance (the Range column)
+    or by state (the State column).)"""
+    from structstudio.app import hinge_colours as HC
     from structstudio.app import scene
-    assert scene.hinge_category("A to B", "<IO") is None
-    assert [scene.hinge_category("B to C", p) for p in ("<IO", "IO to LS", "LS to CP", ">CP")] == ["B", "IO", "LS", "CP"]
-    assert [scene.hinge_category(s, "") for s in ("C to D", "D to E", ">E")] == ["C", "D", "E"]
+    assert scene.hinge_category("A to B", "<IO", "performance") is None
+    assert scene.hinge_category("A to B", "<IO", "state") is None
+    assert [scene.hinge_category("B to C", p, "performance") for p in ("<IO", "IO to LS", "LS to CP", ">CP")] == \
+        ["B to IO", "IO to LS", "LS to CP", ">CP"]
+    # past C the range still decides in the performance scheme (B0-I of the QA: C to D and >CP -> >CP)
+    assert scene.hinge_category("C to D", ">CP", "performance") == ">CP"
+    assert [scene.hinge_category(s, "", "state") for s in ("B to C", "C to D", "D to E", ">E")] == \
+        ["B to C", "C to D", "D to E", ">E"]
+    assert scene.hinge_category("B to C", "", "performance") == "No IO/LS/CP"
     p = HingeProperty("HB", "M3", force_sf=100.0, behavior="brittle", max_force_ratio=0.8, lose_at_max=True,
                       acceptance=(0.5, 0.8, 1.0))
     m, top = _cant(p)
     res = _push(m, top, 0.2, n=20)
-    marks = scene.hinge_marks(m, res, "PUSH", scale=1.0)
-    assert len(marks) == 1 and marks[0][0] == "E"
-    # at the base of the cantilever (the hinge at I), on the deformed shape (the base does not move)
-    assert marks[0][1] == pytest.approx([0.0, 0.0, 0.0], abs=1e-9)
-    acts = scene.build_hinge_state_actors(m, res, "PUSH", 1.0)
-    assert len(acts) == 3  # dots, one legend line, the heading
+    marks, shown = scene.hinge_marks(m, res, "PUSH", scale=1.0, scheme="state")
+    assert len(marks) == 1 and marks[0][0] == ">E" and len(shown) == 1
+    marks_p, _ = scene.hinge_marks(m, res, "PUSH", scale=1.0, scheme="performance")
+    assert marks_p[0][0] == ">CP"
+    # near the base of the cantilever (the hinge at I), inside the member: 10 % of its length up
+    # (at most 2.5 % of the model's size), on the deformed shape (the base does not move)
+    import numpy as np
+    assert marks[0][1][0] >= 0.0 and 0.0 < marks[0][1][2] <= 0.10 * L + 1e-9
+    assert np.hypot(marks[0][1][0], marks[0][1][1]) < 0.2 * marks[0][1][2] + 1e-9
+    acts = scene.build_hinge_state_actors(m, res, "PUSH", 1.0, scheme="state")
+    import vtk
+    texts = [a.GetInput() for a in acts if isinstance(a, vtk.vtkTextActor)]
+    assert texts == ["Hinges by state (number of hinges)", ">E   1"]
+    # the legend at the top left, clear of the axes at the bottom left
+    assert all(a.GetPosition()[1] > 0.5 for a in acts if isinstance(a, vtk.vtkTextActor))
+    dots = [a for a in acts if isinstance(a, vtk.vtkActor) and not isinstance(a, vtk.vtkTextActor)]
+    assert len(dots) == 1 and dots[0].GetProperty().GetColor() == pytest.approx(
+        tuple(c / 255 for c in HC.rgb("state", ">E")))
+    assert scene.build_hinge_state_actors(m, res, "PUSH", 1.0, scheme="off") == []
     # a linear case: nothing
-    assert scene.hinge_marks(m, res, "L", 1.0) == [] if "L" in res.case_names else True
-    # two hinges at one place: one dot, the more severe colour; the legend counts both
-    marks2 = [("B", (0.0, 0.0, 0.0)), ("D", (0.0, 0.0, 0.0))]
+    if "L" in res.case_names:
+        assert scene.hinge_marks(m, res, "L", 1.0) == ([], [])
+    # two hinges at one place: one dot, the more severe colour; the legend counts hinges (both)
+    rows = [{"State": "B to C", "Performance": "<IO", "Element": 0, "End": "I"},
+            {"State": "C to D", "Performance": ">CP", "Element": 0, "End": "I"}]
+    marks2 = ([("B to IO", (0.0, 0.0, 0.0), rows[0]), (">CP", (0.0, 0.0, 0.0), rows[1])], rows)
     old = scene.hinge_marks
     try:
         scene.hinge_marks = lambda *a, **k: marks2
-        acts = scene.build_hinge_state_actors(m, res, "PUSH", 1.0)
+        acts = scene.build_hinge_state_actors(m, res, "PUSH", 1.0, scheme="performance")
     finally:
         scene.hinge_marks = old
-    import vtk
-    dots = [a for a in acts if isinstance(a, vtk.vtkActor)]
-    assert len(dots) == 1 and dots[0].GetProperty().GetColor() == pytest.approx(dict(scene.HINGE_CATEGORIES)["D"])
-    texts = sorted(a.GetInput() for a in acts if hasattr(a, "GetInput"))
-    assert texts == ["B  1", "D  1", "Hinges"]
+    dots = [a for a in acts if isinstance(a, vtk.vtkActor) and not isinstance(a, vtk.vtkTextActor)]
+    assert len(dots) == 1 and dots[0].GetProperty().GetColor() == pytest.approx(
+        tuple(c / 255 for c in HC.rgb("performance", ">CP")))
+    texts = [a.GetInput() for a in acts if isinstance(a, vtk.vtkTextActor)]
+    assert texts == ["Hinges by performance (number of hinges)", ">CP   1", "B to IO   1",
+                     "one dot per member end: the most severe"]
 
 
 def test_hinge_results_window_plots_the_picked_hinge(app):

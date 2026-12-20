@@ -515,9 +515,46 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   curve's first slope), R = Sa / (Vy / W) Cm (Eq. 5.3-9, W = the mass in the direction x g, Cm the
   mode's effective mass ratio or typed, 1 when Te > 1 s), C1, C2 (soil a = 130 / 90 / 60), C0 =
   Gamma_1 phi at the control joint (method 1) or typed, Sa typed or from a spectrum function at Te;
-  dt = C0 C1 C2 Sa Te^2 / (4 pi^2) g (Eq. 5.3-8); the hinge counts at the first step reaching dt.
-  Tables 5.3-1 and 5.3-2 are not transcribed (Cm, C0 from the modal analysis or typed). R < 1:
-  C1, C2 as the equations give them, said.
-- Hinges on the deformed shape (Display > Deformed Shape of a nonlinear case, as ETABS): a dot at
-  each hinge past B, the most severe of a place's hinges, coloured B / IO / LS / CP (between B and
-  C, by range), C, D, E (past them); a legend with counts. The shape is the case's last step.
+  dt = C0 C1 C2 Sa Te^2 / (4 pi^2) g (Eq. 5.3-8).
+  Tables 5.3-1 and 5.3-2 are not transcribed (Cm, C0 from the modal analysis or typed).
+- (21 Dec 2026, QA review of build 96afb02c9a82) the target displacement window:
+  - any input changed (soil, Sa source, Sa, C0, Cm, the R < 1 choice) clears the result, the
+    idealised line and the dt mark at once ("Inputs changed: press Calculate."); a Calculate
+    that fails leaves no result;
+  - refused, with the reason: C0, Cm, W or Ti not above 0 or not a number, Sa not above 0 or
+    not a number at Te, a spectrum with no value at Te, a curve with no shear or with values
+    that are not numbers, a soil class not A to F;
+  - said: a push mode that is not the mode of the largest mass ratio in the direction, a C0
+    typed unlike the mode's, an analysis stopped early, a curve short of 1.5 dt (5.3.3.2.1: the
+    curve from 0 to 1.5 dt), dt beyond the curve;
+  - R < 1: the standard (and FEMA 440 5.2.1) gives no rule. "C1, C2 by the equations" (default:
+    as written, C1 may be below 1) or "C1 = C2 = 1 (elastic)"; the other value is shown beside;
+  - the hinges "at dt" are those of real steps: the first step at or past dt (its displacement
+    and how far past) and the step before; states are not interpolated. "New Case to dt..."
+    makes a copy of the push that stops at dt (its last step is the state at dt);
+  - the result steps: the case's steps and the sub-steps the analysis added (strength-drop
+    releases at a held displacement) told apart.
+- Control joint (DPT 1303-57 5.3.3.2.3: the centre of mass of the roof level): the roof joint
+  nearest the centre of the lumped masses of the analysis nodes at that level (the model's mass
+  source); the joints' centre when no mass is found there. Ties: the nearest, then the smallest x,
+  then y, then the name - never the order of a set (QA H02: it changed with PYTHONHASHSEED). Auto
+  Hinges shows the joint, why, the joints as near, and keeps the joint of existing pushes; it can
+  be chosen. With a penthouse: choose a joint of the main roof.
+- Define > Load Cases: Add asks the type (Linear Static, Modal, Nonlinear Static gravity /
+  pushover); a nonlinear static case shows its modal loads (modal case, mode - 0 = the
+  fundamental in the control direction -, scale factor), checked on OK and by Check Model (a
+  modal case not defined, a mode beyond its modes, a push with no load); control, DOF,
+  geometric nonlinearity, start case chosen from lists.
+- Hinge colours (`app.hinge_colours`, one table for the model window, Hinge Results and the
+  pushover table), one scheme at a time (Display > Deformed Shape, "Hinges"): by performance
+  (the Range: No IO/LS/CP, B to IO, IO to LS, LS to CP, >CP) or by state (B to C, C to D, D to E,
+  >E); A to B (elastic) not drawn, grey in the tables; no yellow. The legend at the top left
+  counts hinges (not dots). Each dot inside its own member (owner, 20 Dec 2026: the column's
+  hinge under the beam, the beam's beside the column - not one dot at the joint): 10 % of the
+  flexible span from its end, at most 2.5 % of the model's size, on the deformed chord; one dot
+  per member end (M2 and M3 there: the most severe). The shape is the case's last step.
+- Hinge Results: the units in the headers (Rotation (rad), Moment (kN-m) ...; a Units column
+  when the DOFs are mixed), the force of P / V hinges in force units, numbers with significant
+  digits (never -0.00000), the graph titled Frame / Hinge / DOF / End with Moment-Rotation (or
+  the DOF's own words); the plot's title and legend in a strip above it, the mark's text kept
+  inside.
