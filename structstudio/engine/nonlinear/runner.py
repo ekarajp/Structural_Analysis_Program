@@ -156,6 +156,60 @@ class NonlinearRunner:
         res.history = history
         return res
 
+    def _push_pattern(self, case, dom) -> Optional[dict]:
+        """(22 Dec 2026) the push's reference lateral load and the lumped mass, summed per level (z), in the
+        monitored direction (SI: N, kg, m): what EN 1998-1 Annex B (B.1-B.3) needs (normalised forces
+        F_i = m_i Phi_i).  Joint loads of the patterns, acceleration and mode loads (member span loads are
+        not in it: said by the user of it)."""
+        d = str(case.monitored_dof or "UX").upper()
+        if d not in ("UX", "UY", "UZ"):
+            return None
+        k = ("UX", "UY", "UZ").index(d)
+        P = np.zeros(dom.n_full)
+        for pat, sc in case.loads.items():
+            try:
+                P += sc * dom._pattern_vector(pat)
+            except Exception:  # noqa: BLE001 (a pattern not in the model: refused elsewhere)
+                pass
+        M = np.asarray(dom.M_full, float)
+        for dd, sc in case.acceleration_loads.items():
+            if dd.upper() == d:
+                e = np.zeros(dom.n_full)
+                e[k::6] = 1.0
+                P += -M * e * sc * self.am.gravity
+        for mc, mode, sc in case.mode_loads:
+            r = self.engine.results.get(mc)
+            if r is None or r.modal is None:
+                continue
+            md = int(mode)
+            kd = None
+            if md <= 0:
+                kd = k
+                md = int(np.argmax(r.modal.mass_ratios[:, k])) + 1
+            if not 1 <= md <= r.modal.n_modes:
+                continue
+            phi = r.modal.shapes[:, md - 1].copy()
+            if kd is not None and r.modal.participation[md - 1, kd] < 0:
+                phi = -phi
+            phi /= max(np.abs(phi.reshape(-1, 6)[:, :3]).max(), 1e-300)
+            P += sc * M * phi
+        xyz = np.asarray(self.am.coords(), float)
+        Pk, Mk = P[k::6], M[k::6]
+        if not np.any(Pk) or not np.any(Mk):
+            return None
+        tol = 1e-6 * max(float(np.ptp(xyz[:, 2])), 1.0)
+        levels: list = []
+        for z, f, m in sorted(zip(xyz[:, 2], Pk, Mk)):
+            if levels and abs(z - levels[-1][0]) <= tol:
+                levels[-1][1] += f
+                levels[-1][2] += m
+            else:
+                levels.append([float(z), float(f), float(m)])
+        levels = [lv for lv in levels if lv[1] != 0.0 or lv[2] != 0.0]
+        span = any(dom._elem_loads_cache.get(pat) for pat in case.loads) if hasattr(dom, "_elem_loads_cache") else False
+        return {"direction": d, "z": [lv[0] for lv in levels], "force": [lv[1] for lv in levels],
+                "mass": [lv[2] for lv in levels], "span_loads": bool(span)}
+
     # ===================================================== nonlinear static
     def nonlinear_static(self, case) -> CaseResult:
         U = self.model.units
@@ -194,6 +248,7 @@ class NonlinearRunner:
         sa = StaticAnalysis(dom, const, case.loads, test=test, max_subdivisions=case.max_subdivisions,
                             ref_vector=ref_vec if np.any(ref_vec) else None, const_vector=ref0)
         sa._set_lambda(0.0)
+        push_pattern = self._push_pattern(case, dom)
         steps = []
         disps = []
         ctrl_c = None
@@ -294,6 +349,7 @@ class NonlinearRunner:
                 raise
             failed = exc.message
         history = {"kind": "NonlinearStatic", "steps": steps, "control_dof": case.monitored_dof,
+                   "push_pattern": push_pattern,
                    "monitored_point": case.monitored_point, "failed": failed, "log": sa.log[-20:],
                    "iterations": sa.iterations, "hinge_unloading": "Redistribute" if redistribute else "Regularised",
                    "drop_substeps": n_released[0]}
