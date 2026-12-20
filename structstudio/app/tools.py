@@ -2575,7 +2575,8 @@ def divide_frames_at(doc: Document, stations: Dict[str, Sequence[float]]) -> Lis
                 if k < n - 1:  # inner end J
                     new.releases_j, new.fixity_j_trans, new.fixity_j_rot = (False,) * 6, free3, free3
                     new.end_offset_j, new.joint_offset_j = 0.0, free3
-                new.hinges = [dataclasses.replace(h, relative_distance=(h.relative_distance - lo) / (hi - lo))
+                new.hinges = [dataclasses.replace(h, relative_distance=(h.relative_distance - lo) / (hi - lo),
+                                                  location="relative", distance=0.0)
                               for h in f.hinges if lo - 1e-9 <= h.relative_distance <= hi + 1e-9
                               and (k == n - 1 or h.relative_distance < hi - 1e-9)]
                 mine.append(new.name)

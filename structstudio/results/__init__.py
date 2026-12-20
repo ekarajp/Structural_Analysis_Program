@@ -863,6 +863,18 @@ class Results:
             out.append(np.asarray(f)[x])
         return np.vstack(out) * self._force_factor()
 
+    def _hinge_names(self) -> dict:
+        """{(element, end, property): [place]} of the model analysed (hinge_place)."""
+        c = self.__dict__.get("_hinge_name_cache")
+        if c is None:
+            from ..engine.nonlinear.hinge_place import result_names
+            try:
+                c = result_names(self.model, self.am)
+            except Exception:  # (no names: the rows keep the rest)
+                c = {}
+            self._hinge_name_cache = c
+        return c
+
     def hinge_results(self, case: str, step: int = -1) -> List[dict]:
         """Hinge deformations / forces / states of a nonlinear case (model units).
         ``step``: pushover step (1-based, -1 = last); time histories report the end
@@ -870,6 +882,8 @@ class Results:
         h = self._hist(case)
         hs = h["steps"][step]["hinges"] if h.get("kind") == "NonlinearStatic" else h.get("hinges", [])
         out = []
+        names = self._hinge_names()
+        used: Dict[tuple, int] = {}
         for x in hs:
             el = self.am.frames[x["element"]]
             fq = "force" if x["dof"] in ("P", "V2", "V3") else "moment"
@@ -881,8 +895,17 @@ class Results:
             elif "pm_ratio" in x:  # (21 Dec 2026) a P-M hinge: the axial force (tension +) and My(P)/My_ref
                 extra = {"P": x["pm_axial"] / self.U.factor("force"), "MyRatio": x["pm_ratio"],
                          "AxialLimit": x.get("pm_beyond", False)}
+            # (22 Dec 2026) the generated name (frame + H + number, as ETABS) and the place along the member
+            key = (x["element"], x["end"], x["name"])
+            k = used.get(key, 0)
+            used[key] = k + 1
+            ts = names.get(key) or []
+            t = ts[min(k, len(ts) - 1)] if ts else None
+            place = {} if t is None else {"Name": t["name"], "RelDist": t["rd"],
+                                          "Distance": t["x"] / self.U.factor("length"),
+                                          "Location": t["location"]}
             out.append({"Frame": el.object, "Element": x["element"], "Hinge": x["name"], "DOF": x["dof"],
-                        "End": x["end"], "Deformation": x["deformation"] / dq,
+                        "End": x["end"], **place, "Deformation": x["deformation"] / dq,
                         "PlasticDeformation": x["plastic_deformation"] / dq,
                         "Force": x["force"] / self.U.factor(fq), "State": x["state"], "Performance": x["performance"],
                         "MaxDeformation": x["max_deformation"] / dq, "MinDeformation": x["min_deformation"] / dq,

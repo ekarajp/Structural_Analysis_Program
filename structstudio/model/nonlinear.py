@@ -347,10 +347,22 @@ def _conv_auto(p, src, dst):
     return {k: _conv(v, _AUTO_QUANTITY.get(k), src, dst) for k, v in p.items()}
 
 
+HINGE_LOCATIONS = ("relative", "from_i", "from_j")
+
+
 @dataclass
 class FrameHingeAssignment:
+    """A hinge on a frame (Assign > Frame > Hinges).  22 Dec 2026 (Codex's ETABS 21.1 check: ETABS
+    places a hinge relative to the clear length or at a distance from the I- or J-end offset, and
+    keeps both what was typed and where it falls): ``location`` "relative" - ``relative_distance``
+    along the clear length (between the end offsets; 0 = the face at I, 1 = at J); "from_i" /
+    "from_j" - ``distance`` (length) from the I- / J-end offset face, ``relative_distance`` then
+    the place it gave on this frame when assigned (recomputed from ``distance`` at analysis).
+    The analysis puts the hinge at the nearest element end."""
     property: str
-    relative_distance: float = 0.0  # 0 = end I, 1 = end J (snapped to the nearest element end)
+    relative_distance: float = 0.0
+    location: str = "relative"
+    distance: float = q("length", 0.0)
 
 
 # ----------------------------------------------------------------------------

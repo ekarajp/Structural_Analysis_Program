@@ -81,6 +81,8 @@ def reverse_frame(f: Frame, L: float) -> None:
     for h in f.hinges:
         if hasattr(h, "relative_distance"):
             h.relative_distance = 1.0 - h.relative_distance
+        if getattr(h, "location", "relative") in ("from_i", "from_j"):  # (22 Dec 2026) the same face
+            h.location = "from_j" if h.location == "from_i" else "from_i"
     # (2026-12-13, WF02) the bars stay where they are: a beam's start / end support bars, their
     # kinds and reaches swap names with the ends (before, 4-DB16 at one support went to the other)
     flipped = getattr(getattr(f, "rebar", None), "flipped", None)

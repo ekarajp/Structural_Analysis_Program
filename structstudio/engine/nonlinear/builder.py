@@ -275,28 +275,23 @@ class NonlinearBuilder:
         return ForceBeamColumn(fe, secs, bi, max_iters=prop.max_iterations)
 
     def _hinge_targets(self, name, fr, eids):
-        """Element and end of every hinge assignment: {eid: [(property, "I" | "J")]}."""
+        """Element and end of every hinge assignment: {eid: [(property, "I" | "J")]} (22 Dec 2026:
+        hinge_place - the place on the clear length, or from an end offset face)."""
+        from .hinge_place import targets
         out = {}
-        els = [self.am.frames[e] for e in eids]
         for asg in fr.hinges:
-            prop = self.model.hinge_properties.get(asg.property)
-            if prop is None:
+            if self.model.hinge_properties.get(asg.property) is None:
                 raise ModelError("UNKNOWN_HINGE", f"Frame {name}: hinge property {asg.property!r} is not defined")
-            rd = min(max(asg.relative_distance, 0.0), 1.0)
-            target = None
-            for el in els:
-                if el.rel_start - 1e-9 <= rd <= el.rel_end + 1e-9:
-                    end = "I" if (rd - el.rel_start) <= (el.rel_end - rd) else "J"
-                    target = (el.id, end)
-                    break
-            if target is None:
-                target = (els[-1].id, "J")
-            eid, end = target
-            el = self.am.frames[eid]
-            pos = el.rel_start if end == "I" else el.rel_end
-            if abs(pos - rd) > 0.02:
-                self.warnings.append(f"Frame {name}: hinge {prop.name} at {rd:.3f} placed at the element end {pos:.3f}")
-            out.setdefault(eid, []).append((prop, end))
+        for t in targets(self.model, self.am, name):
+            prop = self.model.hinge_properties[t["property"]]
+            if t["problem"]:
+                self.warnings.append(f"Frame {name}: hinge {t['name']} ({prop.name}): {t['problem']} - put at "
+                                     f"{'the I end' if t['rd'] <= 0.5 else 'the J end'} of its clear length")
+            if t["moved"]:
+                L = max(t["length"], 1e-12)
+                self.warnings.append(f"Frame {name}: hinge {prop.name} at {t['x'] / L:.3f} placed at the element end "
+                                     f"{t['at'] / L:.3f}")
+            out.setdefault(t["element"], []).append((prop, t["end"]))
         return out
 
     def hinge(self, prop, fe, end: str, frame_obj=None) -> FrameHinge:
@@ -462,10 +457,21 @@ class NonlinearBuilder:
             except ValueError as exc:
                 raise ModelError("HINGE_PM", f"Frame {frame_obj.name}: hinge {prop.name}: P-M interaction: {exc}") \
                     from None
-        return FrameHinge(dof, end, mat, name=prop.name, acceptance=acc, yield_deformation=pos[0][0],
-                          backbone_points=pos, acceptance_neg=acc_n,
-                          yield_deformation_neg=neg[0][0] if neg else None, backbone_points_neg=neg,
-                          state_points=state_pts(pts), state_points_neg=state_pts(pts_n), brittle=brittle, pm=pm)
+        fh = FrameHinge(dof, end, mat, name=prop.name, acceptance=acc, yield_deformation=pos[0][0],
+                        backbone_points=pos, acceptance_neg=acc_n,
+                        yield_deformation_neg=neg[0][0] if neg else None, backbone_points_neg=neg,
+                        state_points=state_pts(pts), state_points_neg=state_pts(pts_n), brittle=brittle, pm=pm)
+        # (22 Dec 2026) what this hinge was built with - (plastic deformation, force) in SI, the limits,
+        # the scale factors - for the generated hinges window (read only; nothing reads it back)
+        here = locals()
+        fh.used = {"points": [tuple(map(float, p)) for p in pts],
+                   "points_neg": [tuple(map(float, p)) for p in pts_n] if pts_n else None,
+                   "acceptance": None if acc is None else tuple(map(float, acc)),
+                   "acceptance_neg": None if acc_n is None else tuple(map(float, acc_n)),
+                   "force_sf": here.get("sf_f"), "force_sf_neg": here.get("sf_fn"),
+                   "def_sf": here.get("sf_d"), "def_sf_neg": here.get("sf_dn"),
+                   "brittle": brittle, "force_unit": fq, "def_unit": dq, "pm": pm is not None}
+        return fh
 
     def _member_yield(self, prop, fe, frame_obj, end):
         """(My+, My-) in SI of a table hinge taking the yield force from its member's bars."""

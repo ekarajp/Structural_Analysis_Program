@@ -388,7 +388,9 @@ def _trimmed_piece(g, src, L: float, lo: float, hi: float, piece_loads) -> None:
     free3 = (0.0, 0.0, 0.0)
     g.loads = piece_loads(src.loads, L, L * lo, L * hi, last=True)
     span = (hi - lo) or 1.0
-    g.hinges = [dataclasses.replace(h, relative_distance=(h.relative_distance - lo) / span)
+    # (22 Dec 2026) a cut member: a hinge given by its distance from an end becomes relative (where it was)
+    g.hinges = [dataclasses.replace(h, relative_distance=(h.relative_distance - lo) / span, location="relative",
+                                    distance=0.0)
                 for h in src.hinges if lo - 1e-9 <= h.relative_distance <= hi + 1e-9]
     if lo > 0.0:  # a cut end I
         g.releases_i, g.fixity_i_trans, g.fixity_i_rot = (False,) * 6, free3, free3
@@ -420,7 +422,8 @@ def _extended_loads(f, L0: float, L1: float, end: str) -> None:
         xa, xb = span(ld, L0)
         out.append(_put(ld, xa + d, xb + d, ld.value_a, ld.value_b, L1))
     f.loads = out
-    f.hinges = [dataclasses.replace(h, relative_distance=(h.relative_distance * L0 + d) / L1) for h in f.hinges]
+    f.hinges = [h if getattr(h, "location", "relative") != "relative"  # (a distance from an end face: kept)
+                else dataclasses.replace(h, relative_distance=(h.relative_distance * L0 + d) / L1) for h in f.hinges]
 
 
 def trim_frame(doc: Document, frame: str, plane: Plane, click: XYZ, shown=None) -> str:
