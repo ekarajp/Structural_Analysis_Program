@@ -1593,8 +1593,9 @@ class MenuCommandsMixin:
     # --------------------------------------------------------------- Load
     def define_hinges(self):
         """Define > Nonlinear Hinges > Frame Hinges (20 Dec 2026)."""
-        from .hinge_dialogs import HingePropertiesDialog
-        HingePropertiesDialog(self.doc, self, selected=list(self.state.frames)).exec()
+        from .hinge_dialogs import HingeListDialog
+        # (22 Dec 2026, as ETABS) a short list; each property in its own window
+        HingeListDialog(self.doc, self, selected=list(self.state.frames)).exec()
 
     def assign_hinges(self):
         """Assign > Frame > Hinges: the hinges of the frames picked (Manual)."""
