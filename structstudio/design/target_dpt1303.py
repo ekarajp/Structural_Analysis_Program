@@ -69,15 +69,21 @@ class Bilinear:
     alpha1: float  # post-yield stiffness / Ke
 
 
-def idealise(D: Sequence[float], V: Sequence[float], d_limit: Optional[float] = None) -> Bilinear:
+def idealise(D: Sequence[float], V: Sequence[float], d_limit: Optional[float] = None,
+             to_limit: bool = False) -> Bilinear:
     """The idealised curve of Figure 5.3-1 for a pushover curve (D, V) with D increasing and
     V >= 0 (the pushed direction made positive): Dd = the peak's displacement or ``d_limit``,
-    the lower; Vy by equal areas (bisection)."""
+    the lower; Vy by equal areas (bisection).  ``to_limit`` (FEMA 440 Figure 6-7: the bilinear
+    ends at the trial performance point): Dd = ``d_limit`` (within the curve), past the peak too."""
     D, V = list(map(float, D)), list(map(float, V))
     if len(D) < 3 or max(V) <= 0:
         raise ValueError("the pushover curve has too few points")
-    kpk = max(range(len(V)), key=lambda i: V[i])
-    Dd = D[kpk] if d_limit is None else min(D[kpk], d_limit)
+    if to_limit and d_limit is not None:
+        Dd = min(max(d_limit, D[1]), D[-1])
+        kpk = max(i for i in range(len(D)) if D[i] <= Dd)
+    else:
+        kpk = max(range(len(V)), key=lambda i: V[i])
+        Dd = D[kpk] if d_limit is None else min(D[kpk], d_limit)
     Vd = _interp_v(D, V, Dd)
     A = _area(D, V, Dd)
     vmax = max(V[: kpk + 1])
