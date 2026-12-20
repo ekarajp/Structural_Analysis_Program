@@ -527,6 +527,33 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   - Keyboard: Enter in a field never presses OK (the program's guard; Add / Define / Remove /
     Performance Check are not default buttons); Tab goes in reading order (property, Define, Where,
     the place, Add, the lists, Remove, OK).
+- Hinges from the documents Codex gathered (22 Dec 2026, standards-copy/Claude-Hinge-20261222,
+  read from the page images; the PDFs stay on G:, none in the repository; each edition with its own
+  equations and the AISC it cites):
+  - Steel I beams (M3) and columns (M3, M2), `design.hinges_steel41`: ASCE 41-13 Table 9-6 with
+    Eq. 9-1 to 9-4 (PCL by AISC 360-10 E3, phi 1, FyLB = fy, K given; a slender element by Table
+    B4.1a, E7, is refused; P/PCL > 0.5 force controlled) and ASCE 41-17 Table 9-7.1 as corrected by
+    its Errata 1 (the acceptance criteria are 0.25a, a, b ...), Eq. 9-1, 9-2, 9-4 (eta), 9-5 (tau_b),
+    9-6, 9-7; PG/Pye > 0.6 or a = 0: elastic for flexure (refused); a member shorter than 2.6
+    MCE/VCE (Eq. 9-33, shear yielding) refused. Fye = fy x the factor given (Table 9-3: 1.10 for a
+    material not listed). Interpolation "the lower value" for each parameter. B-C flat; hysteresis
+    Kinematic; the gravity axial force (not followed while pushed). Other standards skip steel
+    members saying why (DPT 1303-57: no table; ASCE 41-06: needs AISC LRFD 1999 / 341-02; EN
+    1998-3 Annex B: not in the set). The Performance Check does not check steel shear (AISC 360
+    Chapter G not in the set): said in the row.
+  - ASCE 41-17 concrete: Table 10-7 (beams; its own transcription, the same numbers as 41-13's);
+    Table 10-8 (10-9 for circular columns with spirals) by its equations with VyE (shear at
+    flexural yielding) / VCol0E (Eq. 10-3.si, alpha_Col, k_nl 1, expected strengths), NUD the gravity
+    force of Eq. 7-3 (Eq. 7-34 with the lateral forces not worked out), notes a (b to 0 at 0.7), b (n
+    not below 0.1 for LS / CP), rho_t <= 0.0175 (0.0075 when ties are not anchored: details other
+    than 135-degree hooks), rho_t < 0.0005 refused, VyE/VCol0E >= 0.2. rho_t = Av/(bw s) as the
+    words of its definition (p. 66 also prints Av/(bd): flagged for review). Gravity of the 41-17
+    Auto: Eq. 7-3, QD + QL + QS (QL 25 % of the unreduced live load); other standards unchanged.
+  - Convert to User Prop (Generated Hinges opened from Define > Frame Hinges): a user property with
+    the values the hinge is built with (force / force at B, deformations in model units, absolute
+    acceptance criteria; brittle: its maximum force); that frame's hinge uses it on the list's OK
+    (one undo step). No longer from a table, the member or P-M (said in `source_info`); the
+    pushover is unchanged (tested).
 - Assign > Frame > Auto Hinges (DPT 1303-57, EN 1998-3, ASCE 41) (the frames picked, or all) makes RC hinges from the
   bars the members carry:
   - beams: M3 at both ends, Mn+ and Mn- of the section (phi 1, 7.2.2.2) at specified strength x the

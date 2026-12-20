@@ -1,0 +1,327 @@
+"""22 Dec 2026 - hinges from the documents Codex gathered (standards-copy/Claude-Hinge-20261222, read from
+the page images): steel beams and columns by ASCE 41-13 Table 9-6 (PCL by AISC 360-10 E3) and by ASCE 41-17
+Table 9-7.1 with its Errata 1; concrete columns by ASCE 41-17 Tables 10-8 / 10-9 and beams by its Table
+10-7; Convert Auto To User Prop.  Every expected value is worked out here by hand from the printed
+equations and the plate dimensions - not from the code tested."""
+from __future__ import annotations
+
+import math
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+E, NU, FY = 200e9, 0.3, 275e6
+KSI = 6.894757e6
+
+
+def _sec(d=0.4, bf=0.2, tf=0.016, tw=0.008):
+    from structstudio.design.hinges_steel41 import ISection
+    A = 2 * bf * tf + (d - 2 * tf) * tw
+    I33 = (bf * d ** 3 - (bf - tw) * (d - 2 * tf) ** 3) / 12
+    I22 = (2 * tf * bf ** 3 + (d - 2 * tf) * tw ** 3) / 12
+    return ISection(d, bf, tf, tw, 0.0, A, I33, I22, 5.0 / 6.0 * 2 * bf * tf, E, E / (2 * (1 + NU)), FY)
+
+
+def _z33(d, bf, tf, tw):
+    return bf * tf * (d - tf) + tw * (d - 2 * tf) ** 2 / 4
+
+
+# ------------------------------------------------------------------ ASCE 41-13 (Table 9-6)
+def test_41_13_compact_beam_line_a():
+    from structstudio.design import hinges_steel41 as S
+    s = _sec()
+    Fye = 1.10 * FY
+    k = math.sqrt(Fye / KSI)  # 52/sqrt(Fye) with Fye in ksi
+    assert 0.2 / 0.032 * k <= 52 and (0.4 - 0.032) / 0.008 * k <= 418  # line a, by hand
+    L = 6.0
+    My, v, _row = S.beam_13(s, Fye, L)
+    Z = _z33(0.4, 0.2, 0.016, 0.008)
+    thy = Z * Fye * L / (6 * E * s.I33)  # Eq. 9-1
+    assert My == pytest.approx(Z * Fye, rel=1e-12)  # Eq. 9-3
+    assert v == pytest.approx((9 * thy, 11 * thy, 0.6, 1 * thy, 9 * thy, 11 * thy), rel=1e-9)
+
+
+def test_41_13_beam_between_lines_takes_the_lower_interpolation():
+    from structstudio.design import hinges_steel41 as S
+    Fye = 1.10 * FY
+    k = math.sqrt(Fye / KSI)
+    lam = (52 + 65) / 2 / k  # the flange midway between lines a and b; the web compact
+    tf = 0.2 / (2 * lam)
+    s = _sec(tf=tf)
+    assert s.lam_w * k <= 418
+    _My, v, row = S.beam_13(s, Fye, 6.0)
+    thy = _z33(0.4, 0.2, tf, 0.008) * Fye * 6.0 / (6 * E * s.I33)
+    # halfway: a (9+4)/2, b (11+6)/2, c (0.6+0.2)/2, IO (1+0.25)/2, LS (9+3)/2, CP (11+4)/2
+    assert v == pytest.approx((6.5 * thy, 8.5 * thy, 0.4, 0.625 * thy, 6 * thy, 7.5 * thy), rel=1e-9)
+    assert "interpolated" in row
+
+
+def test_aisc_360_10_e3_pcl_by_hand():
+    from structstudio.design import hinges_steel41 as S
+    s = _sec(d=0.3, bf=0.3, tf=0.02, tw=0.012)  # nonslender (B4.1a): bf/2tf 7.5, h/tw 21.7
+    KL = 4.0
+    ry = math.sqrt(s.I22 / s.A)
+    Fe = math.pi ** 2 * E / (KL / ry) ** 2  # E3-4
+    assert FY / Fe <= 2.25
+    Fcr = 0.658 ** (FY / Fe) * FY  # E3-2, FyLB = fy
+    p, note = S.pcl_360_10(s, KL, KL)
+    assert p == pytest.approx(Fcr * s.A, rel=1e-12) and "E3" in note
+    with pytest.raises(S.SteelRefused, match="slender"):  # B4.1a case 5: h/tw > 1.49 sqrt(E/Fy)
+        S.pcl_360_10(_sec(tw=0.004), KL, KL)
+
+
+def test_41_13_column_between_0_2_and_0_5_and_force_controlled():
+    from structstudio.design import hinges_steel41 as S
+    s = _sec(tw=0.012)  # compact for 0.2 <= P/PCL <= 0.5: bf/2tf 6.25, h/tw 30.7 (x sqrt(Fye ksi) < 52, 260)
+    Fye = 1.10 * FY
+    assert 0.368 / 0.012 * math.sqrt(Fye / KSI) <= 260
+    PCL = 2.0e6
+    P = 0.3 * PCL
+    L = 3.5
+    My, v, _row = S.column_13(s, Fye, L, P, PCL)
+    Z = _z33(0.4, 0.2, 0.016, 0.012)
+    Pye = s.A * Fye
+    thy = Z * Fye * L / (6 * E * s.I33) * (1 - P / Pye)  # Eq. 9-2
+    f = 1 - 5 / 3 * 0.3
+    assert My == pytest.approx(min(1.18 * Z * Fye * (1 - P / Pye), Z * Fye), rel=1e-12)  # Eq. 9-4
+    # line a (compact: 52 / 260), notes c, d, e
+    assert v == pytest.approx((11 * f * thy, 17 * f * thy, 0.2, 0.25 * thy, 14 * f * thy, 17 * f * thy), rel=1e-9)
+    with pytest.raises(S.SteelRefused, match="force controlled"):
+        S.column_13(s, Fye, L, 0.51 * PCL, PCL)
+
+
+# ------------------------------------------------------------------ ASCE 41-17 (Table 9-7.1, Errata 1)
+def test_41_17_slender_beam_uses_the_errata_criteria():
+    """Line 2: IO 0.25a, LS 0.75a, CP a - Errata 1 (p. 2): multiples of a, not footnote marks."""
+    from structstudio.design import hinges_steel41 as S
+    Fye = 1.10 * FY
+    k = math.sqrt(E / Fye)
+    tf = 0.2 / (2 * 0.40 * k)  # bf/2tf 0.40 sqrt(E/Fye) >= 0.38: line 2
+    s = _sec(tf=tf)
+    L = 6.0
+    My, v, _row = S.beam_17(s, Fye, L)
+    Mpe = _z33(0.4, 0.2, tf, 0.008) * Fye  # Eq. 9-6
+    As = (0.4 - 2 * tf) * 0.008
+    eta = 12 * E * s.I33 / (L ** 2 * s.G * As)  # Eq. 9-4
+    thy = Mpe * L * (1 + eta) / (6 * E * s.I33)  # Eq. 9-1
+    a = 4 * thy
+    assert My == pytest.approx(Mpe, rel=1e-12)
+    assert v == pytest.approx((a, 6 * thy, 0.2, 0.25 * a, 0.75 * a, a), rel=1e-9)
+
+
+def test_41_17_compact_column_in_compression_line_1():
+    from structstudio.design import hinges_steel41 as S
+    s = _sec(tf=0.02, tw=0.012)
+    Fye = 1.10 * FY
+    Pye = s.A * Fye
+    PG = 0.1 * Pye
+    L = 3.5
+    k = math.sqrt(E / Fye)
+    hw, bt = (0.4 - 0.04) / 0.012, 0.2 / 0.04
+    assert bt <= 0.30 * k and hw <= 2.45 * k * (1 - 0.71 * 0.1)  # line 1, by hand
+    My, v, _row = S.column_17(s, Fye, L, PG)
+    Lr = L / math.sqrt(s.I22 / s.A)
+    a = 0.8 * (1 - 0.1) ** 2.2 / (0.1 * Lr + 0.8 * hw) - 0.0035
+    b = 7.4 * (1 - 0.1) ** 2.3 / (0.5 * Lr + 2.9 * hw) - 0.006
+    c = 0.9 - 0.9 * 0.1
+    Mpe = _z33(0.4, 0.2, 0.02, 0.012) * Fye
+    assert My == pytest.approx(Mpe * (1 - 0.1 / 2), rel=1e-12)  # Eq. 9-7, p < 0.2
+    assert v == pytest.approx((a, b, c, 0.5 * a, 0.75 * b, b), rel=1e-9)
+
+
+def test_41_17_column_elastic_above_0_6_and_in_tension():
+    from structstudio.design import hinges_steel41 as S
+    s = _sec(tf=0.02, tw=0.012)
+    Fye = 1.10 * FY
+    Pye = s.A * Fye
+    with pytest.raises(S.SteelRefused, match="elastic for flexure"):
+        S.column_17(s, Fye, 3.5, 0.61 * Pye)
+    My, v, _row = S.column_17(s, Fye, 3.5, -0.3 * Pye)  # tension, |PG|/Pye 0.3: line 2
+    Mpe = _z33(0.4, 0.2, 0.02, 0.012) * Fye
+    Mpce = 9 / 8 * Mpe * (1 - 0.3)
+    As = (0.4 - 0.04) * 0.012
+    eta = 12 * E * s.I33 / (3.5 ** 2 * s.G * As)
+    thy = Mpce * 3.5 * (1 + eta) / (6 * 1.0 * E * s.I33)  # tau_b 1 (p <= 0.5)
+    f = 1 - 5 / 3 * 0.3
+    a, b = 13.5 * f * thy, 16.5 * f * thy
+    assert My == pytest.approx(Mpce, rel=1e-12)
+    assert v == pytest.approx((a, b, 0.6 * f + 0.2, 0.25 * a, a, b), rel=1e-9)
+
+
+# ------------------------------------------------------------------ ASCE 41-17 concrete
+def test_41_17_column_equations_table_10_8_and_10_9():
+    from structstudio.design import hinges_asce41 as A
+    fc, fyt = 30e6, 400e6
+    n, r, v = 0.3, 0.004, 0.5
+    vals, row = A.column_params_17(n, r, v, fc, fyt)
+    a = 0.042 - 0.043 * n + 0.63 * r - 0.023 * v
+    b = 0.5 / (5 + n / 0.8 / r * fc / fyt) - 0.01
+    assert vals == pytest.approx((a, max(b, a), 0.24 - 0.4 * n, min(0.15 * a, 0.005), 0.5 * max(b, a),
+                                  0.7 * max(b, a)), rel=1e-12)
+    assert "Table 10-8" in row
+    vals9, row9 = A.column_params_17(n, r, v, fc, fyt, spiral=True)
+    a9 = 0.06 - 0.06 * n + 1.3 * r - 0.037 * v
+    b9 = 0.65 / (5 + n / 0.8 / r * fc / fyt) - 0.01
+    assert vals9[:2] == pytest.approx((a9, max(b9, a9)), rel=1e-12) and "Table 10-9" in row9
+    # note a: n = 0.6 -> b halfway down from its value at 0.5 to 0 at 0.7 (not below a)
+    v6, _ = A.column_params_17(0.6, r, v, fc, fyt)
+    a6 = 0.042 - 0.043 * 0.6 + 0.63 * r - 0.023 * v
+    b5 = 0.5 / (5 + 0.5 / 0.8 / r * fc / fyt) - 0.01
+    assert v6[1] == pytest.approx(max(0.5 * b5, a6), rel=1e-12)
+    # note b: the acceptance with n not below 0.1; rho_t at most 0.0175 (0.0075 not anchored); VyE/VCol0E >= 0.2
+    v0, _ = A.column_params_17(0.0, r, 0.1, fc, fyt)
+    b01 = 0.5 / (5 + 0.1 / 0.8 / r * fc / fyt) - 0.01
+    a0 = 0.042 + 0.63 * r - 0.023 * 0.2
+    assert v0[0] == pytest.approx(a0) and v0[4] == pytest.approx(0.5 * max(b01, a0))
+    hi, row_hi = A.column_params_17(n, 0.03, v, fc, fyt, anchored=False)
+    assert hi[0] == pytest.approx(0.042 - 0.043 * n + 0.63 * 0.0075 - 0.023 * v) and "taken 0.0075" in row_hi
+    with pytest.raises(ValueError, match="0.0005"):
+        A.column_params_17(n, 0.0004, v, fc, fyt)
+
+
+def test_41_17_vcol0_alpha_and_beam_table():
+    from structstudio.design import hinges_asce41 as A
+    av, fyt, d, fc, Ag = 2 * 78.5e-6, 400e6, 0.4, 30e6, 0.25
+    s = 0.875 * d  # alpha_Col halfway between s/d 0.75 and 1.0
+    v = A.vcol0_17(av, fyt, d, s, fc, 3.0, 1.0e6, Ag)
+    sq = math.sqrt(30.0)
+    want = 0.5 * av * fyt * d / s + (0.5 * sq / 3.0 * math.sqrt(1 + 1.0e6 / (0.5 * Ag * sq * 1e6))) * 0.8 * Ag * 1e6
+    assert v == pytest.approx(want, rel=1e-12)
+    # Table 10-7 of 41-17 (p. 197): the row NC, <= 0, >= 6 (0.5)
+    vals, row = A.beam_params("ASCE 41-17", 0.0, False, 6.0)
+    assert vals == pytest.approx((0.01, 0.015, 0.2, 0.0015, 0.01, 0.015)) and "41-17 Table 10-7" in row
+
+
+def test_41_17_gravity_is_eq_7_3():
+    from structstudio.design import hinges_dpt1303 as HD
+    from structstudio.model.loads import LoadPattern
+    from test_rebar_qa import _model
+    m = _model(xs=(0, 6), cols=(0, 6))
+    m.load_patterns["D"] = LoadPattern("D", "Dead", 1.0)
+    m.load_patterns["L"] = LoadPattern("L", "Live", 0.0)
+    assert HD.gravity_case_loads(m, "ASCE 41-17") == {"D": 1.0, "L": 0.25}  # QD + QL (25 %)
+    assert HD.gravity_case_loads(m) == {"D": 1.1, "L": pytest.approx(0.275)}  # unchanged otherwise
+
+
+# ------------------------------------------------------------------ Auto, end to end, and Convert
+def _steel_portal():
+    from structstudio.model.loads import LoadPattern
+    from structstudio.model.model import Frame, Model, Point
+    from structstudio.model.properties import FrameSection, Material
+    m = Model("st", "kN m")
+    m.materials["S275"] = Material("S275", type="Steel", E=200e6, nu=0.3, fy=275e3, fu=430e3, weight_density=77.0)
+    for n, (d, bf, tf, tw) in (("WB", (0.4, 0.2, 0.016, 0.008)), ("WC", (0.3, 0.3, 0.02, 0.012))):
+        s = FrameSection(n, material="S275", shape="I", t3=d, t2=bf, tf=tf, tw=tw)
+        s.update_properties()
+        m.add_frame_section(s)
+    m.points["Q0"] = Point("Q0", 0, 0, 0, restraints=(True,) * 6)
+    m.points["Q6"] = Point("Q6", 6, 0, 0, restraints=(True,) * 6)
+    m.points["P0"] = Point("P0", 0, 0, 3.5)
+    m.points["P6"] = Point("P6", 6, 0, 3.5)
+    m.frames["C0"] = Frame("C0", "Q0", "P0", "WC", type="Column", story="S1")
+    m.frames["C6"] = Frame("C6", "Q6", "P6", "WC", type="Column", story="S1")
+    m.frames["B0"] = Frame("B0", "P0", "P6", "WB", story="S1")
+    m.load_patterns["Dead"] = LoadPattern("Dead", "Dead", 1.0)
+    m.load_patterns["L"] = LoadPattern("L", "Other", 0.0)
+    m.add_point_load("P0", "L", force=(1.0, 0, 0))
+    return m
+
+
+def _auto(m, std):
+    from structstudio.design import hinges_dpt1303 as HD
+    opt = HD.AutoOptions(standard=std)
+    loads = HD.gravity_case_loads(m, std)
+    grav = HD.gravity_forces(m, loads)
+    rep = HD.auto_hinges(m, list(m.frames), opt, grav)
+    return rep, opt
+
+
+def test_auto_steel_portal_by_41_17_and_others_skip_saying_why():
+    from structstudio.design import hinges_dpt1303 as HD
+    m = _steel_portal()
+    rep, opt = _auto(m, "ASCE 41-17")
+    got = sorted((h.frame, h.dof, h.end) for h in rep.hinges)
+    assert got == sorted([("B0", "M3", "I"), ("B0", "M3", "J")] + [(c, d, e) for c in ("C0", "C6")
+                                                                     for d in ("M3", "M2") for e in ("I", "J")])
+    assert not rep.skipped
+    HD.apply(m, rep, opt)
+    hp = m.hinge_properties["B0-M3-I"]
+    assert hp.hysteresis == "Kinematic" and hp.source_info["member"] == "steel beam"
+    # the beam: Mpe = Z Fye with Fye = 1.10 fy (kN m in the model)
+    Z = _z33(0.4, 0.2, 0.016, 0.008)
+    assert hp.force_sf == pytest.approx(Z * 1.10 * 275e3, rel=1e-9)
+    for std, why in (("DPT 1303-57", "no table for steel"), ("ASCE 41-06", "AISC LRFD 1999"),
+                     ("EN 1998-3", "Annex B")):
+        rep2, _ = _auto(_steel_portal(), std)
+        assert not rep2.hinges and all(why in w for _f, w in rep2.skipped), (std, rep2.skipped)
+
+
+def test_convert_auto_to_user_keeps_the_analysis(qapp):
+    """Converting every generated hinge of the steel portal to user properties gives the same pushover."""
+    from structstudio import analyze
+    from structstudio.app import hinge_dialogs as HG
+    from structstudio.app.document import Document
+    from structstudio.design import hinges_dpt1303 as HD
+
+    def push(m):
+        m.add_nonlinear_static_case("PUSH", {"L": 1.0}, control="Displacement", monitored_point="P0",
+                                    monitored_dof="UX", target_displacement=0.15, n_steps=20,
+                                    geometric_nonlinearity="None")
+        r = analyze(m, ["PUSH"])
+        rows = r.pushover_curve("PUSH")
+        hinges = [(h["Hinge"], h["End"], round(h["PlasticDeformation"], 12)) for h in r.hinge_results("PUSH", -1)]
+        return [(row["Displacement"], float(row["BaseForce"])) for row in rows], hinges
+
+    m = _steel_portal()
+    rep, opt = _auto(m, "ASCE 41-17")
+    HD.apply(m, rep, opt)
+    import copy
+    before = push(copy.deepcopy(m))
+    doc = Document(m)
+    d = HG.HingeListDialog(doc)
+    g = HG.GeneratedHingesDialog(m, doc=doc, on_convert=d.convert)
+    assert not g.convert_btn.isHidden()  # (shown when on_convert is given)
+    assert HG.GeneratedHingesDialog(m, doc=doc).convert_btn.isHidden()
+    names = []
+    for i in range(g.table.rowCount()):
+        g.table.selectRow(i)
+        names.append(g.convert())
+    assert all(names) and "B0H1" in names and "C0H3" in names
+    d.accept()
+    assert [h.property for h in m.frames["B0"].hinges] == ["B0H1", "B0H2"]
+    u = m.hinge_properties["B0H1"]
+    assert not u.generated and not u.table and not u.pm_interaction and "converted_from" in u.source_info
+    after = push(m)
+    import numpy as np
+    assert np.allclose(np.asarray(before[0], float), np.asarray(after[0], float), rtol=1e-9, atol=1e-9)
+    assert [x[2] for x in before[1]] == pytest.approx([x[2] for x in after[1]], abs=1e-10)
+    assert any(x[2] != 0 for x in after[1])  # (yielded: the curves were used)
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6 import QtWidgets
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def test_auto_concrete_portal_by_41_17():
+    """Beams by 41-17 Table 10-7, columns by Table 10-8 with VyE/VCol0E and NUD of Eq. 7-3; the rows say so."""
+    from structstudio.design import hinges_dpt1303 as HD
+    from test_qa_hingedisp_20261221 import _portal
+    m = _portal()
+    rep, opt = _auto(m, "ASCE 41-17")
+    beams = [h for h in rep.hinges if h.frame == "B0"]
+    cols = [h for h in rep.hinges if h.frame.startswith("C")]
+    assert beams and cols and not rep.skipped
+    assert all("41-17 Table 10-7" in h.row for h in beams)
+    assert all("41-17 Table 10-8" in h.row and "VyE/VCol0E" in h.row for h in cols)
+    for h in cols:
+        a, b, c, io, ls, cp = h.params
+        assert io == pytest.approx(min(0.15 * a, 0.005)) and cp >= ls > 0 and b >= a
+    assert any("Eq. 7-3" in n for n in rep.notes) and any("Av/(bw s)" in n for n in rep.notes)
+    HD.apply(m, rep, opt)
+    assert m.hinge_properties[cols[0].name].source_info["standard"] == "ASCE 41-17"
