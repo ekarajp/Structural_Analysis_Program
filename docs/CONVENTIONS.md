@@ -463,6 +463,17 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   from the table (shown, not typed), B-C flat, the curve in My (typed). Other standards are offered
   once read from their source documents (`hinges_dpt1303.TABLE_STANDARDS`). An Auto hinge shows
   Source "Auto (from the member)". No Auto button in Define or in Assign > Hinges.
+- Compact windows (owner, 22 Dec 2026: "too much room, too much to fill - make it like ETABS"; laid
+  out after ETABS 21's Define Frame/Wall Hinge Properties, Hinge Property Data and Hinge Property
+  Data for ... windows, seen 22 Dec 2026). Define > Frame Hinges (and Assign's Define...) opens a
+  short list (`HingeListDialog`: Name / DOF / Kind; Add New..., Add Copy..., Modify/Show...,
+  Delete, Generated...). Modify/Show opens one property alone (`HingePropertiesDialog(edit=name)`,
+  about 860 x 470): Name / DOF / hysteresis, Source and Ductile / Brittle on two rows, the scale
+  factors on one row, the curve tables beside the plot, the standard's table in a second tab
+  (hidden for PMM), the long source note on one line (whole text in its tooltip). Cancel of the
+  property keeps it as it was; Add New / Add Copy cancelled adds nothing; Delete refuses a property
+  that is assigned; nothing reaches the model before the list's OK (one undo step). Assign > Hinges
+  (500 x 380) and Auto Hinges (about 630 x 290) put their fields side by side.
 - ETABS parity of Define (seen in ETABS 21's Frame Hinge Property Data, 20 Dec 2026):
   - DOF P, V2, V3, T, M2, M3. V2 / V3 hinges act on the end shear (the row of B^T plus the span
     loads' simply supported shear), their slip in series with the member (ElasticHingeFrame: each
