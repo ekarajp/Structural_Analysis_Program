@@ -475,6 +475,118 @@ class ScaleTable(QtWidgets.QWidget):
         return ""
 
 
+class ModeLoadTable(QtWidgets.QWidget):
+    """The modal loads of a nonlinear static case (21 Dec 2026, QA H03: Define > Load Cases did
+    not show them): one row per (modal case, mode, scale factor) - the push's force pattern M phi
+    of that mode.  Add / Delete; every row checked on OK (a modal case that is not defined or not
+    modal, a mode beyond the case's modes, a factor that cannot be read)."""
+
+    NOTE = ("Mode 0: the fundamental mode in the control direction (Monitored DOF) - the one of the "
+            "largest mass ratio in it, pushing it the positive way (DPT 1303-57 5.3.3.2.4). Mode n: that "
+            "mode, with the sign the eigen solution gives it. The load is M \u03c6 in all directions.")
+
+    def __init__(self, rows, modal_cases, max_modes=None, parent=None):
+        super().__init__(parent)
+        from .numbers import format_number
+        self.modal_cases = list(modal_cases)
+        self.max_modes = dict(max_modes or {})
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.table = QtWidgets.QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Modal case", "Mode", "Scale factor"])
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setMinimumHeight(64)
+        self.table.setMaximumHeight(120)
+        lay.addWidget(self.table)
+        row = QtWidgets.QHBoxLayout()
+        add = QtWidgets.QPushButton("Add")
+        add.setAutoDefault(False)
+        add.clicked.connect(lambda: self.add_row())
+        rm = QtWidgets.QPushButton("Delete")
+        rm.setAutoDefault(False)
+        rm.clicked.connect(self.delete_row)
+        row.addWidget(add)
+        row.addWidget(rm)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.note = QtWidgets.QLabel(self.NOTE)
+        self.note.setWordWrap(True)
+        f = self.note.font()
+        f.setPointSizeF(max(7.0, f.pointSizeF() - 1))
+        self.note.setFont(f)
+        lay.addWidget(self.note)
+        for r in rows or []:
+            k = self.add_row(str(r[0]), int(r[1]), format_number(float(r[2]), ".10g"))
+            it = self.table.item(k, 2)
+            it.setData(QtCore.Qt.UserRole, (it.text(), float(r[2])))  # (untouched: its full precision)
+
+    def add_row(self, case: str = "", mode: int = 0, scale: str = "1"):
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        cb = QtWidgets.QComboBox()
+        cb.addItems(self.modal_cases)
+        if case and case not in self.modal_cases:
+            cb.addItem(case)  # (shown as it is, refused on OK)
+        cb.setCurrentText(case or (self.modal_cases[0] if self.modal_cases else ""))
+        self.table.setCellWidget(r, 0, cb)
+        sp = QtWidgets.QSpinBox()
+        sp.setRange(0, 100000)
+        sp.setSpecialValueText("0 (fundamental)")
+        sp.setValue(int(mode))
+        self.table.setCellWidget(r, 1, sp)
+        self.table.setItem(r, 2, QtWidgets.QTableWidgetItem(scale))
+        return r
+
+    def delete_row(self):
+        r = self.table.currentRow()
+        if r >= 0:
+            self.table.removeRow(r)
+
+    def _fail(self, r: int, c: int, msg: str):
+        self.table.setCurrentCell(r, c)
+        w = self.table.cellWidget(r, c)
+        (w or self.table).setFocus()
+        raise ValueError(msg)
+
+    def rows(self):
+        from .numbers import parse_number
+        out = []
+        for r in range(self.table.rowCount()):
+            case = self.table.cellWidget(r, 0).currentText().strip()
+            mode = int(self.table.cellWidget(r, 1).value())
+            it = self.table.item(r, 2)
+            t = (it.text() if it else "").strip()
+            if not case:
+                self._fail(r, 0, f"Modal load {r + 1}: no modal case - define one (Define > Load Cases, Add, "
+                                 "Modal) or delete the row")
+            if case not in self.modal_cases:
+                self._fail(r, 0, f"Modal load {r + 1}: {case!r} is not a modal case")
+            mx = self.max_modes.get(case)
+            if mx and mode > mx:
+                self._fail(r, 1, f"Modal load {r + 1}: mode {mode}, but {case!r} finds at most {mx} modes")
+            orig = it.data(QtCore.Qt.UserRole) if it is not None else None
+            try:
+                v = orig[1] if orig and orig[0].strip() == t else parse_number(t)
+            except ValueError as exc:
+                self._fail(r, 2, f"Modal load {r + 1}: scale factor {t!r} is not a number ({exc})")
+            if v == 0:
+                self._fail(r, 2, f"Modal load {r + 1}: the scale factor is 0 - give one, or delete the row")
+            out.append((case, mode, float(v)))
+        return out
+
+    def text(self) -> str:
+        return ""
+
+
+def make_mode_load_editor(model, obj, value, tables=None) -> ModeLoadTable:
+    from ..model.loads import ModalCase
+    table = (tables or {}).get("load_cases") or getattr(model, "load_cases", {}) or {}
+    modal = {n: c for n, c in table.items() if isinstance(c, ModalCase)}
+    return ModeLoadTable(list(value or []), list(modal), {n: int(getattr(c, "max_modes", 0) or 0)
+                                                          for n, c in modal.items()})
+
+
 def scale_choices(model, obj, field_name: str, extra_tables=None):
     """(names offered, combination names) for a name / scale field, or None (free names)."""
     from ..model.loads import LoadCombination
@@ -811,6 +923,8 @@ def field_editor(obj, f, value, k: float, model=None, tables=None):
         e = NotesEdit(value or "")
         e.setTabChangesFocus(True)
         return e
+    if model is not None and f.name == "mode_loads" and isinstance(value, (list, tuple)):
+        return make_mode_load_editor(model, obj, value, tables)
     if model is not None and is_scale_field(obj, f.name, value):
         return make_scale_editor(model, obj, f.name, value, tables)
     if f.metadata.get("choices") and isinstance(value, str):
@@ -903,6 +1017,14 @@ def _parse(editor, old):
         if data == NO_CHOICE:
             return None
         return data if data is not None else editor.currentText()  # (kept as read: Check Model names it)
+    if isinstance(editor, ModeLoadTable):
+        rows = [tuple(r) for r in editor.rows()]
+        try:  # (as it was: kept as it was - OK on a case only looked at changes nothing)
+            if old is not None and [(str(a), int(b), float(c)) for a, b, c in old] == rows:
+                return old
+        except (TypeError, ValueError):
+            pass
+        return rows
     if isinstance(editor, ScaleTable):
         rows = editor.rows()
         if isinstance(old, dict):

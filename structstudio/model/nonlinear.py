@@ -412,24 +412,26 @@ class NonlinearStaticCase:
     loads: Dict[str, float] = field(default_factory=dict)
     acceleration_loads: Dict[str, float] = field(default_factory=dict)
     mode_loads: List[Tuple[str, int, float]] = field(default_factory=list)
-    initial_case: Optional[str] = None
-    geometric_nonlinearity: str = "PDelta"  # None | PDelta | Corotational (large displacements)
-    control: str = "Load"
+    # (21 Dec 2026, QA H03: chosen from lists in Define > Load Cases, not typed)
+    initial_case: Optional[str] = field(default=None, metadata={"choices_from": "load_cases", "optional": True,
+                                                                "label": "Start from case"})
+    geometric_nonlinearity: str = field(default="PDelta", metadata={"choices": ("None", "PDelta", "Corotational")})
+    control: str = field(default="Load", metadata={"choices": ("Load", "Displacement")})
     monitored_point: Optional[str] = None
-    monitored_dof: str = "UX"
+    monitored_dof: str = field(default="UX", metadata={"choices": ("UX", "UY", "UZ", "RX", "RY", "RZ")})
     target_displacement: float = q("length", 0.0)
     n_steps: int = 10
     max_iterations: int = 25
     tolerance: float = 1e-6
     max_subdivisions: int = 10
-    save_steps: str = "Multiple"  # Multiple | Final
+    save_steps: str = field(default="Multiple", metadata={"choices": ("Multiple", "Final")})
     stop_on_failure: bool = False  # False: keep the steps that converged, flag the case
     # hinge strength loss (C-D, after E): "Redistribute" = vertical drops as in CSI; a
     # drop is released in sub-steps at a fixed control displacement so the structure
     # sheds the load (vertical step on the capacity curve).  "Regularised" = the drop
     # gets a finite slope of k_member / drop_regularisation (always used in time history)
-    hinge_unloading: str = "Redistribute"
-    type: str = "NonlinearStatic"
+    hinge_unloading: str = field(default="Redistribute", metadata={"choices": ("Redistribute", "Regularised")})
+    type: str = field(default="NonlinearStatic", metadata={"form": False})
 
 
 @dataclass

@@ -182,6 +182,9 @@ class NonlinearRunner:
                 k_dir = ("UX", "UY", "UZ").index(case.monitored_dof.upper()) \
                     if case.monitored_dof.upper() in ("UX", "UY", "UZ") else 0
                 mode = int(np.argmax(r.modal.mass_ratios[:, k_dir])) + 1
+            if not 1 <= int(mode) <= r.modal.n_modes:
+                raise ModelError("MODE_LOAD", f"Case {case.name!r}: mode {int(mode)} of {mc!r}, which found "
+                                              f"{r.modal.n_modes} modes")
             phi = r.modal.shapes[:, int(mode) - 1].copy()
             if k_dir is not None and r.modal.participation[int(mode) - 1, k_dir] < 0:
                 phi = -phi

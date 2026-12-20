@@ -1858,6 +1858,27 @@ class Model:
                     err("UNKNOWN_CASE", f"Case {name!r}: unknown initial case {c.initial_case!r}")
                 if c.control.lower().startswith("disp") and c.monitored_point not in self.points:
                     err("MONITORED_POINT", f"Case {name!r}: displacement control needs an existing monitored point")
+                # (21 Dec 2026, QA H03) its modal loads: the modal case there, the mode one it finds
+                for k, ml in enumerate(getattr(c, "mode_loads", []) or []):
+                    try:
+                        mc, mode, _sc = ml[0], int(ml[1]), float(ml[2])
+                    except (TypeError, ValueError, IndexError):
+                        err("MODE_LOAD", f"Case {name!r}: modal load {k + 1} cannot be read ({ml!r})",
+                            f"load_cases.{name}")
+                        continue
+                    if mc not in self.load_cases:
+                        err("UNKNOWN_CASE", f"Case {name!r}: modal load {k + 1} uses modal case {mc!r}, which is not "
+                            "defined", f"load_cases.{name}")
+                    elif mode < 0:
+                        err("MODE_LOAD", f"Case {name!r}: modal load {k + 1}: mode {mode} (0 = the fundamental mode)",
+                            f"load_cases.{name}")
+                    elif mode > int(getattr(self.load_cases[mc], "max_modes", mode) or mode):
+                        err("MODE_LOAD", f"Case {name!r}: modal load {k + 1} uses mode {mode}, but {mc!r} finds at "
+                            f"most {self.load_cases[mc].max_modes} modes", f"load_cases.{name}")
+                if c.control.lower().startswith("disp") and not (c.loads or c.acceleration_loads
+                                                                  or getattr(c, "mode_loads", None)):
+                    err("NO_PUSH_LOAD", f"Case {name!r}: displacement control needs a load to push with (loads, "
+                        "acceleration loads or modal loads)", f"load_cases.{name}")
             elif isinstance(c, TimeHistoryCase):
                 for ld in c.loads:
                     if ld.function not in self.functions:

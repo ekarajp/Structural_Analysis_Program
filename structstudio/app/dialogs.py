@@ -327,6 +327,8 @@ class DefineDialog(QtWidgets.QDialog):
 
     def _ask_new(self):
         """(name, kind) of a definition to add - kind: the type of a new material; None: cancelled."""
+        if self.attr == "load_cases":
+            return self._ask_new_case()
         if self.attr != "materials":
             name, ok = QtWidgets.QInputDialog.getText(self, "New", "Name:", text=self._new_name("New"))
             return (name.strip(), None) if ok else None
@@ -339,6 +341,26 @@ class DefineDialog(QtWidgets.QDialog):
         kind.addItems(list(MATERIAL_TYPES_OFFERED))
         f.addRow("Name", name)
         f.addRow("Material type", kind)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        f.addRow(bb)
+        name.selectAll()
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return name.text().strip(), kind.currentText()
+
+    def _ask_new_case(self):
+        """(21 Dec 2026, QA H03: a pushover made from the menus alone) the name and kind of a new
+        load case."""
+        d = QtWidgets.QDialog(self)
+        d.setWindowTitle("New Load Case")
+        f = QtWidgets.QFormLayout(d)
+        name = QtWidgets.QLineEdit(self._new_name("Case"))
+        kind = QtWidgets.QComboBox()
+        kind.addItems(list(CASE_KINDS))
+        f.addRow("Name", name)
+        f.addRow("Type", kind)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(d.accept)
         bb.rejected.connect(d.reject)
@@ -365,7 +387,10 @@ class DefineDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, "New", f"{name!r} is already defined: choose another name.")
             return False
         try:
-            self.table[name] = self.factory(name, self.doc.model, kind) if kind else self.factory(name, self.doc.model)
+            if self.attr == "load_cases" and kind:  # (the cases as edited here: a modal case just added)
+                self.table[name] = self.factory(name, self.doc.model, kind, self.table)
+            else:
+                self.table[name] = self.factory(name, self.doc.model, kind) if kind else self.factory(name, self.doc.model)
         except ModelError as exc:
             QtWidgets.QMessageBox.warning(self, "Cannot add", exc.message)
             return False
@@ -377,7 +402,8 @@ class DefineDialog(QtWidgets.QDialog):
         if not self._current or not self._commit_form():
             return
         name = self._new_name(self._current + "-")
-        obj = dataclasses.replace(self.table[self._current])
+        import copy as _copy
+        obj = _copy.deepcopy(self.table[self._current])  # (its lists its own: modal loads, items)
         if hasattr(obj, "name"):
             obj.name = name
         self.table[name] = obj
@@ -626,7 +652,35 @@ def load_pattern_factory(name: str, model: Model):
     return LoadPattern(name, "Other", 0.0)
 
 
-def static_case_factory(name: str, model: Model):
+CASE_KINDS = ("Linear Static", "Modal", "Nonlinear Static (gravity)", "Nonlinear Static (pushover)")
+
+
+def static_case_factory(name: str, model: Model, kind: Optional[str] = None, tables: Optional[dict] = None):
+    """A new load case of ``kind`` (CASE_KINDS; linear static by default).  A pushover starts
+    from the model: mode 0 of its first modal case, from its nonlinear gravity case, pushing
+    the joint DPT 1303-57 5.3.3.2.3 suggests in X to 4 % of its height (all shown and editable
+    in the form)."""
+    from ..model.nonlinear import NonlinearStaticCase
+    cases = dict(tables or {}) or dict(model.load_cases)
+    if kind == "Modal":
+        return ModalCase(name, max_modes=12)
+    if kind == "Nonlinear Static (gravity)":
+        from ..design.hinges_dpt1303 import gravity_case_loads
+        loads = gravity_case_loads(model) or {p: 1.0 for p in list(model.load_patterns)[:1]}
+        return NonlinearStaticCase(name, loads, control="Load", n_steps=10)
+    if kind == "Nonlinear Static (pushover)":
+        from ..design.hinges_dpt1303 import control_point
+        modal = next((n for n, c in cases.items() if isinstance(c, ModalCase)), None)
+        grav = next((n for n, c in cases.items() if isinstance(c, NonlinearStaticCase)
+                     and not str(c.control).lower().startswith("disp")), None)
+        cp = control_point(model)
+        H = 0.0
+        if cp is not None:
+            zs = [model.points[p].z for f in model.frames.values() for p in (f.point_i, f.point_j) if p in model.points]
+            H = model.points[cp].z - min(zs)
+        return NonlinearStaticCase(name, {}, mode_loads=[(modal, 0, 1.0)] if modal else [], initial_case=grav,
+                                   control="Displacement", monitored_point=cp, monitored_dof="UX",
+                                   target_displacement=0.04 * H, n_steps=60)
     pat = next(iter(model.load_patterns), None)
     return LinearStaticCase(name, {pat: 1.0} if pat else {})
 
