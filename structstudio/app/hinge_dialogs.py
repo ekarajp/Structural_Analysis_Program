@@ -1252,15 +1252,78 @@ class HingeListDialog(QtWidgets.QDialog):
     def show_generated(self):
         m = copy.deepcopy(self.doc.model)
         m.hinge_properties = copy.deepcopy(self.props)
-        GeneratedHingesDialog(m, self, doc=self.doc).exec()
+        for (fr, k), n in getattr(self, "_reassign", {}).items():  # (converted earlier in this window)
+            if fr in m.frames and k < len(m.frames[fr].hinges):
+                m.frames[fr].hinges[k].property = n
+        GeneratedHingesDialog(m, self, doc=self.doc, on_convert=self.convert).exec()
+
+    def convert(self, row) -> Optional[str]:
+        """(22 Dec 2026, ETABS's Convert Auto To User Prop) the generated hinge ``row`` (hinge_place.generated)
+        as a user property with the values it is built with; that frame's hinge uses it after OK."""
+        if not row.get("used"):
+            return None
+        name = row["name"]
+        while name in self.props:
+            name += "-U"
+        self.props[name] = converted_property(self.doc.model, row, self.props.get(row["property"]), name)
+        if not hasattr(self, "_reassign"):
+            self._reassign = {}
+        self._reassign[(row["frame"], row["index"])] = name
+        self._fill(keep=name)
+        return name
 
     def accept(self):
         props = self.props
+        moves = dict(getattr(self, "_reassign", {}))
 
         def change(m):
             m.hinge_properties = copy.deepcopy(props)
+            for (fr, k), n in moves.items():
+                hs = m.frames[fr].hinges if fr in m.frames else []
+                if k < len(hs):
+                    hs[k] = FrameHingeAssignment(n, hs[k].relative_distance, getattr(hs[k], "location", "relative"),
+                                                 float(getattr(hs[k], "distance", 0.0)))
         self.doc.edit(change)
         super().accept()
+
+
+def converted_property(model, row, src: Optional[HingeProperty], name: str) -> HingeProperty:
+    """A user hinge property holding what generated hinge ``row`` is built with (``row["used"]``: SI): the
+    force normalised by the force at B (Force SF), deformations in model units (Deformation SF 1), the
+    acceptance criteria absolute; brittle: its maximum force.  Its hysteresis and drops as ``src``; no
+    longer from a table, the member or P-M (said in its note)."""
+    u = row["used"]
+    dof = row["dof"]
+    U = model.units
+    fq = U.factor("force" if dof in ("P", "V2", "V3") else "moment")
+    dq = U.factor("length") if dof in ("P", "V2", "V3") else 1.0
+    pos = u["points"]
+    neg = u.get("points_neg")
+    fb = abs(pos[0][1]) if pos else 0.0
+    fbn = abs(neg[0][1]) if neg else fb
+    brittle = u.get("brittle")
+    kw = {}
+    if src is not None:
+        for k in ("hysteresis", "drop_after_e", "residual", "rigid_factor", "drop_regularisation", "point_labels",
+                  "source_info", "behavior", "lose_at_max"):
+            if hasattr(src, k):
+                kw[k] = copy.deepcopy(getattr(src, k))
+    pts = [(d / dq, f / fb) for d, f in pos] if fb > 0 else [(0.0, 1.0)]
+    pts_n = [(d / dq, abs(f) / fbn) for d, f in neg] if (neg and fbn > 0) else None
+    if brittle:
+        acc = u.get("acceptance")
+        acc_n = u.get("acceptance_neg")
+        kw.update(behavior="brittle", max_force=brittle["fmax"] / fq, max_force_neg=brittle["fmax_neg"] / fq,
+                  lose_at_max=bool(brittle.get("lose")))
+    else:
+        acc = None if u.get("acceptance") is None else tuple(a / dq for a in u["acceptance"])
+        acc_n = None if u.get("acceptance_neg") is None else tuple(a / dq for a in u["acceptance_neg"])
+    src_name = src.name if src is not None else row["property"]
+    note = (f"Converted from generated hinge {row['name']} ({src_name} at {row['frame']} {row['end']}): the values it "
+            "was built with; no longer from a table, the member or P-M")
+    kw["source_info"] = {**dict(kw.get("source_info") or {}), "converted_from": note}
+    return HingeProperty(name, dof, points=pts, points_neg=pts_n, force_sf=fb / fq, deformation_sf=1.0,
+                         force_sf_neg=(fbn / fq) if pts_n else 0.0, acceptance=acc, acceptance_neg=acc_n, **kw)
 
 
 class GeneratedHingesDialog(QtWidgets.QDialog):
@@ -1272,9 +1335,9 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
 
     COLS = ("Name", "Frame", "End", "DOF", "Property", "Source", "Given", "Rel. clear", "From I")
 
-    def __init__(self, model, parent=None, doc=None):
+    def __init__(self, model, parent=None, doc=None, on_convert=None):
         super().__init__(parent)
-        self.model, self.doc = model, doc
+        self.model, self.doc, self.on_convert = model, doc, on_convert
         self.setWindowTitle("Generated Hinges (read only)")
         self.resize(900, 560)
         du = _du()
@@ -1331,6 +1394,14 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
         self.note = _OneLineLabel("")
         v.addWidget(self.note)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        # (22 Dec 2026, ETABS's Convert Auto To User Prop) the hinge picked as a user property (applies on the
+        # list's OK); shown only when opened from Define > Frame Hinges
+        self.convert_btn = bb.addButton("Convert to User Prop", QtWidgets.QDialogButtonBox.ActionRole)
+        self.convert_btn.setAutoDefault(False)
+        self.convert_btn.setToolTip("A user hinge property with the values this hinge is built with; this frame's "
+                                    "hinge uses it after the list's OK")
+        self.convert_btn.setVisible(on_convert is not None)
+        self.convert_btn.clicked.connect(self.convert)
         bb.rejected.connect(self.reject)
         bb.accepted.connect(self.accept)
         v.addWidget(bb)
@@ -1339,6 +1410,15 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
             self.table.selectRow(0)
         else:
             self._show()
+
+    def convert(self) -> Optional[str]:
+        i = self.table.currentRow()
+        if self.on_convert is None or i < 0 or i >= len(self.rows) or not self.rows[i].get("used"):
+            return None
+        name = self.on_convert(self.rows[i])
+        if name:
+            self.note.setText(f"{self.rows[i]['name']} -> user property {name} (on OK of the list)")
+        return name
 
     def _rows(self) -> List[dict]:
         from ..engine.nonlinear.hinge_place import generated
@@ -1379,6 +1459,7 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
             return
         r = self.rows[i]
         u = r.get("used")
+        self.convert_btn.setEnabled(u is not None)
         if u is None:
             t.setRowCount(0)
             msg = r.get("error") or r.get("note") or "no curve"
@@ -1843,12 +1924,27 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.standard.addItem("DPT 1303-57 (Tables 7.3-1, 7.3-2)", HD.SOURCE)
         self.standard.addItem("EN 1998-3 (Annex A)", "EN 1998-3")
         self.standard.addItem("ASCE 41-06 (Tables 6-7, 6-8)", "ASCE 41-06")
-        self.standard.addItem("ASCE 41-13 (Tables 10-7, 10-8)", "ASCE 41-13")
+        self.standard.addItem("ASCE 41-13 (Tables 9-6, 10-7, 10-8)", "ASCE 41-13")
+        self.standard.addItem("ASCE 41-17 (Tables 9-7.1, 10-7 to 10-9)", "ASCE 41-17")
         self.asce_detail = QtWidgets.QComboBox()
         self.asce_detail.addItem("ACI 318 seismic, 135-degree hooks", "135")
         self.asce_detail.addItem("Closed hoops, 90-degree hooks", "90")
         self.asce_detail.addItem("Other (lap-spliced ...)", "other")
-        self.asce_detail.setToolTip("ASCE 41-13 Table 10-11: the columns' transverse reinforcement details")
+        self.asce_detail.setToolTip("ASCE 41-13 Table 10-11: the columns' transverse reinforcement details; "
+                                    "ASCE 41-17: ties anchored in the core (135-degree hooks) or not")
+        # (22 Dec 2026) steel members: Fye / fy (Table 9-3) and K of PCL (41-13)
+        self.st_f = QtWidgets.QDoubleSpinBox()
+        self.st_f.setRange(1.0, 1.5)
+        self.st_f.setDecimals(2)
+        self.st_f.setSingleStep(0.05)
+        self.st_f.setValue(1.10)
+        self.st_f.setToolTip("Steel Fye / fy (ASCE 41 Table 9-3: 1.10 for a material not listed; 1.05 or 1.10 "
+                             "for listed ASTM grades)")
+        self.st_k = QtWidgets.QDoubleSpinBox()
+        self.st_k.setRange(0.5, 3.0)
+        self.st_k.setDecimals(2)
+        self.st_k.setValue(1.0)
+        self.st_k.setToolTip("K of the columns' PCL (ASCE 41-13: AISC 360-10 E3, KL = K x joint-to-joint length)")
         self.en_expr = QtWidgets.QComboBox()
         self.en_expr.addItem("(A.3) plastic part", "A.3")
         self.en_expr.addItem("(A.1) total less theta_y", "A.1")
@@ -1899,6 +1995,16 @@ class AutoHingesDialog(QtWidgets.QDialog):
             self.en_rows.append((f1.labelForField(w), w))
         f1.addRow("Column hoops", self.asce_detail)
         self.asce_rows = [(f1.labelForField(self.asce_detail), self.asce_detail)]
+        srow = QtWidgets.QHBoxLayout()
+        srow.addWidget(self.st_f)
+        self.st_k_lab = QtWidgets.QLabel("K")
+        srow.addWidget(self.st_k_lab)
+        srow.addWidget(self.st_k)
+        self.st_box = QtWidgets.QWidget()
+        self.st_box.setLayout(srow)
+        srow.setContentsMargins(0, 0, 0, 0)
+        f1.addRow("Steel: Fye/fy", self.st_box)
+        self.steel_rows = [(f1.labelForField(self.st_box), self.st_box)]
         self.standard.currentIndexChanged.connect(self._standard_changed)
         fr = QtWidgets.QHBoxLayout()
         fr.addWidget(self.fy_f)
@@ -1983,16 +2089,26 @@ class AutoHingesDialog(QtWidgets.QDialog):
             if lab is not None:
                 lab.setVisible(en)
         for lab, w in getattr(self, "asce_rows", []):
-            w.setVisible(std == "ASCE 41-13")
+            w.setVisible(std in ("ASCE 41-13", "ASCE 41-17"))
             if lab is not None:
-                lab.setVisible(std == "ASCE 41-13")
+                lab.setVisible(std in ("ASCE 41-13", "ASCE 41-17"))
+        for lab, w in getattr(self, "steel_rows", []):
+            w.setVisible(std in ("ASCE 41-13", "ASCE 41-17"))
+            if lab is not None:
+                lab.setVisible(std in ("ASCE 41-13", "ASCE 41-17"))
+        if hasattr(self, "st_k"):
+            self.st_k.setVisible(std == "ASCE 41-13")
+            self.st_k_lab.setVisible(std == "ASCE 41-13")
         if std.startswith("ASCE"):
+            cols = {"ASCE 41-06": "Table 6-8", "ASCE 41-13": "Tables 10-8 and 10-11 (Vp/Vo, hoop details)",
+                    "ASCE 41-17": "Table 10-8 (10-9 circular with spirals; VyE/VCol0E)"}[std]
+            steel = {"ASCE 41-13": "; steel I beams and columns: Table 9-6 (PCL by AISC 360-10 E3)",
+                     "ASCE 41-17": "; steel I beams and columns: Table 9-7.1 (with Errata 1)"}.get(std, "")
             self.info.setText(
-                f"{std}: beams {'Table 6-7' if std.endswith('06') else 'Table 10-7'}, columns "
-                f"{'Table 6-8' if std.endswith('06') else 'Tables 10-8 and 10-11 (Vp/Vo, hoop details)'}, from the "
+                f"{std}: beams {'Table 6-7' if std.endswith('06') else 'Table 10-7'}, columns {cols}, from the "
                 "bars given in the model; factors: expected / lower-bound strength (Table "
-                f"{'6-4' if std.endswith('06') else '10-1'}: f'c 1.50, fy 1.25); the gravity forces from a linear "
-                "analysis of QG.")
+                f"{'6-4' if std.endswith('06') else '10-1'}: f'c 1.50, fy 1.25){steel}; the gravity forces from a "
+                f"linear analysis of QG{' (Eq. 7-3)' if std == 'ASCE 41-17' else ''}.")
             return
         self.info.setText(
             "EN 1998-3 Annex A from the bars, ties and shear span of each member end: theta_y (A.10a), NC, SD = 3/4 "
@@ -2050,12 +2166,13 @@ class AutoHingesDialog(QtWidgets.QDialog):
                              pm_columns=self.pm_cols.isChecked(), standard=self.standard.currentData(),
                              en_expression=self.en_expr.currentData(), en_detailing=self.en_detail.isChecked(),
                              en_av=self.en_av.value(), en_lv_ratio=self.en_lv.value(),
-                             asce_detail=self.asce_detail.currentData())
+                             asce_detail=self.asce_detail.currentData(), steel_factor=self.st_f.value(),
+                             steel_k=self.st_k.value())
         frames = self.frames()
         m = self.doc.model
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
-            loads = HD.gravity_case_loads(m)
+            loads = HD.gravity_case_loads(m, str(opt.standard))
             grav = None
             if loads:
                 try:
