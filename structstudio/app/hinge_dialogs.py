@@ -217,7 +217,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.source = QtWidgets.QComboBox()
         self.source.addItem("User-defined", "user")
         for s in HD.TABLE_STANDARDS:
-            self.source.addItem(f"{s} table", s)
+            self.source.addItem(f"{s} Annex A (from each member)" if HD.member_based({"standard": s}) else f"{s} table", s)
         self.source.setToolTip("Take a, b, c and IO / LS / CP from a standard's table, or type them")
         self.b_ductile = QtWidgets.QRadioButton("Deformation controlled (ductile)")
         self.b_brittle = QtWidgets.QRadioButton("Force controlled (brittle)")
@@ -447,6 +447,14 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.t_rho_t = spin(0.0, 0.1, 4, 0.0005, "rho = Av / (bw s)")
         self.t_hoops = check("Hoops 135 deg at <= d/3, Vs >= 0.75 V")
         self.t_hoops.setToolTip("Asked when P / (Ag f'c) > 0.7: else no plastic rotation")
+        # (21 Dec 2026) EN 1998-3 Annex A
+        self.t_detail = check("Detailing for earthquake resistance")
+        self.t_detail.setToolTip("Without: (A.1) and (A.3) divided by 1.2 (A.3.2.2(3))")
+        self.t_expr = combo((("(A.3) plastic part", "A.3"), ("(A.1) total", "A.1")))
+        self.t_expr.setToolTip("NC capacity: (A.3) its plastic part (suits hinges), or (A.1) the total less theta_y")
+        self.t_av = spin(0.0, 1.0, 0, 1.0, "av of (A.10a): 1 when shear cracking precedes flexural yielding "
+                                           "(My > Lv VR,c, EN 1992-1-1 6.2.2(1)), else 0")
+        self.t_lv = spin(0.1, 1.0, 2, 0.05, "Shear span Lv = this x the clear length (0.5: double curvature)")
         self.yield_member = check("Yield force from the member (its bars)")
         self.yield_member.setToolTip("My of each member end it is assigned to, worked out for the analysis "
                                      "(Generated... lists them)")
@@ -454,15 +462,17 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         for r, (lab, w) in enumerate((("Member", self.t_member), ("Controlled by", self.t_mode),
                                        ("Component", self.t_primary), ("(rho - rho')/rho_bal", self.t_rho),
                                        ("Stirrups", self.t_conf), ("P/(Ag f'c)", self.t_p), ("rho = Av/(bw s)", self.t_rho_t),
-                                       ("V/(bw d sqrt f'c)", self.t_v), ("", self.t_close), ("", self.t_hoops))):
+                                       ("V/(bw d sqrt f'c)", self.t_v), ("", self.t_close), ("", self.t_hoops),
+                                       ("NC by", self.t_expr), ("av", self.t_av), ("Lv / clear length", self.t_lv),
+                                       ("", self.t_detail))):
             lw = QtWidgets.QLabel(lab)
             f.addWidget(lw, r // 2, (r % 2) * 2)
             f.addWidget(w, r // 2, (r % 2) * 2 + 1)
             self.t_rows.append((lw, w))
-        f.addWidget(self.yield_member, 5, 0, 1, 4)
+        f.addWidget(self.yield_member, 7, 0, 1, 4)
         self.t_row = QtWidgets.QLabel("")
         self.t_row.setWordWrap(True)
-        f.addWidget(self.t_row, 6, 0, 1, 4)
+        f.addWidget(self.t_row, 8, 0, 1, 4)
         return g
 
     def _table_dict(self) -> dict:
@@ -470,7 +480,9 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                 "mode": self.t_mode.currentData(), "primary": bool(self.t_primary.currentData()),
                 "rho_ratio": self.t_rho.value(), "conforming": bool(self.t_conf.currentData()),
                 "v_index": self.t_v.value(), "s_close": self.t_close.isChecked(), "p_ratio": self.t_p.value(),
-                "rho_t": self.t_rho_t.value(), "hoops_ok": self.t_hoops.isChecked()}
+                "rho_t": self.t_rho_t.value(), "hoops_ok": self.t_hoops.isChecked(),
+                "detailing": self.t_detail.isChecked(), "expression": self.t_expr.currentData(),
+                "av": self.t_av.value(), "lv_ratio": self.t_lv.value()}
 
     def _set_table(self, tb: dict):
         t = dict(HD.TABLE_DEFAULTS)
@@ -479,10 +491,13 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                      (self.t_conf, "conforming")):
             i = c.findData(t[k])
             c.setCurrentIndex(max(i, 0))
-        for s, k in ((self.t_rho, "rho_ratio"), (self.t_v, "v_index"), (self.t_p, "p_ratio"), (self.t_rho_t, "rho_t")):
+        for s, k in ((self.t_rho, "rho_ratio"), (self.t_v, "v_index"), (self.t_p, "p_ratio"), (self.t_rho_t, "rho_t"),
+                     (self.t_av, "av"), (self.t_lv, "lv_ratio")):
             s.setValue(float(t[k]))
         self.t_close.setChecked(bool(t["s_close"]))
         self.t_hoops.setChecked(bool(t["hoops_ok"]))
+        self.t_detail.setChecked(bool(t["detailing"]))
+        self.t_expr.setCurrentIndex(max(self.t_expr.findData(t["expression"]), 0))
 
     def _is_table(self) -> bool:
         return self.source.currentData() not in ("user", "auto")
@@ -507,9 +522,18 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.b_brittle.setEnabled(not on)
         beam = self.t_member.currentData() == "beam"
         shear = self.t_mode.currentData() == "shear"
+        en = on and HD.member_based({"standard": self.source.currentData()})
         show = {self.t_rho: beam and not shear, self.t_conf: beam and not shear, self.t_close: beam and shear,
                 self.t_p: not beam, self.t_rho_t: not beam, self.t_hoops: not beam,
                 self.t_v: not (beam and shear) and not (not beam and shear)}
+        if en:  # (EN 1998-3: flexure; its values from each member)
+            show = {w: False for w in show}
+            show.update({self.t_p: not beam, self.t_mode: False})
+        for w in (self.t_detail, self.t_expr, self.t_av, self.t_lv):
+            show[w] = en
+        if en and not self.yield_member.isChecked():
+            self.yield_member.setChecked(True)
+        self.yield_member.setEnabled(not en)
         for lw, w in self.t_rows:
             vis = show.get(w, True)
             lw.setVisible(vis)
@@ -733,7 +757,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             for b, v in zip(self.f_acc, p.acceptance or (0.0, 0.0, 0.0)):
                 b.setValue(v)
         self._shown()
-        if p.table:
+        if p.table and not HD.member_based(p.table):
             vals, row = HD.table_values(p.table)
             self._row_text(vals, row)
         self.note.setText(p.generated or ("" if p.table else "Typed (Manual)"))
@@ -798,7 +822,18 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                            deformation_sf_neg=self.def_sf_neg.value())
             else:
                 new.update(points_neg=None, acceptance_neg=None, force_sf_neg=0.0, deformation_sf_neg=0.0)
-            if self._is_table():
+            if self._is_table() and HD.member_based({"standard": self.source.currentData()}):
+                tb = self._table_dict()
+                # (EN 1998-3) the curve and limits of each member end, worked out for the analysis
+                new.update(points=[(0.0, 1.0), (0.0, 1.0), (0.0, 0.0), (0.0, 0.0)], deformation_sf=1.0,
+                           acceptance=None, points_neg=None, acceptance_neg=None, table=tb, point_labels=None,
+                           yield_from_member=True)
+                if p.generated:
+                    p.generated = ""
+                self.t_row.setText("EN 1998-3 Annex A: theta_y (A.10a), NC " + ("(A.3)" if tb["expression"] == "A.3"
+                                                                                 else "(A.1)")
+                                   + ", SD = 3/4 theta_u, DL = theta_y - of each member end (Generated... lists them)")
+            elif self._is_table():
                 tb = self._table_dict()
                 vals, row = HD.table_values(tb)
                 new.update(points=HD.table_points(vals), deformation_sf=1.0, acceptance=tuple(vals[3:6]),
@@ -847,6 +882,10 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         if self.current is None:
             return
         p = self.props[self.current]
+        if p.table and HD.member_based(p.table):
+            self.plot.set_data([], message="EN 1998-3 Annex A: the curve of each member end - My of its bars, flat to "
+                                           "NC, then lost; DL, SD, NC as IO, LS, CP (Generated... lists them)")
+            return
         if p.is_pmm:
             src = p.fiber_section or "the member's section and bars"
             self.plot.set_data([], message=f"Fiber P-M2-M3 hinge ({src}): its moment and rotation follow from the "
@@ -956,13 +995,13 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
         v = QtWidgets.QVBoxLayout(self)
         rows = HD.generated_hinges(model)
         mu = model.units.label("moment") if hasattr(model.units, "label") else ""
-        self.table = QtWidgets.QTableWidget(len(rows), 7)
+        self.table = QtWidgets.QTableWidget(len(rows), 8)
         self.table.setHorizontalHeaderLabels(["Name", "Frame", "Property", "At", "DOF", f"My+ {mu}".strip(),
-                                              f"My- {mu}".strip()])
+                                              f"My- {mu}".strip(), "Rotations (rad)"])
         for i, r in enumerate(rows):
             vals = [r["name"], r["frame"], r["property"], where_text(r["place"]), r["dof"],
                     f"{r['my_pos']:.4g}" if "my_pos" in r else r.get("error", ""),
-                    f"{r['my_neg']:.4g}" if "my_neg" in r else ""]
+                    f"{r['my_neg']:.4g}" if "my_neg" in r else "", r.get("values", "")]
             for j, x in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(str(x))
                 if "error" in r and j == 5:
@@ -1223,11 +1262,31 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.doc, self.HD = doc, HD
         m = doc.model
         self.selected = [f for f in selected if f in m.frames and m.frames[f].type in ("Beam", "Column")]
-        self.setWindowTitle("Auto Hinges (DPT 1303-57)")
+        self.setWindowTitle("Auto Hinges")
         self.report = None
         v = QtWidgets.QVBoxLayout(self)
         g1 = QtWidgets.QGroupBox("Hinges")
         f1 = QtWidgets.QFormLayout(g1)
+        # (21 Dec 2026) the standard of the hinges
+        self.standard = QtWidgets.QComboBox()
+        self.standard.addItem("DPT 1303-57 (Tables 7.3-1, 7.3-2)", HD.SOURCE)
+        self.standard.addItem("EN 1998-3 (Annex A)", "EN 1998-3")
+        self.en_expr = QtWidgets.QComboBox()
+        self.en_expr.addItem("(A.3) plastic part", "A.3")
+        self.en_expr.addItem("(A.1) total less theta_y", "A.1")
+        self.en_detail = QtWidgets.QCheckBox("Detailing for earthquake resistance (else / 1.2, A.3.2.2(3))")
+        self.en_detail.setChecked(bool(getattr(m.design.concrete_frame, "seismic", False)))
+        self.en_av = QtWidgets.QDoubleSpinBox()
+        self.en_av.setRange(0.0, 1.0)
+        self.en_av.setDecimals(0)
+        self.en_av.setValue(1.0)
+        self.en_av.setToolTip("av of (A.10a): 1 when shear cracking precedes flexural yielding (My > Lv VR,c, EN "
+                              "1992-1-1 6.2.2(1) - not worked out here), else 0")
+        self.en_lv = QtWidgets.QDoubleSpinBox()
+        self.en_lv.setRange(0.1, 1.0)
+        self.en_lv.setDecimals(2)
+        self.en_lv.setValue(0.5)
+        self.en_lv.setToolTip("Shear span Lv = this x the clear length")
         self.which = QtWidgets.QComboBox()
         n_all = sum(1 for fr in m.frames.values() if fr.type in ("Beam", "Column"))
         if self.selected:
@@ -1244,15 +1303,22 @@ class AutoHingesDialog(QtWidgets.QDialog):
             s.setDecimals(2)
             s.setSingleStep(0.05)
             s.setValue(1.0)
-            s.setToolTip("Expected / specified strength (1.0: the specified)")
+            s.setToolTip("Strength used / specified (DPT: expected; EN 1998-3: mean / confidence factor)")
         self.replace = QtWidgets.QCheckBox("Replace their hinges")
         self.replace.setChecked(True)
         self.pm_cols = QtWidgets.QCheckBox("Columns: My follows the axial force (P-M)")
         self.pm_cols.setChecked(True)
         self.pm_cols.setToolTip("While pushed, each column hinge's moment follows Mn(P) of its section and bars "
                                 "(the acceptance criteria stay those of the gravity P)")
+        f1.addRow("Standard", self.standard)
         f1.addRow("Frames", self.which)
         f1.addRow("Members", self.member)
+        self.en_rows = []
+        for lab, w in (("NC by", self.en_expr), ("", self.en_detail), ("av (A.10a)", self.en_av),
+                       ("Lv / clear length", self.en_lv)):
+            f1.addRow(lab, w)
+            self.en_rows.append((f1.labelForField(w), w))
+        self.standard.currentIndexChanged.connect(self._standard_changed)
         f1.addRow("fy factor", self.fy_f)
         f1.addRow("f'c factor", self.fc_f)
         f1.addRow(self.replace)
@@ -1306,15 +1372,28 @@ class AutoHingesDialog(QtWidgets.QDialog):
         f2.addRow("Time history", self.fn)
         f2.addRow("Scale (g)", self.th_scale)
         v.addWidget(self.g2)
-        self.info = QtWidgets.QLabel("Beams: Table 7.3-1, columns: Table 7.3-2 of DPT 1303-57, from the bars "
-                                     "given in the model; the gravity forces from a linear analysis of QG.")
+        self.info = QtWidgets.QLabel("")
         self.info.setWordWrap(True)
         v.addWidget(self.info)
+        self._standard_changed()
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         self.go = bb.addButton("Create", QtWidgets.QDialogButtonBox.AcceptRole)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+
+    def _standard_changed(self, *_):
+        en = str(self.standard.currentData()).startswith("EN")
+        for lab, w in self.en_rows:
+            w.setVisible(en)
+            if lab is not None:
+                lab.setVisible(en)
+        self.info.setText(
+            "EN 1998-3 Annex A from the bars, ties and shear span of each member end: theta_y (A.10a), NC, SD = 3/4 "
+            "theta_u, DL = theta_y (shown as IO, LS, CP); the strengths times the factors (mean / confidence factor); "
+            "the gravity forces from a linear analysis of QG." if en else
+            "Beams: Table 7.3-1, columns: Table 7.3-2 of DPT 1303-57, from the bars given in the model; the gravity "
+            "forces from a linear analysis of QG.")
 
     def _fill_control(self):
         """The roof joints, the one DPT 1303-57 5.3.3.2.3 suggests first; an existing push's
@@ -1362,7 +1441,9 @@ class AutoHingesDialog(QtWidgets.QDialog):
         HD = self.HD
         opt = HD.AutoOptions(primary=bool(self.member.currentData()), fy_factor=self.fy_f.value(),
                              fc_factor=self.fc_f.value(), replace=self.replace.isChecked(),
-                             pm_columns=self.pm_cols.isChecked())
+                             pm_columns=self.pm_cols.isChecked(), standard=self.standard.currentData(),
+                             en_expression=self.en_expr.currentData(), en_detailing=self.en_detail.isChecked(),
+                             en_av=self.en_av.value(), en_lv_ratio=self.en_lv.value())
         frames = self.frames()
         m = self.doc.model
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
