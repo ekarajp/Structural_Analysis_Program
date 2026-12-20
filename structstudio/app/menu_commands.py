@@ -2347,7 +2347,16 @@ class MenuCommandsMixin:
     def display_deformed(self):
         if not self._need_results():
             return
-        v = self._pick_case("Deformed Shape")
+        extra = []
+        from . import hinge_colours as HC
+        from . import scene as _sc
+        if any(fr.hinges for fr in self.doc.model.frames.values()):
+            # (21 Dec 2026, QA H04) the hinges of a nonlinear case: one colour scheme at a time
+            cur = HC.SCHEME_NAMES.get(_sc.DISPLAY.get("hinges", "performance"), HC.SCHEME_NAMES["performance"])
+            extra.append(("hinges", "Hinges (nonlinear cases)", cur, {"choices": list(HC.SCHEME_NAMES.values())}))
+        v = self._pick_case("Deformed Shape", extra)
+        if v and "hinges" in v:
+            _sc.DISPLAY["hinges"] = next((k for k, t in HC.SCHEME_NAMES.items() if t == v["hinges"]), "performance")
         if v:
             self.case_box.setCurrentText(v["case"])
             self.mode_box.setValue(0)

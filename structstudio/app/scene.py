@@ -3485,75 +3485,98 @@ def _deformed_positions(model: Model, results, case: str):
 
 
 # ---------------------------------------------------------------- hinges on the deformed shape
-# (20 Dec 2026, owner: as ETABS - hinges drawn on the deformed shape, coloured by their state;
-# a hinge still elastic (A to B) is not drawn).  Categories, least to most severe:
-HINGE_CATEGORIES = (("B", (0.85, 0.30, 0.75)), ("IO", (0.15, 0.30, 0.85)), ("LS", (0.10, 0.75, 0.85)),
-                    ("CP", (0.15, 0.65, 0.25)), ("C", (0.95, 0.85, 0.10)), ("D", (0.98, 0.55, 0.10)),
-                    ("E", (0.85, 0.10, 0.10)))
+# (20 Dec 2026, owner: as ETABS - hinges drawn on the deformed shape; a hinge still elastic (A to
+# B) is not drawn.)  21 Dec 2026 (QA H04): coloured by ONE scheme at a time - by performance
+# (IO, LS, CP: the Range of Hinge Results) or by state (B, C, D, E) - from the colour table
+# hinge_colours shares with the tables and the graphs; DISPLAY["hinges"] picks it
+# (Display > Deformed Shape).
+DISPLAY.setdefault("hinges", "performance")
 
 
-def hinge_category(state: str, performance: str) -> Optional[str]:
-    """The colour category of a hinge: B, IO, LS, CP between B and C (by its range), C, D, E past
-    them; None while elastic."""
-    s = (state or "").strip()
-    if s in ("", "A to B"):
-        return None
-    if s == "C to D":
-        return "C"
-    if s == "D to E":
-        return "D"
-    if s == ">E":
-        return "E"
-    return {"<IO": "B", "IO to LS": "IO", "LS to CP": "LS", ">CP": "CP"}.get(performance or "", "B")
+def hinge_category(state: str, performance: str, scheme: Optional[str] = None) -> Optional[str]:
+    """The legend label of a hinge in the scheme (default: the one shown); None while elastic."""
+    from . import hinge_colours as HC
+    return HC.category(scheme or DISPLAY.get("hinges", "performance"), state, performance)
 
 
-def hinge_marks(model: Model, results, case: str, scale: float, frames: Optional[set] = None):
-    """[(category, xyz)] of the hinges of a nonlinear case on its deformed shape (the shape's
-    scale; the hinge at its element end, on the rigid end offset)."""
+def hinge_marks(model: Model, results, case: str, scale: float, frames: Optional[set] = None,
+                scheme: Optional[str] = None):
+    """[(label, xyz, row)] of the yielded hinges of a nonlinear case on its deformed shape (the
+    shape's scale; the hinge at its element end, on the rigid end offset); and the rows of all
+    the hinges counted (for the legend)."""
     try:
         rows = results.hinge_results(case)
     except Exception:  # (no hinge results: not a nonlinear case)
-        return []
+        return [], []
     if not rows:
-        return []
+        return [], []
+    scheme = scheme or DISPLAY.get("hinges", "performance")
     am = results.am
     Lf = results.U.factor("length")
     X = _mesh_arrays(am).X / Lf
     D = np.asarray(_shown_displacements(results, case), float)
-    out = []
+    ext = max(model_extent(model), 1e-9)
+    out, shown = [], []
     for r in rows:
         if frames is not None and r["Frame"] not in frames:
             continue
-        cat = hinge_category(r.get("State"), r.get("Performance"))
+        shown.append(r)
+        cat = hinge_category(r.get("State"), r.get("Performance"), scheme)
         if cat is None:
             continue
         el = am.frames[r["Element"]]
-        n, off = (el.node_i, el.offset_i) if r.get("End", "I") == "I" else (el.node_j, getattr(el, "offset_j", 0.0))
-        xyz = X[n] + scale * D[n, :3] + np.asarray(off, float) / Lf
-        out.append((cat, xyz))
-    return out
+        # (21 Dec 2026, owner: hinges of the members meeting at a joint are each the member's own -
+        # the column below's under the beam, the beam's beside the joint - so each dot is drawn a
+        # little inside its member from the end of its flexible span: 10 % of that span, at most
+        # 2.5 % of the model's size; on the deformed shape, along the element's deformed chord)
+        a = X[el.node_i] + scale * D[el.node_i, :3] + np.asarray(el.offset_i, float) / Lf
+        b = X[el.node_j] + scale * D[el.node_j, :3] + np.asarray(getattr(el, "offset_j", 0.0), float) / Lf
+        Lc = float(np.linalg.norm(b - a))
+        t = min(0.10, 0.025 * ext / Lc) if Lc > 0 else 0.0
+        xyz = a + (b - a) * t if r.get("End", "I") == "I" else b + (a - b) * t
+        out.append((cat, xyz, r))
+    return out, shown
+
+
+def _legend_text(text: str, rgb, x: float, y: float, bold=True, size=13) -> vtk.vtkTextActor:
+    txt = vtk.vtkTextActor()
+    txt.SetInput(text)
+    tp = txt.GetTextProperty()
+    tp.SetColor(*rgb)
+    tp.SetFontSize(size)
+    tp.SetBold(bool(bold))
+    tp.SetVerticalJustificationToTop()
+    # readable over the grid, light enough that a dot under it still shows
+    tp.SetBackgroundColor(*COLORS.get("background_top", (1.0, 1.0, 1.0)))
+    tp.SetBackgroundOpacity(0.3)
+    txt.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
+    txt.SetPosition(x, y)
+    return txt
 
 
 def build_hinge_state_actors(model: Model, results, case: str, scale: float,
-                             frames: Optional[set] = None) -> List[vtk.vtkProp]:
-    """Dots at the hinges of a nonlinear case on its deformed shape, coloured by state, and a
-    legend of the categories shown (with how many)."""
-    marks = hinge_marks(model, results, case, scale, frames)
-    if not marks:
+                             frames: Optional[set] = None, scheme: Optional[str] = None) -> List[vtk.vtkProp]:
+    """Dots at the yielded hinges of a nonlinear case on its deformed shape, coloured by the
+    scheme, and a legend (top left, clear of the axes at the bottom left): the scheme, each
+    label shown with its NUMBER OF HINGES, and the elastic ones not drawn.  Each dot inside its
+    own member near the end; where several hinges share a member end (M2 and M3 at a column
+    end) one dot shows the most severe."""
+    from . import hinge_colours as HC
+    scheme = scheme or DISPLAY.get("hinges", "performance")
+    if scheme not in HC.SCHEMES:
+        return []
+    marks, shown = hinge_marks(model, results, case, scale, frames, scheme)
+    if not shown:
         return []
     out: List[vtk.vtkProp] = []
-    colours = dict(HINGE_CATEGORIES)
-    counts = {}
-    for cat, _ in marks:
-        counts[cat] = counts.get(cat, 0) + 1
-    # one dot per place, the most severe of the hinges there (M2 and M3 at a column end)
-    order = [c for c, _ in HINGE_CATEGORIES]
-    worst = {}
-    for cat, xyz in marks:
-        k = tuple(np.round(np.asarray(xyz, float), 9))
+    order = HC.order(scheme)
+    worst = {}  # one dot per member end (M2 and M3 at a column end: the most severe)
+    for cat, xyz, r in marks:
+        k = (r.get("Element"), r.get("End")) if r.get("Element") is not None else \
+            tuple(np.round(np.asarray(xyz, float), 9))
         if k not in worst or order.index(cat) > order.index(worst[k][0]):
             worst[k] = (cat, xyz)
-    for cat, col in HINGE_CATEGORIES:
+    for cat in order:
         pts = [xyz for c, xyz in worst.values() if c == cat]
         if not pts:
             continue
@@ -3568,33 +3591,26 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
         mp.SetInputData(poly)
         act = vtk.vtkActor()
         act.SetMapper(mp)
-        act.GetProperty().SetColor(*col)
+        act.GetProperty().SetColor(*(c / 255.0 for c in HC.rgb(scheme, cat)))
         act.GetProperty().SetPointSize(11)
         act.GetProperty().RenderPointsAsSpheresOn()
         act.GetProperty().SetLighting(False)
         out.append(act)
-    # legend (bottom left): one line per category shown, most severe on top
-    y = 0.03
-    for cat, col in HINGE_CATEGORIES:
-        if cat not in counts:
-            continue
-        txt = vtk.vtkTextActor()
-        txt.SetInput(f"{cat}  {counts[cat]}")
-        tp = txt.GetTextProperty()
-        tp.SetColor(*col)
-        tp.SetFontSize(14)
-        tp.BoldOn()
-        txt.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
-        txt.SetPosition(0.01, y)
-        out.append(txt)
-        y += 0.035
-    head = vtk.vtkTextActor()
-    head.SetInput("Hinges")
-    head.GetTextProperty().SetColor(*COLORS["text"])
-    head.GetTextProperty().SetFontSize(14)
-    head.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
-    head.SetPosition(0.01, y)
-    out.append(head)
+    counts = HC.counts(scheme, shown)
+    y, dy = 0.97, 0.045
+    out.append(_legend_text("Hinges by " + scheme + " (number of hinges)", COLORS["text"], 0.01, y))
+    for cat in reversed(order):  # most severe on top
+        if cat in counts:
+            y -= dy
+            out.append(_legend_text(f"{cat}   {counts[cat]}", tuple(c / 255.0 for c in HC.rgb(scheme, cat)), 0.01, y))
+    if counts.get("A to B"):
+        y -= dy
+        out.append(_legend_text(f"A to B   {counts['A to B']}  (elastic, not drawn)", COLORS["text"], 0.01, y,
+                                bold=False))
+    if len(worst) < len(marks):
+        y -= dy
+        out.append(_legend_text("one dot per member end: the most severe", COLORS["text"], 0.01, y, bold=False,
+                                size=11))
     return out
 
 
