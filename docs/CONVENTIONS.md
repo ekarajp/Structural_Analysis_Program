@@ -539,8 +539,14 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
     material not listed). Interpolation "the lower value" for each parameter. B-C flat; hysteresis
     Kinematic; the gravity axial force (not followed while pushed). Other standards skip steel
     members saying why (DPT 1303-57: no table; ASCE 41-06: needs AISC LRFD 1999 / 341-02; EN
-    1998-3 Annex B: not in the set). The Performance Check does not check steel shear (AISC 360
-    Chapter G not in the set): said in the row.
+    1998-3 Annex B: not in the set). Box (rectangular HSS) columns by note a of the column rows
+    (b/t; 41-13: 110 and 190; 41-17: 0.55 and 1.12; b and h the clear widths less the inside corner
+    radii, AISC 360 B4.1b(d); box PCL by Table B4.1a case 6); box beams refused (the tables give HSS
+    for columns only). E4 does not apply (torsional unbraced length = lateral); E7 not done.
+    Performance Check, steel shear against the expected strength: ASCE 41-13 Eq. 9-7 (0.6 Fye d tw,
+    I web with h/tw <= 418/sqrt(Fy), else AISC 341: not checked, said); ASCE 41-17 by AISC 360-16
+    Chapter G with Fye: G2.1(b) (kv 5.34, Cv1), G6 (minor axis, two flanges, kv 1.2, Cv2), G4 (box,
+    Aw = 2ht, kv 5); tension field (G2.2) not counted.
   - ASCE 41-17 concrete: Table 10-7 (beams; its own transcription, the same numbers as 41-13's);
     Table 10-8 (10-9 for circular columns with spirals) by its equations with VyE (shear at
     flexural yielding) / VCol0E (Eq. 10-3.si, alpha_Col, k_nl 1, expected strengths), NUD the gravity

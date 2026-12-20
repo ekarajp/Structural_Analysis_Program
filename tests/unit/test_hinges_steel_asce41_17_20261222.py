@@ -325,3 +325,98 @@ def test_auto_concrete_portal_by_41_17():
     assert any("Eq. 7-3" in n for n in rep.notes) and any("Av/(bw s)" in n for n in rep.notes)
     HD.apply(m, rep, opt)
     assert m.hinge_properties[cols[0].name].source_info["standard"] == "ASCE 41-17"
+
+
+# ------------------------------------------------------------------ box columns (note a) and steel shear
+def _box(d=0.3, b=0.3, t=0.012):
+    from structstudio.design.hinges_steel41 import ISection
+    A = d * b - (d - 2 * t) * (b - 2 * t)
+    I33 = (b * d ** 3 - (b - 2 * t) * (d - 2 * t) ** 3) / 12
+    I22 = (d * b ** 3 - (d - 2 * t) * (b - 2 * t) ** 3) / 12
+    return ISection(d, b, t, t, 0.0, A, I33, I22, 2 * b * t, E, E / (2 * (1 + NU)), FY, "Box")
+
+
+def test_box_column_41_17_note_a_and_41_13():
+    from structstudio.design import hinges_steel41 as S
+    s = _box()
+    Fye = 1.10 * FY
+    Pye = s.A * Fye
+    p = 0.1
+    L = 3.5
+    k = math.sqrt(E / Fye)
+    bt = (0.3 - 2 * 0.012) / 0.012  # b/t: clear width (sharp corners)
+    hw = bt
+    My, v, row = S.column_17(s, Fye, L, p * Pye)
+    Lr = L / math.sqrt(s.I22 / s.A)
+    a1 = max(0.8 * (1 - p) ** 2.2 / (0.1 * Lr + 0.8 * hw) - 0.0035, 0)
+    b1 = max(7.4 * (1 - p) ** 2.3 / (0.5 * Lr + 2.9 * hw) - 0.006, 0)
+    a2 = max(1.2 * (1 - p) ** 1.2 / (1.4 * Lr + 0.1 * hw + 0.9 * bt) - 0.0023, 0)
+    b2 = max(2.5 * (1 - p) ** 1.8 / (0.1 * Lr + 0.2 * hw + 2.7 * bt) - 0.0097, 0)
+    v1 = (a1, b1, 0.9 - 0.9 * p, 0.5 * a1, 0.75 * b1, b1)
+    v2 = (a2, b2, 0.5 - 0.5 * p, 0.5 * a2, 0.75 * b2, b2)
+    tf = (bt - 0.55 * k) / ((1.12 - 0.55) * k)  # note a: 0.55 and 1.12 in place of 0.30 and 0.38
+    tw = min(max((hw - 2.45 * k * (1 - 0.71 * p)) / (3.76 * k * (1 - 1.83 * p) - 2.45 * k * (1 - 0.71 * p)), 0), 1)
+    assert 0 < tf < 1
+    want = tuple(min(x + tf * (y - x), x + tw * (y - x)) for x, y in zip(v1, v2))
+    assert v == pytest.approx(want, rel=1e-9) and "b/t" in row
+    Mpe = (0.3 * 0.3 ** 2 - (0.3 - 0.024) * (0.3 - 0.024) ** 2) / 4 * Fye
+    assert My == pytest.approx(Mpe * (1 - p / 2), rel=1e-12)
+    # 41-13: b/t with 110 / 190 (note a), the web limits unchanged
+    kk = math.sqrt(Fye / KSI)
+    PCL = 3.0e6
+    My13, v13, _r = S.column_13(s, Fye, L, 0.1 * PCL, PCL)
+    thy = (0.3 * 0.3 ** 2 - 0.276 ** 3) / 4 * Fye * L / (6 * E * s.I33) * (1 - 0.1 * PCL / Pye)
+    t13 = (bt * kk - 110) / 80
+    la = (9, 11, 0.6, 1, 9, 11)
+    lb = (4, 6, 0.2, 0.25, 3, 4)
+    want13 = tuple((x + t13 * (y - x)) * (thy if i != 2 else 1) for i, (x, y) in enumerate(zip(la, lb)))
+    assert hw * kk <= 300 and 0 < t13 < 1
+    assert v13 == pytest.approx(want13, rel=1e-9)
+    with pytest.raises(S.SteelRefused, match="columns only"):
+        S.beam_17(s, Fye, 6.0)
+
+
+def test_steel_shear_strengths_by_hand():
+    from structstudio.design import hinges_steel41 as S
+    Fye = 1.10 * FY
+    s = _sec(tw=0.005)
+    h_tw = (0.4 - 0.032) / 0.005
+    r = math.sqrt(5.34 * E / Fye)
+    V, how = S.shear_strength("ASCE 41-17", s, Fye, "M3")  # G2.1(b): Cv1 = 1.10 sqrt(kv E/Fy) / (h/tw)
+    assert h_tw > 1.10 * r and V == pytest.approx(0.6 * Fye * 0.4 * 0.005 * 1.10 * r / h_tw, rel=1e-12)
+    V2, _ = S.shear_strength("ASCE 41-17", _sec(), Fye, "M2")  # G6: 2 flanges, Cv2 1 (bf/2tf 6.25)
+    assert V2 == pytest.approx(2 * 0.6 * Fye * 0.2 * 0.016, rel=1e-12)
+    Vb, howb = S.shear_strength("ASCE 41-17", _box(), Fye, "M3")  # G4: Aw = 2 h t, h/t 23: Cv2 1
+    assert Vb == pytest.approx(0.6 * Fye * 2 * 0.276 * 0.012, rel=1e-12) and "G4" in howb
+    V13, how13 = S.shear_strength("ASCE 41-13", _sec(), Fye, "M3")  # Eq. 9-7: 0.6 Fye d tw
+    assert (0.4 - 0.032) / 0.008 <= 418 / math.sqrt(FY / KSI) and V13 == pytest.approx(0.6 * Fye * 0.4 * 0.008)
+    with pytest.raises(S.SteelRefused, match="AISC 341"):
+        S.shear_strength("ASCE 41-13", _sec(tw=0.005), Fye, "M3")  # h/tw 73.6 > 418/sqrt(39.9) = 66.2
+
+
+def test_performance_check_has_the_steel_shear():
+    from structstudio import analyze
+    from structstudio.design import hinges_dpt1303 as HD
+    from structstudio.design import performance as PF
+    m = _steel_portal()
+    rep, opt = _auto(m, "ASCE 41-17")
+    HD.apply(m, rep, opt)
+    m.add_nonlinear_static_case("PUSH", {"L": 1.0}, control="Displacement", monitored_point="P0",
+                                monitored_dof="UX", target_displacement=0.15, n_steps=20, geometric_nonlinearity="None")
+    r = analyze(m, ["PUSH"])
+    rows, _notes = PF.check(m, r, "PUSH", -1, 1)
+    beam = next(x for x in rows if x.frame == "B0")
+    assert beam.shear and all("G2.1(b)" in sc.how for _k, sc in beam.shear)
+    col = next(x for x in rows if x.frame == "C0")
+    hows = " ".join(sc.how for _k, sc in col.shear)
+    assert "G2.1(b)" in hows  # (M3; M2 hinges, if any yielded, by G6)
+    s = S41_sec(m, "B0")
+    Vn = beam.shear[0][1].VR
+    assert Vn == pytest.approx(0.6 * 1.10 * 275e6 * 0.4 * 0.008, rel=1e-9)  # Cv1 1: h/tw 46 <= 46.2
+
+
+def S41_sec(m, f):
+    from structstudio.design import hinges_steel41 as S
+    fr = m.frames[f]
+    sec = m.frame_sections[fr.section]
+    return S.i_section(m, sec, m.materials[sec.material])
