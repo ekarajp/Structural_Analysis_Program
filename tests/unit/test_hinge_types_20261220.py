@@ -217,7 +217,8 @@ def test_define_window_brittle_extra_points_after_e_and_generated(app, monkeypat
     m = _portal(dead=False)
     doc = Document(m)
     d = HG.HingePropertiesDialog(doc)
-    assert [d.dof.itemText(i) for i in range(d.dof.count())] == ["M3", "M2", "P", "V2", "V3", "T"]
+    # (changed on purpose 21 Dec 2026: PMM - the fiber P-M2-M3 hinge - offered in the window too)
+    assert [d.dof.itemText(i) for i in range(d.dof.count())] == ["M3", "M2", "P", "V2", "V3", "T", "PMM"]
     d.add()  # a table hinge, its yield force from the member
     assert d.yield_member.isChecked() and not d.force_sf.isEnabled() and d.force_label.text().startswith("My: from")
     assert not d.b_brittle.isEnabled()

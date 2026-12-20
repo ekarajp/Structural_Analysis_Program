@@ -501,8 +501,7 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   modal case: the mode of the largest mass ratio in the pushed direction, signed to push the
   positive way; from NLGRAV; displacement control at the roof joint nearest the roof centre to a
   drift given, default 4 % of H), NLTH-X if a time history function is chosen.
-- Not done by Auto (to check by the user): P-M interaction while pushed (the column hinges are at
-  the gravity P), slab flanges, the target displacement of Eq. 5.3-8, the effective stiffness of
+- Not done by Auto (to check by the user): slab flanges, the target displacement of Eq. 5.3-8, the effective stiffness of
   Table 7.2-1, steel members, development / splice and joint rows. A preliminary model: not a
   certified assessment.
 - Display > Static Pushover Curve (base shear against the control displacement, hinge counts per
@@ -553,6 +552,25 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   hinge under the beam, the beam's beside the column - not one dot at the joint): 10 % of the
   flexible span from its end, at most 2.5 % of the model's size, on the deformed chord; one dot
   per member end (M2 and M3 there: the most severe). The shape is the case's last step.
+- P-M hinges (21 Dec 2026): an M2 / M3 hinge of a concrete column may follow its axial force
+  (`HingeProperty.pm_interaction`; Define > Frame Hinges, "P-M interaction"): the curve's moments
+  times Mn(P) / Mn(P of the curve), Mn of the member's section and bars (the ACI stress block, phi
+  1, the strengths times `pm_strength`), P the element's axial force at each iteration (the
+  tangent includes dMn/dP); isotropic (the same curve scaled, as ETABS's P-M hinges), the
+  deformations and IO / LS / CP not scaled. P of the curve: a table hinge's P/(Ag f'c) x Ag f'c,
+  else `pm_p_ref` (compression +). The ratio is kept above 0.02; past the curve's ends (the axial
+  capacity in compression or tension) the result says "axial limit". Hinge Results shows P
+  (tension +) and My/My curve. Auto makes the columns' hinges so (option "Columns: My follows
+  the axial force", on), P of the curve = the gravity P, the expected strengths; a, b, c and
+  IO / LS / CP stay those of the gravity P/(Ag f'c).
+- Fiber P-M2-M3 hinge from the member (`fiber_from_member`; Define > Frame Hinges, DOF "PMM",
+  Section "From the member"): the column's own outline cut into about 24 x 24 fibers less the
+  bars' area, a fiber at each bar; the concrete's and the bars' nonlinear curves when their
+  materials have one, else unconfined concrete (Kent-Park: f'c at 2 f'c / E, 0.2 f'c at 0.005) and
+  Menegotto-Pinto steel (b = 0.01), said in the warnings - the core's confinement is not counted;
+  over the hinge length (0: half the depth) at the member end (force-based element, plastic-hinge
+  integration, as the fiber hinges before). The hinge's state is B to C once it has plastic
+  rotation; IO / LS / CP as plastic rotations typed.
 - Hinge Results: the units in the headers (Rotation (rad), Moment (kN-m) ...; a Units column
   when the DOFs are mixed), the force of P / V hinges in force units, numbers with significant
   digits (never -0.00000), the graph titled Frame / Hinge / DOF / End with Moment-Rotation (or
