@@ -21,9 +21,12 @@ read 21 Dec 2026):
   mu = d_pi / d_y (6-19); Procedure A (direct iteration, 6.4): the displacement where the radial
   line of T_eff meets the spectrum reduced for beta_eff, repeated until it agrees with the
   assumed one.
-* The capacity curve in spectral coordinates (6.4 step 4 refers to ATC-40, not at hand): by the
-  push's mode, Sd = D_roof / (Gamma_1 phi_roof) = D_roof / C0, Sa = V / (alpha_1 W), alpha_1 the
-  mode's effective mass ratio (Cm) - the modal analysis's own definitions.
+* The capacity curve in spectral coordinates (6.4 step 4 refers to ATC-40): by the push's mode,
+  Sd = D_roof / (Gamma_1 phi_roof) = D_roof / C0, Sa = V / (alpha_1 W), alpha_1 the mode's effective
+  mass ratio (Cm) - ATC-40 8.2.2.1 Eq. 8-3 / 8-4 in the same terms (PF1 phi_roof, alpha_1).
+* The bilinear (22 Dec 2026, ATC-40 read: 8.2.2.1, Figure 8-9): the initial stiffness, then a line back
+  from the trial point with equal areas (atc40_bilinear); until 22 Dec 2026 the program used the secant
+  at 0.6 ay (DPT Figure 5.3-1), as ATC-40 was not at hand.
 
 A tool for the engineer: not a certified assessment."""
 from __future__ import annotations
@@ -32,7 +35,7 @@ import math
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
-from .target_dpt1303 import _interp_v, idealise
+from .target_dpt1303 import _area, _interp_v, idealise
 
 G = 9.80665
 
@@ -136,6 +139,25 @@ class ELResult:
     notes: List[str] = field(default_factory=list)
 
 
+def atc40_bilinear(sd: Sequence[float], sa: Sequence[float], d_pi: float, K: float) -> Tuple[float, float, float]:
+    """(ay, dy, api) of the bilinear of ATC-40 (1996) 8.2.2.1, "Construction of Bilinear Representation of Capacity
+    Spectrum" (read from the scanned standard, ATC-40-Vol1.pdf PDF p. 160-161, printed 8-13/8-14, Figure 8-9):
+    one line up from the origin at the initial stiffness K, a second line back from the trial point (api, dpi)
+    sloped so that the areas A1 and A2 are equal (equal areas under the curve and the bilinear to dpi).  With
+    dy = ay / K the equal-area condition is linear in ay: area = ay (dpi - api/K)/2 + api dpi/2.  ValueError
+    when the trial point is on the elastic line (no yield)."""
+    api = _interp_v(sd, sa, d_pi)
+    A = _area(sd, sa, d_pi)
+    den = d_pi - api / K
+    if den <= 1e-12 * max(d_pi, 1e-12):
+        raise ValueError("elastic at the trial point")
+    ay = (2.0 * A - api * d_pi) / den
+    dy = ay / K
+    if not (0.0 < dy < d_pi):
+        raise ValueError("no bilinear: the trial point is before yield")
+    return ay, dy, api
+
+
 def equivalent_linearization(D: Sequence[float], V: Sequence[float], W: float, C0: float, Cm: float,
                              sa_of, beta0: float = 5.0, units_g: float = G, tol: float = 0.005,
                              max_iter: int = 60) -> ELResult:
@@ -152,15 +174,14 @@ def equivalent_linearization(D: Sequence[float], V: Sequence[float], W: float, C
     if k is None or sa[k] <= 0:
         raise ValueError("the curve has no first slope")
     T_init = 2 * math.pi * math.sqrt(sd[k] / (sa[k] * units_g))
+    K_init = sa[k] / sd[k]
     d_pi = float(sa_of(T_init)) * units_g * T_init ** 2 / (4 * math.pi ** 2)  # equal displacement start
     res = None
     for it in range(1, max_iter + 1):
         d_lim = min(d_pi, max(sd))
         try:
-            bl = idealise(sd, sa, d_lim, to_limit=True)
-            ay, dy = bl.Vy, bl.Dy
+            ay, dy, api = atc40_bilinear(sd, sa, d_lim, K_init)
             T0 = 2 * math.pi * math.sqrt(dy / (ay * units_g))
-            api = _interp_v(sd, sa, d_lim)
             mu = d_pi / dy
         except ValueError:  # (before yield: elastic)
             T0, mu, ay, dy, api = T_init, 1.0, None, None, None
@@ -178,8 +199,8 @@ def equivalent_linearization(D: Sequence[float], V: Sequence[float], W: float, C
             break
         d_pi = 0.5 * (d_pi + d_i)  # (6.6: the average of the assumption and the result)
     d_i, mu, beta, T0, Teff, B, it, conv = res
-    notes.append("bilinear ending at the trial point (Figure 6-7); ATC-40 not at hand: its slope by the "
-                 "secant at 0.6 ay and equal areas")
+    notes.append("bilinear of ATC-40 8.2.2.1 (Figures 8-9; FEMA 440 Figure 6-7): the initial stiffness, then a line "
+                 "back from the trial point, areas A1 = A2")
     if not conv:
         notes.append("Procedure A did not settle: the last trial is shown")
     if not 0.2 <= T0 <= 2.0:
