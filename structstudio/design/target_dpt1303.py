@@ -195,9 +195,35 @@ def check_inputs(D: Sequence[float], V: Sequence[float], Ti: float, W: float, C0
         raise ValueError("the pushover curve has no base shear or no displacement in the pushed direction")
 
 
+# (22 Dec 2026) ASCE/SEI 41-06 3.3.3.3.2 (Eq. 3-14, 3-15; Table 3-2) and ASCE/SEI 41-13 7.4.3.3.2 (Eq. 7-28 to
+# 7-31; Table 7-5), read from the standards (ASCE06-Analysis.pdf PDF p. 17-19, ASCE41-13_Ch07 PDF p. 18-20): the
+# same coefficient method as DPT 1303-57 (C1 = 1 + (R-1)/(a Te^2), capped at T = 0.2 s, 1 above 1 s; C2 = 1 +
+# ((R-1)/Te)^2/800, 1 above 0.7 s; a = 130 / 90 / 60) with these differences: Cm = 1 "if the fundamental period,
+# T, is greater than 1.0 s" (the elastic period Ti is used here; DPT keeps its Te), and the NSP is not permitted
+# where R (41-13: mu_strength) exceeds R_max (Eq. 3-16 / 7-32) - see fema440.strength_check, the same equation.
+COEFFICIENT_STANDARDS = ("DPT 1303-57", "ASCE 41-06", "ASCE 41-13")
+# Table 3-2 (41-06) = Table 7-5 (41-13), the same values: stories -> (shear building triangular load,
+# shear building uniform load, other buildings any load pattern); linear interpolation; 10+
+C0_TABLE = {1: (1.0, 1.0, 1.0), 2: (1.2, 1.15, 1.2), 3: (1.2, 1.2, 1.3), 5: (1.3, 1.2, 1.4), 10: (1.3, 1.2, 1.5)}
+C0_KINDS = ("shear building, triangular load", "shear building, uniform load", "other building")
+
+
+def c0_table(stories: float, kind: int) -> float:
+    """C0 of Table 3-2 / 7-5 for a number of stories (interpolated; 10 and more: the 10+ row) and the kind
+    (0 shear building triangular, 1 shear building uniform, 2 other)."""
+    ks = sorted(C0_TABLE)
+    n = min(max(float(stories), 1.0), 10.0)
+    for a, b in zip(ks, ks[1:]):
+        if a <= n <= b:
+            t = (n - a) / (b - a)
+            return C0_TABLE[a][kind] + t * (C0_TABLE[b][kind] - C0_TABLE[a][kind])
+    return C0_TABLE[10][kind]
+
+
 def target_displacement(D: Sequence[float], V: Sequence[float], Ti: float, W: float, sa_of, soil: str,
                         C0: float, Cm: float, Ki: Optional[float] = None, units_g: float = G,
-                        max_iter: int = 20, r_below_1: str = "equations") -> TargetResult:
+                        max_iter: int = 20, r_below_1: str = "equations",
+                        standard: str = "DPT 1303-57") -> TargetResult:
     """Eq. 5.3-8 for a pushover curve (D increasing, V >= 0; consistent units, D in the unit of
     ``units_g``), Ti (s), W (the effective weight, V's unit), ``sa_of(T)`` -> Sa in g, the soil
     class, C0, Cm (as given; Cm = 1 is used when Te > 1 s, as the standard says for the period
@@ -240,7 +266,8 @@ def target_displacement(D: Sequence[float], V: Sequence[float], Ti: float, W: fl
         if not _finite(Sa) or Sa <= 0:
             raise ValueError(f"Sa at Te = {Te:.4g} s is {Sa:g} g: type Sa above 0, or check the spectrum "
                              "(its periods must cover Te)")
-        cm = 1.0 if Te > 1.0 else Cm
+        asce = str(standard).startswith("ASCE")
+        cm = 1.0 if (Ti if asce else Te) > 1.0 else Cm
         R = Sa / (bl.Vy / W) * cm
         a, C1, C2 = coefficients(Te, R, soil)
         base = C0 * Sa * Te * Te / (4 * math.pi ** 2) * units_g
@@ -264,6 +291,13 @@ def target_displacement(D: Sequence[float], V: Sequence[float], Ti: float, W: fl
         d_lim = new_lim
     if res.dt > D[-1]:
         notes.append("the target displacement is beyond the end of the pushover curve: push further")
+    if str(standard).startswith("ASCE"):
+        e = "41-06" in standard
+        notes.append(f"{standard} {'3.3.3.3.2 Eq. 3-14, R Eq. 3-15' if e else '7.4.3.3.2 Eq. 7-28, mu_strength Eq. 7-31'}"
+                     f": Cm = 1 because Ti > 1 s" if Ti > 1.0 else
+                     f"{standard} {'3.3.3.3.2 Eq. 3-14, R Eq. 3-15' if e else '7.4.3.3.2 Eq. 7-28, mu_strength Eq. 7-31'}")
+        notes.append(f"{'R' if e else 'mu_strength'} must not exceed {'R_max (Eq. 3-16)' if e else 'mu_max (Eq. 7-32)'} "
+                     "for a negative post-yield slope: the NSP is not permitted otherwise (see the 4.4 line)")
     if res.R < 1.0:
         if res.r_below_1 == "C1 = C2 = 1":
             notes.append(f"R < 1: taken as elastic, C1 = C2 = 1 (the equations as written give dt = "
