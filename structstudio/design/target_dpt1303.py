@@ -139,6 +139,10 @@ class TargetResult:
     bilinear: Bilinear
     iterations: int
     notes: List[str] = field(default_factory=list)
+    # (21 Dec 2026, QA H06) R < 1: dt with C1 = C2 = 1 beside the equations' dt, and which one dt is
+    dt_c1_1: Optional[float] = None
+    r_below_1: str = ""
+    dt_equations: Optional[float] = None  # "" (R >= 1) | "equations" | "C1 = C2 = 1"
 
 
 def coefficients(Te: float, R: float, soil: str) -> Tuple[float, float, float]:
@@ -153,19 +157,60 @@ def coefficients(Te: float, R: float, soil: str) -> Tuple[float, float, float]:
     return a, C1, C2
 
 
+def _finite(x) -> bool:
+    try:
+        return math.isfinite(float(x))
+    except (TypeError, ValueError):
+        return False
+
+
+def check_inputs(D: Sequence[float], V: Sequence[float], Ti: float, W: float, C0: float, Cm: float,
+                 soil: str) -> None:
+    """ValueError, with what to do, for inputs that cannot give a target displacement (QA H06,
+    21 Dec 2026): a zero or negative C0, Cm, W or Ti would give dt = 0 or a meaningless R."""
+    if str(soil).upper() not in SOIL_A:
+        raise ValueError(f"soil class {soil!r}: choose A to F")
+    if not _finite(Ti) or Ti <= 0:
+        raise ValueError("Ti is not a positive period: check the modal case and the mode of the push")
+    if not _finite(W) or W <= 0:
+        raise ValueError("W is not positive: the model has no mass in this direction (check the mass source)")
+    if not _finite(C0) or C0 <= 0:
+        raise ValueError("C0 must be above 0: Gamma1 phi at the control joint is zero or was typed as 0 - "
+                         "check the mode shape, the control joint and the mode of the push, or type C0 "
+                         "(Table 5.3-2)")
+    if not _finite(Cm) or Cm <= 0:
+        raise ValueError("Cm must be above 0: the mode moves no mass in this direction - check the mode, "
+                         "or type Cm (Table 5.3-1)")
+    if len(D) != len(V) or len(D) < 3:
+        raise ValueError("the pushover curve has too few points: run the push with more steps")
+    if not all(_finite(x) for x in D) or not all(_finite(x) for x in V):
+        raise ValueError("the pushover curve has values that are not numbers (the analysis did not converge?)")
+    if max(V) <= 0 or max(D) <= 0:
+        raise ValueError("the pushover curve has no base shear or no displacement in the pushed direction")
+
+
 def target_displacement(D: Sequence[float], V: Sequence[float], Ti: float, W: float, sa_of, soil: str,
                         C0: float, Cm: float, Ki: Optional[float] = None, units_g: float = G,
-                        max_iter: int = 20) -> TargetResult:
+                        max_iter: int = 20, r_below_1: str = "equations") -> TargetResult:
     """Eq. 5.3-8 for a pushover curve (D increasing, V >= 0; consistent units, D in the unit of
     ``units_g``), Ti (s), W (the effective weight, V's unit), ``sa_of(T)`` -> Sa in g, the soil
     class, C0, Cm (as given; Cm = 1 is used when Te > 1 s, as the standard says for the period
     above 1 s).  Dd starts at the peak; when dt is lower, the curve is idealised again up to dt
-    (5.3.3.2.5: the lower of the two) until it settles."""
+    (5.3.3.2.5: the lower of the two) until it settles.
+
+    R < 1 (the strength above the elastic demand): the standard gives no separate rule (Eq.
+    5.3-8 and its C1, C2 as written; FEMA 440 5.2.1 neither).  ``r_below_1`` = "equations" uses
+    them as written (C1 may come out below 1); "C1 = C2 = 1" takes the structure as elastic at
+    that demand (the inelastic / elastic displacement ratio C1 is 1 by its definition when the
+    system does not yield).  Both values are given (``dt_c1_1``): the engineer chooses."""
     notes = []
     D, V = list(map(float, D)), list(map(float, V))
+    check_inputs(D, V, Ti, W, C0, Cm, soil)
     if Ki is None:
-        k = next(i for i in range(1, len(D)) if D[i] > 0)
-        Ki = V[k] / D[k]
+        k = next((i for i in range(1, len(D)) if D[i] > 0), None)
+        Ki = V[k] / D[k] if k is not None else 0.0
+    if not _finite(Ki) or Ki <= 0:
+        raise ValueError("Ki is not positive: the first step of the curve has no base shear")
     d_lim = None
     res = None
     for it in range(1, max_iter + 1):
@@ -179,13 +224,32 @@ def target_displacement(D: Sequence[float], V: Sequence[float], Ti: float, W: fl
             notes.append("the target displacement is before the curve yields: the idealised curve to the "
                          "peak is used")
             break
+        if not _finite(bl.Ke) or bl.Ke <= 0 or not _finite(bl.Vy) or bl.Vy <= 0:
+            raise ValueError("the idealised curve has no positive Ke or Vy")
         Te = Ti * math.sqrt(Ki / bl.Ke)
-        Sa = float(sa_of(Te))
+        try:
+            Sa = float(sa_of(Te))
+        except Exception as exc:  # noqa: BLE001 (a spectrum with no value there)
+            raise ValueError(f"no Sa at Te = {Te:.4g} s ({exc})") from None
+        if not _finite(Sa) or Sa <= 0:
+            raise ValueError(f"Sa at Te = {Te:.4g} s is {Sa:g} g: type Sa above 0, or check the spectrum "
+                             "(its periods must cover Te)")
         cm = 1.0 if Te > 1.0 else Cm
         R = Sa / (bl.Vy / W) * cm
         a, C1, C2 = coefficients(Te, R, soil)
-        dt = C0 * C1 * C2 * Sa * Te * Te / (4 * math.pi ** 2) * units_g
-        res = TargetResult(dt, Ti, Ki, Te, Sa, R, C0, C1, C2, cm, W, a, bl, it, notes)
+        base = C0 * Sa * Te * Te / (4 * math.pi ** 2) * units_g
+        alt = base if R < 1.0 else None
+        eq = base * C1 * C2
+        used = ""
+        if R < 1.0:
+            used = "C1 = C2 = 1" if str(r_below_1).startswith("C1") else "equations"
+            if used == "C1 = C2 = 1":
+                C1 = C2 = 1.0
+        dt = base * C1 * C2
+        if not _finite(dt):
+            raise ValueError("the target displacement is not a number: check the inputs")
+        res = TargetResult(dt, Ti, Ki, Te, Sa, R, C0, C1, C2, cm, W, a, bl, it, notes, alt, used,
+                           eq if R < 1.0 else None)
         peak_d = D[max(range(len(V)), key=lambda i: V[i])]
         new_lim = dt if dt < peak_d else None
         if (new_lim is None and d_lim is None) or (new_lim is not None and d_lim is not None
@@ -195,6 +259,10 @@ def target_displacement(D: Sequence[float], V: Sequence[float], Ti: float, W: fl
     if res.dt > D[-1]:
         notes.append("the target displacement is beyond the end of the pushover curve: push further")
     if res.R < 1.0:
-        notes.append("R < 1: the structure stays elastic at this demand (C1, C2 as the equations give them "
-                     "for R < 1 - check)")
+        if res.r_below_1 == "C1 = C2 = 1":
+            notes.append(f"R < 1: taken as elastic, C1 = C2 = 1 (the equations as written give dt = "
+                         f"{res.dt_equations:.4g})")
+        else:
+            notes.append(f"R < 1: C1, C2 as the equations give them (C1 < 1); with C1 = C2 = 1, dt = "
+                         f"{res.dt_c1_1:.4g} - the standard gives no rule for R < 1: choose")
     return res

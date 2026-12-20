@@ -15,8 +15,24 @@ from ..model.nonlinear import FrameHingeAssignment, HingeProperty
 
 DOFS = ("M3", "M2", "P", "V2", "V3", "T")
 POINT_NAMES = ("B", "C", "D", "E")
-PERF_COLOURS = {"<IO": QtGui.QColor(40, 150, 60), "IO to LS": QtGui.QColor(40, 110, 220),
-                "LS to CP": QtGui.QColor(230, 160, 20), ">CP": QtGui.QColor(210, 40, 40)}
+from . import hinge_colours as HC
+
+# (21 Dec 2026, QA H04) one colour table for the model window, the tables and the graphs
+PERF_COLOURS = {v: QtGui.QColor(*c) for _lab, v, c in HC.PERFORMANCE if v}
+STATE_COLOURS = {v: QtGui.QColor(*c) for _lab, v, c in HC.STATE}
+ELASTIC_COLOUR = QtGui.QColor(130, 130, 130)
+
+
+def _num(x, fmt=".4g") -> str:
+    """A number for a table: significant digits, never "-0" or "-0.00000" (QA H07)."""
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return str(x)
+    if x == 0.0 or abs(x) < 1e-300:
+        return "0"
+    t = format(x, fmt)
+    return "0" if t.lstrip("-") in ("0", "0.0") else t
 
 
 def _du():
@@ -34,12 +50,13 @@ class XYPlot(QtWidgets.QWidget):
         self.series = []  # [(xs, ys, colour, label)]
         self.marks = []  # [(x, y, text, colour)]
         self.vlines = []  # [(x, text, colour)]
-        self.xlabel = self.ylabel = self.message = ""
+        self.xlabel = self.ylabel = self.message = self.title = ""
         self.highlight: Optional[int] = None  # (series 0) a point drawn larger
 
-    def set_data(self, series, xlabel="", ylabel="", marks=(), vlines=(), message=""):
+    def set_data(self, series, xlabel="", ylabel="", marks=(), vlines=(), message="", title=""):
         self.series, self.xlabel, self.ylabel = list(series), xlabel, ylabel
         self.marks, self.vlines, self.message = list(marks), list(vlines), message
+        self.title = title
         self.update()
 
     @staticmethod
@@ -59,7 +76,11 @@ class XYPlot(QtWidgets.QWidget):
         pal = self.palette()
         p.fillRect(self.rect(), pal.color(QtGui.QPalette.Base))
         fg = pal.color(QtGui.QPalette.Text)
-        L, R, T, B = 70, 16, 14, 44
+        fm0 = p.fontMetrics()
+        labs = [(c, lab) for _x, _y, c, lab in self.series if lab]
+        # (QA H07) the title and the legend in a strip above the plot: never over the lines
+        L, R, B = 70, 16, 44
+        T = 14 + (fm0.height() + 6 if (labs or self.title) else 0)
         w, h = self.width() - L - R, self.height() - T - B
         pts = [(x, y) for xs, ys, _c, _l in self.series for x, y in zip(xs, ys)]
         if self.message or not pts:
@@ -118,7 +139,12 @@ class XYPlot(QtWidgets.QWidget):
             p.setBrush(col)
             p.drawEllipse(QtCore.QPointF(X(x), Y(y)), 3.5, 3.5)
             p.setBrush(QtCore.Qt.NoBrush)
-            p.drawText(QtCore.QPointF(X(x) + 5, Y(y) - 5), text)
+            # the text kept inside the plot: to the left of the mark at the right edge, below it at the top
+            tw = fm.horizontalAdvance(text)
+            tx = X(x) + 5 if X(x) + 5 + tw <= L + w - 2 else X(x) - 5 - tw
+            ty = Y(y) - 5 if Y(y) - 5 - fm.ascent() >= T + 2 else Y(y) + 5 + fm.ascent()
+            ty = min(ty, T + h - 3)
+            p.drawText(QtCore.QPointF(max(L + 2, tx), ty), text)
         p.setPen(fg)
         p.drawText(QtCore.QRectF(L, self.height() - 18, w, 18), QtCore.Qt.AlignCenter, self.xlabel)
         p.save()
@@ -126,14 +152,18 @@ class XYPlot(QtWidgets.QWidget):
         p.rotate(-90)
         p.drawText(QtCore.QRectF(-h / 2, -10, h, 20), QtCore.Qt.AlignCenter, self.ylabel)
         p.restore()
-        labs = [(c, lab) for _x, _y, c, lab in self.series if lab]
-        xl = L + 8
-        for col, lab in labs:
-            p.setPen(QtGui.QPen(col, 2))
-            p.drawLine(QtCore.QPointF(xl, T + 10), QtCore.QPointF(xl + 16, T + 10))
+        yl = 14 + fm.ascent()
+        if self.title:
             p.setPen(fg)
-            p.drawText(QtCore.QPointF(xl + 20, T + 14), lab)
-            xl += 30 + fm.horizontalAdvance(lab)
+            p.drawText(QtCore.QPointF(L, yl), self.title)
+        widths = [30 + fm.horizontalAdvance(lab) for _c, lab in labs]
+        xl = max(L + (fm.horizontalAdvance(self.title) + 16 if self.title else 0), L + w - sum(widths))
+        for (col, lab), wd in zip(labs, widths):
+            p.setPen(QtGui.QPen(col, 2))
+            p.drawLine(QtCore.QPointF(xl, yl - fm.ascent() / 2 + 1), QtCore.QPointF(xl + 16, yl - fm.ascent() / 2 + 1))
+            p.setPen(fg)
+            p.drawText(QtCore.QPointF(xl + 20, yl), lab)
+            xl += wd
 
 
 def backbone_xy(prop: HingeProperty, negative: bool = False):
@@ -1152,7 +1182,15 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.th_scale.setDecimals(3)
         self.th_scale.setValue(1.0)
         self.th_scale.setToolTip("The function's values times this, in g")
+        # (21 Dec 2026, QA H02) the control joint, shown before the cases are made, and chosen
+        self.control = QtWidgets.QComboBox()
+        self.control.setEditable(True)
+        self.control_info = QtWidgets.QLabel("")
+        self.control_info.setWordWrap(True)
+        self._fill_control()
         f2.addRow(QtWidgets.QLabel("Gravity QG = 1.1 (D + 0.25 L) first (5.2.8)"))
+        f2.addRow("Control joint", self.control)
+        f2.addRow(self.control_info)
         f2.addRow("Push", drow)
         f2.addRow("To", self.drift)
         f2.addRow("Steps", self.steps)
@@ -1168,6 +1206,42 @@ class AutoHingesDialog(QtWidgets.QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+
+    def _fill_control(self):
+        """The roof joints, the one DPT 1303-57 5.3.3.2.3 suggests first; an existing push's
+        control joint kept (never changed without being shown)."""
+        HD, m = self.HD, self.doc.model
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            info = HD.control_point_info(m)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        top, _z = HD._roof_joints(m)
+        names = [p.name for p in top]
+        sugg = info["name"] if info else ""
+        cur = next((getattr(c, "monitored_point", None) for n, c in m.load_cases.items()
+                    if n.startswith("PUSH") and getattr(c, "monitored_point", None) in m.points), None)
+        self.control.clear()
+        if sugg:
+            self.control.addItem(sugg)
+        for n in names:
+            if n != sugg:
+                self.control.addItem(n)
+        if cur and self.control.findText(cur) < 0:
+            self.control.addItem(cur)
+        self.control.setCurrentText(cur or sugg)
+        if info:
+            lu = m.units.length
+            txt = (f"Suggested {sugg} ({info['x']:.4g}, {info['y']:.4g}, {info['z']:.4g} {lu}): nearest the "
+                   f"{info['how']} at ({info['cx']:.4g}, {info['cy']:.4g}) (5.3.3.2.3).")
+            if info["tied"]:
+                txt += " As near: " + ", ".join(info["tied"]) + " (the smallest x, then y, is taken)."
+            if cur and cur != sugg:
+                txt += f" The existing pushes use {cur}: kept."
+            txt += " With a penthouse, choose a joint of the main roof."
+            self.control_info.setText(txt)
+        else:
+            self.control_info.setText("No roof joint: the model has no frames.")
 
     def frames(self):
         m = self.doc.model
@@ -1199,9 +1273,16 @@ class AutoHingesDialog(QtWidgets.QDialog):
         elif grav is None:
             rep.notes.append("the gravity analysis failed: forces taken as 0 (" + getattr(self, "_grav_error", "") + ")")
         cases = self.g2.isChecked()
+        ctl = self.control.currentText().strip()
+        if cases and ctl not in m.points:
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), f"Control joint {ctl!r} is not a joint of the "
+                                                                     "model: choose one.")
+            self.control.setFocus()
+            return
         copt = HD.CaseOptions(directions=tuple(d for d, c in self.dirs.items() if c.isChecked()),
                               drift=self.drift.value() / 100.0, n_steps=self.steps.value(),
-                              th_function=self.fn.currentData() or "", th_scale=self.th_scale.value())
+                              th_function=self.fn.currentData() or "", th_scale=self.th_scale.value(),
+                              control=ctl)
         made = []
 
         def change(mm):
@@ -1277,14 +1358,22 @@ def _nl_cases(doc, kind: str) -> List[str]:
 
 
 class PushoverCurveDialog(QtWidgets.QDialog):
-    """Display > Static Pushover Curve: base shear against the control displacement, and the
-    hinges in each range at each step."""
+    """Display > Static Pushover Curve: base shear against the control displacement, the hinges
+    in each state and range at each step, and the target displacement of DPT 1303-57.
+
+    21 Dec 2026 (QA): a result is never shown for inputs it was not worked out with (H01: any
+    input changed clears it at once, and a failed Calculate leaves none); the hinges "at dt" are
+    those of real steps, said as such (H05); inputs that cannot give a target are refused with
+    the reason (H06); the steps of the case and its sub-steps are told apart."""
 
     def __init__(self, doc, parent=None):
         super().__init__(parent)
         self.doc = doc
         self.setWindowTitle("Static Pushover Curve")
-        self.resize(900, 620)
+        self.resize(940, 660)
+        self._quiet = False
+        self.target = None
+        self.rows: List[dict] = []
         v = QtWidgets.QVBoxLayout(self)
         row = QtWidgets.QHBoxLayout()
         self.case = QtWidgets.QComboBox()
@@ -1297,12 +1386,14 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         mid.addWidget(self.plot, 3)
         mid.addWidget(self._target_group(), 2)
         v.addLayout(mid, 2)
+        self.steps_info = QtWidgets.QLabel("")
+        self.steps_info.setWordWrap(True)
+        v.addWidget(self.steps_info)
         self.table = QtWidgets.QTableWidget()
         v.addWidget(self.table, 1)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
-        self.target = None
         self.case.currentTextChanged.connect(self._show)
         self.table.currentCellChanged.connect(lambda r, *_: self._mark(r))
         self._show()
@@ -1330,30 +1421,60 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         self.t_c0.setRange(0.0, 5.0)
         self.t_c0.setDecimals(4)
         self.t_c0.setToolTip("Gamma_1 phi_r of the push's mode at the control joint (method 1), or typed "
-                             "(Table 5.3-2)")
+                             "(Table 5.3-2). Must be above 0.")
         self.t_cm = QtWidgets.QDoubleSpinBox()
         self.t_cm.setRange(0.0, 1.0)
         self.t_cm.setDecimals(4)
-        self.t_cm.setToolTip("The mode's effective modal mass ratio (or Table 5.3-1); 1 when Te > 1 s")
+        self.t_cm.setToolTip("The mode's effective modal mass ratio (or Table 5.3-1); 1 when Te > 1 s. Must be "
+                             "above 0.")
+        self.t_r1 = QtWidgets.QComboBox()
+        self.t_r1.addItem("C1, C2 by the equations", "equations")
+        self.t_r1.addItem("C1 = C2 = 1 (elastic)", "C1 = C2 = 1")
+        self.t_r1.setToolTip("Used only when R < 1. The standard gives no rule for R < 1; both values are shown.")
         f.addRow("Soil class", self.t_soil)
         f.addRow("Sa", self.t_sa_src)
         f.addRow("", self.t_sa)
         f.addRow("C0", self.t_c0)
         f.addRow("Cm", self.t_cm)
+        f.addRow("R < 1", self.t_r1)
         self.t_btn = QtWidgets.QPushButton("Calculate")
         self.t_btn.setAutoDefault(False)
         self.t_btn.clicked.connect(self.calc_target)
-        f.addRow(self.t_btn)
+        self.t_case_btn = QtWidgets.QPushButton("New Case to dt...")
+        self.t_case_btn.setAutoDefault(False)
+        self.t_case_btn.setEnabled(False)
+        self.t_case_btn.setToolTip("A copy of this push that stops at dt: run it to read the hinges at dt itself")
+        self.t_case_btn.clicked.connect(self.make_case_to_dt)
+        brow = QtWidgets.QHBoxLayout()
+        brow.addWidget(self.t_btn)
+        brow.addWidget(self.t_case_btn)
+        f.addRow(brow)
         self.t_out = QtWidgets.QLabel("")
         self.t_out.setWordWrap(True)
         self.t_out.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         f.addRow(self.t_out)
         self.t_sa_src.currentIndexChanged.connect(lambda *_: self.t_sa.setEnabled(not self.t_sa_src.currentData()))
+        for w in (self.t_soil, self.t_sa_src, self.t_r1):
+            w.currentIndexChanged.connect(self._stale)
+        for w in (self.t_sa, self.t_c0, self.t_cm):
+            w.valueChanged.connect(self._stale)
         return g
 
+    def _stale(self, *_):
+        """(QA H01) an input changed: the result worked out with the old inputs goes at once."""
+        if self._quiet:
+            return
+        had = self.target is not None or bool(self.t_out.text())
+        self.target = None
+        self.t_case_btn.setEnabled(False)
+        if had:
+            self.t_out.setText("Inputs changed: press Calculate.")
+        self._draw()
+
     def _modal_of(self, name):
-        """(Ti, C0, Cm, mode number, W in model force units, direction index, note) of a push from its
-        modal case; None when there is none."""
+        """(Ti, C0, Cm, mode number, W in model force units, direction index, modal case, the mode of
+        the largest mass ratio in the direction) of a push from its modal case; None when there is
+        none."""
         m, res = self.doc.model, self.doc.results
         case = m.load_cases.get(name)
         dofs = ("UX", "UY", "UZ")
@@ -1364,90 +1485,192 @@ class PushoverCurveDialog(QtWidgets.QDialog):
             modal, mode = case.mode_loads[0][0], int(case.mode_loads[0][1])
         if modal is None or modal not in getattr(res, "cases", {}):
             modal = next((n for n, r in res.cases.items() if getattr(r, "modal", None) is not None), None)
-        if modal is None:
+        if modal is None or getattr(res.cases[modal], "modal", None) is None:
             return None
         md = res.cases[modal].modal
-        k = (max(range(md.n_modes), key=lambda i: md.mass_ratios[i, k_dir]) if mode <= 0 else mode - 1)
+        dom = max(range(md.n_modes), key=lambda i: md.mass_ratios[i, k_dir])
+        k = dom if mode <= 0 else mode - 1
+        if not 0 <= k < md.n_modes:
+            return None
         node = res.am.point_to_node.get(getattr(case, "monitored_point", None))
         c0 = None
         if node is not None:
             phi = md.shapes[:, k].reshape(-1, 6)
             c0 = abs(float(md.participation[k, k_dir]) * float(phi[node, k_dir]))
         W = float(md.total_mass[k_dir]) * 9.80665 / res.U.factor("force")
-        return float(md.periods[k]), c0, float(md.mass_ratios[k, k_dir]), k + 1, W, k_dir, modal
+        return float(md.periods[k]), c0, float(md.mass_ratios[k, k_dir]), k + 1, W, k_dir, modal, dom + 1
+
+    @staticmethod
+    def _counts(row) -> str:
+        st = ", ".join(f"{k} {row.get(k, 0)}" for k in ("A to B", "B to C", "C to D", "D to E", ">E") if row.get(k, 0))
+        rg = ", ".join(f"{k} {row.get(k, 0)}" for k in ("<IO", "IO to LS", "LS to CP", ">CP") if row.get(k, 0))
+        return f"state: {st or '-'}; range: {rg or '-'}"
 
     def calc_target(self):
         from ..design import target_dpt1303 as TD
+        self.target = None
+        self.t_case_btn.setEnabled(False)
         name = self.case.currentText()
-        if not name or not self.rows:
+
+        def fail(msg):
+            self.t_out.setText(f"Not worked out: {msg}")
+            self._draw()
             return None
+        if not name or not self.rows:
+            return fail("no pushover results for this case.")
         info = self._modal_of(name)
         if info is None:
-            self.t_out.setText("No modal results: Ti, C0 and Cm need the modal case (Analyze with it).")
-            return None
-        Ti, c0, cm, mode, W, k_dir, modal = info
+            return fail("no modal results for the push's mode: Ti, C0 and Cm need the modal case (Analyze with it).")
+        Ti, c0, cm, mode, W, k_dir, modal, dom = info
         res = self.doc.results
-        D0 = self.rows[0].get("Displacement") or 0.0
-        D = [abs((r.get("Displacement") or 0.0) - D0) for r in self.rows]
+        lu, fu = self.doc.model.units.length, self.doc.model.units.label("force")
+        D = [abs(r.get("Displacement") or 0.0) for r in self.rows]
         V = [abs(r.get("BaseForce") or 0.0) for r in self.rows]
         fn = self.doc.model.functions.get(self.t_sa_src.currentData() or "")
         sa_of = (lambda T: fn.value(T)) if fn is not None else (lambda T: self.t_sa.value())
         try:
             r = TD.target_displacement(D, V, Ti, W, sa_of, self.t_soil.currentText(), self.t_c0.value(),
-                                       self.t_cm.value(), units_g=9.80665 / res.U.factor("length"))
-        except (ValueError, StopIteration) as exc:
-            self.t_out.setText(f"Not worked out: {exc}")
-            return None
-        self.target = r
-        lu, fu = self.doc.model.units.length, self.doc.model.units.label("force")
+                                       self.t_cm.value(), units_g=9.80665 / res.U.factor("length"),
+                                       r_below_1=self.t_r1.currentData())
+        except (ValueError, StopIteration, ZeroDivisionError) as exc:
+            return fail(str(exc))
         b = r.bilinear
+        dname = ("X", "Y", "Z")[k_dir]
         lines = [f"Mode {mode} of {modal}: Ti {r.Ti:.4g} s, Ki {r.Ki:.4g} {fu}/{lu}",
                  f"Idealised: Vy {b.Vy:.4g} {fu} at {b.Dy:.4g} {lu}, Ke {b.Ke:.4g}, Dd {b.Dd:.4g} {lu}",
                  f"Te {r.Te:.4g} s, Sa {r.Sa:.4g} g, W {r.W:.4g} {fu}",
                  f"R {r.R:.4g}, C0 {r.C0:.4g}, C1 {r.C1:.4g}, C2 {r.C2:.4g}, Cm {r.Cm:.4g}",
-                 f"Target displacement dt = {r.dt:.4g} {lu}"] + r.notes
-        k = next((i for i, d in enumerate(D) if d >= r.dt), None)
-        if k is not None:  # the hinges at the first step reaching dt (5.3.3.3.1: assessed there)
+                 f"Target displacement dt = {r.dt:.4g} {lu}"] + list(r.notes)
+        if mode != dom:
+            lines.append(f"Mode {mode} is not the mode of the largest mass ratio in {dname} (mode {dom}): check that "
+                         "the push follows the fundamental mode (5.3.3.2.4).")
+        if c0 is not None and abs(self.t_c0.value() - c0) > 1e-4 * max(c0, 1.0):
+            lines.append(f"C0 typed ({self.t_c0.value():.4g}); from the mode: {c0:.4g}.")
+        h = res.cases[name].history if name in getattr(res, "cases", {}) else {}
+        if h.get("failed"):
+            lines.append(f"The analysis stopped early ({h['failed']}): the curve ends at step "
+                         f"{self.rows[-1].get('Step')}.")
+        if D[-1] < 1.5 * r.dt:
+            lines.append(f"The curve reaches {D[-1]:.4g} {lu}; 5.3.3.2.1 asks for it to 1.5 dt = {1.5 * r.dt:.4g} "
+                         f"{lu}: push further.")
+        # (QA H05) the hinges of real steps: the first step at or past dt, and the one before
+        tol = 1e-9 * max(r.dt, D[-1], 1e-12)
+        k = next((i for i, d in enumerate(D) if d >= r.dt - tol), None)
+        if k is None:
+            lines.append(f"dt is beyond the last step ({D[-1]:.4g} {lu}): no hinge states at dt.")
+        else:
             row = self.rows[k]
-            cnt = ", ".join(f"{key} {row.get(key, 0)}" for key in ("<IO", "IO to LS", "LS to CP", ">CP")
-                            if row.get(key, 0))
-            lines.append(f"At dt (step {row.get('Step', k)}): {cnt or 'no hinge counts'}")
+            if abs(D[k] - r.dt) <= tol:
+                lines.append(f"At dt, step {row.get('Step', k)}: {self._counts(row)}")
+            else:
+                lines.append(f"First step at or past dt: step {row.get('Step', k)} at {D[k]:.4g} {lu} "
+                             f"(dt + {D[k] - r.dt:.3g}): {self._counts(row)}")
+                if k > 0:
+                    pr = self.rows[k - 1]
+                    lines.append(f"Step before dt: step {pr.get('Step', k - 1)} at {D[k - 1]:.4g} {lu}: "
+                                 f"{self._counts(pr)}")
+                lines.append("Hinge states are not interpolated between steps: for those at dt itself use "
+                             "New Case to dt.")
+        self.target = r
+        self.t_case_btn.setEnabled(True)
         self.t_out.setText("\n".join(lines))
-        self._show(keep_target=True)
+        self._draw()
         return r
+
+    def make_case_to_dt(self):
+        """A copy of the push that stops at dt (same control, load, start), so its last step is the
+        state at dt; Analyze it, then read it in Hinge Results."""
+        import copy as _copy
+        import math as _m
+        r, name = self.target, self.case.currentText()
+        c = self.doc.model.load_cases.get(name)
+        if r is None or c is None or not self.rows:
+            return None
+        last = self.rows[-1].get("Displacement") or 0.0
+        sign = -1.0 if last < 0 else 1.0
+        total = abs(last) or 1.0
+        n = max(5, int(_m.ceil(max(int(getattr(c, "n_steps", 10)), 1) * r.dt / total)))
+        new = f"{name} to dt"
+        k = 2
+        while new in self.doc.model.load_cases:
+            new = f"{name} to dt ({k})"
+            k += 1
+        nc = _copy.deepcopy(c)
+        nc.name = new
+        nc.target_displacement = sign * r.dt
+        nc.n_steps = n
+        self.doc.edit(lambda m: m.load_cases.__setitem__(new, nc))
+        QtWidgets.QMessageBox.information(self, "New Case to dt",
+                                          f"Case {new!r} made: as {name!r}, to {sign * r.dt:.4g} "
+                                          f"{self.doc.model.units.length} in {n} steps. Run the analysis, then "
+                                          "read its last step in Display > Hinge Results.")
+        return new
 
     def _target_defaults(self, name):
         info = self._modal_of(name) if name else None
-        if info is None:
-            return
-        Ti, c0, cm, *_ = info
-        if c0 is not None:
-            self.t_c0.setValue(c0)
-        self.t_cm.setValue(cm)
+        self._quiet = True
+        try:
+            if info is None:
+                return
+            Ti, c0, cm, *_ = info
+            self.t_c0.setValue(c0 if c0 is not None else 0.0)
+            self.t_cm.setValue(cm)
+        finally:
+            self._quiet = False
 
-    def _show(self, *_, keep_target=False):
+    def _show(self, *_):
+        """The case chosen: its curve, steps and default C0 / Cm; no target yet."""
         name = self.case.currentText()
-        if not keep_target:
-            self.target = None
-            self.t_out.setText("")
-            self._target_defaults(name)
+        self.target = None
+        self.t_case_btn.setEnabled(False)
+        self.t_out.setText("")
+        self._target_defaults(name)
         self.rows = []
+        self.steps_info.setText("")
+        if name:
+            self.rows = self.doc.results.pushover_curve(name)
+            self.steps_info.setText(self._steps_text(name))
+        self._draw()
+
+    def _steps_text(self, name) -> str:
+        """(QA note) the steps of the case and the sub-steps the analysis added, told apart."""
+        res = self.doc.results
+        h = res.cases[name].history if name in getattr(res, "cases", {}) else {}
+        steps = h.get("steps", [])
+        c = self.doc.model.load_cases.get(name)
+        n = int(getattr(c, "n_steps", 0) or 0)
+        drops = int(h.get("drop_substeps", 0) or 0)
+        extra = len(steps) - n if n else 0
+        t = f"{len(steps)} result steps"
+        if n and extra > 0:
+            t += f": {n} steps of the case + {extra} sub-steps"
+            if drops:
+                t += f" ({drops} release hinge strength drops at a held displacement)"
+        elif n:
+            t += f" ({n} steps of the case)"
+        if h.get("failed"):
+            t += f". Stopped early: {h['failed']}"
+        return t + "."
+
+    def _draw(self):
+        name = self.case.currentText()
+        rows = self.rows
         if not name:
             self.plot.set_data([], message="No pushover results: run the analysis with a nonlinear static case "
                                            "(Assign > Frame > Hinges > Auto makes them)")
+            self.table.clear()
+            self.table.setRowCount(0)
             return
         du = _du()
-        rows = self.doc.results.pushover_curve(name)
-        self.rows = rows
         fL = du.factor("coordinates") if du else 1.0
         fF = du.factor("force") if du else 1.0
         xs = [abs((r.get("Displacement") or 0.0)) * fL for r in rows]
         ys = [abs(r.get("BaseForce") or 0.0) * fF for r in rows]
-        lu = du.label("coordinates") if du else ""
-        fu = du.label("force") if du else ""
+        lu = du.label("coordinates") if du else self.doc.model.units.length
+        fu = du.label("force") if du else self.doc.model.units.label("force")
         series = [(xs, ys, QtGui.QColor(30, 90, 200), "")]
         marks = []
-        if self.target is not None:
+        if self.target is not None and rows:
             b, d0 = self.target.bilinear, abs(rows[0].get("Displacement") or 0.0) * fL
             series.append(([d0, d0 + b.Dy * fL, d0 + b.Dd * fL], [0.0, b.Vy * fF, b.Vd * fF],
                            QtGui.QColor(200, 90, 30), "idealised"))
@@ -1463,12 +1686,13 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         t.setRowCount(len(rows))
         t.setHorizontalHeaderLabels(cols)
         for i, (r, x, y) in enumerate(zip(rows, xs, ys)):
-            vals = [str(r.get("Step", i)), f"{x:.4g}", f"{y:.4g}"] + [str(r.get(k, 0)) for k in keys]
+            vals = [str(r.get("Step", i)), _num(x), _num(y)] + [str(r.get(k, 0)) for k in keys]
             for k, s in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(s)
                 it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
-                if keys and k >= 3 and cols[k] in PERF_COLOURS and s != "0":
-                    it.setForeground(PERF_COLOURS[cols[k]])
+                col = STATE_COLOURS.get(cols[k]) or PERF_COLOURS.get(cols[k])
+                if k >= 3 and col is not None and s != "0":
+                    it.setForeground(col)
                 t.setItem(i, k, it)
         t.resizeColumnsToContents()
 
@@ -1477,14 +1701,22 @@ class PushoverCurveDialog(QtWidgets.QDialog):
         self.plot.update()
 
 
+_DOF_WORDS = {"M2": ("Moment", "Rotation"), "M3": ("Moment", "Rotation"), "T": ("Torque", "Twist"),
+              "P": ("Axial force", "Axial deformation"), "V2": ("Shear", "Shear deformation"),
+              "V3": ("Shear", "Shear deformation")}
+
+
 class HingeResultsDialog(QtWidgets.QDialog):
-    """Display > Hinge Results: each hinge's deformation, force, state and range at a step."""
+    """Display > Hinge Results: each hinge's deformation, force, state and range at a step, and
+    the picked hinge's force against its deformation.  21 Dec 2026 (QA H04 / H07): the colours
+    of the shared table (state and range each its own), the units in the headers, moments and
+    rotations named as such, the frame / hinge / DOF / end on the graph."""
 
     def __init__(self, doc, parent=None):
         super().__init__(parent)
         self.doc = doc
         self.setWindowTitle("Hinge Results")
-        self.resize(900, 560)
+        self.resize(940, 600)
         v = QtWidgets.QVBoxLayout(self)
         row = QtWidgets.QHBoxLayout()
         self.case = QtWidgets.QComboBox()
@@ -1499,6 +1731,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         row.addWidget(self.only)
         v.addLayout(row)
         self.summary = QtWidgets.QLabel("")
+        self.summary.setWordWrap(True)
         v.addWidget(self.summary)
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         self.table = QtWidgets.QTableWidget()
@@ -1507,9 +1740,9 @@ class HingeResultsDialog(QtWidgets.QDialog):
         split.addWidget(self.table)
         # (20 Dec 2026, as ETABS's hinge plot) the selected hinge's force against its deformation,
         # step by step, the step shown marked
-        self.plot = XYPlot(min_size=(360, 180))
+        self.plot = XYPlot(min_size=(360, 200))
         split.addWidget(self.plot)
-        split.setSizes([300, 220])
+        split.setSizes([300, 240])
         v.addWidget(split, 1)
         self.rows: List[dict] = []
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
@@ -1535,42 +1768,81 @@ class HingeResultsDialog(QtWidgets.QDialog):
         self.step.blockSignals(False)
         self._show()
 
+    def _units(self, dof):
+        """(deformation unit, force unit, force factor) of a hinge DOF in the display units."""
+        du = _du()
+        fq = "force" if dof in ("P", "V2", "V3") else "moment"
+        fk = du.factor(fq) if du else 1.0
+        fu = du.label(fq) if du else self.doc.model.units.label(fq)
+        du_ = "rad" if dof in ("M2", "M3", "T") else self.doc.model.units.length
+        return du_, fu, fk
+
     def _show(self, *_):
         name = self.case.currentText()
         if not name:
             return
         keep = self._key(self.table.currentRow())
-        rows = self.doc.results.hinge_results(name, self.step.value() - 1 if self.step.isEnabled() else -1)
-        if self.only.isChecked():
-            rows = [r for r in rows if r["State"] not in ("A to B", None, "")]
+        all_rows = self.doc.results.hinge_results(name, self.step.value() - 1 if self.step.isEnabled() else -1)
+        rows = [r for r in all_rows if not HC.elastic(r["State"])] if self.only.isChecked() else all_rows
         self.rows = rows
-        du = _du()
-        fM = du.factor("moment") if du else 1.0
-        cols = ["Frame", "Hinge", "DOF", "End", "Rotation", "Plastic", "Force", "State", "Range"]
+        kinds = {("rot" if r["DOF"] in ("M2", "M3", "T") else "len") for r in rows}
+        moments = {("m" if r["DOF"] in ("M2", "M3", "T") else "f") for r in rows}
+        one = len(kinds) == 1 and len(moments) == 1 and rows
+        if one:
+            d_u, f_u, _k = self._units(rows[0]["DOF"])
+            fw, dw = _DOF_WORDS.get(rows[0]["DOF"], ("Force", "Deformation"))
+            if all(_DOF_WORDS.get(r["DOF"], ("", ""))[0] == fw for r in rows):
+                heads = [f"{dw} ({d_u})", f"Plastic ({d_u})", f"{fw} ({f_u})"]
+            else:
+                heads = [f"Deformation ({d_u})", f"Plastic ({d_u})", f"Force ({f_u})"]
+            cols = ["Frame", "Hinge", "DOF", "End"] + heads + ["State", "Range"]
+        else:
+            cols = ["Frame", "Hinge", "DOF", "End", "Deformation", "Plastic", "Force", "Units", "State", "Range"]
         t = self.table
         t.clear()
         t.setColumnCount(len(cols))
         t.setRowCount(len(rows))
         t.setHorizontalHeaderLabels(cols)
-        counts = {}
         for i, r in enumerate(rows):
-            counts[r["Performance"]] = counts.get(r["Performance"], 0) + 1
-            vals = [r["Frame"], r["Hinge"], r["DOF"], r["End"], f"{r['Deformation']:.5f}",
-                    f"{r['PlasticDeformation']:.5f}", f"{r['Force'] * fM:.4g}", r["State"] or "", r["Performance"] or ""]
+            d_u, f_u, fk = self._units(r["DOF"])
+            vals = [r["Frame"], r["Hinge"], r["DOF"], r["End"], _num(r["Deformation"]), _num(r["PlasticDeformation"]),
+                    _num(r["Force"] * fk)]
+            if not one:
+                vals.append(f"{d_u}, {f_u}")
+            vals += [r["State"] or "", r["Performance"] or ""]
+            yielded = not HC.elastic(r["State"])
             for k, s in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(str(s))
                 it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
-                col = PERF_COLOURS.get(r["Performance"] or "")
-                if col is not None and k == len(vals) - 1:
-                    it.setForeground(col)
+                if k == len(vals) - 2:  # State
+                    it.setForeground(STATE_COLOURS.get(r["State"] or "", ELASTIC_COLOUR) if yielded else ELASTIC_COLOUR)
+                elif k == len(vals) - 1:  # Range: coloured once yielded (elastic: grey)
+                    it.setForeground(PERF_COLOURS.get(r["Performance"] or "", ELASTIC_COLOUR) if yielded
+                                     else ELASTIC_COLOUR)
                 t.setItem(i, k, it)
         t.resizeColumnsToContents()
-        self.summary.setText(", ".join(f"{k}: {v}" for k, v in sorted(counts.items(), key=lambda kv: str(kv[0]))
-                                       if k) or "")
+        self.summary.setText(self._summary(all_rows))
         again = next((i for i in range(len(rows)) if self._key(i) == keep), 0 if rows else -1)
         if again >= 0:
             t.selectRow(again)
         self._plot()
+
+    @staticmethod
+    def _summary(rows) -> str:
+        """The number of hinges: elastic, then each state and each range of the yielded ones."""
+        if not rows:
+            return "No hinges."
+        st = HC.counts("state", rows)
+        pf = HC.counts("performance", rows)
+        n_el = st.get("A to B", 0)
+        parts = [f"{len(rows)} hinges", f"elastic (A to B) {n_el}"]
+        ys = ", ".join(f"{k} {st[k]}" for k in HC.order("state") if st.get(k))
+        yp = ", ".join(f"{k} {pf[k]}" for k in HC.order("performance") if pf.get(k))
+        if ys:
+            parts.append(f"yielded by state: {ys}")
+        if yp:
+            parts.append(f"yielded by range: {yp}")
+        return " \u00b7 ".join(parts)
 
     def _key(self, i):
         if i is None or i < 0 or i >= len(self.rows):
@@ -1598,18 +1870,17 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if key is None:
             self.plot.set_data([], message="Pick a hinge in the table")
             return
-        du = _du()
         dof = key[2]
-        fq = "force" if dof in ("P", "V2", "V3") else "moment"
-        fk = du.factor(fq) if du else 1.0
+        d_u, f_u, fk = self._units(dof)
+        fw, dw = _DOF_WORDS.get(dof, ("Force", "Deformation"))
         pts = self.history(key)
         xs, ys = [p[0] for p in pts], [p[1] * fk for p in pts]
         k = self.step.value() if self.step.isEnabled() else len(pts) - 1
         k = min(max(k, 0), len(pts) - 1)
         r = self.rows[self.table.currentRow()]
-        col = PERF_COLOURS.get(r["Performance"] or "", QtGui.QColor(200, 30, 30))
+        col = (PERF_COLOURS.get(r["Performance"] or "", ELASTIC_COLOUR) if not HC.elastic(r["State"])
+               else ELASTIC_COLOUR)
         marks = [(xs[k], ys[k], f"step {k}", col)]
-        unit = "rad" if dof in ("M2", "M3", "T") else self.doc.model.units.length
-        fu = du.label(fq) if du else self.doc.model.units.label(fq)
-        self.plot.set_data([(xs, ys, QtGui.QColor(30, 90, 200), f"{key[1]} {key[3]}")],
-                           f"Deformation ({unit})", f"Force ({fu})", marks)
+        title = f"{r['Frame']} / {key[1]} / {dof} / {key[3]}"
+        self.plot.set_data([(xs, ys, QtGui.QColor(30, 90, 200), "")], f"{dw} ({d_u})", f"{fw} ({f_u})", marks,
+                           title=title)
