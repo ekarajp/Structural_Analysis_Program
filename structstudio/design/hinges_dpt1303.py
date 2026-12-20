@@ -227,6 +227,64 @@ def member_yield(model, frame: str, dof: str, end: str, table: dict) -> Tuple[fl
     return mn_at(cs, 0.0, th[0]), mn_at(cs, 0.0, th[1])
 
 
+def pm_curve(model, frame: str, dof: str, p_ref: float, n: int = 64, strength=(1.0, 1.0)):
+    """(P (N, compression +, increasing), Mn(P)/Mn(P_ref) of the positive side, of the negative
+    side) of an M2 / M3 hinge of concrete column ``frame`` (its section and bars, phi 1, the
+    strengths times ``strength`` = (f'c, fy) factors): the P-M interaction the hinge follows while pushed (21 Dec 2026).
+    ``p_ref`` (N, compression +): the axial force the hinge's curve is for.  Raises ValueError
+    with the reason (no bars, not concrete, no moment at P_ref)."""
+    from .interaction import NotSupported, column_section, section_point
+    dof = dof.upper()
+    if dof not in ("M2", "M3"):
+        raise ValueError("P-M interaction is for M2 / M3 hinges")
+    try:
+        cs = copy.deepcopy(column_section(model, frame))
+    except NotSupported as exc:
+        raise ValueError(str(exc)) from None
+    cs.fc *= float(strength[0])
+    cs.fy *= float(strength[1])
+    th = (0.0, math.pi) if dof == "M3" else (math.pi / 2, 3 * math.pi / 2)
+    size = max(max(abs(p[0]) for p in cs.outline), max(abs(p[1]) for p in cs.outline))
+    cs_ = [size * 1e-4 * (50.0 / 1e-4) ** (k / (n - 1)) for k in range(n)]  # neutral axis depths
+    sides = []
+    for t in th:
+        pts = []
+        for c in cs_:
+            P, M2, M3, _e = section_point(cs, t, c)
+            pts.append((P, abs(M3 * math.cos(t) + M2 * math.sin(t))))
+        pts.sort()
+        sides.append(pts)
+    P = sorted({round(p, 6) for side in sides for p, _m in side})
+
+    def at(side, x):
+        for (p0, m0), (p1, m1) in zip(side, side[1:]):
+            if p0 <= x <= p1:
+                return m0 if p1 == p0 else m0 + (m1 - m0) * (x - p0) / (p1 - p0)
+        return side[0][1] if x < side[0][0] else side[-1][1]
+    out = []
+    for side in sides:
+        mref = at(side, p_ref)
+        if mref <= 0:
+            raise ValueError(f"no moment capacity at the axial force of the curve ({p_ref / 1e3:.4g} kN)")
+        out.append([at(side, x) / mref for x in P])
+    return P, out[0], out[1]
+
+
+def pm_reference(model, frame: str, prop) -> float:
+    """The axial force (N, compression +) a hinge's curve is for: a table hinge's P/(Ag f'c) x
+    Ag f'c; else its ``pm_p_ref``."""
+    if getattr(prop, "table", None) and getattr(prop, "yield_from_member", False):
+        from .interaction import NotSupported, column_section
+        t = dict(TABLE_DEFAULTS)
+        t.update(prop.table)
+        try:
+            cs = column_section(model, frame)
+        except NotSupported as exc:
+            raise ValueError(str(exc)) from None
+        return float(t["p_ratio"]) * cs.Ag * cs.fc
+    return float(getattr(prop, "pm_p_ref", 0.0) or 0.0) * model.units.factor("force")
+
+
 def generated_hinges(model) -> List[dict]:
     """The hinges whose yield force comes from their member, per frame and place (what the
     analysis will use): [{frame, property, place, dof, My+, My- (model units) or error}]."""
@@ -297,6 +355,8 @@ class AutoOptions:
     beams: bool = True
     columns: bool = True
     replace: bool = True  # the frames' hinges replaced (else added)
+    # (21 Dec 2026) the columns' M2 / M3 hinges follow the axial force while pushed (P-M)
+    pm_columns: bool = True
 
 
 @dataclass
@@ -311,6 +371,8 @@ class AutoHinge:
     params_neg: Optional[Tuple[float, ...]]
     row: str
     notes: List[str] = field(default_factory=list)
+    p_gravity: Optional[float] = None  # a column: its gravity axial force (N, compression +)
+    strength: Tuple[float, float] = (1.0, 1.0)  # (f'c, fy) factors of its section
 
 
 @dataclass
@@ -556,10 +618,17 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
             n2 = list(notes) + [f"P {P / 1e3:.1f} kN (gravity QG), clear height {lu:.2f} m, Vp {Vp / 1e3:.1f} kN, "
                                 f"Vn {Vn / 1e3:.1f} kN (Eq. 7.3-1, k = 1)"]
             for end in ("I", "J"):
-                rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my, my_n, vals, vals, row, n2))
+                rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my, my_n, vals, vals, row, n2,
+                                            p_gravity=P if opt.pm_columns else None,
+                                            strength=(opt.fc_factor, opt.fy_factor)))
     rep.notes.append("expected strength = specified x the factors given; phi = 1 (7.2.2.2)")
-    rep.notes.append("columns: M2 and M3 hinges at the gravity axial force (their interaction while pushed is "
-                     "not followed)")
+    if opt.pm_columns:
+        rep.notes.append("columns: My of M2 and M3 follows the axial force while pushed (P-M interaction of the "
+                         "section and bars, the curve scaled by Mn(P)/Mn(P gravity)); a, b, c and IO, LS, CP stay those "
+                         "of the gravity P/(Ag f'c)")
+    else:
+        rep.notes.append("columns: M2 and M3 hinges at the gravity axial force (their interaction while pushed is "
+                         "not followed)")
     return rep
 
 
@@ -593,9 +662,14 @@ def make_property(model, h: AutoHinge):
         acc_n = (ion, lsn, cpn)
     note = (f"Auto ({SOURCE}): My+ {h.my_pos / 1e3:.1f} kN m" + (f", My- {h.my_neg / 1e3:.1f} kN m" if pts_n else "")
             + f"; {h.row}; " + "; ".join(h.notes))
+    pm = h.p_gravity is not None and h.dof in ("M2", "M3")
+    if pm:
+        note += "; My follows P (P-M)"
     return HingeProperty(h.name, dof=h.dof, points=pts, points_neg=pts_n, force_sf=h.my_pos / fM,
                          deformation_sf=1.0, acceptance=(io, ls, cp), acceptance_neg=acc_n,
-                         hysteresis="Takeda", generated=note)
+                         hysteresis="Takeda", generated=note, pm_interaction=pm,
+                         pm_p_ref=(h.p_gravity / model.units.factor("force")) if pm else 0.0,
+                         pm_strength=tuple(h.strength) if pm else (1.0, 1.0))
 
 
 def apply(model, rep: AutoReport, opt: AutoOptions) -> List[str]:

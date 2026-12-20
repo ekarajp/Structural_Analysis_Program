@@ -852,6 +852,9 @@ class Results:
             if x["dof"] == "PMM":
                 extra = {"P": x["P"] / self.U.factor("force"), "M2": x["M2"] / self.U.factor("moment"),
                          "M3": x["M3"] / self.U.factor("moment"), "R2": x["R2"], "R3": x["R3"]}
+            elif "pm_ratio" in x:  # (21 Dec 2026) a P-M hinge: the axial force (tension +) and My(P)/My_ref
+                extra = {"P": x["pm_axial"] / self.U.factor("force"), "MyRatio": x["pm_ratio"],
+                         "AxialLimit": x.get("pm_beyond", False)}
             out.append({"Frame": el.object, "Element": x["element"], "Hinge": x["name"], "DOF": x["dof"],
                         "End": x["end"], "Deformation": x["deformation"] / dq,
                         "PlasticDeformation": x["plastic_deformation"] / dq,

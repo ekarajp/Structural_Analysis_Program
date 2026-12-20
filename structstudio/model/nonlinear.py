@@ -257,6 +257,9 @@ class HingeProperty:
     # ``fiber_section`` over ``hinge_length`` (0: half the section depth t3)
     fiber_section: Optional[str] = None
     hinge_length: float = q("length", 0.0)
+    # (21 Dec 2026) the fiber section from the member it is assigned to (a concrete column: its
+    # section and bars) instead of a fiber section defined apart
+    fiber_from_member: bool = False
     # (20 Dec 2026) made by the program (Assign > Frame > Hinges > Auto): how - its source and
     # values; "" typed by the user
     generated: str = ""
@@ -284,6 +287,13 @@ class HingeProperty:
     max_force: float = 0.0
     max_force_neg: float = 0.0
     lose_at_max: bool = False
+    # (21 Dec 2026) an M2 / M3 hinge of a concrete column: its yield moment follows the axial force
+    # while the structure is pushed (P-M interaction, isotropic - as ETABS's P-M hinges): the curve
+    # times Mn(P) / Mn(P_ref), Mn from the member's section and bars; P_ref the axial force the curve
+    # is for - a table hinge: P/(Ag f'c) of its row; else ``pm_p_ref`` (compression +)
+    pm_interaction: bool = False
+    pm_p_ref: float = q("force", 0.0)
+    pm_strength: Tuple[float, float] = (1.0, 1.0)  # (f'c, fy) factors of the section (Auto: expected)
 
     @property
     def is_pmm(self) -> bool:
@@ -296,7 +306,8 @@ class HingeProperty:
 
     def convert_units(self, src, dst) -> "HingeProperty":
         out = self._convert_points(src, dst)
-        return dataclasses.replace(out, hinge_length=_conv(self.hinge_length, "length", src, dst))
+        return dataclasses.replace(out, hinge_length=_conv(self.hinge_length, "length", src, dst),
+                                   pm_p_ref=_conv(self.pm_p_ref, "force", src, dst))
 
     def _convert_points(self, src, dst) -> "HingeProperty":
         if self.is_pmm:

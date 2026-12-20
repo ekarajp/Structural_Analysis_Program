@@ -547,8 +547,17 @@ class FrameHinge:
                  acceptance_neg: Optional[Tuple[float, float, float]] = None, yield_deformation_neg: Optional[float] = None,
                  backbone_points_neg: Optional[Sequence[Tuple[float, float]]] = None,
                  state_points: Optional[Sequence[float]] = None, state_points_neg: Optional[Sequence[float]] = None,
-                 brittle: Optional[dict] = None):
+                 brittle: Optional[dict] = None, pm=None):
         self.dof, self.end = dof.upper(), end.upper()
+        # (21 Dec 2026) P-M interaction of an M2 / M3 hinge (isotropic, as ETABS's P-M hinges with
+        # the curve normalised by the yield moment at the present axial force): (P (N, compression
+        # +, increasing), My(P)/My_ref of the positive side, of the negative side); the hinge's
+        # moment is the curve's times the ratio at the element's axial force
+        self.pm = None
+        if pm is not None:
+            P, rp, rn = (np.asarray(x, float) for x in pm)
+            self.pm = (P, rp, rn)
+        self.pm_state = (0.0, 1.0)  # (P compression +, ratio) of the last evaluation
         if (self.dof, self.end) in self._INDEX:
             self.index, self.sign = self._INDEX[(self.dof, self.end)]
             self.local = None
@@ -576,6 +585,29 @@ class FrameHinge:
         self.max_def = 0.0
         self.min_def = 0.0
         self._c_ext = (0.0, 0.0)
+
+    PM_FLOOR = 0.02  # (the ratio kept above this: at the axial capacity the moment tends to 0)
+
+    def pm_ratio(self, Pc: float, positive: bool) -> Tuple[float, float]:
+        """(My(P) / My_ref, its derivative with P) at the axial force Pc (N, compression +)."""
+        P, rp, rn = self.pm
+        r = rp if positive else rn
+        if Pc <= P[0]:
+            return max(float(r[0]), self.PM_FLOOR), 0.0
+        if Pc >= P[-1]:
+            return max(float(r[-1]), self.PM_FLOOR), 0.0
+        k = int(np.searchsorted(P, Pc)) - 1
+        t = (Pc - P[k]) / (P[k + 1] - P[k])
+        val = float(r[k] + t * (r[k + 1] - r[k]))
+        if val <= self.PM_FLOOR:
+            return self.PM_FLOOR, 0.0
+        return val, float((r[k + 1] - r[k]) / (P[k + 1] - P[k]))
+
+    def pm_beyond(self, Pc: float) -> bool:
+        """The axial force at or past the ends of the interaction curve (the section's axial
+        capacity in compression or tension)."""
+        P = self.pm[0]
+        return Pc >= P[-1] or Pc <= P[0]
 
     def yield_of(self, d: float) -> float:
         return self.yield_deformation_neg if (d < 0 and self.yield_deformation_neg is not None) \
@@ -689,6 +721,8 @@ class ElasticHingeFrame(NLFrame):
         self.sgn = np.array([h.sign for h in self.hinges])
         self.max_iters, self.tol = max_iters, tol
         m = len(self.hinges)
+        self.pm_any = any(h.pm is not None for h in self.hinges)
+        self._hdr = np.zeros(m)  # d(hinge force) / d(axial force, compression +) of P-M hinges
         self.Th = np.zeros(m)  # trial hinge deformations (basic sign)
         self.Ch = np.zeros(m)
         self.Cv = np.zeros(6)
@@ -758,18 +792,31 @@ class ElasticHingeFrame(NLFrame):
         X = np.linalg.solve(J, Bh @ K)
         return K - K @ Bh.T @ X
 
-    def _hinge_eval(self, h):
+    def axial_compression(self, v, h) -> float:
+        """The element's axial force (N, compression +) at basic deformations v, hinges h."""
+        vel0 = float(v[0] - (self.Bh.T @ h)[0])
+        return -(float(self.kel[0, 0]) * vel0 + float(self.q0[0]))
+
+    def _hinge_eval(self, h, v=None):
         f = np.zeros(len(h))
         k = np.zeros(len(h))
+        Pc = self.axial_compression(v, h) if (self.pm_any and v is not None) else 0.0
         for n, (hg, s) in enumerate(zip(self.hinges, self.sgn)):
             hg.material.set_trial(np.array([s * h[n]]))
-            f[n] = s * float(hg.material.stress[0])
+            sig = float(hg.material.stress[0])
+            f[n] = s * sig
             k[n] = float(hg.material.tangent[0])
+            if hg.pm is not None and v is not None:
+                r, dr = hg.pm_ratio(Pc, sig >= 0.0)
+                f[n] *= r
+                k[n] *= r
+                self._hdr[n] = s * sig * dr
+                hg.pm_state = (Pc, r)
         return f, k
 
     def _residual(self, v, h):
         K, Bh = self.kel, self.Bh
-        f, kh = self._hinge_eval(h)
+        f, kh = self._hinge_eval(h, v)
         vel = v - Bh.T @ h
         qel = K @ vel + self.q0
         return f - (Bh @ qel + self.ch), f, kh, qel
@@ -885,7 +932,16 @@ class ElasticHingeFrame(NLFrame):
         self._hf, self._hk = f, kh
         vel = v - self.Bh.T @ h
         q = self.kel @ vel + self.q0
-        return q, self._condensed(kh)
+        Kt = self._condensed(kh)
+        if self.pm_any and np.any(self._hdr):
+            # the hinges' moments depend on the axial force (P-M): d f / d v0 = hdr dP/dv0, dP/dv0 =
+            # -k_axial; the tangent gets + K Bh^T J^-1 F_v
+            K, Bh = self.kel, self.Bh
+            Fv = np.zeros((len(h), 6))
+            Fv[:, 0] = self._hdr * (-float(K[0, 0]))
+            J = np.diag(kh) + Bh @ K @ Bh.T
+            Kt = Kt + K @ Bh.T @ np.linalg.solve(J, Fv)
+        return q, Kt
 
     def commit(self):
         for hg, s, h in zip(self.hinges, self.sgn, self.Th):
@@ -916,10 +972,14 @@ class ElasticHingeFrame(NLFrame):
             d = float(s * self.Th[n])
             F = float(hg.material.stress[0]) if hg.material.n else 0.0
             perf = hg.performance_force(d, F) if hg.brittle is not None else hg.performance(d)
-            out.append({"element": self.id, "dof": hg.dof, "end": hg.end, "name": hg.name, "deformation": d,
-                        "force": F, "plastic_deformation": max(0.0, abs(d) - hg.yield_of(d)) * np.sign(d),
-                        "state": hg.state_label(d), "performance": perf,
-                        "max_deformation": hg.max_def, "min_deformation": hg.min_def})
+            row = {"element": self.id, "dof": hg.dof, "end": hg.end, "name": hg.name, "deformation": d,
+                   "force": F, "plastic_deformation": max(0.0, abs(d) - hg.yield_of(d)) * np.sign(d),
+                   "state": hg.state_label(d), "performance": perf,
+                   "max_deformation": hg.max_def, "min_deformation": hg.min_def}
+            if hg.pm is not None:
+                Pc, r = hg.pm_state
+                row.update(force=F * r, pm_axial=-Pc, pm_ratio=r, pm_beyond=bool(hg.pm_beyond(Pc)))
+            out.append(row)
         return out
 
     def response(self):
