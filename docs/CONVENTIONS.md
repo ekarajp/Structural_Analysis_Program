@@ -506,4 +506,18 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   Table 7.2-1, steel members, development / splice and joint rows. A preliminary model: not a
   certified assessment.
 - Display > Static Pushover Curve (base shear against the control displacement, hinge counts per
-  state and range per step) and Display > Hinge Results (state and performance per hinge per step).
+  state and range per step) and Display > Hinge Results (state and performance per hinge per step;
+  the picked hinge's force against its deformation, step by step, the step shown marked - as
+  ETABS's hinge plot).
+- Target displacement, DPT 1303-57 (`design.target_dpt1303`, in the pushover window): the idealised
+  curve of Figure 5.3-1 (first line through the curve at 0.6 Vy, Vy by equal areas up to Dd = the
+  peak or dt, the lower - iterated), Te = Ti sqrt(Ki / Ke) (Eq. 5.3-7, Ti of the push's mode, Ki the
+  curve's first slope), R = Sa / (Vy / W) Cm (Eq. 5.3-9, W = the mass in the direction x g, Cm the
+  mode's effective mass ratio or typed, 1 when Te > 1 s), C1, C2 (soil a = 130 / 90 / 60), C0 =
+  Gamma_1 phi at the control joint (method 1) or typed, Sa typed or from a spectrum function at Te;
+  dt = C0 C1 C2 Sa Te^2 / (4 pi^2) g (Eq. 5.3-8); the hinge counts at the first step reaching dt.
+  Tables 5.3-1 and 5.3-2 are not transcribed (Cm, C0 from the modal analysis or typed). R < 1:
+  C1, C2 as the equations give them, said.
+- Hinges on the deformed shape (Display > Deformed Shape of a nonlinear case, as ETABS): a dot at
+  each hinge past B, the most severe of a place's hinges, coloured B / IO / LS / CP (between B and
+  C, by range), C, D, E (past them); a legend with counts. The shape is the case's last step.

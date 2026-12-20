@@ -266,3 +266,56 @@ def test_define_window_brittle_extra_points_after_e_and_generated(app, monkeypat
                                 geometric_nonlinearity="None")
     res = analyze(m, ["PX"])
     assert any(h["Hinge"] == "H3" for h in res.hinge_results("PX"))
+
+
+# ------------------------------------------------------------------ hinges on the model, hinge plot
+def test_hinge_categories_and_marks_on_the_deformed_shape(app):
+    """(As ETABS) hinges past B drawn on the deformed shape, coloured by state: B / IO / LS / CP
+    between B and C by their range, C, D, E past them; elastic ones not drawn."""
+    from structstudio.app import scene
+    assert scene.hinge_category("A to B", "<IO") is None
+    assert [scene.hinge_category("B to C", p) for p in ("<IO", "IO to LS", "LS to CP", ">CP")] == ["B", "IO", "LS", "CP"]
+    assert [scene.hinge_category(s, "") for s in ("C to D", "D to E", ">E")] == ["C", "D", "E"]
+    p = HingeProperty("HB", "M3", force_sf=100.0, behavior="brittle", max_force_ratio=0.8, lose_at_max=True,
+                      acceptance=(0.5, 0.8, 1.0))
+    m, top = _cant(p)
+    res = _push(m, top, 0.2, n=20)
+    marks = scene.hinge_marks(m, res, "PUSH", scale=1.0)
+    assert len(marks) == 1 and marks[0][0] == "E"
+    # at the base of the cantilever (the hinge at I), on the deformed shape (the base does not move)
+    assert marks[0][1] == pytest.approx([0.0, 0.0, 0.0], abs=1e-9)
+    acts = scene.build_hinge_state_actors(m, res, "PUSH", 1.0)
+    assert len(acts) == 3  # dots, one legend line, the heading
+    # a linear case: nothing
+    assert scene.hinge_marks(m, res, "L", 1.0) == [] if "L" in res.case_names else True
+    # two hinges at one place: one dot, the more severe colour; the legend counts both
+    marks2 = [("B", (0.0, 0.0, 0.0)), ("D", (0.0, 0.0, 0.0))]
+    old = scene.hinge_marks
+    try:
+        scene.hinge_marks = lambda *a, **k: marks2
+        acts = scene.build_hinge_state_actors(m, res, "PUSH", 1.0)
+    finally:
+        scene.hinge_marks = old
+    import vtk
+    dots = [a for a in acts if isinstance(a, vtk.vtkActor)]
+    assert len(dots) == 1 and dots[0].GetProperty().GetColor() == pytest.approx(dict(scene.HINGE_CATEGORIES)["D"])
+    texts = sorted(a.GetInput() for a in acts if hasattr(a, "GetInput"))
+    assert texts == ["B  1", "D  1", "Hinges"]
+
+
+def test_hinge_results_window_plots_the_picked_hinge(app):
+    from structstudio.app import hinge_dialogs as HG
+    from structstudio.app.document import Document
+    p = HingeProperty("HP", "M3", points=[(0.0, 1.0), (0.5, 1.0)], force_sf=100.0, deformation_sf=1.0,
+                      drop_after_e=False)
+    m, top = _cant(p)
+    doc = Document(m)
+    doc.results = _push(m, top, 0.2, n=10)
+    d = HG.HingeResultsDialog(doc)
+    assert d.table.rowCount() == 1 and d.table.currentRow() == 0
+    xs, ys, _c, _n = d.plot.series[0]
+    assert len(xs) == 11 and xs[0] == 0.0
+    assert max(abs(y) for y in ys) == pytest.approx(100.0, rel=1e-6)
+    assert d.plot.marks[0][2] == "step 10"
+    d.step.setValue(3)
+    assert d.plot.marks[0][2] == "step 3"

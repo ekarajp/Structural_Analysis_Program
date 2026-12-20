@@ -3484,6 +3484,120 @@ def _deformed_positions(model: Model, results, case: str):
     return pos, scale
 
 
+# ---------------------------------------------------------------- hinges on the deformed shape
+# (20 Dec 2026, owner: as ETABS - hinges drawn on the deformed shape, coloured by their state;
+# a hinge still elastic (A to B) is not drawn).  Categories, least to most severe:
+HINGE_CATEGORIES = (("B", (0.85, 0.30, 0.75)), ("IO", (0.15, 0.30, 0.85)), ("LS", (0.10, 0.75, 0.85)),
+                    ("CP", (0.15, 0.65, 0.25)), ("C", (0.95, 0.85, 0.10)), ("D", (0.98, 0.55, 0.10)),
+                    ("E", (0.85, 0.10, 0.10)))
+
+
+def hinge_category(state: str, performance: str) -> Optional[str]:
+    """The colour category of a hinge: B, IO, LS, CP between B and C (by its range), C, D, E past
+    them; None while elastic."""
+    s = (state or "").strip()
+    if s in ("", "A to B"):
+        return None
+    if s == "C to D":
+        return "C"
+    if s == "D to E":
+        return "D"
+    if s == ">E":
+        return "E"
+    return {"<IO": "B", "IO to LS": "IO", "LS to CP": "LS", ">CP": "CP"}.get(performance or "", "B")
+
+
+def hinge_marks(model: Model, results, case: str, scale: float, frames: Optional[set] = None):
+    """[(category, xyz)] of the hinges of a nonlinear case on its deformed shape (the shape's
+    scale; the hinge at its element end, on the rigid end offset)."""
+    try:
+        rows = results.hinge_results(case)
+    except Exception:  # (no hinge results: not a nonlinear case)
+        return []
+    if not rows:
+        return []
+    am = results.am
+    Lf = results.U.factor("length")
+    X = _mesh_arrays(am).X / Lf
+    D = np.asarray(_shown_displacements(results, case), float)
+    out = []
+    for r in rows:
+        if frames is not None and r["Frame"] not in frames:
+            continue
+        cat = hinge_category(r.get("State"), r.get("Performance"))
+        if cat is None:
+            continue
+        el = am.frames[r["Element"]]
+        n, off = (el.node_i, el.offset_i) if r.get("End", "I") == "I" else (el.node_j, getattr(el, "offset_j", 0.0))
+        xyz = X[n] + scale * D[n, :3] + np.asarray(off, float) / Lf
+        out.append((cat, xyz))
+    return out
+
+
+def build_hinge_state_actors(model: Model, results, case: str, scale: float,
+                             frames: Optional[set] = None) -> List[vtk.vtkProp]:
+    """Dots at the hinges of a nonlinear case on its deformed shape, coloured by state, and a
+    legend of the categories shown (with how many)."""
+    marks = hinge_marks(model, results, case, scale, frames)
+    if not marks:
+        return []
+    out: List[vtk.vtkProp] = []
+    colours = dict(HINGE_CATEGORIES)
+    counts = {}
+    for cat, _ in marks:
+        counts[cat] = counts.get(cat, 0) + 1
+    # one dot per place, the most severe of the hinges there (M2 and M3 at a column end)
+    order = [c for c, _ in HINGE_CATEGORIES]
+    worst = {}
+    for cat, xyz in marks:
+        k = tuple(np.round(np.asarray(xyz, float), 9))
+        if k not in worst or order.index(cat) > order.index(worst[k][0]):
+            worst[k] = (cat, xyz)
+    for cat, col in HINGE_CATEGORIES:
+        pts = [xyz for c, xyz in worst.values() if c == cat]
+        if not pts:
+            continue
+        poly = vtk.vtkPolyData()
+        poly.SetPoints(_points(np.asarray(pts, float)))
+        verts = vtk.vtkCellArray()
+        for i in range(len(pts)):
+            verts.InsertNextCell(1)
+            verts.InsertCellPoint(i)
+        poly.SetVerts(verts)
+        mp = vtk.vtkPolyDataMapper()
+        mp.SetInputData(poly)
+        act = vtk.vtkActor()
+        act.SetMapper(mp)
+        act.GetProperty().SetColor(*col)
+        act.GetProperty().SetPointSize(11)
+        act.GetProperty().RenderPointsAsSpheresOn()
+        act.GetProperty().SetLighting(False)
+        out.append(act)
+    # legend (bottom left): one line per category shown, most severe on top
+    y = 0.03
+    for cat, col in HINGE_CATEGORIES:
+        if cat not in counts:
+            continue
+        txt = vtk.vtkTextActor()
+        txt.SetInput(f"{cat}  {counts[cat]}")
+        tp = txt.GetTextProperty()
+        tp.SetColor(*col)
+        tp.SetFontSize(14)
+        tp.BoldOn()
+        txt.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
+        txt.SetPosition(0.01, y)
+        out.append(txt)
+        y += 0.035
+    head = vtk.vtkTextActor()
+    head.SetInput("Hinges")
+    head.GetTextProperty().SetColor(*COLORS["text"])
+    head.GetTextProperty().SetFontSize(14)
+    head.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
+    head.SetPosition(0.01, y)
+    out.append(head)
+    return out
+
+
 def reaction_shown(row: dict, comp: str) -> float:
     """The reaction drawn and labelled from a Joint reactions row: of a two-valued case the
     larger of its maximum and minimum, with its sign (the maximum alone would hide a

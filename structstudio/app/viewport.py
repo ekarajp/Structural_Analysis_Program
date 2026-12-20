@@ -3000,6 +3000,9 @@ class ModelViewport(QtWidgets.QWidget):
                     if contour:
                         actors = [a for a in actors if not isinstance(a, vtk.vtkScalarBarActor)]
                     self._overlay_actors += actors
+                    if rd.display_mode is None:  # hinges of a nonlinear case, coloured by state (as ETABS)
+                        self._overlay_actors += scene.build_hinge_state_actors(self.doc.model, res, rd.display_case,
+                                                                               _, frames=fr)
                 if rd.display_diagram and rd.display_mode is None:
                     if rd.display_diagram in SHELL_COMPONENTS:
                         actors, _ = scene.build_contour_actors(self.doc.model, res, rd.display_case,
