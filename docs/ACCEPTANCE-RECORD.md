@@ -4,8 +4,8 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 
 ## Build and machine
 
-- Build: Structural Studio 0.1.0, build `f3a5c4526ba7`
-- Recorded: 2026-12-20T18:53:44+07:00
+- Build: Structural Studio 0.1.0, build `0c662f1b22ce`
+- Recorded: 2026-12-20T19:29:27+07:00
 - System: Linux 6.18.44-fc-v3140 (x86_64)
 - Python: 3.13.18
 - Solver: SciPy SuperLU (single thread)
@@ -22,7 +22,7 @@ OK     openpyxl: 3.1.5
 OK     pypdf: 6.17.0
 note   pypardiso: not installed (ModuleNotFoundError): the faster solver; without it the SciPy solver is used
 note   pyodbc: not installed (ModuleNotFoundError): Access databases; other files need nothing
-OK     Program: Structural Studio 0.1.0, build f3a5c4526ba7 - /home/claude/studio/structstudio
+OK     Program: Structural Studio 0.1.0, build 0c662f1b22ce - /home/claude/studio/structstudio
 OK     Program files: whole
 OK     Program folder: all of the program is read from its own folder
 note   Kind of copy: a source folder under version control (a development copy)
@@ -37,12 +37,12 @@ This checks this machine; it is not the test of a clean installation.
 
 ## Tests
 
-From `full61.xml`: 3774 passed, 0 failed, 352 skipped (4126 in all, 24.7 min of test time).
+From `full62.xml`: 3781 passed, 0 failed, 352 skipped (4133 in all, 24.5 min of test time).
 
 | Folder | Passed | Failed | Skipped |
 |---|---|---|---|
 | `(a file not collected)` | 0 | 0 | 1 |
-| `tests/unit` | 3609 | 0 | 346 |
+| `tests/unit` | 3616 | 0 | 346 |
 | `tests/verification` | 150 | 0 | 5 |
 | `tests/xcheck` | 15 | 0 | 0 |
 
