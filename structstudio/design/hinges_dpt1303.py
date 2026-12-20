@@ -634,22 +634,89 @@ class CaseOptions:
     th_function: str = ""  # "" : no time history case
     th_scale: float = 1.0  # (the function's values times this, in g)
     th_directions: Tuple[str, ...] = ("X",)
+    # (21 Dec 2026, QA H02) the control joint: "" = the one DPT 1303-57 5.3.3.2.3 suggests
+    # (control_point_info), else this joint
+    control: str = ""
 
 
-def control_point(model) -> Optional[str]:
-    """The joint at the roof nearest the centre of the roof's joints (DPT 1303-57 5.3.3.2.3: the
-    control node at the centre of mass of the roof level; the joints' centre taken for it)."""
+def _roof_joints(model):
+    """(the joints the frames use at the highest level, that level's z)."""
     used = set()
     for f in model.frames.values():
         used.update((f.point_i, f.point_j))
-    pts = [model.points[p] for p in used if p in model.points]
+    pts = [model.points[p] for p in sorted(used) if p in model.points]
     if not pts:
-        return None
+        return [], None
     zt = max(p.z for p in pts)
-    top = [p for p in pts if abs(p.z - zt) <= 1e-6 * max(1.0, abs(zt))]
+    tol = 1e-6 * max(1.0, abs(zt))
+    return [p for p in pts if abs(p.z - zt) <= tol], zt
+
+
+def roof_centre(model, use_mass: bool = True):
+    """(cx, cy, how) at the roof level (DPT 1303-57 5.3.3.2.3: the control node at the centre of
+    mass of the roof level).  The lumped masses of the analysis model's nodes at that level
+    (the model's mass source) when it can be built and has mass there; else the centre of the
+    roof joints, said in ``how``."""
+    top, zt = _roof_joints(model)
+    if not top:
+        return None
+    if use_mass:
+        try:
+            import numpy as np
+            from ..engine.assembly import Assembler
+            from ..mesh.mesher import build_analysis_model
+            am = build_analysis_model(model)
+            M = Assembler(am).mass_full()
+            X = np.asarray(am.coords(), float)
+            nodes = [am.point_to_node[p.name] for p in top if p.name in am.point_to_node]
+            if nodes:
+                zr = float(np.mean(X[nodes, 2]))
+                span = float(np.ptp(X[:, 2])) or 1.0
+                at = np.where(np.abs(X[:, 2] - zr) <= 1e-6 * max(span, abs(zr), 1.0))[0]
+                mx = np.asarray(M[0::6], float)[at]
+                tot = float(mx.sum())
+                if tot > 0:
+                    cxa = float((mx * X[at, 0]).sum() / tot)
+                    cya = float((mx * X[at, 1]).sum() / tot)
+                    Lf = model.units.factor("length")  # (the analysis model is in SI)
+                    cx, cy = cxa / Lf, cya / Lf
+                    return cx, cy, "centre of mass of the roof level (the model's mass)"
+        except Exception:  # noqa: BLE001 (no analysis model: the joints' centre below)
+            pass
     cx = sum(p.x for p in top) / len(top)
     cy = sum(p.y for p in top) / len(top)
-    return min(top, key=lambda p: (p.x - cx) ** 2 + (p.y - cy) ** 2).name
+    return cx, cy, "centre of the roof joints (no mass found at the roof)"
+
+
+def control_point_info(model, use_mass: bool = True) -> Optional[dict]:
+    """The control joint DPT 1303-57 5.3.3.2.3 suggests: the roof joint nearest the roof's
+    centre of mass, and why - {name, x, y, z, cx, cy, how, distance, tied}.  Ties broken the
+    same way every time (21 Dec 2026, QA H02: a set's order made R0 or R6 by the hash seed):
+    the nearest, then the smallest x, then y, then the name.  ``tied``: the other joints as
+    near (the user may choose)."""
+    top, zt = _roof_joints(model)
+    if not top:
+        return None
+    c = roof_centre(model, use_mass)
+    cx, cy, how = c
+    ext = max([abs(p.x) for p in top] + [abs(p.y) for p in top] + [1.0])
+    tol = 1e-9 * ext
+
+    def d(p):
+        return math.hypot(p.x - cx, p.y - cy)
+    dmin = min(d(p) for p in top)
+    near = [p for p in top if d(p) - dmin <= tol]
+    near.sort(key=lambda p: (round(p.x / tol) if tol else p.x, round(p.y / tol) if tol else p.y, p.name))
+    best = near[0]
+    return {"name": best.name, "x": best.x, "y": best.y, "z": best.z, "cx": cx, "cy": cy, "how": how,
+            "distance": d(best), "tied": [p.name for p in near[1:]]}
+
+
+def control_point(model, use_mass: bool = True) -> Optional[str]:
+    """The joint at the roof nearest its centre of mass (DPT 1303-57 5.3.3.2.3), the same one
+    every time (:func:`control_point_info`)."""
+    info = control_point_info(model, use_mass)
+    return info["name"] if info else None
 
 
 def setup_cases(model, opt: CaseOptions) -> List[str]:
@@ -668,7 +735,7 @@ def setup_cases(model, opt: CaseOptions) -> List[str]:
     model.load_cases[opt.gravity] = NonlinearStaticCase(opt.gravity, gravity_case_loads(model), control="Load",
                                                         n_steps=10)
     made.append(opt.gravity)
-    cp = control_point(model)
+    cp = opt.control if opt.control and opt.control in model.points else control_point(model)
     if cp is None:
         return made
     zs = [model.points[p].z for f in model.frames.values() for p in (f.point_i, f.point_j) if p in model.points]
