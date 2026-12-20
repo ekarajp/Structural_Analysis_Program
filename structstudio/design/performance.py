@@ -482,6 +482,11 @@ def check(model, results, case: str, step: int, level: int,
                                                                        if k in hp.table}}
             if not info.get("standard") or ef is None:
                 continue
+            if str(info.get("member", "")).startswith("steel"):  # (22 Dec 2026)
+                w = "steel: shear not checked (ASCE 41 9.4.2.3 by AISC 360 Chapter G - not in the set read)"
+                if w not in mnotes:
+                    mnotes.append(w)
+                continue
             k = 0 if r["End"] == "I" else 1
             V = abs(float(ef[k][1 if r["DOF"] == "M3" else 2])) * fF
             N = -float(ef[k][0]) * fF  # (the station forces: CSI convention, compression -)

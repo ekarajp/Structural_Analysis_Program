@@ -381,6 +381,10 @@ class AutoOptions:
     # (22 Dec 2026) ASCE 41-13 Table 10-11: the columns' transverse reinforcement details - "135" (ACI 318
     # conforming seismic details with 135-degree hooks), "90" (closed hoops with 90-degree hooks), "other"
     asce_detail: str = "135"
+    # (22 Dec 2026) steel members (ASCE 41-13 Table 9-6, 41-17 Table 9-7.1): Fye = fy x this (Table 9-3 of the
+    # edition: 1.10 for a material not listed) and K of PCL (41-13: AISC 360-10 E3)
+    steel_factor: float = 1.10
+    steel_k: float = 1.0
 
 
 @dataclass
@@ -408,15 +412,19 @@ class AutoReport:
     notes: List[str] = field(default_factory=list)
 
 
-def gravity_case_loads(model) -> Dict[str, float]:
-    """QG = 1.1 (QD + QL), QL 25 % of the unreduced live load (5.2.8, Eq. 5.2-4): {pattern: scale}."""
+def gravity_case_loads(model, standard: str = "") -> Dict[str, float]:
+    """QG = 1.1 (QD + QL), QL 25 % of the unreduced live load (5.2.8, Eq. 5.2-4): {pattern: scale}.
+    (22 Dec 2026) ASCE 41-17: Eq. 7-3, QG = QD + QL + QS (QL 25 % of the unreduced live load, QS the snow)."""
     out = {}
+    e17 = standard == "ASCE 41-17"
     for n, p in model.load_patterns.items():
         t = p.type
         if t in ("Dead", "SuperDead"):
-            out[n] = 1.1
+            out[n] = 1.0 if e17 else 1.1
         elif t in ("Live", "ReducibleLive", "RoofLive"):
-            out[n] = 1.1 * 0.25
+            out[n] = 0.25 if e17 else 1.1 * 0.25
+        elif e17 and t == "Snow":
+            out[n] = 1.0
     return out
 
 
@@ -480,9 +488,20 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
     1998-3: by its Annex A (hinges_en1998_3)."""
     if str(getattr(opt, "standard", SOURCE)).startswith("EN"):
         from . import hinges_en1998_3 as EN
-        return EN.auto_hinges(model, frames, opt, grav)
+
+        def _steel(f):
+            fr = model.frames.get(f)
+            sec = model.frame_sections.get(fr.section) if fr is not None else None
+            mat = model.materials.get(sec.material) if sec is not None else None
+            return fr is not None and fr.type in ("Beam", "Column") and mat is not None and (
+                getattr(mat, "type", "") or "").lower() == "steel"
+        st = [f for f in frames if _steel(f)]
+        rep = EN.auto_hinges(model, [f for f in frames if f not in st], opt, grav)
+        if st:
+            _steel_hinges(model, st, opt, "EN 1998-3", grav, rep)
+        return rep
     std = str(getattr(opt, "standard", SOURCE))
-    asce = std if std in ("ASCE 41-06", "ASCE 41-13") else None
+    asce = std if std in ("ASCE 41-06", "ASCE 41-13", "ASCE 41-17") else None
     from . import hinges_asce41 as A41
     from ..model.beam_lines import beam_lines
     from .interaction import ColumnSection, NotSupported, column_section
@@ -496,6 +515,16 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
     for f in frames:
         if f in model.frames and model.frames[f].type not in ("Beam", "Column"):
             rep.skipped.append((f, f"a {model.frames[f].type.lower()}: hinges of beams and columns only"))
+    # (22 Dec 2026) steel beams and columns: ASCE 41-13 Table 9-6 / 41-17 Table 9-7.1 (hinges_steel41)
+    def is_steel(f):
+        sec = model.frame_sections.get(model.frames[f].section)
+        mat = model.materials.get(sec.material) if sec is not None else None
+        return mat is not None and (getattr(mat, "type", "") or "").lower() == "steel"
+    steel = [f for f in beams + cols if is_steel(f)]
+    beams = [f for f in beams if f not in steel]
+    cols = [f for f in cols if f not in steel]
+    if steel:
+        _steel_hinges(model, steel, opt, std, grav, rep)
     lines = beam_lines(model, beams) if beams else []
 
     def fs_of(f):
@@ -667,6 +696,19 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
                 extra.append(f"Vn {Vn / 1e3:.1f} kN (Eq. 6-4, k = 1); P/Po {P / po:.3g}" if po > 0 else "")
                 if forced:
                     extra.append("force-controlled (no plastic rotation given): check its shear as force-controlled")
+            elif asce == "ASCE 41-17":
+                spiral = getattr(r, "ties_kind", "") == "spiral" and (sec.shape == "Circular" or sec.shape.endswith(
+                    "Pipe"))
+                v0 = A41.vcol0_17(av, fyt, d, s, cs.fc, lu / (2 * d), P, Ag)
+                try:
+                    vals, row = A41.column_params_17(p_ratio, rho_t, Vp / v0 if v0 > 0 else math.inf, cs.fc, fyt,
+                                                     spiral, opt.asce_detail == "135")
+                except ValueError as exc:
+                    rep.skipped.append((f, f"{dof}: {exc}"))
+                    continue
+                extra.append(f"VyE {Vp / 1e3:.1f} kN ((My+ + My-)/clear height), VCol0E {v0 / 1e3:.1f} kN (Eq. 10-3, "
+                             "k_nl 1, expected strengths); NUD = the gravity axial force of Eq. 7-3 (Eq. 7-34, with "
+                             "the lateral forces, not worked out); rho_t = Av/(bw s)")
             elif asce == "ASCE 41-13":
                 vo = A41.vo_eq(av, fyt, d, s, cs.fc, lu / (2 * d), P, Ag)
                 cond, why = A41.condition_13(Vp / vo if vo > 0 else math.inf, opt.asce_detail, rho_t,
@@ -690,7 +732,14 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
     if asce:
         rep.notes.append(f"{asce} ({A41.TABLES[asce]}): expected strength = specified x the factors given "
                          f"(Table {'6-4' if asce.endswith('06') else '10-1'}: 1.50 f'c, 1.25 fy from lower-bound "
-                         "values); gravity axial force from QG of DPT 1303-57 5.2.8 (1.1 (QD + 0.25 QL))")
+                         "values); gravity axial force from "
+                         + ("QG of Eq. 7-3 (QD + QL + QS, QL 25 % of the unreduced live load)" if asce == "ASCE 41-17"
+                            else "QG of DPT 1303-57 5.2.8 (1.1 (QD + 0.25 QL))"))
+        if asce == "ASCE 41-17":
+            rep.notes.append("41-17 columns: Table 10-8 (10-9 for circular columns with spirals); not controlled by "
+                             "inadequate development or splicing (not detected); ties anchored in the core when the "
+                             "details are 135-degree hooks (else rho_t <= 0.0075). rho_t taken as Av/(bw s), as the "
+                             "words of its definition (p. 66 also prints Av/(bd))")
         if asce == "ASCE 41-13":
             rep.notes.append(f"Table 10-11 details of the columns' hoops: {opt.asce_detail}"
                              + ("-degree hooks" if opt.asce_detail != "other" else " (lap-spliced and others)"))
@@ -704,6 +753,73 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
         rep.notes.append("columns: M2 and M3 hinges at the gravity axial force (their interaction while pushed is "
                          "not followed)")
     return rep
+
+
+def _steel_hinges(model, frames, opt, std, grav, rep):
+    """(22 Dec 2026) The hinges of steel I beams (M3) and columns (M3, M2) by ASCE 41-13 Table 9-6 or 41-17
+    Table 9-7.1 (hinges_steel41); other standards have no steel table here: skipped, saying so."""
+    from . import hinges_steel41 as S41
+    if std not in S41.EDITIONS:
+        why = {"ASCE 41-06": "ASCE 41-06 Table 5-6 needs AISC LRFD 1999 / AISC 341-02, not in the set read",
+               "EN 1998-3": "EN 1998-3 Annex B (steel) is not in the set read"}.get(
+            std, f"{std} has no table for steel beams and columns")
+        for f in frames:
+            rep.skipped.append((f, f"steel: {why}"))
+        return
+    U = model.units
+    Lf = U.factor("length")
+    for f in frames:
+        fr = model.frames[f]
+        sec = model.frame_sections.get(fr.section)
+        mat = model.materials.get(sec.material) if sec is not None else None
+        try:
+            s = S41.i_section(model, sec, mat)
+        except S41.SteelRefused as exc:
+            rep.skipped.append((f, f"steel: {exc}"))
+            continue
+        Fye = s.fy * opt.steel_factor
+        L = _length(model, f) * Lf
+        ef = None
+        if grav is not None:
+            try:
+                ef = grav.frame_end_forces(f, "__QG")
+            except Exception:  # noqa: BLE001
+                ef = None
+        if ef is not None:
+            n_i, n_j = float(ef[0][0]), float(ef[1][0])  # (CSI P: tension +)
+            comp = max(-n_i, -n_j)
+            P = comp if comp > 0 else -max(n_i, n_j)  # compression +, tension -
+            P *= U.factor("force")
+        else:
+            P = 0.0
+        info = {"standard": std, "member": "steel " + fr.type.lower(), "factors": [1.0, opt.steel_factor]}
+        notes = [f"Fye {Fye / 1e6:.0f} MPa (fy x {opt.steel_factor:g}, Table 9-3)", f"L {L:.3g} m (joint to joint)"]
+        if fr.type == "Beam":
+            dofs = (("M3", "33"),)
+        else:
+            dofs = (("M3", "33"), ("M2", "22"))
+            notes.append(f"P {P / 1e3:.1f} kN (gravity" + (", Eq. 7-3)" if std == "ASCE 41-17" else ")"))
+        for dof, axis in dofs:
+            try:
+                if fr.type == "Beam":
+                    my, vals, row = (S41.beam_13 if std == "ASCE 41-13" else S41.beam_17)(s, Fye, L, axis)
+                elif std == "ASCE 41-13":
+                    pcl, pnote = S41.pcl_360_10(s, opt.steel_k * L, opt.steel_k * L)
+                    my, vals, row = S41.column_13(s, Fye, L, P, pcl, axis)
+                    row += "; " + pnote + f", K {opt.steel_k:g}"
+                else:
+                    my, vals, row = S41.column_17(s, Fye, L, P, axis)
+            except S41.SteelRefused as exc:
+                rep.skipped.append((f, f"{dof}: {exc}"))
+                continue
+            for end in ("I", "J"):
+                rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my, my, vals, vals, row, list(notes),
+                                            p_gravity=None, strength=(1.0, opt.steel_factor), source=std,
+                                            info=dict(info)))
+    rep.notes.append(f"{std} steel ({S41.TABLES[std]}): I sections; Fye = fy x {opt.steel_factor:g} (Table 9-3, 1.10 "
+                     "for a material not listed); B-C flat (3 % hardening permitted, not used); the axial force of "
+                     "the gravity analysis (the hinge does not follow it while pushed)"
+                     + ("; PCL by AISC 360-10 E3 (phi 1, FyLB = fy)" if std == "ASCE 41-13" else ""))
 
 
 def _length(model, f):
@@ -741,7 +857,8 @@ def make_property(model, h: AutoHinge):
         note += "; My follows P (P-M)"
     return HingeProperty(h.name, dof=h.dof, points=pts, points_neg=pts_n, force_sf=h.my_pos / fM,
                          deformation_sf=1.0, acceptance=(io, ls, cp), acceptance_neg=acc_n,
-                         hysteresis="Takeda", generated=note, pm_interaction=pm,
+                         hysteresis="Kinematic" if str((h.info or {}).get("member", "")).startswith("steel")
+                         else "Takeda", generated=note, pm_interaction=pm,
                          pm_p_ref=(h.p_gravity / model.units.factor("force")) if pm else 0.0,
                          pm_strength=tuple(h.strength) if pm else (1.0, 1.0),
                          source_info=dict(h.info) if h.info else {"standard": h.source.split(" Annex")[0],

@@ -38,7 +38,7 @@ from __future__ import annotations
 import math
 from typing import Dict, Tuple
 
-EDITIONS = ("ASCE 41-06", "ASCE 41-13")
+EDITIONS = ("ASCE 41-06", "ASCE 41-13", "ASCE 41-17")
 PSI_PER_MPA = 145.0377377  # psi in 1 MPa: V/(bw d sqrt f'c) in psi = (in MPa) x sqrt(145.04)
 PSI_INDEX = math.sqrt(PSI_PER_MPA)
 DETAILS = ("135", "90", "other")  # Table 10-11 columns
@@ -111,6 +111,21 @@ T10_8_III = {
     (0.1, 0.0005): (0.0, 0.006, 0.0, 0.0, 0.005, 0.006),
     (0.6, 0.0005): (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
 }
+# ---------------------------------------------------------------- ASCE/SEI 41-17
+# (read 22 Dec 2026 from ASCE-41-17.pdf p. 197, the page turned; Errata 1-4 change nothing in it) Table 10-7:
+# the same conditions and, row by row, the same numbers as 41-13's - transcribed apart, not borrowed
+T10_7_FLEX_17 = {
+    (0.0, True, 3): (0.025, 0.05, 0.2, 0.010, 0.025, 0.05),
+    (0.0, True, 6): (0.02, 0.04, 0.2, 0.005, 0.02, 0.04),
+    (0.5, True, 3): (0.02, 0.03, 0.2, 0.005, 0.02, 0.03),
+    (0.5, True, 6): (0.015, 0.02, 0.2, 0.005, 0.015, 0.02),
+    (0.0, False, 3): (0.02, 0.03, 0.2, 0.005, 0.02, 0.03),
+    (0.0, False, 6): (0.01, 0.015, 0.2, 0.0015, 0.01, 0.015),
+    (0.5, False, 3): (0.01, 0.015, 0.2, 0.005, 0.01, 0.015),
+    (0.5, False, 6): (0.005, 0.01, 0.2, 0.0015, 0.005, 0.01),
+}
+T10_7_SHEAR_17 = {True: (0.0030, 0.02, 0.2, 0.0015, 0.01, 0.02), False: (0.0030, 0.01, 0.2, 0.0015, 0.005, 0.01)}
+
 # Table 10-11: (Vp/Vo row, detail) -> condition
 T10_11 = {
     ("<=0.6", "135"): "i", ("<=0.6", "90"): "ii", ("<=0.6", "other"): "ii",
@@ -144,12 +159,13 @@ def beam_params(edition: str, rho_ratio: float, conforming: bool, v_psi: float, 
                 shear_controlled: bool = False, s_over_d: float = 0.0) -> Tuple[Tuple[float, ...], str]:
     """((a, b, c, IO, LS, CP), the row) of Table 6-7 (41-06) or 10-7 (41-13)."""
     old = edition == "ASCE 41-06"
-    tab = "Table 6-7" if old else "Table 10-7"
+    e17 = edition == "ASCE 41-17"
+    tab = "Table 6-7" if old else ("41-17 Table 10-7" if e17 else "Table 10-7")
     if shear_controlled:
         close = s_over_d <= 0.5 + 1e-9
-        vals = (T6_7_SHEAR if old else T10_7_SHEAR)[close]
+        vals = (T6_7_SHEAR if old else T10_7_SHEAR_17 if e17 else T10_7_SHEAR)[close]
         return _acc(vals, edition, primary), f"{tab} ii (shear), stirrups {'<=' if close else '>'} d/2"
-    T = T6_7_FLEX if old else T10_7_FLEX
+    T = T6_7_FLEX if old else T10_7_FLEX_17 if e17 else T10_7_FLEX
     tr, tv = _t(rho_ratio, 0.0, 0.5), _t(v_psi, 3.0, 6.0)
     lo = _mix(T[(0.0, conforming, 3)], T[(0.0, conforming, 6)], tv)
     hi = _mix(T[(0.5, conforming, 3)], T[(0.5, conforming, 6)], tv)
@@ -237,4 +253,56 @@ def po_aci(fc: float, Ag: float, Ast: float, fy: float) -> float:
     return 0.85 * fc * (Ag - Ast) + fy * Ast
 
 
-TABLES: Dict[str, str] = {"ASCE 41-06": "Tables 6-7, 6-8", "ASCE 41-13": "Tables 10-7, 10-8, 10-11"}
+def vcol0_17(av: float, fyt: float, d: float, s: float, fc: float, m_vd: float, Nug: float, Ag: float,
+             lam: float = 1.0) -> float:
+    """VCol0 of ASCE 41-17 Eq. 10-3.si (k_nl = 1), SI (N, Pa, m): alpha_Col Av fyt d / s + lambda (0.5
+    sqrt(f'c) / (M/Vd) sqrt(1 + Nug / (0.5 Ag sqrt(f'c)))) 0.8 Ag, f'c in MPa there; M/Vd within 2 to 4;
+    alpha_Col 1.0 for s/d <= 0.75, 0 for s/d >= 1.0, linear between; Nug compression (0 in tension)."""
+    sq = math.sqrt(fc / 1e6)
+    mvd = min(max(m_vd, 2.0), 4.0)
+    Nug = max(Nug, 0.0)
+    sd = s / d if d > 0 and s > 0 else math.inf
+    alpha = 1.0 - _t(sd, 0.75, 1.0)
+    vs = alpha * av * fyt * d / s if s > 0 else 0.0
+    return vs + lam * (0.5 * sq / mvd * math.sqrt(1.0 + Nug / (0.5 * Ag * sq * 1e6))) * 0.8 * Ag * 1e6
+
+
+def column_params_17(n_ud: float, rho_t: float, vy_v0: float, fc: float, fyt: float, spiral: bool = False,
+                     anchored: bool = True) -> Tuple[Tuple[float, ...], str]:
+    """((a, b, c, IO, LS, CP), the row) of ASCE 41-17 Table 10-8 (or 10-9: circular with spirals / seismic
+    hoops), columns not controlled by inadequate development or splicing (read from p. 198-199):
+    a = 0.042 - 0.043 n + 0.63 rho_t - 0.023 VyE/VCol0E >= 0 (10-9: 0.06 - 0.06 n + 1.3 rho_t - 0.037 V);
+    b = 0.5 (10-9: 0.65) / (5 + n / 0.8 / rho_t f'cE / fytE) - 0.01 >= a for n <= 0.5, reduced linearly to 0
+    at n = 0.7 but not below a (note a); c = 0.24 - 0.4 n >= 0; IO 0.15 a <= 0.005, LS 0.5 b, CP 0.7 b with
+    n not below 0.1 (note b); rho_t <= 0.0175 (0.0075 when the ties are not anchored in the core); not valid
+    for rho_t < 0.0005 (refused, ValueError); VyE/VCol0E not below 0.2.  n = NUD/(Ag f'cE)."""
+    if rho_t < 0.0005:
+        raise ValueError(f"rho_t {rho_t:.4g} < 0.0005: the equations of Table 10-8/10-9 are not valid")
+    tab = "Table 10-9" if spiral else "Table 10-8"
+    r = min(rho_t, 0.0175 if anchored else 0.0075)
+    v = max(vy_v0, 0.2)
+    n = max(n_ud, 0.0)
+    if spiral:
+        a = 0.06 - 0.06 * n + 1.3 * r - 0.037 * v
+        num = 0.65
+    else:
+        a = 0.042 - 0.043 * n + 0.63 * r - 0.023 * v
+        num = 0.5
+    a = max(a, 0.0)
+
+    def b_at(x):
+        if x <= 0.5:
+            return max(num / (5.0 + x / 0.8 / r * fc / fyt) - 0.01, a)
+        return max(b_at(0.5) * max(0.7 - x, 0.0) / 0.2, a)
+    b = b_at(n)
+    c = max(0.24 - 0.4 * n, 0.0)
+    b_acc = b_at(max(n, 0.1))
+    vals = (a, b, c, min(0.15 * a, 0.005), 0.5 * b_acc, 0.7 * b_acc)
+    row = (f"41-17 {tab} (not controlled by development or splicing): NUD/(Ag f'cE) {n_ud:.3g}, rho_t {rho_t:.4g}"
+           + (f" (taken {r:.4g})" if r != rho_t else "") + f", VyE/VCol0E {vy_v0:.3g}"
+           + (" (taken 0.2)" if v != vy_v0 else ""))
+    return vals, row
+
+
+TABLES: Dict[str, str] = {"ASCE 41-06": "Tables 6-7, 6-8", "ASCE 41-13": "Tables 10-7, 10-8, 10-11",
+                          "ASCE 41-17": "Tables 10-7, 10-8, 10-9"}
