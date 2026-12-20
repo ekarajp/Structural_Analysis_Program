@@ -951,11 +951,14 @@ class CaseOptions:
     drift: float = 0.04  # the push: this fraction of the control point's height
     n_steps: int = 60
     th_function: str = ""  # "" : no time history case
-    th_scale: float = 1.0  # (the function's values times this, in g)
+    th_scale: float = 1.0  # (the function's values times this, in g; the case's scale: this x g in model units)
     th_directions: Tuple[str, ...] = ("X",)
     # (21 Dec 2026, QA H02) the control joint: "" = the one DPT 1303-57 5.3.3.2.3 suggests
     # (control_point_info), else this joint
     control: str = ""
+    # (22 Dec 2026) the standard of the hinges: the gravity case by its rule (gravity_case_loads: ASCE 41-17
+    # Eq. 7-3, QD + 0.25 QL + QS; otherwise DPT 1303-57 Eq. 5.2-4, 1.1 (QD + 0.25 QL))
+    standard: str = ""
 
 
 def _roof_joints(model):
@@ -1051,7 +1054,8 @@ def setup_cases(model, opt: CaseOptions) -> List[str]:
         modal = "Modal"
         model.load_cases[modal] = ModalCase(modal, max_modes=12)
         made.append(modal)
-    model.load_cases[opt.gravity] = NonlinearStaticCase(opt.gravity, gravity_case_loads(model), control="Load",
+    model.load_cases[opt.gravity] = NonlinearStaticCase(opt.gravity, gravity_case_loads(model, opt.standard),
+                                                        control="Load",
                                                         n_steps=10)
     made.append(opt.gravity)
     cp = opt.control if opt.control and opt.control in model.points else control_point(model)
@@ -1074,7 +1078,9 @@ def setup_cases(model, opt: CaseOptions) -> List[str]:
         for dname in opt.th_directions:
             name = f"NLTH-{dname}"
             model.load_cases[name] = TimeHistoryCase(
-                name, [TimeHistoryLoad("Acceleration", "U" + dname, opt.th_function, opt.th_scale)],
+                # (22 Dec 2026) a function in g: the load's scale is an acceleration in model units (g x th_scale)
+                name, [TimeHistoryLoad("Acceleration", "U" + dname, opt.th_function,
+                                       opt.th_scale * 9.80665 / model.units.factor("acceleration"))],
                 method="DirectIntegration", nonlinear=True, n_steps=max(int(round((t[-1] - t[0]) / dt)), 1), dt=dt,
                 initial_case=opt.gravity, modal_case=modal, monitor_points=[cp])
             made.append(name)

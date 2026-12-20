@@ -2097,14 +2097,15 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.th_scale.setRange(0.0, 100.0)
         self.th_scale.setDecimals(3)
         self.th_scale.setValue(1.0)
-        self.th_scale.setToolTip("The function's values times this, in g")
+        self.th_scale.setToolTip("The function in g: its values times this (the case's scale: this x g)")
         # (21 Dec 2026, QA H02) the control joint, shown before the cases are made, and chosen
         self.control = QtWidgets.QComboBox()
         self.control.setEditable(True)
         self.control_info = QtWidgets.QLabel("")
         self.control_info.setWordWrap(True)
         self._fill_control()
-        self.g2.setToolTip("Gravity QG = 1.1 (D + 0.25 L) first (5.2.8), then the pushes from it")
+        self.g2.setToolTip("Gravity first (DPT 1303-57 5.2.8: 1.1 (D + 0.25 L); ASCE 41-17 Eq. 7-3: D + 0.25 L), "
+                           "then the pushes from it")
         f2.addRow("Control joint", self.control)
         f2.addRow(self.control_info)
         f2.addRow("Push", drow)
@@ -2293,7 +2294,7 @@ class AutoHingesDialog(QtWidgets.QDialog):
         copt = HD.CaseOptions(directions=tuple(d for d, c in self.dirs.items() if c.isChecked()),
                               drift=self.drift.value() / 100.0, n_steps=self.steps.value(),
                               th_function=self.fn.currentData() or "", th_scale=self.th_scale.value(),
-                              control=ctl)
+                              control=ctl, standard=opt.standard)
         made = []
 
         def change(mm):
@@ -3396,7 +3397,9 @@ class PerformanceCheckDialog(QtWidgets.QDialog):
         du = _du()
         fF = du.factor("force") if du else 1.0
         fu = du.label("force") if du else self.doc.model.units.label("force")
-        cols = ["Frame", "Type", "Worst range", "Flexure", "Shear at", f"V ({fu})", f"VR ({fu})", "V/VR", "Shear by",
+        # (22 Dec 2026) "Hinges": the hinges' deformations against the level - rotations of beams and columns,
+        # axial deformations of braces (P hinges)
+        cols = ["Frame", "Type", "Worst range", "Hinges", "Shear at", f"V ({fu})", f"VR ({fu})", "V/VR", "Shear by",
                 "Result", "Notes"]
         t = self.table
         t.clear()
@@ -3406,7 +3409,8 @@ class PerformanceCheckDialog(QtWidgets.QDialog):
         n_bad = 0
         for i, r in enumerate(rows):
             worst = max(r.shear, key=lambda x: x[1].ratio) if r.shear else None
-            vals = [r.frame, r.kind, r.worst or "-", "OK" if r.flexure_ok else "Exceeds",
+            vals = [r.frame, r.kind, r.worst or "-", ("OK" if r.flexure_ok else "Exceeds")
+                    + (" (axial)" if r.kind == "Brace" else ""),
                     worst[0] if worst else "-", _num(worst[1].V / self.doc.model.units.factor("force") * fF) if worst
                     else "-", _num(worst[1].VR / self.doc.model.units.factor("force") * fF) if worst else "-",
                     _num(worst[1].ratio, ".3g") if worst else "-", worst[1].how if worst else "not checked",
