@@ -39,7 +39,7 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 SOURCE = "DPT 1303-57"
 
@@ -395,6 +395,7 @@ class AutoHinge:
     p_gravity: Optional[float] = None  # a column: its gravity axial force (N, compression +)
     strength: Tuple[float, float] = (1.0, 1.0)  # (f'c, fy) factors of its section
     source: str = SOURCE
+    info: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -586,7 +587,10 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
             notes.append(f"V {V / 1e3:.1f} kN (gravity {vg / 1e3:.1f} + (Mn+ + Mn-) / clear span {lc:.2f} m), "
                          f"Vn {(Vc + Vs) / 1e3:.1f} kN; stirrups s/d {s_d:.2f}")
             rep.hinges.append(AutoHinge(f, end, "M3", f"{f}-M3-{end}", mp, mn, out[0][0], out[1][0],
-                                        out[0][1] + " | negative: " + out[1][1], notes))
+                                        out[0][1] + " | negative: " + out[1][1], notes,
+                                        strength=(opt.fc_factor, opt.fy_factor),
+                                        info={"standard": SOURCE, "member": "beam", "primary": opt.primary,
+                                              "factors": [opt.fc_factor, opt.fy_factor]}))
     for f in cols:
         sec, mat = fs_of(f)
         try:
@@ -646,7 +650,9 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
             for end in ("I", "J"):
                 rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my, my_n, vals, vals, row, n2,
                                             p_gravity=P if opt.pm_columns else None,
-                                            strength=(opt.fc_factor, opt.fy_factor)))
+                                            strength=(opt.fc_factor, opt.fy_factor),
+                                            info={"standard": SOURCE, "member": "column", "primary": opt.primary,
+                                                  "factors": [opt.fc_factor, opt.fy_factor]}))
     rep.notes.append("expected strength = specified x the factors given; phi = 1 (7.2.2.2)")
     if opt.pm_columns:
         rep.notes.append("columns: My of M2 and M3 follows the axial force while pushed (P-M interaction of the "
@@ -695,7 +701,9 @@ def make_property(model, h: AutoHinge):
                          deformation_sf=1.0, acceptance=(io, ls, cp), acceptance_neg=acc_n,
                          hysteresis="Takeda", generated=note, pm_interaction=pm,
                          pm_p_ref=(h.p_gravity / model.units.factor("force")) if pm else 0.0,
-                         pm_strength=tuple(h.strength) if pm else (1.0, 1.0))
+                         pm_strength=tuple(h.strength) if pm else (1.0, 1.0),
+                         source_info=dict(h.info) if h.info else {"standard": h.source.split(" Annex")[0],
+                                                                    "factors": list(h.strength)})
 
 
 def apply(model, rep: AutoReport, opt: AutoOptions) -> List[str]:

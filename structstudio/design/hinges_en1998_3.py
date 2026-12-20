@@ -283,6 +283,11 @@ def auto_hinges(model, frames: Sequence[str], opt, grav=None):
     from ..model.beam_lines import beam_lines
     en = ENOptions(primary=opt.primary, detailing=opt.en_detailing, expression=opt.en_expression, av=opt.en_av,
                    lv_ratio=opt.en_lv_ratio)
+
+    def info(member):
+        return {"standard": SOURCE, "member": member, "primary": en.primary, "detailing": en.detailing,
+                "expression": en.expression, "av": en.av, "lv_ratio": en.lv_ratio,
+                "factors": [opt.fc_factor, opt.fy_factor]}
     rep = AutoReport()
     U = model.units
     L, S = U.factor("length"), U.factor("stress")
@@ -319,7 +324,7 @@ def auto_hinges(model, frames: Sequence[str], opt, grav=None):
                 notes.append("no stirrups at this end: alpha rho_sx = 0")
             rep.hinges.append(AutoHinge(f, end, "M3", f"{f}-M3-{end}", sp.My, sn.My, params(sp), params(sn), row,
                                         notes, source=SOURCE + " Annex A",
-                                        strength=(opt.fc_factor, opt.fy_factor)))
+                                        strength=(opt.fc_factor, opt.fy_factor), info=info("beam")))
     for f in cols:
         ef = end_forces(f)
         P = max(-float(ef[0][0]), -float(ef[1][0]), 0.0) * U.factor("force") if ef is not None else 0.0
@@ -337,7 +342,8 @@ def auto_hinges(model, frames: Sequence[str], opt, grav=None):
             for end in ("I", "J"):
                 rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", sp.My, sn.My, params(sp), params(sn), row,
                                             notes, p_gravity=P if opt.pm_columns else None,
-                                            strength=(opt.fc_factor, opt.fy_factor), source=SOURCE + " Annex A"))
+                                            strength=(opt.fc_factor, opt.fy_factor), source=SOURCE + " Annex A",
+                                            info=info("column")))
     rep.notes.append("EN 1998-3 Annex A: My of the section and bars (phi 1, the strengths times the factors: mean / "
                      "confidence factor, 3.5); theta_y Eq. (A.10a), the plastic capacity Eq. "
                      f"{'(A.3)' if en.expression == 'A.3' else '(A.1) - theta_y'}; DL = theta_y, SD = 3/4 theta_u, "

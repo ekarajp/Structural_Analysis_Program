@@ -294,6 +294,9 @@ class HingeProperty:
     pm_interaction: bool = False
     pm_p_ref: float = q("force", 0.0)
     pm_strength: Tuple[float, float] = (1.0, 1.0)  # (f'c, fy) factors of the section (Auto: expected)
+    # (21 Dec 2026) how Auto made it - {standard, member, primary, factors, EN options} - for the
+    # Performance Check (the member's shear capacity by the same standard); {} typed
+    source_info: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def is_pmm(self) -> bool:
