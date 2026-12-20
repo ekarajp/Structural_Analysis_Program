@@ -153,10 +153,18 @@ def column_params(p_ratio: float, rho_t: float, v_index: float, primary: bool = 
 
 # ------------------------------------------------------------------ section strength
 # ----------------------------------------------------------------- from a table (Define)
-TABLE_STANDARDS = (SOURCE,)  # (others offered once read from their source documents)
+# (21 Dec 2026) EN 1998-3 Annex A, read from the standard: its values come from each member (its
+# section, bars, ties, shear span), so a hinge of that source takes them from the member it is on
+TABLE_STANDARDS = (SOURCE, "EN 1998-3")
 TABLE_DEFAULTS = {"standard": SOURCE, "member": "beam", "mode": "flexure", "primary": True,
                   "rho_ratio": 0.0, "conforming": True, "v_index": 0.25, "s_close": True,
-                  "p_ratio": 0.1, "rho_t": 0.006, "hoops_ok": False}
+                  "p_ratio": 0.1, "rho_t": 0.006, "hoops_ok": False,
+                  "detailing": True, "expression": "A.3", "av": 1.0, "lv_ratio": 0.5}
+
+
+def member_based(table: dict) -> bool:
+    """A table hinge whose curve itself comes from each member (EN 1998-3), not only its My."""
+    return str((table or {}).get("standard", "")).startswith("EN")
 
 
 def table_values(table: dict) -> Tuple[Tuple[float, ...], str]:
@@ -299,8 +307,15 @@ def generated_hinges(model) -> List[dict]:
             row = {"frame": fname, "property": hp.name, "name": f"{fname}H{k + 1}", "place": asg.relative_distance,
                    "dof": hp.dof}
             try:
-                mp, mn = member_yield(model, fname, hp.dof, end, hp.table)
-                row.update(my_pos=mp / fM, my_neg=mn / fM)
+                if member_based(hp.table):
+                    from . import hinges_en1998_3 as EN
+                    sp, sn = EN.member_hinge(model, fname, end, hp.dof, hp.table)
+                    row.update(my_pos=sp.My / fM, my_neg=sn.My / fM, values=(
+                        f"theta_y {sp.theta_y:.4g}, NC {sp.theta_pl:.4g}, SD {sp.sd_pl:.4g} (plastic)"
+                        + ("" if abs(sn.theta_pl - sp.theta_pl) < 1e-9 else f"; - NC {sn.theta_pl:.4g}, SD {sn.sd_pl:.4g}")))
+                else:
+                    mp, mn = member_yield(model, fname, hp.dof, end, hp.table)
+                    row.update(my_pos=mp / fM, my_neg=mn / fM)
             except ValueError as exc:
                 row["error"] = str(exc)
             out.append(row)
@@ -357,6 +372,12 @@ class AutoOptions:
     replace: bool = True  # the frames' hinges replaced (else added)
     # (21 Dec 2026) the columns' M2 / M3 hinges follow the axial force while pushed (P-M)
     pm_columns: bool = True
+    # (21 Dec 2026) the standard: DPT 1303-57 (Tables 7.3-1 / 7.3-2) or EN 1998-3 (Annex A)
+    standard: str = SOURCE
+    en_expression: str = "A.3"
+    en_detailing: bool = True
+    en_av: float = 1.0
+    en_lv_ratio: float = 0.5
 
 
 @dataclass
@@ -373,6 +394,7 @@ class AutoHinge:
     notes: List[str] = field(default_factory=list)
     p_gravity: Optional[float] = None  # a column: its gravity axial force (N, compression +)
     strength: Tuple[float, float] = (1.0, 1.0)  # (f'c, fy) factors of its section
+    source: str = SOURCE
 
 
 @dataclass
@@ -450,7 +472,11 @@ def _mat(model, name):
 
 def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> AutoReport:
     """The hinges of DPT 1303-57 for ``frames`` (concrete beams and columns with their bars):
-    a report with each hinge (the properties are made by :func:`apply`)."""
+    a report with each hinge (the properties are made by :func:`apply`).  ``opt.standard`` EN
+    1998-3: by its Annex A (hinges_en1998_3)."""
+    if str(getattr(opt, "standard", SOURCE)).startswith("EN"):
+        from . import hinges_en1998_3 as EN
+        return EN.auto_hinges(model, frames, opt, grav)
     from ..model.beam_lines import beam_lines
     from .interaction import ColumnSection, NotSupported, column_section
     from .slenderness import auto_lu
@@ -660,7 +686,7 @@ def make_property(model, h: AutoHinge):
         k = h.my_neg / h.my_pos if h.my_pos > 0 else 1.0
         pts_n = [(0.0, k), (an, k * (1.0 + hrn)), (an, k * cn), (max(bn, an), k * cn)]
         acc_n = (ion, lsn, cpn)
-    note = (f"Auto ({SOURCE}): My+ {h.my_pos / 1e3:.1f} kN m" + (f", My- {h.my_neg / 1e3:.1f} kN m" if pts_n else "")
+    note = (f"Auto ({h.source}): My+ {h.my_pos / 1e3:.1f} kN m" + (f", My- {h.my_neg / 1e3:.1f} kN m" if pts_n else "")
             + f"; {h.row}; " + "; ".join(h.notes))
     pm = h.p_gravity is not None and h.dof in ("M2", "M3")
     if pm:

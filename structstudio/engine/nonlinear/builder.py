@@ -366,6 +366,24 @@ class NonlinearBuilder:
                 acc_n = None if prop.acceptance_neg is None else tuple(a * sf_dn for a in prop.acceptance_neg)
                 if acc_n is None and pts_n is not None and acc is not None and sf_dn != sf_d:
                     acc_n = tuple(a * sf_dn for a in prop.acceptance)
+        if brittle is None and not prop.auto and getattr(prop, "yield_from_member", False):
+            from ...design.hinges_dpt1303 import member_based, table_points
+            if member_based(prop.table):
+                # (21 Dec 2026) EN 1998-3 Annex A: the curve and the limits of this member end
+                from ...design import hinges_en1998_3 as EN
+                try:
+                    src = self.am.frames[fe.el.id]
+                except (AttributeError, IndexError, TypeError, KeyError):
+                    src = fe.el
+                rd = getattr(src, "rel_start", 0.0) if end == "I" else getattr(src, "rel_end", 1.0)
+                try:
+                    sp, sn = EN.member_hinge(self.model, frame_obj.name, "I" if rd <= 0.5 else "J", dof, prop.table)
+                except ValueError as exc:
+                    raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: {exc}") from None
+                pp, pn = EN.params(sp), EN.params(sn)
+                pts = [(d, f * sp.My) for d, f in table_points(pp)]
+                pts_n = [(d, f * sn.My) for d, f in table_points(pn)]
+                acc, acc_n = tuple(pp[3:6]), tuple(pn[3:6])
         kh = prop.rigid_factor * k_el
         # member stiffness seen by the hinge (4EI/L or EA/L): a load drop steeper than half
         # of it would make the member snap back; CSI's vertical drops C-D and after E are
