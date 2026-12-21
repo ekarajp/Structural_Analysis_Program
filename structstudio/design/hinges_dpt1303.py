@@ -431,10 +431,70 @@ class AutoHinge:
 
 
 @dataclass
+class PartialHinge:
+    """(23 Dec 2026) A brace the standard's table has no row for on one side: what the program computed
+    (SI: N, m) for a hinge made with the engineer's own values for the missing side (user_values_hinge)."""
+    frame: str
+    name: str
+    standard: str
+    Pt: float  # expected tensile yield (N)
+    Pc: float  # expected buckling strength PCE (N)
+    dT: float  # Delta_T (m)
+    dc: float  # Delta_c (m)
+    t: Optional[Tuple[float, ...]]  # tension a, b, c, IO, LS, CP (m; c a ratio) - None: no row
+    c: Optional[Tuple[float, ...]]  # compression
+    missing: List[str]  # "t" / "c"
+    why: str
+    row: str
+    notes: List[str] = field(default_factory=list)
+    tension_only: bool = False
+
+
+@dataclass
 class AutoReport:
     hinges: List[AutoHinge] = field(default_factory=list)
     skipped: List[Tuple[str, str]] = field(default_factory=list)  # (frame, why)
     notes: List[str] = field(default_factory=list)
+    partial: List[PartialHinge] = field(default_factory=list)  # (23 Dec 2026) braces with a missing row
+
+
+USER_VALUES = "USER VALUES - not from the ASCE 41 tables"
+
+
+def user_values_hinge(model, ph: PartialHinge, values: Dict[str, Tuple[float, ...]], source: str) -> AutoHinge:
+    """(23 Dec 2026) The hinge of a brace whose table has no row for a side, with the engineer's values for
+    that side: ``values`` {"t" / "c": (a, b, c, IO, LS, CP)} - a, b, IO, LS, CP as multiples of Delta_T
+    (tension) or Delta_c (compression), c the residual ratio; ``source`` where they come from (tests per
+    ASCE 41 7.6, a study, a judgement - required).  The known side keeps the table's values.  Refused
+    (ValueError) when a value is out of order or the source is missing."""
+    source = (source or "").strip()
+    if not source:
+        raise ValueError("say where the values come from (tests per ASCE 41 7.6, a study, a judgement)")
+    sides = {}
+    for side in ("t", "c"):
+        if side in ph.missing:
+            if side not in values:
+                raise ValueError(f"no values for the {'tension' if side == 't' else 'compression'} side")
+            a, b, c, io, ls, cp = (float(x) for x in values[side])
+            if not (a >= 0 and b >= a and 0 <= c <= 1 and 0 <= io <= ls <= cp <= b):
+                raise ValueError("values out of order: need 0 <= a <= b, 0 <= c <= 1, 0 <= IO <= LS <= CP <= b")
+            d = ph.dT if side == "t" else ph.dc
+            sides[side] = (a * d, b * d, c, io * d, ls * d, cp * d)
+        else:
+            sides[side] = getattr(ph, side)
+    Lm = model.units.factor("length")
+    tv = tuple(x / Lm if i != 2 else x for i, x in enumerate(sides["t"]))
+    cv = tuple(x / Lm if i != 2 else x for i, x in enumerate(sides["c"]))
+    told = ", ".join(("tension" if s_ == "t" else "compression") + " (a, b, c, IO, LS, CP = "
+                     + ", ".join(f"{x:g}" for x in values[s_]) + (" x Delta_T)" if s_ == "t" else " x Delta_c)")
+                     for s_ in ph.missing)
+    row = f"{ph.row}; {USER_VALUES}: {told} - source: {source}"
+    notes = list(ph.notes) + [f"no table row: {ph.why}"]
+    return AutoHinge(ph.frame, "I", "P", ph.name, ph.Pt, ph.Pc, tv, cv, row, notes,
+                     source=f"{ph.standard} + user values",
+                     info={"standard": ph.standard, "member": "steel brace", "user_values": {
+                         "sides": list(ph.missing), "values": {k: list(values[k]) for k in ph.missing},
+                         "source": source}})
 
 
 def gravity_case_loads(model, standard: str = "") -> Dict[str, float]:
@@ -860,6 +920,34 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
                      "for a material not listed); B-C flat (3 % hardening permitted, not used); the axial force of "
                      "the gravity analysis (the hinge does not follow it while pushed)"
                      + ("; PCL by AISC 360-10 E3 (phi 1, FyLB = fy)" if std == "ASCE 41-13" else ""))
+    _keep_user_values(model, rep)
+
+
+def _keep_user_values(model, rep):
+    """(23 Dec 2026) A brace with no table row whose hinge was made earlier with the engineer's values (USER
+    VALUES): made again with those values (multiples of Delta) on the strength and Delta computed now, so
+    a changed section or length is not left with old numbers; said in its notes."""
+    keep = []
+    for ph in list(rep.partial):
+        fr = model.frames.get(ph.frame)
+        if fr is None:
+            continue
+        for a in fr.hinges:
+            hp = model.hinge_properties.get(a.property)
+            uv = (getattr(hp, "source_info", None) or {}).get("user_values") if hp is not None else None
+            if not uv or sorted(uv.get("sides", [])) != sorted(ph.missing) or hp.dof != "P":
+                continue
+            try:
+                h = user_values_hinge(model, ph, {k: tuple(v) for k, v in uv["values"].items()}, uv.get("source", ""))
+            except (KeyError, ValueError):
+                break
+            h.notes.append("user values kept from the earlier hinge (multiples of Delta, on the PCE / Pye computed now)")
+            rep.hinges.append(h)
+            keep.append(ph)
+            break
+    for ph in keep:
+        rep.partial.remove(ph)
+        rep.skipped = [(f, w) for f, w in rep.skipped if not (f == ph.frame and w.startswith("P:"))]
 
 
 def _brace_hinge(model, f, s, Fye, L, opt, std, rep):
@@ -883,6 +971,14 @@ def _brace_hinge(model, f, s, Fye, L, opt, std, rep):
             cv = tuple(x / Lm if i != 2 else x for i, x in enumerate(d["c"]))
             h = AutoHinge(f, "I", "P", f"{f}-P", d["Pt"], d["Pc"], tv, cv, d["row"], list(d["notes"]),
                           source=std, info={"standard": std, "member": "steel brace"})
+    except S41.SteelRowMissing as exc:
+        rep.skipped.append((f, f"P: {exc}"))
+        d = exc.partial
+        rep.partial.append(PartialHinge(f, f"{f}-P", std, d["Pt"], d["Pc"], d["dT"], d["dc"], d["t"], d["c"],
+                                        list(d["missing"]), d["why"], d["row"], list(d["notes"]) + [
+                                            f"Fye {Fye / 1e6:.0f} MPa; L {L:.3g} m, KL = {opt.brace_k:g} L"],
+                                        bool(d.get("tension_only"))))
+        return
     except S41.SteelRefused as exc:
         rep.skipped.append((f, f"P: {exc}"))
         return

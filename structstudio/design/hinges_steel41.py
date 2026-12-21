@@ -70,6 +70,16 @@ class SteelRefused(ValueError):
     """A member the tables (or what is done of them) do not cover, with why."""
 
 
+class SteelRowMissing(SteelRefused):
+    """(23 Dec 2026) A brace whose strength and deformations are computed but whose table has no row for one
+    side (tension or compression): ``partial`` holds what is known - Pt, Pc (N), dT, dc (m), t, c (the
+    known side's a, b, c, IO, LS, CP in m, None for a missing side), missing (["t"] / ["c"]), why, row, notes."""
+
+    def __init__(self, msg: str, partial: dict):
+        super().__init__(msg)
+        self.partial = partial
+
+
 @dataclass
 class ISection:
     """An I section in SI (m, m2, m4, Pa)."""
@@ -521,53 +531,73 @@ def brace(std: str, s, L: float, KL: float, Fye: float, f26: bool = True, tensio
     kfy = math.sqrt(E / ax.fy)
     lo, hi = 2.1 * kfy, 4.2 * kfy
     t = 0.0 if klr <= lo else 1.0 if klr >= hi else (klr - lo) / (hi - lo)
+    tname = BRACE_TABLES[std].split(' (')[0]
+    missing = []  # (side, why) - a row the table does not have (Unsupported: nothing guessed)
     if ax.kind in ("Box", "Pipe"):
         crow, trow = "HSS", "HSS" if ax.kind == "Box" else "Pipe"
     elif ax.kind == "Angle":
         crow, trow = "SA", "SA"
+        if t < 1.0:
+            crow = None
+            missing.append(("c", f"single angle KL/r {klr:.3g} < 4.2 sqrt(E/Fy) {hi:.3g}: {std} {tname} gives single "
+                                  "angles a slender row only"))
     elif ax.kind == "2L":
         crow, trow = ("2Lin" if d["plane"] == "in" else "2Lout"), "2L"
     elif ax.kind == "2C":
-        raise SteelRefused(f"double channel: {std} {BRACE_TABLES[std].split(' (')[0]} has 2C rows in compression only, "
-                           f"none in tension - Unsupported (PCE {Pc / 1e3:.1f} kN by {AISC_OF[std]} Chapter E)")
+        crow, trow = ("2Cin" if d["plane"] == "in" else "2Cout"), None
+        missing.append(("t", f"double channel: {std} {tname} has 2C rows in compression only, none in tension"))
     else:
         crow, trow = "W", "W"
-    key = {"2Lin": "W", "2Cin": "W", "2Cout": "2Lout"}.get(crow, crow)
-    if crow == "SA" and t < 1.0:
-        raise SteelRefused(f"single angle KL/r {klr:.3g} < 4.2 sqrt(E/Fy) {hi:.3g}: {std} {BRACE_TABLES[std].split(' (')[0]} "
-                           "gives single angles a slender row only (Pending Reference)")
-    sl = list(T["slender"][key])
-    st = list(T["stocky"][key]) if key in T["stocky"] else list(sl)
-    cf, cnote = compact_factor(std, ax, Ry)
-    notes.append(cnote)
-    for i in (3, 4, 5):
-        st[i] *= cf
-    if not f26:
-        for v in (sl, st):
-            for i in (3, 4, 5):
-                v[i] *= 0.8
-        notes.append("connections not to AISC 341 F2.6: compression acceptance x 0.8 (note b), tension x 0.8 "
-                     "except IO (note g)")
-    if ax.kind in ("2L", "2C") and not stitches_ok:
-        for v in (sl, st):
-            for i in (0, 1, 3, 4, 5):
-                v[i] *= 0.5
-        notes.append("stitches not to AISC 341 F2.5b: a, b and the acceptance criteria x 0.5 (note c)")
-    comp = [x + t * (y - x) for x, y in zip(st, sl)]
-    ten = list(T["tension"][trow])
-    if not f26:
-        for i in (4, 5):
-            ten[i] *= 0.8
-    if tension_only:  # (note f is on the tension rows)
+    cvals = tvals = None
+    if crow is not None:
+        try:
+            cf, cnote = compact_factor(std, ax, Ry)
+        except AxialRefused as exc:
+            missing.append(("c", str(exc)))
+            crow = None
+    if crow is not None:
+        key = {"2Lin": "W", "2Cin": "W", "2Cout": "2Lout"}.get(crow, crow)
+        sl = list(T["slender"][key])
+        st = list(T["stocky"][key]) if key in T["stocky"] else list(sl)
+        notes.append(cnote)
         for i in (3, 4, 5):
-            ten[i] /= 2.0
-        notes.append("tension-only bracing: tension acceptance / 2 (note f)")
-    cvals = tuple(x * dc if i != 2 else x for i, x in enumerate(comp))
-    tvals = tuple(x * dT if i != 2 else x for i, x in enumerate(ten))
-    row = (f"{std} {BRACE_TABLES[std].split(' (')[0]} braces ({_ROW_TEXT[crow]}; tension {trow}): KL/r {klr:.3g} "
+            st[i] *= cf
+        if not f26:
+            for v in (sl, st):
+                for i in (3, 4, 5):
+                    v[i] *= 0.8
+            notes.append("connections not to AISC 341 F2.6: compression acceptance x 0.8 (note b)")
+        if ax.kind in ("2L", "2C") and not stitches_ok:
+            for v in (sl, st):
+                for i in (0, 1, 3, 4, 5):
+                    v[i] *= 0.5
+            notes.append("stitches not to AISC 341 F2.5b: a, b and the acceptance criteria x 0.5 (note c)")
+        comp = [x + t * (y - x) for x, y in zip(st, sl)]
+        cvals = tuple(x * dc if i != 2 else x for i, x in enumerate(comp))
+    if trow is not None:
+        ten = list(T["tension"][trow])
+        if not f26:
+            for i in (4, 5):
+                ten[i] *= 0.8
+            notes.append("connections not to AISC 341 F2.6: tension acceptance x 0.8 except IO (note g)")
+        if tension_only:  # (note f is on the tension rows)
+            for i in (3, 4, 5):
+                ten[i] /= 2.0
+            notes.append("tension-only bracing: tension acceptance / 2 (note f)")
+        tvals = tuple(x * dT if i != 2 else x for i, x in enumerate(ten))
+    rowc = _ROW_TEXT[crow] if crow else "compression: no row"
+    rowt = trow if trow else "no row"
+    row = (f"{std} {tname} braces ({rowc}; tension {rowt}): KL/r {klr:.3g} "
            f"({'slender' if t >= 1 else 'stocky' if t <= 0 else f'between, {t:.2f} of the way to slender'}); "
            f"PCE {Pc / 1e3:.1f} kN ({AISC_OF[std]} Chapter E, Fye), Pye {Pt / 1e3:.1f} kN; Delta_c {dc:.4g} m, "
            f"Delta_T {dT:.4g} m")
+    if missing:
+        why = "; ".join(w for _s, w in missing)
+        raise SteelRowMissing(
+            f"{why} - Unsupported (computed: PCE {Pc / 1e3:.1f} kN, Pye {Pt / 1e3:.1f} kN; Assign User Values to make "
+            "the hinge)",
+            {"Pt": Pt, "Pc": Pc, "dT": dT, "dc": dc, "t": tvals, "c": cvals, "missing": [m for m, _w in missing],
+             "why": why, "row": row, "notes": notes, "standard": std, "tension_only": tension_only})
     return {"Pt": Pt, "Pc": Pc, "t": tvals, "c": cvals, "row": row, "notes": notes}
 
 

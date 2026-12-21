@@ -2342,8 +2342,10 @@ class AutoHingesDialog(QtWidgets.QDialog):
         if rep.hinges:
             self.doc.edit(change)
         self.report = rep
-        AutoReportDialog(rep, made, self).exec()
-        if rep.hinges:
+        self._last_opt = opt
+        rd = AutoReportDialog(rep, made, self)
+        rd.exec()
+        if rep.hinges or rd.user_made:
             super().accept()
 
 
@@ -2380,6 +2382,19 @@ class AutoReportDialog(QtWidgets.QDialog):
             sk.setMaximumHeight(110)
             v.addWidget(QtWidgets.QLabel("Left out"))
             v.addWidget(sk)
+        # (23 Dec 2026) braces computed but with no table row for a side: the engineer's own values
+        self.rep = rep
+        self.user_made: List[str] = []
+        if getattr(rep, "partial", None):
+            row = QtWidgets.QHBoxLayout()
+            lab = QtWidgets.QLabel(f"{len(rep.partial)} brace(s): no table row for a side - strength computed")
+            self.user_btn = QtWidgets.QPushButton("User Values...")
+            self.user_btn.setToolTip("Make these hinges with your own a, b, c, IO, LS, CP for the missing side "
+                                     "(marked USER VALUES)")
+            self.user_btn.clicked.connect(self.user_values)
+            row.addWidget(lab, 1)
+            row.addWidget(self.user_btn)
+            v.addLayout(row)
         note = QtWidgets.QLabel("; ".join(rep.notes) + ". A preliminary model: check it before using its results.")
         note.setWordWrap(True)
         v.addWidget(note)
@@ -2387,6 +2402,109 @@ class AutoReportDialog(QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         bb.accepted.connect(self.accept)
         v.addWidget(bb)
+
+    def user_values(self):
+        par = self.parent()
+        doc, opt = getattr(par, "doc", None), getattr(par, "_last_opt", None)
+        if doc is None or opt is None:
+            return
+        d = UserValuesDialog(doc, self.rep.partial, opt, self)
+        if d.exec() == QtWidgets.QDialog.Accepted and d.made:
+            self.user_made = list(d.made)
+            self.user_btn.setText(f"User Values... ({len(d.made)} made)")
+
+
+class UserValuesDialog(QtWidgets.QDialog):
+    """(23 Dec 2026) Braces whose ASCE 41 table has no row for one side (a double channel in tension, a
+    stocky single angle): the program's PCE, Pye, Delta_c and Delta_T, and the engineer's a, b, c, IO, LS,
+    CP for that side with where they come from; the hinges are marked USER VALUES."""
+
+    COLS = ["Hinge", "Side", "Force (kN)", "Delta", "a / Delta", "b / Delta", "c", "IO / Delta", "LS / Delta",
+            "CP / Delta", "Why no row"]
+
+    def __init__(self, doc, partial, opt, parent=None):
+        super().__init__(parent)
+        self.doc, self.partial, self.opt = doc, list(partial), opt
+        self.made: List[str] = []
+        self.setWindowTitle("User Values - braces with no table row")
+        self.resize(1100, 420)
+        v = QtWidgets.QVBoxLayout(self)
+        info = QtWidgets.QLabel(
+            "The table has no row for these sides. Your values make the hinge, marked USER VALUES - say where they "
+            "come from (tests per ASCE 41 7.6, a study, a judgement). Rows left empty are not made.")
+        info.setWordWrap(True)
+        v.addWidget(info)
+        Lf = doc.model.units.factor("length")
+        lab = doc.model.units.label("length")
+        self.rows = []  # (partial index, side)
+        for i, ph in enumerate(self.partial):
+            for side in ph.missing:
+                self.rows.append((i, side))
+        t = QtWidgets.QTableWidget(len(self.rows), len(self.COLS))
+        t.setHorizontalHeaderLabels(self.COLS)
+        for r, (i, side) in enumerate(self.rows):
+            ph = self.partial[i]
+            P, dlt = (ph.Pt, ph.dT) if side == "t" else (ph.Pc, ph.dc)
+            fixed = [ph.name, "Tension" if side == "t" else "Compression", f"{P / 1e3:.1f}",
+                     f"{dlt / Lf:.4g} {lab}"]
+            for k, txt in enumerate(fixed):
+                it = QtWidgets.QTableWidgetItem(txt)
+                it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+                t.setItem(r, k, it)
+            for k in range(4, 10):
+                t.setItem(r, k, QtWidgets.QTableWidgetItem(""))
+            it = QtWidgets.QTableWidgetItem(ph.why + (" (tension-only: note f is not applied to your values)"
+                                                      if side == "t" and ph.tension_only else ""))
+            it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+            t.setItem(r, 10, it)
+        t.resizeColumnsToContents()
+        self.table = t
+        v.addWidget(t, 1)
+        f = QtWidgets.QFormLayout()
+        self.source = QtWidgets.QLineEdit()
+        self.source.setPlaceholderText("e.g. tests of ... (ASCE 41 7.6), approved by ...")
+        f.addRow("Source of the values", self.source)
+        v.addLayout(f)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def values(self):
+        """{partial index: {side: 6 values}} of the filled rows; ValueError for a row half filled or not numbers."""
+        out = {}
+        for r, (i, side) in enumerate(self.rows):
+            txt = [(self.table.item(r, k).text() if self.table.item(r, k) else "").strip() for k in range(4, 10)]
+            if not any(txt):
+                continue
+            if not all(txt):
+                raise ValueError(f"{self.partial[i].name}: fill all six values (or none)")
+            try:
+                vals = tuple(float(x) for x in txt)
+            except ValueError:
+                raise ValueError(f"{self.partial[i].name}: the values must be numbers") from None
+            out.setdefault(i, {})[side] = vals
+        return out
+
+    def accept(self):
+        from ..design import hinges_dpt1303 as HD
+        try:
+            vals = self.values()
+            if not vals:
+                raise ValueError("no row filled")
+            made = []
+            for i, sides in vals.items():
+                ph = self.partial[i]
+                if set(sides) != set(ph.missing):
+                    raise ValueError(f"{ph.name}: fill the {' and '.join('tension' if s == 't' else 'compression' for s in ph.missing)} rows")
+                made.append(HD.user_values_hinge(self.doc.model, ph, sides, self.source.text()))
+        except ValueError as exc:
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
+            return
+        rep = HD.AutoReport(hinges=made)
+        self.doc.edit(lambda mm: HD.apply(mm, rep, self.opt))
+        self.made = [h.name for h in made]
+        super().accept()
 
 
 # ---------------------------------------------------------------------- display
