@@ -17,7 +17,7 @@ page images; never mixed):
   - 9.4.2.3.2 item 2: PCL by AISC 360 (2010), phi = 1, FyLB for Fy.
 * ANSI/AISC 360-10 (p. 72, 89-90): Table B4.1a cases 1 and 5 (rolled I: bf/2tf <= 0.56 sqrt(E/Fy), h/tw <=
   1.49 sqrt(E/Fy) nonslender); E3: Fe = pi^2 E / (KL/r)^2, Fcr = 0.658^(Fy/Fe) Fy when Fy/Fe <= 2.25 else
-  0.877 Fe, Pn = Fcr Ag.  A slender element (E7) is not done: refused.
+  0.877 Fe, Pn = Fcr Ag; a slender element by E7 (Q = Qs Qa, steel_axial.pn_360_10).
 * ASCE/SEI 41-17 (ASCE-41-17.pdf p. 155, 164-165) with Errata 1 (Errata-1-4.pdf p. 2-4: the acceptance
   criteria 0.25a, a, b ... are multiples of a and b, not footnotes):
   - Table 9-7.1, Beams: 1. bf/2tf <= 0.30 sqrt(E/Fye) and h/tw <= 2.45 sqrt(E/Fye): a 9, b 11 thy, c 0.6,
@@ -39,8 +39,9 @@ page images; never mixed):
   - 9.4.2.2.2: Eq. 9-1 thy = Mpe L (1 + eta)/(6 E I), Eq. 9-2 thy = Mpce L (1 + eta)/(6 tau_b E I),
     Eq. 9-4 eta = 12 E I / (L^2 G As), Eq. 9-5 tau_b = 1 (|P|/Pye <= 0.5) else 4 p (1 - p), Eq. 9-6
     MCE = Mpe = Z Fye, Eq. 9-7 Mpce = Mpe (1 - p/2) (p < 0.2) or 9/8 Mpe (1 - p) (p >= 0.2); a member
-    shorter than 2.6 MCE/VCE (VCE of Eq. 9-34: 0.6 Fye As, x sqrt(1 - p^2) for p > 0.2) is refused
-    (Eq. 9-33, shear yielding, not done).
+    shorter than 2.6 MCE/VCE (VCE of Eq. 9-34: 0.6 Fye As, x sqrt(1 - p^2) for p > 0.2): 9.4.2.2.2 /
+    9.4.2.4.2, the EBF link rows of Table 9-7.2 with thy of Eq. 9-33 (_link; 23 Dec 2026).  41-13 short
+    members are not changed (its own Table 9-6 rows; no link rule read for it here).
 * Expected strength: Fye = FyLB x the factor given (Table 9-3 of each edition: 1.10 for a material not
   listed; 1.05 or 1.10 for listed ASTM grades - the user sets it), FyLB the material's fy.
 
@@ -55,7 +56,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Tuple
 
 KSI = 6.894757e6  # Pa in 1 ksi
 EDITIONS = ("ASCE 41-13", "ASCE 41-17")
@@ -155,15 +156,20 @@ def i_section(model, sec, mat) -> ISection:
 # ------------------------------------------------------------------ AISC 360-10
 def pcl_360_10(s: ISection, KL2: float, KL3: float) -> Tuple[float, str]:
     """PCL (N) by AISC 360-10 E3 with phi = 1 and FyLB = the material's fy; KL about the minor (2) and
-    major (3) axes (m).  Refused for a slender element (B4.1a, E7 not done)."""
+    major (3) axes (m).  A slender element: E7 with Q = Qs Qa (23 Dec 2026; refused before)."""
+    from .steel_axial import AxialRefused, pn_360_10
     E, Fy = s.E, s.fy
     if s.kind == "Box":  # B4.1a case 6: walls of rectangular HSS and boxes
         lf = lw = 1.40 * math.sqrt(E / Fy)
     else:
         lf, lw = 0.56 * math.sqrt(E / Fy), 1.49 * math.sqrt(E / Fy)
     if s.lam_f > lf or s.lam_w > lw:
-        raise SteelRefused(f"slender in compression (AISC 360-10 Table B4.1a: flange {s.lam_f:.3g} vs {lf:.3g}, "
-                           f"h/tw {s.lam_w:.3g} vs {lw:.3g}); E7 not done")
+        ax = _as_axial(s)
+        try:
+            d = pn_360_10(ax, Fy, max(KL2, KL3), Lc2=KL2, Lc3=KL3)
+        except AxialRefused as exc:
+            raise SteelRefused(str(exc)) from exc
+        return d["Pn"], f"PCL {d['Pn'] / 1e3:.1f} kN ({d['how']}, phi 1, KL/r {d['klr']:.0f})"
     out = []
     for KL, r in ((KL2, s.ry), (KL3, s.rx)):
         Fe = math.pi ** 2 * E / (KL / r) ** 2
@@ -241,52 +247,78 @@ def _eta(s: ISection, L: float, axis: str) -> float:
     return 0.0 if As <= 0 else 12 * s.E * I / (L ** 2 * s.G * As)
 
 
-def _short(s: ISection, Fye: float, L: float, Mce: float, p: float, axis: str):
-    """41-17 9.4.2.2.2: refused when L < 2.6 MCE/VCE (VCE of Eq. 9-34, major axis)."""
+def _link(s: ISection, Fye: float, L: float, Mce: float, p: float, axis: str, flex, stiffeners: int):
+    """(23 Dec 2026) 41-17 9.4.2.2.2 / 9.4.2.4.2: a beam or column shorter than 2.6 MCE/VCE is taken as an EBF
+    link of e = L - Table 9-7.2 (p. 120, page image checked): e <= 1.6 MCE/VCE shear-controlled (|P|/Pye < 0.2:
+    a 0.15, b 0.17, c 0.8, IO 0.005, LS 0.14, CP 0.16 rad; >= 0.2: 0.225, 0.255, 1.2, 0.0075, 0.21, 0.24 x (1 -
+    5/3 |P|/Pye) >= 0), e >= 2.6 MCE/VCE the beam / column row, between: linear interpolation; note h: the
+    rotations for three or more web stiffeners, / 2 with none, interpolated for one or two (taken on a, b,
+    IO, LS, CP - the residual ratio c kept: a reading); thy by Eq. 9-33 with e = L (QCE = the lower of VCE of
+    Eq. 9-34 and 2 MCE / L, Ke of Eq. 9-32); the strength M = QCE L / 2 (9.4.2.3.2: shear yielding MCE =
+    VCE L / 2).  None when the member is not short (or for the minor axis)."""
     if axis != "33":
-        return
+        return None
     As = (2 if s.kind == "Box" else 1) * (s.d - 2 * s.tf) * s.tw
     V = 0.6 * Fye * As * (1.0 if p <= 0.2 else math.sqrt(max(1 - p * p, 0.0)))
-    if V > 0 and L < 2.6 * Mce / V:
-        raise SteelRefused(f"L {L:.3g} m < 2.6 MCE/VCE {2.6 * Mce / V:.3g} m: shear yielding (Eq. 9-33) not done")
+    if V <= 0:
+        return None
+    ratio = L * V / Mce
+    if ratio >= 2.6:
+        return None
+    eta = _eta(s, L, axis)
+    Q = min(V, 2 * Mce / L)
+    thy = Q * L ** 2 * (1 + eta) / (12 * s.E * s.I33)  # (Eq. 9-33: Q / (Ke e), Ke = 12 E I / (e^3 (1 + eta)))
+    if p < 0.2:
+        sh = [0.15, 0.17, 0.8, 0.005, 0.14, 0.16]
+    else:
+        f = 1 - 5.0 / 3.0 * p
+        sh = [max(x * f, 0.0) for x in (0.225, 0.255, 1.2, 0.0075, 0.21, 0.24)]
+    n = max(int(stiffeners), 0)
+    kf = 1.0 if n >= 3 else 0.5 + n / 6.0
+    for i in (0, 1, 3, 4, 5):
+        sh[i] *= kf
+    if ratio <= 1.6:
+        vals, how = tuple(sh), "shear-controlled"
+    else:
+        fl = flex(thy)
+        t = (ratio - 1.6) / 1.0
+        vals, how = tuple(x + t * (y - x) for x, y in zip(sh, fl)), f"shear-flexure, {t:.2f} of the way to flexure"
+    My = Q * L / 2
+    return My, vals, (f"41-17 Table 9-7.2 EBF link rows (9.4.2.4.2: L {L:.3g} m < 2.6 MCE/VCE {2.6 * Mce / V:.3g} "
+                      f"m): e VCE/MCE {ratio:.3g}, {how}; VCE {V / 1e3:.1f} kN (Eq. 9-34), M {My / 1e3:.1f} kN m "
+                      f"(QCE L/2), thy {thy:.4g} rad (Eq. 9-33); web stiffeners {n} (note h: x {kf:.3g})")
 
 
-def beam_17(s: ISection, Fye: float, L: float, axis: str = "33"):
+def beam_17(s: ISection, Fye: float, L: float, axis: str = "33", stiffeners: int = 0):
     """(My, params rad, row) of a beam by 41-17 (Table 9-7.1 with Errata 1, Eq. 9-1, 9-6)."""
     if s.kind == "Box":
         raise SteelRefused("a box (rectangular HSS) beam: the tables give HSS for columns only (their note a)")
     Z, I = (s.Z33, s.I33) if axis == "33" else (s.Z22, s.I22)
     Mpe = Z * Fye
-    _short(s, Fye, L, Mpe, 0.0, axis)
+    k = math.sqrt(s.E / Fye)
+    tf, tw = _t(s.lam_f, 0.30 * k, 0.38 * k), _t(s.lam_w, 2.45 * k, 3.76 * k)
+
+    def flex(thy):
+        a1, b1, a2, b2 = 9 * thy, 11 * thy, 4 * thy, 6 * thy
+        v1 = (a1, b1, 0.6, 0.25 * a1, a1, b1)
+        v2 = (a2, b2, 0.2, 0.25 * a2, 0.75 * a2, a2)
+        return _lines(v1, v2, tf, tw)[0]
+    short = _link(s, Fye, L, Mpe, 0.0, axis, flex, stiffeners)
+    if short is not None:
+        return short
     eta = _eta(s, L, axis)
     thy = Mpe * L * (1 + eta) / (6 * s.E * I)
-    k = math.sqrt(s.E / Fye)
     a1, b1, a2, b2 = 9 * thy, 11 * thy, 4 * thy, 6 * thy
     v1 = (a1, b1, 0.6, 0.25 * a1, a1, b1)
     v2 = (a2, b2, 0.2, 0.25 * a2, 0.75 * a2, a2)
-    tf, tw = _t(s.lam_f, 0.30 * k, 0.38 * k), _t(s.lam_w, 2.45 * k, 3.76 * k)
     vals, line = _lines(v1, v2, tf, tw)
     return Mpe, vals, (f"41-17 Table 9-7.1 beams {line}: bf/2tf {s.lam_f:.3g}, h/tw {s.lam_w:.3g}, sqrt(E/Fye) "
                        f"{k:.4g}; thy {thy:.4g} rad (Eq. 9-1, eta {eta:.3g})")
 
 
-def column_17(s: ISection, Fye: float, L: float, PG: float, axis: str = "33"):
-    """(My, params rad, row) of a column by 41-17 (Table 9-7.1 with Errata 1, Eq. 9-2, 9-5, 9-7); PG
-    compression + (N).  A box: note a (b/t, 0.55 and 1.12 for 0.30 and 0.38), seen about the axis bent."""
-    if s.kind == "Box" and axis == "22":
-        s, axis = s.turned(), "33"
+def _column_vals(s: ISection, Fye: float, L: float, PG: float, p: float, thy: float):
+    """The column rows of 41-17 Table 9-7.1 (tension: multiples of thy; compression: Eq. a, b of the rows)."""
     f_lo, f_hi = (0.55, 1.12) if s.kind == "Box" else (0.30, 0.38)
-    Z, I = (s.Z33, s.I33) if axis == "33" else (s.Z22, s.I22)
-    Pye = s.A * Fye
-    p = abs(PG) / Pye
-    Mpe = Z * Fye
-    Mpce = Mpe * (1 - p / 2) if p < 0.2 else 9.0 / 8.0 * Mpe * (1 - p)
-    if PG > 0 and p > 0.6:
-        raise SteelRefused(f"PG/Pye {p:.3g} > 0.6: elastic for flexure (41-17 Table 9-7.1 note b)")
-    _short(s, Fye, L, Mpce, p, axis)
-    eta = _eta(s, L, axis)
-    tau = 1.0 if p <= 0.5 else 4 * p * (1 - p)
-    thy = Mpce * L * (1 + eta) / (6 * tau * s.E * I)
     if PG < 0:  # tension
         if p < 0.2:
             a, b, c = 9 * thy, 11 * thy, 0.6
@@ -314,6 +346,29 @@ def column_17(s: ISection, Fye: float, L: float, PG: float, axis: str = "33"):
                 f"{hw:.3g}, L/ry {Lr:.3g}")
         if vals[0] <= 0.0:
             raise SteelRefused("a = 0: elastic for flexure (41-17 Table 9-7.1 note b)")
+    return tuple(vals), line
+
+
+def column_17(s: ISection, Fye: float, L: float, PG: float, axis: str = "33", stiffeners: int = 0):
+    """(My, params rad, row) of a column by 41-17 (Table 9-7.1 with Errata 1, Eq. 9-2, 9-5, 9-7); PG
+    compression + (N).  A box: note a (b/t, 0.55 and 1.12 for 0.30 and 0.38), seen about the axis bent."""
+    if s.kind == "Box" and axis == "22":
+        s, axis = s.turned(), "33"
+    f_lo, f_hi = (0.55, 1.12) if s.kind == "Box" else (0.30, 0.38)
+    Z, I = (s.Z33, s.I33) if axis == "33" else (s.Z22, s.I22)
+    Pye = s.A * Fye
+    p = abs(PG) / Pye
+    Mpe = Z * Fye
+    Mpce = Mpe * (1 - p / 2) if p < 0.2 else 9.0 / 8.0 * Mpe * (1 - p)
+    if PG > 0 and p > 0.6:
+        raise SteelRefused(f"PG/Pye {p:.3g} > 0.6: elastic for flexure (41-17 Table 9-7.1 note b)")
+    eta = _eta(s, L, axis)
+    tau = 1.0 if p <= 0.5 else 4 * p * (1 - p)
+    thy = Mpce * L * (1 + eta) / (6 * tau * s.E * I)
+    short = _link(s, Fye, L, Mpce, p, axis, lambda th: _column_vals(s, Fye, L, PG, p, th)[0], stiffeners)
+    if short is not None:
+        return short
+    vals, line = _column_vals(s, Fye, L, PG, p, thy)
     return Mpce, tuple(vals), (f"41-17 Table 9-7.1 columns {line}; thy {thy:.4g} rad (Eq. 9-2, tau_b {tau:.3g}, "
                                f"eta {eta:.3g}), Mpce {Mpce / 1e3:.1f} kN m (Eq. 9-7)")
 
@@ -363,98 +418,109 @@ def shear_strength(std: str, s: ISection, Fye: float, dof: str) -> Tuple[float, 
 
 
 # ------------------------------------------------------------------ braces (axial P hinges)
-# ASCE 41-13 Table 9-7 (Steel-Ch09.pdf p. 12) and ASCE 41-17 Table 9-8 (p. 168), read 22 Dec 2026: the same
-# rows and numbers in the two editions, transcribed apart.  (a, b, c, IO, LS, CP), a b IO LS CP in
-# multiples of Delta_c (compression), Delta_T (tension) or Delta_y (BRB).
+# ASCE 41-13 Table 9-7 (Steel-Ch09.pdf p. 12) and ASCE 41-17 Table 9-8 (p. 168), read 22 Dec 2026 and again
+# for every row 23 Dec 2026: the same rows and numbers in the two editions, transcribed apart.  (a, b, c, IO,
+# LS, CP), a b IO LS CP in multiples of Delta_c (compression), Delta_T (tension) or Delta_y (BRB).
+# Compression rows: "W" 1. W, I, 2L in-plane, 2C in-plane; "2Lout" 2. 2L out-of-plane, 2C out-of-plane;
+# "HSS" 3. HSS, pipes, tubes; "SA" 4. single angle (slender only - no stocky row).  Tension rows: W, 2L,
+# HSS, Pipe, single angle (no 2C row).
 _B13 = {
-    "slender": {"I": (0.5, 10, 0.3, 0.5, 8, 10), "HSS": (0.5, 9, 0.3, 0.5, 7, 9)},
-    "stocky": {"I": (1, 8, 0.5, 0.5, 7, 8), "HSS": (1, 7, 0.5, 0.5, 6, 7)},
-    "tension": {"I": (10, 13, 0.6, 0.5, 10, 13), "HSS": (9, 11, 0.6, 0.5, 8, 11)},
+    "slender": {"W": (0.5, 10, 0.3, 0.5, 8, 10), "2Lout": (0.5, 9, 0.3, 0.5, 7, 9), "HSS": (0.5, 9, 0.3, 0.5, 7, 9),
+                "SA": (0.5, 12, 0.3, 0.5, 9, 12)},
+    "stocky": {"W": (1, 8, 0.5, 0.5, 7, 8), "2Lout": (1, 7, 0.5, 0.5, 6, 7), "HSS": (1, 7, 0.5, 0.5, 6, 7)},
+    "tension": {"W": (10, 13, 0.6, 0.5, 10, 13), "2L": (9, 12, 0.6, 0.5, 9, 12), "HSS": (9, 11, 0.6, 0.5, 8, 11),
+                "Pipe": (8, 9, 0.6, 0.5, 7, 9), "SA": (10, 11, 0.6, 0.5, 8, 10)},
     "brb": (13.3, 13.3, 1.0, 3.0, 10, 13.3),
 }
 _B17 = {
-    "slender": {"I": (0.5, 10, 0.3, 0.5, 8, 10), "HSS": (0.5, 9, 0.3, 0.5, 7, 9)},
-    "stocky": {"I": (1, 8, 0.5, 0.5, 7, 8), "HSS": (1, 7, 0.5, 0.5, 6, 7)},
-    "tension": {"I": (10, 13, 0.6, 0.5, 10, 13), "HSS": (9, 11, 0.6, 0.5, 8, 11)},
+    "slender": {"W": (0.5, 10, 0.3, 0.5, 8, 10), "2Lout": (0.5, 9, 0.3, 0.5, 7, 9), "HSS": (0.5, 9, 0.3, 0.5, 7, 9),
+                "SA": (0.5, 12, 0.3, 0.5, 9, 12)},
+    "stocky": {"W": (1, 8, 0.5, 0.5, 7, 8), "2Lout": (1, 7, 0.5, 0.5, 6, 7), "HSS": (1, 7, 0.5, 0.5, 6, 7)},
+    "tension": {"W": (10, 13, 0.6, 0.5, 10, 13), "2L": (9, 12, 0.6, 0.5, 9, 12), "HSS": (9, 11, 0.6, 0.5, 8, 11),
+                "Pipe": (8, 9, 0.6, 0.5, 7, 9), "SA": (10, 11, 0.6, 0.5, 8, 10)},
     "brb": (13.3, 13.3, 1.0, 3.0, 10, 13.3),
 }
 BRACE_TABLES = {"ASCE 41-13": "Table 9-7 (AISC 341-10, AISC 360-10)", "ASCE 41-17": "Table 9-8 (AISC 341-16, AISC 360-16)"}
+_ROW_TEXT = {"W": "W, I", "2Lin": "2L in-plane", "2Lout": "2L out-of-plane", "HSS": "HSS, pipes, tubes",
+             "SA": "single angle"}
 
 
-def pn_e3(s: ISection, Fy: float, KL: float) -> Tuple[float, float]:
-    """(Pn N, KL/r) by AISC 360 E3 (360-10 and 360-16 alike: Fe = pi^2 E/(KL/r)^2; Fcr = 0.658^(Fy/Fe) Fy when
-    Fy/Fe <= 2.25, else 0.877 Fe), phi 1, both axes, the lower; refused when an element is slender (Table
-    B4.1a cases 1, 5, 6 with this Fy; E7 not done)."""
-    E = s.E
+def _as_axial(s: ISection):
+    """An ISection as a steel_axial.AxialSection (its elements for Chapter E and note d)."""
+    from .steel_axial import AxialSection, Element
     if s.kind == "Box":
-        lf = lw = 1.40 * math.sqrt(E / Fy)
+        els = [Element("flange", s.b, s.tf, 2, 6, True, "b", "hss"), Element("web", s.h, s.tw, 2, 6, True, "b", "hss")]
     else:
-        lf, lw = 0.56 * math.sqrt(E / Fy), 1.49 * math.sqrt(E / Fy)
-    if s.lam_f > lf or s.lam_w > lw:
-        raise SteelRefused(f"slender in compression (Table B4.1a: {s.lam_f:.3g} vs {lf:.3g}, h/t {s.lam_w:.3g} vs "
-                           f"{lw:.3g}); E7 not done")
-    out = []
-    for r in (s.ry, s.rx):
-        Fe = math.pi ** 2 * E / (KL / r) ** 2
-        Fcr = 0.658 ** (Fy / Fe) * Fy if Fy / Fe <= 2.25 else 0.877 * Fe
-        out.append((Fcr * s.A, KL / r))
-    return min(out)
+        els = [Element("flange", s.bf / 2, s.tf, 4, 1, False, "c", "flange"),
+               Element("web", s.h, s.tw, 1, 5, True, "a", "web")]
+    return AxialSection(s.kind, s.A, s.I33, s.I22, 0.0, s.E, s.fy, els)
 
 
-def compact_factor(std: str, s: ISection, Ry: float = 1.0) -> Tuple[float, str]:
-    """Note d of the brace rows: 1.0 for a seismically compact (highly ductile, AISC 341 Table D1.1) section,
-    0.5 for one noncompact by AISC 360 Table B4.1, linear between - the lower of the elements.  D1.1 of
-    AISC 341-10 (p. 58: I flanges b/t 0.30, I webs as braces 1.49, rectangular HSS walls 0.55 x sqrt(E/Fy)) for
-    41-13; of AISC 341-16 (p. 62-63: 0.32, 1.57, 0.65 x sqrt(E/(Ry Fy))) for 41-17; B4.1a (0.56, 1.49, 1.40 x
-    sqrt(E/Fy)).  Fy the specified (the material's)."""
-    E, Fy = s.E, s.fy
-    if std == "ASCE 41-13":
-        k = math.sqrt(E / Fy)
-        hd = (0.55 * k, 0.55 * k) if s.kind == "Box" else (0.30 * k, 1.49 * k)
-    else:
-        k = math.sqrt(E / (Ry * Fy))
-        hd = (0.65 * k, 0.65 * k) if s.kind == "Box" else (0.32 * k, 1.57 * k)
-    kk = math.sqrt(E / Fy)
-    r = (1.40 * kk, 1.40 * kk) if s.kind == "Box" else (0.56 * kk, 1.49 * kk)
-    lam_f = s.lam_f if s.kind == "Box" else s.bf / (2 * s.tf)  # (D1.1 / B4.1: b = bf/2 for I flanges)
-    fs = []
-    for lam, lo, hi in ((lam_f, hd[0], r[0]), (s.lam_w, hd[1], r[1])):
-        if lam <= lo:
-            fs.append(1.0)
-        elif lam >= hi or hi <= lo:
-            fs.append(0.5)
-        else:
-            fs.append(1.0 - 0.5 * (lam - lo) / (hi - lo))
-    f = min(fs)
-    return f, (f"note d: compactness factor {f:.3g} (D1.1 highly ductile {hd[0]:.3g}/{hd[1]:.3g}, B4.1 {r[0]:.3g}/"
-               f"{r[1]:.3g}; flange {lam_f:.3g}, web {s.lam_w:.3g})")
+def pn_e3(s: ISection, Fy: float, KL: float, std: str = "ASCE 41-17") -> Tuple[float, float]:
+    """(Pn N, KL/r) of an I or box by AISC 360 Chapter E (the edition of the standard: 360-10 for 41-13,
+    360-16 for 41-17), phi 1, both axes; slender elements by E7 (23 Dec 2026; refused before)."""
+    from .steel_axial import AISC_OF, AxialRefused, pn
+    try:
+        d = pn(AISC_OF.get(std, "AISC 360-16"), _as_axial(s), Fy, KL)
+    except AxialRefused as exc:
+        raise SteelRefused(str(exc)) from exc
+    return d["Pn"], d["klr"]
 
 
-def brace(std: str, s: ISection, L: float, KL: float, Fye: float, f26: bool = True, tension_only: bool = False,
-          Ry: float = 1.0):
+def compact_factor(std: str, s, Ry: float = 1.0) -> Tuple[float, str]:
+    """Note d of the brace rows (steel_axial.compactness, AISC 341 Table D1.1 of the standard's edition)."""
+    from .steel_axial import AxialSection, compactness
+    return compactness(std, s if isinstance(s, AxialSection) else _as_axial(s), Ry)
+
+
+def brace(std: str, s, L: float, KL: float, Fye: float, f26: bool = True, tension_only: bool = False,
+          Ry: float = 1.0, *, a: float = 0.0, connectors: str = "welded", angle_leg: str = "long",
+          inplane: str = "3", stitches_ok: bool = True):
     """The axial hinge of a steel brace (not of an EBF) by ASCE 41-13 Table 9-7 / 41-17 Table 9-8: {Pt, Pc (N,
-    expected tensile yield Ag Fye and buckling PCE), t (tension a, b, c, IO, LS, CP in m), c (compression),
-    row}.  Delta_T = Pt L/(E A), Delta_c = Pc L/(E A) (elastic, the frame's length and area).  KL/r >= 4.2
-    sqrt(E/Fy) slender, <= 2.1 sqrt(E/Fy) stocky, between: interpolated after the modifiers; modifiers:
-    compactness (note d, on the stocky row), F2.6 connections (b: x 0.8 the acceptance criteria in
-    compression; g: x 0.8 except IO in tension), tension-only bracing (f: acceptance / 2).  Pipes, angles,
-    double angles and channels are not done (refused)."""
+    expected tensile yield Ag Fye and buckling PCE by AISC 360 Chapter E of the edition, steel_axial), t
+    (tension a, b, c, IO, LS, CP in m), c (compression), row}.  Delta_T = Pt L/(E A), Delta_c = Pc L/(E A)
+    (elastic, the frame's length and area).  ``s``: an ISection or a steel_axial.AxialSection (I, box, pipe,
+    single angle, double angle).  The row: W, I and 2L in-plane / 2L out-of-plane (by the governing mode's
+    plane: ``inplane`` the local axis bent by buckling in the frame's plane) / HSS, pipes / single angle
+    (slender only: the table has no stocky row - refused when not slender).  KL/r >= 4.2 sqrt(E/Fy)
+    slender, <= 2.1 sqrt(E/Fy) stocky, between: interpolated after the modifiers; modifiers: compactness
+    (note d, on the stocky row), F2.6 connections (b: x 0.8 the acceptance criteria in compression; g: x 0.8
+    except IO in tension), stitches of 2L not to AISC 341 F2.5b (c: a, b and the acceptance criteria x 0.5,
+    in compression), tension-only bracing (f: acceptance / 2).  ``a``, ``connectors``: the 2L's stitch
+    spacing and kind for E6; ``angle_leg``: the single angle's connected leg ("long" / "short") for E5."""
+    from .steel_axial import AISC_OF, AxialRefused, AxialSection, pn
     if std not in BRACE_TABLES:
         raise SteelRefused(f"{std}: no brace table here")
     T = _B13 if std == "ASCE 41-13" else _B17
-    kind = "HSS" if s.kind == "Box" else "I"
-    E = s.E
-    Pt = s.A * Fye
-    Pc, klr = pn_e3(s, Fye, KL)
-    EA_L = E * s.A / L
+    ax = s if isinstance(s, AxialSection) else _as_axial(s)
+    E = ax.E
+    Pt = ax.A * Fye
+    try:
+        d = pn(AISC_OF[std], ax, Fye, KL, a=a, connectors=connectors, angle_leg=angle_leg, inplane=inplane)
+    except AxialRefused as exc:
+        raise SteelRefused(str(exc)) from exc
+    Pc, klr = d["Pn"], d["klr"]
+    EA_L = E * ax.A / L
     dT, dc = Pt / EA_L, Pc / EA_L
-    notes = []
-    # compression: modifiers then the slender / stocky interpolation (Fy specified in the limits)
-    kfy = math.sqrt(E / s.fy)
+    notes = [d["how"]]
+    kfy = math.sqrt(E / ax.fy)
     lo, hi = 2.1 * kfy, 4.2 * kfy
-    sl = list(T["slender"][kind])
-    st = list(T["stocky"][kind])
-    cf, cnote = compact_factor(std, s, Ry)
+    t = 0.0 if klr <= lo else 1.0 if klr >= hi else (klr - lo) / (hi - lo)
+    if ax.kind in ("Box", "Pipe"):
+        crow, trow = "HSS", "HSS" if ax.kind == "Box" else "Pipe"
+    elif ax.kind == "Angle":
+        crow, trow = "SA", "SA"
+    elif ax.kind == "2L":
+        crow, trow = ("2Lin" if d["plane"] == "in" else "2Lout"), "2L"
+    else:
+        crow, trow = "W", "W"
+    key = "W" if crow == "2Lin" else crow
+    if crow == "SA" and t < 1.0:
+        raise SteelRefused(f"single angle KL/r {klr:.3g} < 4.2 sqrt(E/Fy) {hi:.3g}: {std} {BRACE_TABLES[std].split(' (')[0]} "
+                           "gives single angles a slender row only (Pending Reference)")
+    sl = list(T["slender"][key])
+    st = list(T["stocky"][key]) if key in T["stocky"] else list(sl)
+    cf, cnote = compact_factor(std, ax, Ry)
     notes.append(cnote)
     for i in (3, 4, 5):
         st[i] *= cf
@@ -464,9 +530,13 @@ def brace(std: str, s: ISection, L: float, KL: float, Fye: float, f26: bool = Tr
                 v[i] *= 0.8
         notes.append("connections not to AISC 341 F2.6: compression acceptance x 0.8 (note b), tension x 0.8 "
                      "except IO (note g)")
-    t = 0.0 if klr <= lo else 1.0 if klr >= hi else (klr - lo) / (hi - lo)
+    if ax.kind == "2L" and not stitches_ok:
+        for v in (sl, st):
+            for i in (0, 1, 3, 4, 5):
+                v[i] *= 0.5
+        notes.append("stitches not to AISC 341 F2.5b: a, b and the acceptance criteria x 0.5 (note c)")
     comp = [x + t * (y - x) for x, y in zip(st, sl)]
-    ten = list(T["tension"][kind])
+    ten = list(T["tension"][trow])
     if not f26:
         for i in (4, 5):
             ten[i] *= 0.8
@@ -476,9 +546,10 @@ def brace(std: str, s: ISection, L: float, KL: float, Fye: float, f26: bool = Tr
         notes.append("tension-only bracing: tension acceptance / 2 (note f)")
     cvals = tuple(x * dc if i != 2 else x for i, x in enumerate(comp))
     tvals = tuple(x * dT if i != 2 else x for i, x in enumerate(ten))
-    row = (f"{std} {BRACE_TABLES[std].split(' (')[0]} braces ({'HSS' if kind == 'HSS' else 'W, I'}): KL/r {klr:.3g} "
+    row = (f"{std} {BRACE_TABLES[std].split(' (')[0]} braces ({_ROW_TEXT[crow]}; tension {trow}): KL/r {klr:.3g} "
            f"({'slender' if t >= 1 else 'stocky' if t <= 0 else f'between, {t:.2f} of the way to slender'}); "
-           f"PCE {Pc / 1e3:.1f} kN (AISC 360 E3, Fye), Pye {Pt / 1e3:.1f} kN; Delta_c {dc:.4g} m, Delta_T {dT:.4g} m")
+           f"PCE {Pc / 1e3:.1f} kN ({AISC_OF[std]} Chapter E, Fye), Pye {Pt / 1e3:.1f} kN; Delta_c {dc:.4g} m, "
+           f"Delta_T {dT:.4g} m")
     return {"Pt": Pt, "Pc": Pc, "t": tvals, "c": cvals, "row": row, "notes": notes}
 
 

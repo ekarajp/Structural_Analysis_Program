@@ -385,6 +385,8 @@ class AutoOptions:
     # edition: 1.10 for a material not listed) and K of PCL (41-13: AISC 360-10 E3)
     steel_factor: float = 1.10
     steel_k: float = 1.0
+    # (23 Dec 2026) 41-17: web stiffeners of members shorter than 2.6 MCE/VCE (EBF link rows, note h)
+    steel_link_stiffeners: int = 0
     # (22 Dec 2026) steel braces (ASCE 41-13 Table 9-7 / 41-17 Table 9-8): KL / frame length (9.5.2.3.2: 0.5 for
     # crossing braces on a common gusset, the end-to-end length with gussets, 0.7 work point to work point with
     # FR welded ends), connections to AISC 341 F2.6, tension-only bracing, Ry (AISC 341 Table A3.1: 41-17's
@@ -394,6 +396,13 @@ class AutoOptions:
     brace_f26: bool = True
     brace_tension_only: bool = False
     brace_ry: float = 1.0
+    # (23 Dec 2026) double-angle braces: the stitches' spacing (model length; AISC 360 E6), "welded" (welded or
+    # pretensioned bolts) or "snug" (snug-tight bolts), stitches to AISC 341 F2.5b (note c); single angles:
+    # the connected leg ("long" / "short", AISC 360 E5 (a))
+    brace_stitch_a: float = 0.0
+    brace_connectors: str = "welded"
+    brace_stitches_ok: bool = True
+    brace_angle_leg: str = "long"
     brb: bool = False
     brb_beta: float = 0.0
     brb_omega: float = 0.0
@@ -791,6 +800,15 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
         fr = model.frames[f]
         sec = model.frame_sections.get(fr.section)
         mat = model.materials.get(sec.material) if sec is not None else None
+        if fr.type == "Brace":  # (23 Dec 2026: I, box, pipe, single and double angle - steel_axial)
+            from .steel_axial import AxialRefused, axial_section
+            try:
+                s = axial_section(model, sec, mat)
+            except AxialRefused as exc:
+                rep.skipped.append((f, f"steel: {exc}"))
+                continue
+            _brace_hinge(model, f, s, s.fy * opt.steel_factor, _length(model, f) * Lf, opt, std, rep)
+            continue
         try:
             s = S41.i_section(model, sec, mat)
         except S41.SteelRefused as exc:
@@ -798,9 +816,6 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
             continue
         Fye = s.fy * opt.steel_factor
         L = _length(model, f) * Lf
-        if fr.type == "Brace":
-            _brace_hinge(model, f, s, Fye, L, opt, std, rep)
-            continue
         ef = None
         if grav is not None:
             try:
@@ -824,13 +839,16 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
         for dof, axis in dofs:
             try:
                 if fr.type == "Beam":
-                    my, vals, row = (S41.beam_13 if std == "ASCE 41-13" else S41.beam_17)(s, Fye, L, axis)
+                    if std == "ASCE 41-13":
+                        my, vals, row = S41.beam_13(s, Fye, L, axis)
+                    else:
+                        my, vals, row = S41.beam_17(s, Fye, L, axis, int(getattr(opt, "steel_link_stiffeners", 0)))
                 elif std == "ASCE 41-13":
                     pcl, pnote = S41.pcl_360_10(s, opt.steel_k * L, opt.steel_k * L)
                     my, vals, row = S41.column_13(s, Fye, L, P, pcl, axis)
                     row += "; " + pnote + f", K {opt.steel_k:g}"
                 else:
-                    my, vals, row = S41.column_17(s, Fye, L, P, axis)
+                    my, vals, row = S41.column_17(s, Fye, L, P, axis, int(getattr(opt, "steel_link_stiffeners", 0)))
             except S41.SteelRefused as exc:
                 rep.skipped.append((f, f"{dof}: {exc}"))
                 continue
@@ -856,7 +874,11 @@ def _brace_hinge(model, f, s, Fye, L, opt, std, rep):
                           source=std, info={"standard": std, "member": "steel brb"},
                           hardening=(d["omega"] - 1.0, d["beta"] * d["omega"] - 1.0))
         else:
-            d = S41.brace(std, s, L, opt.brace_k * L, Fye, opt.brace_f26, opt.brace_tension_only, opt.brace_ry)
+            d = S41.brace(std, s, L, opt.brace_k * L, Fye, opt.brace_f26, opt.brace_tension_only, opt.brace_ry,
+                          a=float(getattr(opt, "brace_stitch_a", 0.0) or 0.0) * Lm,
+                          connectors=getattr(opt, "brace_connectors", "welded"),
+                          angle_leg=getattr(opt, "brace_angle_leg", "long"), inplane=inplane_axis(model, f),
+                          stitches_ok=bool(getattr(opt, "brace_stitches_ok", True)))
             tv = tuple(x / Lm if i != 2 else x for i, x in enumerate(d["t"]))
             cv = tuple(x / Lm if i != 2 else x for i, x in enumerate(d["c"]))
             h = AutoHinge(f, "I", "P", f"{f}-P", d["Pt"], d["Pc"], tv, cv, d["row"], list(d["notes"]),
@@ -867,6 +889,25 @@ def _brace_hinge(model, f, s, Fye, L, opt, std, rep):
     h.notes.append(f"Fye {Fye / 1e6:.0f} MPa; L {L:.3g} m, KL = {opt.brace_k:g} L" if not getattr(opt, "brb", False)
                    else f"L {L:.3g} m")
     rep.hinges.append(h)
+
+
+def inplane_axis(model, f) -> str:
+    """(23 Dec 2026) The local axis a brace bends about when it buckles in its frame's plane: the frame's
+    plane taken as the vertical plane through the brace (a horizontal brace: the horizontal plane) - "3" when
+    local 3 is normal to that plane (the default axes), "2" when local 2 is."""
+    import numpy as np
+    from ..mesh.geometry import frame_axes
+    fr = model.frames[f]
+    a, b = model.points[fr.point_i], model.points[fr.point_j]
+    ax = frame_axes(np.array([a.x, a.y, a.z]), np.array([b.x, b.y, b.z]), getattr(fr, "angle", 0.0) or 0.0)
+    v1 = ax[0]
+    n = np.cross(v1, [0.0, 0.0, 1.0])
+    if np.linalg.norm(n) < 0.17:  # (within about 10 degrees of vertical: no frame plane of its own)
+        n = np.cross(v1, ax[2])
+    elif abs(v1[2]) < 0.17:  # a horizontal brace: the horizontal plane
+        n = np.array([0.0, 0.0, 1.0])
+    n = n / np.linalg.norm(n)
+    return "3" if abs(ax[2] @ n) >= abs(ax[1] @ n) else "2"
 
 
 def _length(model, f):

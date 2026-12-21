@@ -1985,6 +1985,12 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.st_k.setDecimals(2)
         self.st_k.setValue(1.0)
         self.st_k.setToolTip("K of the columns' PCL (ASCE 41-13: AISC 360-10 E3, KL = K x joint-to-joint length)")
+        # (23 Dec 2026) 41-17: web stiffeners of members shorter than 2.6 MCE/VCE (Table 9-7.2 link rows, note h)
+        self.st_stiff = QtWidgets.QSpinBox()
+        self.st_stiff.setRange(0, 3)
+        self.st_stiff.setValue(0)
+        self.st_stiff.setToolTip("Web stiffeners of short members (ASCE 41-17 Table 9-7.2 note h: 3 or more as "
+                                 "tabulated, none / 2)")
         self.en_expr = QtWidgets.QComboBox()
         self.en_expr.addItem("(A.3) plastic part", "A.3")
         self.en_expr.addItem("(A.1) total less theta_y", "A.1")
@@ -2040,6 +2046,9 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.st_k_lab = QtWidgets.QLabel("K")
         srow.addWidget(self.st_k_lab)
         srow.addWidget(self.st_k)
+        self.st_stiff_lab = QtWidgets.QLabel("Stiffeners")
+        srow.addWidget(self.st_stiff_lab)
+        srow.addWidget(self.st_stiff)
         self.st_box = QtWidgets.QWidget()
         self.st_box.setLayout(srow)
         srow.setContentsMargins(0, 0, 0, 0)
@@ -2055,7 +2064,9 @@ class AutoHingesDialog(QtWidgets.QDialog):
         f1.addRow(self.pm_cols)
         # (22 Dec 2026) steel braces and BRBs (ASCE 41-13 Table 9-7 / 41-17 Table 9-8): their options apart
         self.brace_opts = {"brace_k": 1.0, "brace_f26": True, "brace_tension_only": False, "brace_ry": 1.0,
-                           "brb": False, "brb_beta": 0.0, "brb_omega": 0.0, "brb_tested": False}
+                           "brb": False, "brb_beta": 0.0, "brb_omega": 0.0, "brb_tested": False,
+                           "brace_stitch_a": 0.0, "brace_connectors": "welded", "brace_stitches_ok": True,
+                           "brace_angle_leg": "long"}
         self.brace_btn = QtWidgets.QPushButton("Braces...")
         self.brace_btn.setAutoDefault(False)
         self.brace_btn.setToolTip("Steel braces and BRBs (ASCE 41-13 / 41-17): KL, connections, BRB beta and omega")
@@ -2148,11 +2159,14 @@ class AutoHingesDialog(QtWidgets.QDialog):
         if hasattr(self, "st_k"):
             self.st_k.setVisible(std == "ASCE 41-13")
             self.st_k_lab.setVisible(std == "ASCE 41-13")
+            self.st_stiff.setVisible(std == "ASCE 41-17")
+            self.st_stiff_lab.setVisible(std == "ASCE 41-17")
         if std.startswith("ASCE"):
             cols = {"ASCE 41-06": "Table 6-8", "ASCE 41-13": "Tables 10-8 and 10-11 (Vp/Vo, hoop details)",
                     "ASCE 41-17": "Table 10-8 (10-9 circular with spirals; VyE/VCol0E)"}[std]
-            steel = {"ASCE 41-13": "; steel I beams and columns: Table 9-6 (PCL by AISC 360-10 E3)",
-                     "ASCE 41-17": "; steel I beams and columns: Table 9-7.1 (with Errata 1)"}.get(std, "")
+            steel = {"ASCE 41-13": "; steel I beams and columns: Table 9-6 (PCL by AISC 360-10 Chapter E)",
+                     "ASCE 41-17": "; steel I beams and columns: Table 9-7.1 (with Errata 1), short ones Table "
+                                   "9-7.2 link rows"}.get(std, "")
             self.info.setText(
                 f"{std}: beams {'Table 6-7' if std.endswith('06') else 'Table 10-7'}, columns {cols}, from the "
                 "bars given in the model; factors: expected / lower-bound strength (Table "
@@ -2233,10 +2247,31 @@ class AutoHingesDialog(QtWidgets.QDialog):
             w.setToolTip("From the BRB qualification tests (AISC 341 K3); 0 = not given (no hinge made)")
         tested = QtWidgets.QCheckBox("Tested to 9.5.4.4.3 (else x 0.7)")
         tested.setChecked(o["brb_tested"])
+        # (23 Dec 2026) double angles (AISC 360 E6, ASCE 41 note c) and single angles (AISC 360 E5)
+        L_lab = self.doc.model.units.label("length")
+        stitch = QtWidgets.QDoubleSpinBox()
+        stitch.setRange(0.0, 1e6)
+        stitch.setDecimals(4)
+        stitch.setValue(o["brace_stitch_a"])
+        stitch.setToolTip("Distance between the stitches of double angles (AISC 360 E6); 0 = not given")
+        conn = QtWidgets.QComboBox()
+        conn.addItem("Welded / pretensioned", "welded")
+        conn.addItem("Snug-tight bolts", "snug")
+        conn.setCurrentIndex(0 if o["brace_connectors"] == "welded" else 1)
+        f25 = QtWidgets.QCheckBox("Stitches to AISC 341 F2.5b")
+        f25.setChecked(o["brace_stitches_ok"])
+        leg = QtWidgets.QComboBox()
+        leg.addItem("Longer leg", "long")
+        leg.addItem("Shorter leg", "short")
+        leg.setCurrentIndex(0 if o["brace_angle_leg"] == "long" else 1)
         f.addRow("KL / L", k)
         f.addRow(f26)
         f.addRow(to)
         f.addRow("Ry", ry)
+        f.addRow(f"2L stitch spacing ({L_lab})", stitch)
+        f.addRow("2L stitches", conn)
+        f.addRow(f25)
+        f.addRow("Single angle connected by", leg)
         f.addRow(is_brb)
         f.addRow("beta", beta)
         f.addRow("omega", omega)
@@ -2248,7 +2283,9 @@ class AutoHingesDialog(QtWidgets.QDialog):
         if d.exec() == QtWidgets.QDialog.Accepted:
             self.brace_opts.update(brace_k=k.value(), brace_f26=f26.isChecked(), brace_tension_only=to.isChecked(),
                                    brace_ry=ry.value(), brb=is_brb.isChecked(), brb_beta=beta.value(),
-                                   brb_omega=omega.value(), brb_tested=tested.isChecked())
+                                   brb_omega=omega.value(), brb_tested=tested.isChecked(),
+                                   brace_stitch_a=stitch.value(), brace_connectors=conn.currentData(),
+                                   brace_stitches_ok=f25.isChecked(), brace_angle_leg=leg.currentData())
 
     def frames(self):
         m = self.doc.model
@@ -2264,7 +2301,8 @@ class AutoHingesDialog(QtWidgets.QDialog):
                              en_expression=self.en_expr.currentData(), en_detailing=self.en_detail.isChecked(),
                              en_av=self.en_av.value(), en_lv_ratio=self.en_lv.value(),
                              asce_detail=self.asce_detail.currentData(), steel_factor=self.st_f.value(),
-                             steel_k=self.st_k.value(), **self.brace_opts)
+                             steel_k=self.st_k.value(), steel_link_stiffeners=self.st_stiff.value(),
+                             **self.brace_opts)
         frames = self.frames()
         m = self.doc.model
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)

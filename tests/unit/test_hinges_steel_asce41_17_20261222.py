@@ -69,8 +69,20 @@ def test_aisc_360_10_e3_pcl_by_hand():
     Fcr = 0.658 ** (FY / Fe) * FY  # E3-2, FyLB = fy
     p, note = S.pcl_360_10(s, KL, KL)
     assert p == pytest.approx(Fcr * s.A, rel=1e-12) and "E3" in note
-    with pytest.raises(S.SteelRefused, match="slender"):  # B4.1a case 5: h/tw > 1.49 sqrt(E/Fy)
-        S.pcl_360_10(_sec(tw=0.004), KL, KL)
+    # (23 Dec 2026, on purpose: E7 is now done - a slender web (B4.1a case 5: h/tw 92 > 1.49 sqrt(E/Fy)) gives
+    # Pn by AISC 360-10 E7 instead of a refusal; worked here: Qs 1 (bf/2tf 6.25 <= 0.56 sqrt(E/Fy)), Qa by
+    # E7-16, E7-17 with f = Fcr at Q = 1, Fcr by E7-2, each axis, the lower)
+    s4 = _sec(tw=0.004)
+    h, tw = 0.4 - 2 * 0.016, 0.004
+    out = []
+    for I in (s4.I22, s4.I33):
+        Fe_ = math.pi ** 2 * E / (KL / math.sqrt(I / s4.A)) ** 2
+        f = 0.658 ** (FY / Fe_) * FY if FY / Fe_ <= 2.25 else 0.877 * Fe_
+        be = min(1.92 * tw * math.sqrt(E / f) * (1 - 0.34 / (h / tw) * math.sqrt(E / f)), h)
+        Q = (s4.A - (h - be) * tw) / s4.A
+        out.append((Q * 0.658 ** (Q * FY / Fe_) * FY if Q * FY / Fe_ <= 2.25 else 0.877 * Fe_) * s4.A)
+    p4, note4 = S.pcl_360_10(s4, KL, KL)
+    assert p4 == pytest.approx(min(out), rel=1e-9) and "E7" in note4 and "Q" in note4
 
 
 def test_41_13_column_between_0_2_and_0_5_and_force_controlled():
