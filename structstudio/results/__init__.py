@@ -923,7 +923,11 @@ class Results:
         h = self._hist(case)
         ws = h["steps"][step].get("walls", []) if h.get("kind") == "NonlinearStatic" else h.get("walls", [])
         rows: Dict[str, dict] = {}
+        fiber = []
         for x in ws:
+            if x.get("kind") == "Fiber":
+                fiber.append(self._fiber_wall_row(x))
+                continue
             r = rows.setdefault(x["wall"], {"Wall": x["wall"], "Elements": 0, "MaxStrain": -np.inf,
                                             "MinStrain": np.inf, "PeakTension": 0.0, "PeakCompression": 0.0,
                                             "YieldStrain": x["eps_y"], "PeakStressStrain": x["eps_c0"]})
@@ -939,8 +943,41 @@ class Results:
             crushed = ec is not None and -r["PeakCompression"] > ec
             r["State"] = ("Bars yielded, concrete past peak" if yielded and crushed else "Bars yielded" if yielded
                           else "Concrete past peak" if crushed else "Elastic")
+            r["Kind"] = "Layered"
             out.append(r)
-        return out
+        return fiber + out
+
+    def _fiber_wall_row(self, x: dict) -> dict:
+        """(22 Dec 2026) A fiber wall hinge (wall.WallFrame): forces, plastic rotations at the bottom
+        and top hinge regions, strains, and ASCE 41-17 Table 10-19 (i) - the criteria for the wall's
+        axial and shear ratios and boundary, and the range of the larger plastic rotation now
+        ("Status") and of the largest reached ("PeakStatus")."""
+        from ..design import hinges_walls41 as W
+        U = self.U
+        P = -x["N"]  # (compression +)
+        tp = max(abs(x.get("theta_p_i", 0.0)), abs(x.get("theta_p_j", 0.0)))
+        pk = x.get("peak") or {}
+        tpk = max(pk.get("theta_p_i", 0.0), pk.get("theta_p_j", 0.0), tp)
+        end = "i" if abs(x.get("theta_p_i", 0.0)) >= abs(x.get("theta_p_j", 0.0)) else "j"
+        axial, shear = W.ratios_si(x.get(f"As_t_{end}", 0.0), x.get(f"As_c_{end}", 0.0), x["fy"], P, x["t"], x["lw"],
+                                   x["fc"], x["V"])
+        crit = W.table_10_19(axial, shear, x.get("boundary") or "Not confined")
+        ey, ec = x.get("eps_y"), x.get("eps_c0")
+        emax = max(x["e_max"], pk.get("e_max", 0.0))
+        emin = min(x["e_min"], pk.get("e_min", 0.0))
+        yielded = ey is not None and emax > ey
+        crushed = ec is not None and -emin > ec
+        return {"Wall": x["wall"], "Kind": "Fiber", "Elements": 1, "P": P / U.factor("force"),
+                "MBottom": -x["Mi"] / U.factor("moment"), "MTop": x["Mj"] / U.factor("moment"),
+                "V": x["V"] / U.factor("force"), "ThetaPBottom": x.get("theta_p_i", 0.0),
+                "ThetaPTop": x.get("theta_p_j", 0.0), "PeakThetaP": tpk,
+                "MaxStrain": x["e_max"], "MinStrain": x["e_min"], "PeakTension": emax, "PeakCompression": emin,
+                "YieldStrain": ey, "PeakStressStrain": ec, "AxialRatio": axial, "ShearRatio": shear,
+                "Criteria": dict(zip(("a", "b", "c", "IO", "LS", "CP"), crit)),
+                "Status": W.level(tp, crit), "PeakStatus": W.level(tpk, crit),
+                "HingeLength": (x.get("lp") or 0.0) / U.factor("length"),
+                "State": ("Bars yielded, concrete past peak" if yielded and crushed else "Bars yielded" if yielded
+                          else "Concrete past peak" if crushed else "Elastic")}
 
     def time_history(self, case: str, point: str, component: str = "UX", quantity: str = "displacement"):
         """(time, values) of a monitored point: ``quantity`` displacement | velocity |

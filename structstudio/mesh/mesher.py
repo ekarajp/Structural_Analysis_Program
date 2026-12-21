@@ -1620,8 +1620,13 @@ class Mesher:
         if membrane_rigid and planar and fr is not None and self._membrane_without_elements(a, pts, fr, Q2, holes,
                                                                                             mass_pa):
             return
+        # (22 Dec 2026) a wall with a fiber wall hinge is one element (its equivalent frame joins the
+        # middles of its bottom and top edges; nodes of other meshes on its edges are tied to it)
+        fiber_wall = (a.type == "Wall" and getattr(getattr(a, "wall_hinge", None), "kind", "") == "Fiber"
+                      and len(pts) == 4 and planar and not holes)
         # columns, loaded joints, beams, null lines, wall edges, neighbouring mesh nodes
-        feats = self._area_features(a, pts, fr, Q2) if planar and a.auto_mesh else am_.Features()
+        feats = (self._area_features(a, pts, fr, Q2) if planar and a.auto_mesh and not fiber_wall
+                 else am_.Features())
         if (not size and self.opts.auto_size and planar and a.auto_mesh
                 and not (a.mesh_divisions is not None and len(pts) == 4)):
             size = self._auto_area_size(a.name, gkey)
@@ -1634,6 +1639,11 @@ class Mesher:
             self.am.warnings.append(f"Area {a.name}: auto mesh is off - joints / lines inside it are not connected")
         how = opn.split(Q2, holes, self.tol) if holes else None
         explicit = a.mesh_divisions if (a.mesh_divisions is not None and len(pts) == 4) else None
+        if fiber_wall:
+            explicit = (1, 1)
+            if not hasattr(self, "_fiber_walls"):
+                self._fiber_walls = set()
+            self._fiber_walls.add(a.name)
         rect = (planar and pg.axis_aligned(Q2, self.tol) and (how is None or how[0] == "grid")
                 and a.auto_mesh and (feats or holes or not pg.is_convex(Q2)
                                      or (gkey is not None and self._group_has_features(gkey))))
@@ -2076,6 +2086,7 @@ class Mesher:
         m = self.model
         X = np.array([n.xyz for n in am.nodes], float)
         order = self._area_order
+        fiber_walls = set(getattr(self, "_fiber_walls", ()))
         node_areas: Dict[int, Set[str]] = {}
         for sh in am.shells:
             for n in sh.nodes:
@@ -2126,11 +2137,13 @@ class Mesher:
                 n = int(n)
                 if n in tied or n in sh.nodes:
                     continue
-                own = node_areas.get(n, ())
+                own = set(node_areas.get(n, ()))
                 if sh.object in own:
                     continue  # a node of the same mesh
-                if any(order.get(o, 1 << 30) < my for o in own):
-                    continue  # the earlier mesh is the master side
+                if any(order.get(o, 1 << 30) < my for o in own) and sh.object not in fiber_walls:
+                    continue  # the earlier mesh is the master side (a fiber wall - one element - always is)
+                if own & fiber_walls:
+                    continue  # (a fiber wall's own nodes follow nothing)
                 x = X[n]
                 if abs((x - P[0]) @ nrm) > self.tol or np.min(np.linalg.norm(P - x, axis=1)) <= self.tol:
                     continue

@@ -347,6 +347,10 @@ class ForceBeamColumn(NLFrame):
     def _flex(self, fs):
         return np.einsum("n,nki,nkl,nlj->ij", self.wL, self.b, fs, self.b)
 
+    def _v_extra(self, q):
+        """Basic deformations not from the sections (none here; a wall's shear, WallFiberMember)."""
+        return 0.0
+
     def _init_state(self):
         n = self.bi.n
         self.T = dict(Se=np.zeros(6), kv=self.K0.copy(), e=np.zeros((n, 4)), Sr=np.zeros((n, 4)),
@@ -388,7 +392,7 @@ class ForceBeamColumn(NLFrame):
                     fsT = _binv(ks)
                     dvs = np.einsum("nij,nj->ni", fsT, Ss - SrT)
                     kvT = _inv(self._flex(fsT))
-                    vr = np.einsum("n,nki,nk->i", wL, b, eT + dvs)
+                    vr = np.einsum("n,nki,nk->i", wL, b, eT + dvs) + self._v_extra(SeT)
                     dvr = vin + dv_trial - vr
                     dSe = kvT @ dvr
                     dW = float(dvr @ dSe)

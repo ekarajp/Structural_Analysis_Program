@@ -374,18 +374,26 @@ class FrameHingeAssignment:
 
 @dataclass
 class WallHinge:
-    """A wall hinge on a wall area (Assign > Wall > Wall Hinge; 22 Dec 2026).  ``kind`` "Vertical":
-    the wall's membrane takes its vertical stress (local 2, the wall's height) by the concrete's
-    and the vertical bars' curves - the axial force and the in-plane bending (P-M3) of the wall
-    sampled at two fibers per element each way; horizontal and shear membrane stresses, bending
-    out of the plane and the drilling tie stay linear (Poisson's ratio zero in the membrane).
+    """A wall hinge on a wall area (Assign > Wall > Wall Hinge; 22 Dec 2026).
 
-    The vertical bars (the wall's reinforcement for the hinge): ``bar_size`` at ``spacing`` in
-    each of ``curtains`` curtains, of ``bar_material`` (its nonlinear curve; none: Menegotto-Pinto
-    steel, said); ``end_bars`` more bars of ``end_bar_size`` in a zone ``end_length`` long at each
-    end of the wall (along local 1), spread over that zone.  The concrete: the wall section's
-    material's nonlinear curve (none: unconfined concrete, said)."""
-    kind: str = "Vertical"
+    ``kind`` "Fiber" (the default; as a vertical shear wall hinge with an auto fiber P-M3 hinge):
+    the wall object's in-plane vertical and shear behaviour is an equivalent frame on the wall's
+    centre line from the middle of its bottom edge to the middle of its top edge (the edges
+    kept straight), a force-based fiber member with fiber sections of the whole wall over a
+    plastic hinge length ``hinge_length`` at each end (0: ASCE 41-17 10.7.2.2, 0.5 x the wall
+    length but not over the wall's height) and the elastic wall between; the shell keeps the
+    horizontal membrane stress and the out-of-plane behaviour.  The object is one element (not
+    meshed).  ``kind`` "Layered": every element's membrane takes its vertical stress by the
+    curves, sampled at 2 x 2 points (a layered membrane with directional components).
+
+    The vertical bars: ``bar_size`` at ``spacing`` in each of ``curtains`` curtains, of
+    ``bar_material`` (its nonlinear curve; none: Menegotto-Pinto steel, said); ``end_bars`` more
+    bars of ``end_bar_size`` in a zone ``end_length`` long at each end of the wall, spread over
+    that zone.  The concrete: the wall section's material's nonlinear curve (none: unconfined
+    concrete, said).  ``boundary``: the wall's boundary elements for ASCE 41-17 Table 10-19 -
+    "Confined" (note b: transverse bars over 75 % of ACI 318 and spacing <= 8 db), "Partial"
+    (at least 50 % and <= 8 db: 80 % of the confined values) or "Not confined"."""
+    kind: str = "Fiber"
     bar_material: str = ""
     bar_size: str = ""
     spacing: float = q("length", 0.2)
@@ -393,6 +401,8 @@ class WallHinge:
     end_bars: int = 0
     end_bar_size: str = ""
     end_length: float = q("length", 0.0)
+    boundary: str = "Not confined"
+    hinge_length: float = q("length", 0.0)
 
 
 # ----------------------------------------------------------------------------

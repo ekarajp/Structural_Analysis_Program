@@ -689,8 +689,31 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   + LSP >= 2 LSP, k = 0.2 (fu/fy - 1) <= 0.08 - the two kept apart. LC = `lc_ratio` x the member
   length (0.5 double curvature, 1.0 a cantilever: the user's), fye = `fye_ratio` x fy (the user's;
   1.0 by default, i.e. nominal - said). No bars, no fu (PCK): refused. Hinge results give HingeLength.
-- Wall hinges (22 Dec 2026, Assign > Wall > Wall Hinge, `Area.wall_hinge` = model.nonlinear.WallHinge;
-  engine/nonlinear/wall.py NLWallShell). In nonlinear cases each four-node element of a wall with a
+- Fiber wall hinges (22 Dec 2026, `WallHinge.kind` "Fiber", the default; wall.WallFrame) - as the
+  vertical shear wall hinge with an auto fiber P-M3 hinge of the other program (its technical note
+  "Wall Hinge Models", Feb 2022, kept on G:): the wall object (rectangular, upright, no opening) is
+  one shell element in every case (the mesher's explicit 1 x 1; nodes of other meshes on its edges
+  are tied to it - it is always the master side). In nonlinear cases its in-plane vertical and
+  shear behaviour is an equivalent frame from the middle of the bottom edge to the middle of the top
+  edge (the edge's mean translations, rotation (w2 - w1)/L: the edges stay straight); the shell keeps
+  s11, plate bending, transverse shear and a drilling tie of 1e-4 of its own. The frame is a
+  force-based fiber member (WallFiberMember) with the wall's shear flexibility 1/(G t lw f12) added
+  (also in its compatibility), fiber sections of the whole wall (concrete strips <= 0.1 m in two rows
+  through the thickness, the bars smeared over the strips) over a plastic hinge length lp at each end
+  (HingeRadau) and the elastic wall (Ec Ig f22) between; lp = the given hinge length, else ASCE 41-17
+  10.7.2.2 0.5 lw not over the height; if 8 lp > 0.9 H, fiber sections along the whole height
+  (Lobatto 5). Difference from the other program's mid-height hinge: the critical section is the
+  wall's end (base) - a better place for the base demand; said in the reports. Shell forces F22, F12
+  of these elements come from the frame (P/lw, 12 M y/lw^3 at each Gauss point's height, V/lw in the
+  shell's sign - tested against the linear shell). Results per wall: P (compression +), M bottom /
+  top, V, the hinge regions' rotations, plastic rotation = rotation beyond that at the first yield
+  of the end section (bars past fy/Es or concrete past epsc0), extreme strains, and ASCE 41-17 Table
+  10-19 (i) (design/hinges_walls41.py: values read from the page; bilinear between the listed ratios,
+  held outside; "Partial" boundary = 80 % of the confined values, note b) - ((As - A's) fy + P)/(tw lw
+  f'c) with As / A's the bars in tension / compression at the end section, V/(tw lw sqrt f'c) in lb,
+  in., psi; Status of the larger plastic rotation now and PeakStatus of the largest reached.
+- Layered wall hinges (22 Dec 2026, Assign > Wall > Wall Hinge, `Area.wall_hinge` = model.nonlinear.WallHinge,
+  kind "Layered"; engine/nonlinear/wall.py NLWallShell). In nonlinear cases each four-node element of a wall with a
   wall hinge replaces the linear shell: a layered membrane with directional components (the
   layered-shell "practical shear-wall" model of the reference analysis manual, kept on G:) - s22
   (vertical) by the concrete's curve over the thickness plus the vertical bars smeared (curtains x

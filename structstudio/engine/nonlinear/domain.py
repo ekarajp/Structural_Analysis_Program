@@ -206,6 +206,9 @@ class NonlinearDomain:
         self._pd = self.geometry == "pdelta" and self._pd_avail
         for e in self.nl_frames.values():
             e.set_geometry({"pdelta": "pdelta", "corotational": "corotational"}.get(self.geometry, "linear"))
+        for w in self.walls:  # (fiber walls: their equivalent frame; P-Delta, else linear)
+            if hasattr(w, "set_geometry"):
+                w.set_geometry("pdelta" if self.geometry == "pdelta" else "linear")
         self._K_init = None
 
     def _csr(self, data):
@@ -411,11 +414,13 @@ class NonlinearDomain:
                 k = pos.get(int(w.id))
                 if k is None:
                     continue
-                res.F[k] = w.N
-                res.Fn[k] = ext @ w.N[order]
+                Fw = w.membrane(res.F[k]) if hasattr(w, "membrane") else w.N
+                res.F[k] = Fw
+                res.Fn[k] = ext @ Fw[order]
             elif w.id in res:
-                res[w.id]["F"] = w.N.copy()
-                res[w.id]["F_nodes"] = ext @ w.N[order]
+                Fw = w.membrane(np.asarray(res[w.id]["F"])) if hasattr(w, "membrane") else w.N
+                res[w.id]["F"] = np.asarray(Fw).copy()
+                res[w.id]["F_nodes"] = ext @ np.asarray(Fw)[order]
         return res
 
     # ---- vertical hinge drops ----------------------------------------------

@@ -28,7 +28,11 @@ from typing import Optional
 
 import numpy as np
 
-from ..elements.shell import _G2, DRILLING_FACTOR, ShellFormulation
+from ..elements.shell import _G2, DRILLING_FACTOR, ShellFormulation, _shape
+
+
+def _shape_N(xi, eta):
+    return _shape(xi, eta)[0]
 from .elements import ElementNonConvergence
 from .materials import UniaxialMaterial
 
@@ -212,3 +216,207 @@ class NLWallShell:
         return {"strain": self.eps.copy(), "force": self.N.copy(),
                 "concrete_stress": self.conc.stress.copy(),
                 "bar_stress": None if self.bars is None else self.bars.stress.copy()}
+
+
+# ============================================================================
+# Fiber wall hinge: an equivalent frame on the wall's centre line (22 Dec 2026)
+# ============================================================================
+class WallFrame:
+    """A wall object (one four-node shell element, nodes 1-2 bottom, 3-4 top as the shell's
+    local axes run: local 1 along the wall, local 2 up) whose in-plane vertical and shear
+    behaviour is an equivalent frame from the middle of the bottom edge to the middle of the top
+    edge; the edges stay straight - the frame's end node follows its edge (translations: the
+    edge's mean; in-plane rotation: the edge's tilt, (w2 - w1) / L).  The frame is ``frame``
+    (an NLFrame - a force-based fiber member); the shell keeps its horizontal membrane stress
+    (s11), plate bending and transverse shear (linear), and a small drilling tie.
+
+    Units SI.  Out of the wall's plane the frame takes nothing (its out-of-plane end motions are
+    held at zero inside this element: the shell carries those)."""
+
+    kind = "WallFrame"
+
+    def __init__(self, shell: ShellFormulation, frame, name: str = "", info: Optional[dict] = None):
+        el = shell.el
+        if len(set(el.nodes)) != 4:
+            raise ValueError(f"wall element {el.id}: a fiber wall hinge needs a four-node element")
+        self.shell = shell
+        self.frame = frame
+        self.id = el.id
+        self.replaces_shell = el.id
+        self.name = name or getattr(el, "object", "")
+        self.info = dict(info or {})
+        self.rate_dependent = False
+        self.c = None
+        xy = shell.xy  # (4, 2) local coordinates (1 along, 2 up)
+        bottom = np.argsort(xy[:, 1])[:2]
+        top = np.argsort(xy[:, 1])[2:]
+        self.bottom = bottom[np.argsort(xy[bottom, 0])]  # (left, right)
+        self.top = top[np.argsort(xy[top, 0])]
+        self.nodes = tuple(el.nodes)
+        ax = shell.axes  # rows: local 1 (along), 2 (up), 3 (normal) in global
+        self.Lb = float(xy[self.bottom[1], 0] - xy[self.bottom[0], 0])
+        self.Lt = float(xy[self.top[1], 0] - xy[self.top[0], 0])
+        # C (12 x 24): the frame's two end nodes (global 6 DOFs each) from the four corners (global)
+        # frame local axes: 1 = wall up, 2 = along the wall, 3 = normal (M3 in the wall's plane)
+        C = np.zeros((12, 24))
+        for end, (a, b), Le in ((0, self.bottom, self.Lb), (1, self.top, self.Lt)):
+            r = 6 * end
+            for n in (a, b):
+                # in-plane translations (along, up) of the edge's mean, in global components
+                P = np.outer(ax[0], ax[0]) + np.outer(ax[1], ax[1])
+                C[r:r + 3, 6 * n:6 * n + 3] += 0.5 * P
+            # in-plane rotation (about the normal) = (w_b - w_a) / L, w = displacement along local 2
+            C[r + 3:r + 6, 6 * b:6 * b + 3] += np.outer(ax[2], ax[1]) / Le
+            C[r + 3:r + 6, 6 * a:6 * a + 3] -= np.outer(ax[2], ax[1]) / Le
+        self.C = C
+        # the shell's part: s11 membrane, plate, transverse shear (linear) and a drilling tie of
+        # 1e-4 of the shell's (keeps the corner rotations about the normal determined without
+        # stiffening the wall in shear, which the frame carries)
+        Dm, Db, Ds = shell.constitutive()
+        Dm11 = np.zeros((3, 3))
+        Dm11[0, 0] = Dm[0, 0]
+        drill = 1e-4 * DRILLING_FACTOR * el.G * el.thickness
+        K = np.zeros((24, 24))
+        for xi in _G2:
+            for eta in _G2:
+                N, Bm, Bb, Bs, Bd, det = shell._matrices(xi, eta)
+                K += (Bm.T @ Dm11 @ Bm + Bb.T @ Db @ Bb + Bs.T @ Ds @ Bs + Bd.T @ Bd * drill) * det
+        self.K_shell = shell.R.T @ (0.5 * (K + K.T)) @ shell.R
+        self.p = np.zeros(24)
+        self.k = self.K_shell.copy()
+        self.peak = {}
+        self.peak_c = {}
+        # the hinge regions' rotation at the first yield of their end section (bars past fy/Es or
+        # concrete past its peak strain): the plastic rotation is the rotation beyond it
+        self.theta_y = {}
+        self.theta_y_c = {}
+
+    # ------------------------------------------------------------ element API
+    def set_geometry(self, geom: str):
+        g = "linear" if geom == "corotational" else geom
+        self.frame.set_geometry(g)
+
+    def commit_geometry(self):
+        pass
+
+    def set_loads(self, loads):
+        return False
+
+    def set_trial(self, ug: np.ndarray, vg=None):
+        ug = np.asarray(ug, float)
+        self.frame.set_trial(self.C @ ug)
+        self.p = self.C.T @ self.frame.p + self.K_shell @ ug
+        self.k = self.C.T @ self.frame.k @ self.C + self.K_shell
+
+    def initial_stiffness_global(self):
+        return self.C.T @ self.frame.initial_stiffness_global() @ self.C + self.K_shell
+
+    def commit(self):
+        self.frame.commit()
+        r = self.result()
+        ey, ec = self.info.get("eps_y"), self.info.get("eps_c0")
+        for end in ("i", "j"):
+            if end in self.theta_y or f"theta_{end}" not in r:
+                continue
+            hi, lo = r.get(f"emax_{end}", 0.0), r.get(f"emin_{end}", 0.0)
+            if (ey is not None and hi > ey) or (ec is not None and -lo > ec):
+                self.theta_y[end] = abs(r[f"theta_{end}"])
+        self.theta_y_c = dict(self.theta_y)
+        r = self.result()
+        for k in ("theta_p_i", "theta_p_j"):
+            self.peak[k] = max(self.peak.get(k, 0.0), abs(r.get(k, 0.0)))
+        self.peak["e_max"] = max(self.peak.get("e_max", 0.0), r["e_max"])
+        self.peak["e_min"] = min(self.peak.get("e_min", 0.0), r["e_min"])
+        self.peak_c = dict(self.peak)
+
+    def revert(self):
+        self.frame.revert()
+        self.peak = dict(self.peak_c)
+        self.theta_y = dict(self.theta_y_c)
+
+    def reset(self):
+        self.frame.reset()
+        self.peak, self.peak_c = {}, {}
+        self.theta_y, self.theta_y_c = {}, {}
+
+    def membrane(self, F_lin: np.ndarray) -> np.ndarray:
+        """Membrane forces per length at the Gauss points (as the shell results): F11 the shell's
+        own (``F_lin`` - the linear shell's, whose s11 part this element keeps); F22 and F12 from
+        the equivalent frame (P / lw and M across the wall: F22 = N/lw - 12 M y / lw^3; F12 =
+        V / lw, in the shell's sign), the frame's section moment at each Gauss point's height."""
+        f = self.frame
+        q = np.asarray(f.q, float)
+        N, Mi, Mj = float(q[0]), float(q[1]), float(q[2])
+        lw = self.info.get("lw") or self.Lb
+        xy = self.shell.xy
+        xc = 0.5 * (xy[self.bottom[0], 0] + xy[self.bottom[1], 0])
+        zb = float(np.mean(xy[self.bottom, 1]))
+        H = float(np.mean(xy[self.top, 1])) - zb
+        out = np.array(F_lin, float).copy()
+        g = 0
+        for xi in _G2:
+            for eta in _G2:
+                Nn = _shape_N(xi, eta)
+                p = Nn @ xy
+                s = (p[1] - zb) / H
+                M = (s - 1.0) * Mi + s * Mj
+                y = p[0] - xc
+                out[g, 1] = N / lw - 12.0 * M * y / lw ** 3
+                out[g, 2] = -(Mi + Mj) / f.L / lw  # (the shell's F12 sign: checked against the linear shell)
+                g += 1
+        return out
+
+    # ------------------------------------------------------------ results
+    def result(self) -> dict:
+        """The hinge regions' state: axial force (tension +), in-plane moments at the bottom and top
+        (the frame's basic end moments: the section moment is -Mi at the bottom, Mj at the top),
+        shear, and for each end the rotation of its hinge region (the curvatures of that end's fiber
+        sections - the lower / upper half - times their lengths) and the plastic rotation, the
+        rotation beyond that at the first yield of the end section (bars past fy/Es or concrete
+        past the strain of its peak stress; 0 before), and the extreme fiber strains
+        (compression -, tension +), the bars' area in tension and in compression there."""
+        f = self.frame
+        q = np.asarray(f.q, float)
+        L = f.L
+        N = float(q[0])
+        Mi, Mj = float(q[1]), float(q[2])
+        V = (Mi + Mj) / L
+        info = self.info
+        EI = info.get("EI", 1.0)
+        out = {"wall": self.name, "element": self.id, "kind": "Fiber", "N": N, "Mi": Mi, "Mj": Mj, "V": V,
+               "e_max": 0.0, "e_min": 0.0, "eps_y": info.get("eps_y"), "eps_c0": info.get("eps_c0"),
+               "lw": info.get("lw"), "t": info.get("t"), "fc": info.get("fc"), "fy": info.get("fy"),
+               "boundary": info.get("boundary"), "lp": info.get("lp_i")}
+        e = f.T["e"] if getattr(f, "T", None) is not None else None
+        if e is None:
+            return out
+        xi = np.asarray(f.bi.xi, float)
+        kinds = list(f.bi.kinds)
+        wL = np.asarray(f.wL, float)
+        fib = np.array([k not in ("interior",) and f.secs.sections[k_] is not None
+                        for k_, k in enumerate(kinds)]) if hasattr(f.secs, "sections") else np.array(
+            [k != "interior" for k in kinds])
+        yb = np.asarray(info.get("y_bars", []), float)
+        Ab = np.asarray(info.get("A_bars", []), float)
+        for end, sel in (("i", (xi <= 0.5) & fib), ("j", (xi > 0.5) & fib)):
+            idx = np.flatnonzero(sel)
+            if not len(idx):
+                continue
+            kz = e[idx, 1]
+            th = float(np.sum(wL[idx] * kz))
+            out[f"theta_{end}"] = th
+            ty = self.theta_y.get(end)
+            out[f"theta_p_{end}"] = max(abs(th) - ty, 0.0) if ty is not None else 0.0
+            k0 = idx[0] if end == "i" else idx[-1]  # the end section
+            e0, k = float(e[k0, 0]), float(e[k0, 1])
+            ev = [e0 - k * yy for yy in (info.get("y_extreme") or ())]
+            if ev:
+                out[f"emax_{end}"], out[f"emin_{end}"] = max(ev), min(ev)
+                out["e_max"] = max(out["e_max"], max(ev))
+                out["e_min"] = min(out["e_min"], min(ev))
+            if len(yb):
+                eb = e0 - k * yb
+                out[f"As_t_{end}"] = float(Ab[eb > 0].sum())
+                out[f"As_c_{end}"] = float(Ab[eb <= 0].sum())
+        out["peak"] = dict(self.peak)
+        return out
