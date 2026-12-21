@@ -426,11 +426,17 @@ class NonlinearDomain:
     # ---- vertical hinge drops ----------------------------------------------
     def hinge_materials(self):
         out = []
-        for e in self.nl_frames.values():
+        frames = list(self.nl_frames.values()) + [w.frame for w in self.walls if hasattr(w, "frame")]
+        for e in frames:
             for hg in getattr(e, "hinges", []):
                 if getattr(hg.material, "vertical", None) is not None:
                     out.append(hg.material)
         return out
+
+    def start_case(self) -> int:
+        """(22 Dec 2026) A case continuing from another starts: the P-M3 wall hinges take the axial
+        force then for their ASCE 41-17 Table 10-19 ratios (wall.WallPMFrame.start_case)."""
+        return sum(1 for w in self.walls if hasattr(w, "start_case") and w.start_case())
 
     def set_drop_mode(self, mode: str) -> int:
         """``redistribute`` (vertical drops released by the static solver) or

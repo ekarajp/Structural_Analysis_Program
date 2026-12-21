@@ -567,13 +567,12 @@ class NonlinearBuilder:
         """(22 Dec 2026) Nonlinear wall elements (wall.NLWallShell) for the elements of wall areas
         with a wall hinge (model.nonlinear.WallHinge): the membrane's vertical stress by the
         concrete's and the vertical bars' curves (see wall.py)."""
-        from ...model.nonlinear import NonlinearMaterial
         from .wall import NLWallShell
         m, U = self.model, self.U
         areas = {n: a for n, a in m.areas.items() if getattr(a, "wall_hinge", None) is not None}
         if not areas:
             return []
-        L, A2, S_ = U.factor("length"), U.factor("length") ** 2, U.factor("stress")
+        L = U.factor("length")
         out = []
         notes = set()
         tall = set()
@@ -597,43 +596,17 @@ class NonlinearBuilder:
             if a.type != "Wall":
                 self.warnings.append(f"Wall hinge on {name}: not a wall area - ignored")
                 continue
-            if getattr(wh, "kind", "Layered") == "Fiber":
-                w = self._fiber_wall(name, a, wh, ses, law, notes)
+            if getattr(wh, "kind", "Layered") in ("Fiber", "PM3"):
+                w = (self._fiber_wall if wh.kind == "Fiber" else self._pm3_wall)(name, a, wh, ses, law, notes)
                 if w is not None:
                     out.append(w)
                 continue
-            sec = m.shell_sections.get(a.section)
-            cmat = m.materials.get(getattr(sec, "material", "") or "")
-            if cmat is None or not getattr(cmat, "fc", None):
-                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: the wall's material has no concrete "
-                                               "strength (fc)")
-            bmat = m.materials.get(wh.bar_material)
-            size = m.rebar_sizes.get(wh.bar_size)
-            if bmat is None or size is None or not getattr(bmat, "fy", None):
-                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: give the vertical bars (material with fy, "
-                                               "bar size)")
-            Ec_m = cmat.E
-            fc_m = cmat.fc
-            e0 = min(max(2.0 * fc_m / Ec_m, 1e-4), 0.01)
-            mc = law(cmat, lambda: _note(NonlinearMaterial.unconfined_concrete(
-                f"{cmat.name} (wall)", fc_m, e0, 0.005), f"{cmat.name}: unconfined concrete, no tension, for the walls "
-                                                         "(no curve given)"), "c")
-            mb = law(bmat, lambda: _note(NonlinearMaterial.rebar(f"{bmat.name} (wall)", bmat.fy, bmat.E, 0.01),
-                                         f"{bmat.name}: Menegotto-Pinto steel, b = 0.01, for the wall bars (no curve "
-                                         "given)"), "s")
-            if wh.spacing <= 0 or wh.curtains < 1:
-                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: bar spacing and curtains must be positive")
-            rho = wh.curtains * size.area * A2 / (wh.spacing * L)  # (m2 per m of wall)
+            mc, mb, rho, ze, rho_end = self._wall_materials(name, a, wh, law)[:5]
             # the wall's extent along its local 1 axis (the elements' axes) for the end zones
             ax = ses[0].axes[0]
             pts = np.array([m.points[p].xyz for p in a.points], float) * L
             s_all = pts @ ax
             s0, s1 = float(s_all.min()), float(s_all.max())
-            ze = wh.end_length * L if wh.end_bars > 0 else 0.0
-            esz = m.rebar_sizes.get(wh.end_bar_size) if wh.end_bars > 0 else None
-            if wh.end_bars > 0 and (esz is None or ze <= 0):
-                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: end bars need a bar size and an end length")
-            rho_end = wh.end_bars * esz.area * A2 / ze if ze > 0 else 0.0
             for se in ses:
                 if len(set(se.el.nodes)) != 4:
                     self.warnings.append(f"Wall hinge on {name}: element {se.el.id} is a triangle - kept linear")
@@ -665,10 +638,16 @@ class NonlinearBuilder:
         cmat = m.materials.get(getattr(sec, "material", "") or "")
         if cmat is None or not getattr(cmat, "fc", None):
             raise ModelError("WALL_HINGE", f"Wall hinge on {name}: the wall's material has no concrete strength (fc)")
-        bmat = m.materials.get(wh.bar_material)
-        size = m.rebar_sizes.get(wh.bar_size)
+        from ...model.wall_rebar import boundary_bars, wall_bars
+        r = wall_bars(m, a)
+        if r is None:
+            raise ModelError("WALL_HINGE", f"Wall hinge on {name}: the wall has no bars (Detailing > Add/Edit Wall "
+                                           "Rebar)")
+        bmat = m.materials.get(r.material)
+        size = m.rebar_sizes.get(r.size)
         if bmat is None or size is None or not getattr(bmat, "fy", None):
-            raise ModelError("WALL_HINGE", f"Wall hinge on {name}: give the vertical bars (material with fy, bar size)")
+            raise ModelError("WALL_HINGE", f"Wall hinge on {name}: the wall's bars need a material with fy and a "
+                                           "bar size (Detailing > Add/Edit Wall Rebar)")
         e0 = min(max(2.0 * cmat.fc / cmat.E, 1e-4), 0.01)
         mc = law(cmat, lambda: _note(NonlinearMaterial.unconfined_concrete(f"{cmat.name} (wall)", cmat.fc, e0, 0.005),
                                      f"{cmat.name}: unconfined concrete, no tension, for the walls (no curve given)"),
@@ -676,15 +655,19 @@ class NonlinearBuilder:
         mb = law(bmat, lambda: _note(NonlinearMaterial.rebar(f"{bmat.name} (wall)", bmat.fy, bmat.E, 0.01),
                                      f"{bmat.name}: Menegotto-Pinto steel, b = 0.01, for the wall bars (no curve given)"),
                  "s")
-        if wh.spacing <= 0 or wh.curtains < 1:
+        if r.spacing <= 0 or r.curtains < 1:
             raise ModelError("WALL_HINGE", f"Wall hinge on {name}: bar spacing and curtains must be positive")
         L, A2, S_ = U.factor("length"), U.factor("length") ** 2, U.factor("stress")
-        rho = wh.curtains * size.area * A2 / (wh.spacing * L)  # (m2 per m of wall)
-        ze = wh.end_length * L if wh.end_bars > 0 else 0.0
-        esz = m.rebar_sizes.get(wh.end_bar_size) if wh.end_bars > 0 else None
-        if wh.end_bars > 0 and (esz is None or ze <= 0):
-            raise ModelError("WALL_HINGE", f"Wall hinge on {name}: end bars need a bar size and an end length")
-        rho_end = wh.end_bars * esz.area * A2 / ze if ze > 0 else 0.0
+        rho = r.curtains * size.area * A2 / (r.spacing * L)  # (m2 per m of wall)
+        n_end, end_size, end_len = boundary_bars(r)
+        ze = end_len * L if n_end > 0 else 0.0
+        esz = m.rebar_sizes.get(end_size) if n_end > 0 else None
+        if n_end > 0 and (esz is None or ze <= 0):
+            raise ModelError("WALL_HINGE", f"Wall hinge on {name}: the boundary bars need a bar size and a length")
+        # the boundary bars in place of the web bars over the boundary (the web's taken off there); a
+        # wall hinge of a file of 22 Dec 2026 before the walls' own bars: its end bars were more bars
+        legacy = getattr(a, "wall_rebar", None) is None
+        rho_end = (n_end * esz.area * A2 / ze - (0.0 if legacy else rho)) if ze > 0 else 0.0
         return mc, mb, rho, ze, rho_end, cmat.fc * S_, bmat.fy * S_, bmat.E * S_
 
     def _fiber_wall(self, name, a, wh, ses, law, notes):
@@ -761,6 +744,111 @@ class NonlinearBuilder:
                 "boundary": getattr(wh, "boundary", "Not confined"), "mode": mode}
         w = WallFrame(se, fb, name, info)
         return w
+
+    def _pm3_wall(self, name, a, wh, ses, law, notes):
+        """(22 Dec 2026) A P-M3 wall hinge (wall.WallPMFrame): the wall object is one element; its
+        equivalent frame is elastic (the wall section's stiffness and modifiers f22, f12) with a
+        rigid-plastic M3 hinge at each end - ASCE 41-17 Fig. 10-1(a), B-C flat (10.3.1.2.2 allows 0 to
+        10 %), a, b, c and IO, LS, CP of Table 10-19 (i) for the wall's axial and shear ratios and
+        boundary; the yield moment Mn(P) of the wall's section and bars (ACI block, phi 1, the
+        strengths times the expected / specified factors) follows the axial force.  The ratios are
+        those at the start of the case after the one it continues from (WallPMFrame.start_case):
+        P then, V = 2 Mn(P) / the height of the wall stack above the section (10.7.2.4.1's
+        cantilever-wall shear, read here for the table); before that, P = 0."""
+        from ..elements.frame import FrameFormulation
+        from ...design import hinges_walls41 as W
+        from ...mesh.analysis_model import FrameElement
+        from ...model.nonlinear import HingeProperty
+        from ...model.wall_rebar import wall_stacks
+        from .wall import WallPMFrame
+        if len(ses) != 1 or len(set(ses[0].el.nodes)) != 4:
+            self.warnings.append(f"Wall hinge on {name}: a P-M3 wall hinge needs the wall as one four-node element "
+                                 "(a rectangular wall without openings) - kept linear")
+            return None
+        se = ses[0]
+        if abs(se.axes[1][2]) < 0.99:
+            self.warnings.append(f"Wall hinge on {name}: the wall is not upright (local 2 not vertical) - kept linear")
+            return None
+        _mc, _mb, rho, ze, rho_end, fc, fy, Es = self._wall_materials(name, a, wh, law)
+        fcE, fyE = fc * float(getattr(wh, "fc_factor", 1.0) or 1.0), fy * float(getattr(wh, "fy_factor", 1.0) or 1.0)
+        xy = se.xy
+        bot = np.argsort(xy[:, 1])[:2]
+        top = np.argsort(xy[:, 1])[2:]
+        lw = float(abs(xy[bot[1], 0] - xy[bot[0], 0]))
+        lt = float(abs(xy[top[1], 0] - xy[top[0], 0]))
+        H = float(np.mean(xy[top, 1]) - np.mean(xy[bot, 1]))
+        if lw <= 0 or H <= 0 or abs(lw - lt) > 1e-6 * max(lw, 1.0) or abs(xy[bot[0], 1] - xy[bot[1], 1]) > 1e-6 * H:
+            self.warnings.append(f"Wall hinge on {name}: a P-M3 wall hinge needs a rectangular wall - kept linear")
+            return None
+        el = se.el
+        t = float(el.thickness)
+        Ec, G = float(el.E), float(el.G)
+        f22 = float(el.modifiers[1]) if el.modifiers is not None else 1.0
+        f12 = float(el.modifiers[2]) if el.modifiers is not None else 1.0
+        n = max(20, int(np.ceil(lw / 0.1)))
+        dy = lw / n
+        y = -lw / 2 + dy * (np.arange(n) + 0.5)
+        As = (rho + np.where((y < -lw / 2 + ze) | (y > lw / 2 - ze), rho_end, 0.0)) * dy
+        cs = W.wall_section(lw, t, y, As, fcE, fyE, Es)
+        P_tab, mp_tab, mn_tab = W.pm_table(cs)
+        Pa = np.asarray(P_tab, float)
+        Ig = t * lw ** 3 / 12.0
+        ax = se.axes
+        xb = np.mean(se.xyz[bot], axis=0)
+        xt = np.mean(se.xyz[top], axis=0)
+        axes = np.vstack([ax[1], ax[0], np.cross(ax[1], ax[0])])
+        fel = FrameElement(id=el.id, object=name, node_i=-1, node_j=-1, E=Ec, G=G, A=t * lw * f22,
+                           As2=t * lw * f12, As3=0.0, J=lw * t ** 3 / 3.0, I22=lw * t ** 3 / 12.0, I33=Ig * f22,
+                           mass_per_length=0.0, weight_per_length=0.0, axes=axes)
+        fe = FrameFormulation(fel, xb, xt)
+        Lm = self.U.factor("length")
+        st = wall_stacks(self.model).get(name)
+        h_above = (st["top"] - st["zb"]) * Lm if st else H
+        boundary = getattr(wh, "boundary", "Not confined")
+        fM = self.U.factor("moment")
+        builder = self
+
+        def make(Pc: float):
+            """The two hinges (I bottom, J top) and what they were made with, for the axial force Pc
+            (N, compression +)."""
+            sides = []
+            for th in (0.0, np.pi):
+                Mn, At, Ac = W.nominal_at(cs, Pc, th)
+                V = W.table_shear(Mn, h_above)
+                axial, shear = W.ratios_si(At, Ac, fyE, Pc, t, lw, fcE, V)
+                sides.append((Mn, axial, shear, W.table_10_19(axial, shear, boundary), V))
+            (mp, ax_p, sh_p, cp_, Vp), (mn, ax_n, sh_n, cn_, Vn) = sides
+            if mp <= 0 or mn <= 0:
+                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: no moment strength at P = {Pc / 1e3:.4g} kN")
+            ap, bp, c_p = cp_[:3]
+            an, bn, c_n = cn_[:3]
+            k = mn / mp
+            prop = HingeProperty(f"{name}-M3", dof="M3", points=[(0.0, 1.0), (ap, 1.0), (ap, c_p), (max(bp, ap), c_p)],
+                                 points_neg=[(0.0, k), (an, k), (an, k * c_n), (max(bn, an), k * c_n)],
+                                 force_sf=mp / fM, deformation_sf=1.0, acceptance=tuple(cp_[3:]),
+                                 acceptance_neg=tuple(cn_[3:]), hysteresis="Takeda")
+            pm = (Pa, np.asarray(mp_tab) / mp, np.asarray(mn_tab) / mn)
+            hs = []
+            for end in ("I", "J"):
+                h = builder.hinge(prop, fe, end, None)
+                h.name = f"{name}-M3-{end}"
+                h.pm = pm
+                h.pm_state = (Pc, 1.0)
+                hs.append(h)
+            used = {"P": Pc, "Mn+": mp, "Mn-": mn, "axial+": ax_p, "shear+": sh_p, "axial-": ax_n, "shear-": sh_n,
+                    "criteria+": tuple(cp_), "criteria-": tuple(cn_), "V+": Vp, "V-": Vn, "h_above": h_above}
+            return hs, used
+
+        hinges, used = make(0.0)
+        frame = ElasticHingeFrame(fe, hinges)
+        info = {"lw": lw, "t": t, "H": H, "fc": fcE, "fy": fyE, "boundary": boundary, "used": used,
+                "mode": "elastic wall (section stiffness and modifiers), rigid-plastic M3 hinges at both ends"}
+        if f22 > 0.5 and ("pm3", "f22") not in notes:
+            notes.add(("pm3", "f22"))
+            self.warnings.append("Wall hinges P-M3: the elastic wall takes the wall section's stiffness and modifiers "
+                                 "(ASCE 41-17 Table 10-5: 0.35 Ec Ig in flexure for cracked walls) - f22 is over 0.5 "
+                                 f"on {name}")
+        return WallPMFrame(se, frame, name, info, make)
 
     def links(self) -> List[Link]:
         out = []

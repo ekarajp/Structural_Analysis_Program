@@ -107,6 +107,7 @@ class NonlinearRunner:
                                                "run or is not a nonlinear case")
             st = self.states[case.initial_case]
             dom = st.dom.snapshot()
+            dom.start_case()  # (P-M3 wall hinges: Table 10-19 at the axial force the case starts from)
             const = dict(st.factors)
             ref0 = None if st.ref_vector is None else st.ref_vector.copy()
         else:

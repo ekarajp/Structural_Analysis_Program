@@ -384,17 +384,22 @@ class WallHinge:
     length but not over the wall's height) and the elastic wall between; the shell keeps the
     horizontal membrane stress and the out-of-plane behaviour.  The object is one element (not
     meshed).  ``kind`` "Layered": every element's membrane takes its vertical stress by the
-    curves, sampled at 2 x 2 points (a layered membrane with directional components).
+    curves, sampled at 2 x 2 points (a layered membrane with directional components).  ``kind``
+    "PM3" (22 Dec 2026): the same equivalent frame, elastic (the wall section's stiffness and
+    modifiers) with a rigid-plastic M3 hinge at each end whose curve is ASCE 41-17 Fig. 10-1(a) with
+    a, b, c of Table 10-19 (i) and whose yield moment follows the axial force (the P-M interaction
+    of the wall's section and bars, ACI rectangular block, the strengths times ``fc_factor`` /
+    ``fy_factor``: expected / specified).
 
-    The vertical bars: ``bar_size`` at ``spacing`` in each of ``curtains`` curtains, of
-    ``bar_material`` (its nonlinear curve; none: Menegotto-Pinto steel, said); ``end_bars`` more
-    bars of ``end_bar_size`` in a zone ``end_length`` long at each end of the wall, spread over
-    that zone.  The concrete: the wall section's material's nonlinear curve (none: unconfined
-    concrete, said).  ``boundary``: the wall's boundary elements for ASCE 41-17 Table 10-19 -
-    "Confined" (note b: transverse bars over 75 % of ACI 318 and spacing <= 8 db), "Partial"
-    (at least 50 % and <= 8 db: 80 % of the confined values) or "Not confined"."""
+    The bars: the wall's own (``Area.wall_rebar``, Detailing > Add/Edit Wall Rebar; 2026-12-22) -
+    the vertical web bars and the boundary bars at the ends; the fields ``bar_material`` ...
+    ``end_length`` here are those of files of 22 Dec 2026 before that (read when the wall has no
+    bars of its own).  The concrete: the wall section's material's nonlinear curve (none:
+    unconfined concrete, said).  ``boundary``: the wall's boundary elements for ASCE 41-17 Table
+    10-19 - "Confined" (note b: transverse bars over 75 % of ACI 318 and spacing <= 8 db),
+    "Partial" (at least 50 % and <= 8 db: 80 % of the confined values) or "Not confined"."""
     kind: str = "Fiber"
-    bar_material: str = ""
+    bar_material: str = ""  # (files of 22 Dec 2026 before the walls' own bars)
     bar_size: str = ""
     spacing: float = q("length", 0.2)
     curtains: int = 2
@@ -403,6 +408,8 @@ class WallHinge:
     end_length: float = q("length", 0.0)
     boundary: str = "Not confined"
     hinge_length: float = q("length", 0.0)
+    fc_factor: float = 1.0
+    fy_factor: float = 1.0
 
 
 # ----------------------------------------------------------------------------

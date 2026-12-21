@@ -420,3 +420,83 @@ class WallFrame:
                 out[f"As_c_{end}"] = float(Ab[eb <= 0].sum())
         out["peak"] = dict(self.peak)
         return out
+
+
+class WallPMFrame(WallFrame):
+    """(22 Dec 2026) A P-M3 wall hinge: a :class:`WallFrame` whose frame is an elastic member with a
+    rigid-plastic M3 hinge at each end (elements.ElasticHingeFrame), ASCE 41-17 Table 10-19 (i).
+    ``make(P)`` gives the hinges and what they were made with for an axial force P (N, compression
+    +); the hinges are made again at the start of a case that continues from another
+    (:meth:`start_case`, the ratios of the table at the axial force then) unless they have yielded."""
+
+    kind = "WallPMFrame"
+
+    def __init__(self, shell, frame, name: str = "", info: Optional[dict] = None, make=None):
+        super().__init__(shell, frame, name, info)
+        self.make = make
+        self._ug = np.zeros(24)
+        self._ug_c = np.zeros(24)
+        self.calibrated = False
+
+    def set_trial(self, ug, vg=None):
+        self._ug = np.asarray(ug, float).copy()
+        super().set_trial(ug, vg)
+
+    def commit(self):
+        self.frame.commit()
+        self._ug_c = self._ug.copy()
+
+    def revert(self):
+        self.frame.revert()
+        self._ug = self._ug_c.copy()
+
+    def reset(self):
+        self.frame.reset()
+        self._ug = np.zeros(24)
+        self._ug_c = np.zeros(24)
+
+    def yielded(self) -> bool:
+        for h in self.frame.hinges:
+            if h.max_def > h.yield_of(1.0) * (1 + 1e-6) or -h.min_def > h.yield_of(-1.0) * (1 + 1e-6):
+                return True
+        return False
+
+    def start_case(self) -> bool:
+        """The hinges made again for the axial force of the state the case starts from (the gravity
+        case before a push) - not once they have yielded.  True when made again."""
+        if self.make is None or self.yielded():
+            return False
+        f = self.frame
+        Pc = -float(np.asarray(f.q, float)[0])
+        hinges, used = self.make(Pc)
+        f.hinges = hinges
+        f.pm_any = any(h.pm is not None for h in hinges)
+        f.Th = np.zeros(len(hinges))
+        f.Ch = np.zeros(len(hinges))
+        self.info["used"] = used
+        self.calibrated = True
+        self.set_trial(self._ug_c)
+        self.commit()
+        return True
+
+    def result(self) -> dict:
+        f = self.frame
+        q = np.asarray(f.q, float)
+        L = f.L
+        N, Mi, Mj = float(q[0]), float(q[1]), float(q[2])
+        info = self.info
+        out = {"wall": self.name, "element": self.id, "kind": "PM3", "N": N, "Mi": Mi, "Mj": Mj, "V": (Mi + Mj) / L,
+               "lw": info.get("lw"), "t": info.get("t"), "fc": info.get("fc"), "fy": info.get("fy"),
+               "boundary": info.get("boundary"), "used": dict(info.get("used") or {}), "calibrated": self.calibrated}
+        for row, end in zip(f.hinge_results(), ("i", "j")):
+            d = row["deformation"]
+            out[f"theta_p_{end}"] = row["plastic_deformation"]
+            out[f"state_{end}"] = row["state"]
+            out[f"perf_{end}"] = row["performance"]
+            hg = f.hinges[0 if end == "i" else 1]
+            pp, pn = max(hg.max_def - hg.yield_of(1.0), 0.0), max(-hg.min_def - hg.yield_of(-1.0), 0.0)
+            out[f"peak_theta_p_{end}"] = max(pp, pn)
+            out[f"peak_perf_{end}"] = hg.performance(hg.max_def if pp >= pn else hg.min_def)
+            out[f"ratio_{end}"] = row.get("pm_ratio", 1.0)
+            out[f"deformation_{end}"] = d
+        return out

@@ -1622,7 +1622,7 @@ class Mesher:
             return
         # (22 Dec 2026) a wall with a fiber wall hinge is one element (its equivalent frame joins the
         # middles of its bottom and top edges; nodes of other meshes on its edges are tied to it)
-        fiber_wall = (a.type == "Wall" and getattr(getattr(a, "wall_hinge", None), "kind", "") == "Fiber"
+        fiber_wall = (a.type == "Wall" and getattr(getattr(a, "wall_hinge", None), "kind", "") in ("Fiber", "PM3")
                       and len(pts) == 4 and planar and not holes)
         # columns, loaded joints, beams, null lines, wall edges, neighbouring mesh nodes
         feats = (self._area_features(a, pts, fr, Q2) if planar and a.auto_mesh and not fiber_wall

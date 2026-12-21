@@ -59,3 +59,72 @@ def level(theta_p: float, crit: Tuple[float, ...]) -> str:
     io, ls, cp = crit[3], crit[4], crit[5]
     t = abs(theta_p)
     return "<IO" if t <= io else "IO to LS" if t <= ls else "LS to CP" if t <= cp else ">CP"
+
+
+# ------------------------------------------------------------------ P-M3 wall hinges (22 Dec 2026)
+def wall_section(lw: float, t: float, y_bars, A_bars, fc: float, fy: float, Es: float = 200e9):
+    """The wall's section for its strength (interaction.ColumnSection, SI): lw along local 2, t across;
+    the bars at ``y_bars`` along the wall (m) with areas ``A_bars`` (m2) on its centre line."""
+    from .interaction import ColumnSection
+    out = [(-lw / 2, -t / 2), (lw / 2, -t / 2), (lw / 2, t / 2), (-lw / 2, t / 2)]
+    bars = [(float(y), 0.0, float(A)) for y, A in zip(y_bars, A_bars) if A > 0]
+    return ColumnSection(out, bars, fc, fy, Es or 200e9, name="wall")
+
+
+def nominal_at(cs, P: float, theta: float):
+    """(Mn >= 0 N m, bars' area in tension, in compression) of section ``cs`` at the axial force P
+    (N, compression +), the compression side towards ``theta`` (0: + local 2), ACI rectangular block
+    (eps_cu 0.003, phi 1)."""
+    from .interaction import EPS_CU, section_point
+    size = max(max(abs(p[0]) for p in cs.outline), max(abs(p[1]) for p in cs.outline))
+    lo, hi = 1e-6, 50.0 * size
+    if P <= section_point(cs, theta, lo)[0]:
+        c = lo
+    elif P >= section_point(cs, theta, hi)[0]:
+        c = hi
+    else:
+        for _ in range(80):
+            c = 0.5 * (lo + hi)
+            if section_point(cs, theta, c)[0] < P:
+                lo = c
+            else:
+                hi = c
+        c = 0.5 * (lo + hi)
+    _P, M2, M3, _e = section_point(cs, theta, c)
+    n = (math.cos(theta), math.sin(theta))
+    top = max(p[0] * n[0] + p[1] * n[1] for p in cs.outline)
+    At = Ac = 0.0
+    for y2, y3, A in cs.bars:
+        eps = EPS_CU * (c - (top - (y2 * n[0] + y3 * n[1]))) / c
+        if eps < 0:
+            At += A
+        else:
+            Ac += A
+    return abs(M3 * math.cos(theta) + M2 * math.sin(theta)), At, Ac
+
+
+def pm_table(cs, n: int = 48):
+    """(P (N, compression +, increasing), Mn+ (P), Mn- (P)) of the wall section in M3 (the P-M
+    interaction a P-M3 wall hinge follows)."""
+    from .interaction import section_point
+    size = max(max(abs(p[0]) for p in cs.outline), max(abs(p[1]) for p in cs.outline))
+    cs_ = [size * 1e-4 * (50.0 / 1e-4) ** (k / (n - 1)) for k in range(n)]
+    sides = []
+    for th in (0.0, math.pi):
+        pts = sorted((section_point(cs, th, c)[0], abs(section_point(cs, th, c)[2])) for c in cs_)
+        sides.append(pts)
+    P = sorted({round(p, 6) for side in sides for p, _m in side})
+
+    def at(side, x):
+        for (p0, m0), (p1, m1) in zip(side, side[1:]):
+            if p0 <= x <= p1:
+                return m0 if p1 == p0 else m0 + (m1 - m0) * (x - p0) / (p1 - p0)
+        return side[0][1] if x < side[0][0] else side[-1][1]
+    return P, [at(sides[0], x) for x in P], [at(sides[1], x) for x in P]
+
+
+def table_shear(Mn: float, h_above: float) -> float:
+    """The shear for Table 10-19's second condition (N): the lateral force, uniform over the wall's
+    height above the section, that develops ``Mn`` there - 2 Mn / h_above (the reading of 10.7.2.4.1's
+    cantilever-wall design shear taken here); 0 with no height."""
+    return 2.0 * Mn / h_above if h_above > 0 else 0.0

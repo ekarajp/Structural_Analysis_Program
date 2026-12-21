@@ -928,6 +928,9 @@ class Results:
             if x.get("kind") == "Fiber":
                 fiber.append(self._fiber_wall_row(x))
                 continue
+            if x.get("kind") == "PM3":
+                fiber.append(self._pm_wall_row(x))
+                continue
             r = rows.setdefault(x["wall"], {"Wall": x["wall"], "Elements": 0, "MaxStrain": -np.inf,
                                             "MinStrain": np.inf, "PeakTension": 0.0, "PeakCompression": 0.0,
                                             "YieldStrain": x["eps_y"], "PeakStressStrain": x["eps_c0"]})
@@ -978,6 +981,35 @@ class Results:
                 "HingeLength": (x.get("lp") or 0.0) / U.factor("length"),
                 "State": ("Bars yielded, concrete past peak" if yielded and crushed else "Bars yielded" if yielded
                           else "Concrete past peak" if crushed else "Elastic")}
+
+    _RANGES = ("<IO", "IO to LS", "LS to CP", ">CP")
+    _STATES = ("A to B", "B to C", "C to D", "D to E", ">E")
+
+    def _pm_wall_row(self, x: dict) -> dict:
+        """(22 Dec 2026) A P-M3 wall hinge (wall.WallPMFrame): forces, the plastic rotations of the
+        hinges at the bottom and top, their state on the curve, and the range of ASCE 41-17 Table
+        10-19 (i) now ("Status") and of the largest reached ("PeakStatus") - the criteria and the
+        ratios those the hinges were made with (the axial force at the start of the case)."""
+        U = self.U
+        u = x.get("used") or {}
+
+        def worst(vals, order):
+            vals = [v for v in vals if v in order]
+            return max(vals, key=order.index) if vals else ""
+        tpi, tpj = x.get("theta_p_i", 0.0), x.get("theta_p_j", 0.0)
+        crit = u.get("criteria+") or ()
+        return {"Wall": x["wall"], "Kind": "P-M3", "Elements": 1, "P": -x["N"] / U.factor("force"),
+                "MBottom": -x["Mi"] / U.factor("moment"), "MTop": x["Mj"] / U.factor("moment"),
+                "V": x["V"] / U.factor("force"), "ThetaPBottom": tpi, "ThetaPTop": tpj,
+                "PeakThetaP": max(x.get("peak_theta_p_i", 0.0), x.get("peak_theta_p_j", 0.0), abs(tpi), abs(tpj)),
+                "AxialRatio": u.get("axial+"), "ShearRatio": u.get("shear+"),
+                "Criteria": dict(zip(("a", "b", "c", "IO", "LS", "CP"), crit)),
+                "CriteriaNeg": dict(zip(("a", "b", "c", "IO", "LS", "CP"), u.get("criteria-") or ())),
+                "TableP": (u.get("P") or 0.0) / U.factor("force"),
+                "TableFrom": "the start of the case" if x.get("calibrated") else "P = 0 (no case before it)",
+                "Status": worst([x.get("perf_i"), x.get("perf_j")], self._RANGES),
+                "PeakStatus": worst([x.get("peak_perf_i"), x.get("peak_perf_j")], self._RANGES),
+                "State": worst([x.get("state_i"), x.get("state_j")], self._STATES)}
 
     def time_history(self, case: str, point: str, component: str = "UX", quantity: str = "displacement"):
         """(time, values) of a monitored point: ``quantity`` displacement | velocity |
