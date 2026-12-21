@@ -122,7 +122,7 @@ def _cantilever_wall(n=16, H=10.0, lw=4.0, rows=4, hinge=True):
         a.auto_mesh = False
         a.mesh_divisions = (1, rows)
         if hinge:
-            a.wall_hinge = WallHinge(bar_material="SD40", bar_size="DB16", spacing=0.2, curtains=2)
+            a.wall_hinge = WallHinge(kind="Layered", bar_material="SD40", bar_size="DB16", spacing=0.2, curtains=2)
     for i in range(n + 1):
         m.add_point_load(f"T{i}", "PUSH", force=(1.0 if 0 < i < n else 0.5, 0, 0))
     return m
@@ -168,7 +168,7 @@ def test_wall_hinge_saves_and_opens():
     m.areas["W0"].wall_hinge.end_bar_size = "DB16"
     m.areas["W0"].wall_hinge.end_length = 0.4
     w = Model.from_json(m.to_json()).areas["W0"].wall_hinge
-    assert (w.kind, w.bar_size, w.spacing, w.curtains, w.end_bars, w.end_length) == ("Vertical", "DB16", 0.2, 2, 4, 0.4)
+    assert (w.kind, w.bar_size, w.spacing, w.curtains, w.end_bars, w.end_length) == ("Layered", "DB16", 0.2, 2, 4, 0.4)
 
 
 def test_tall_wall_elements_are_warned():
@@ -249,10 +249,13 @@ def test_assign_wall_hinge_command(qapp=None):
     d = FormDialog(title, f)
     v = d.values()
     assert v["on"] is False and v["mat"] == "SD40" and v["size"] == "DB16"
-    v.update(on=True, spacing=0.15, curtains="1", end_bars=4, end_length=0.5)
+    assert v["kind"].startswith("Fiber") and v["boundary"] == "Not confined" and v["lp"] == 0.0
+    v.update(on=True, spacing=0.15, curtains="1", end_bars=4, end_length=0.5, boundary="Confined",
+             kind="Layered membrane (each element)")
     assert apply(["W0", "W1"], v) is None
     wh = doc.model.areas["W1"].wall_hinge
     assert (wh.spacing, wh.curtains, wh.end_bars, wh.end_length, wh.bar_size) == (0.15, 1, 4, 0.5, "DB16")
+    assert (wh.kind, wh.boundary, wh.hinge_length) == ("Layered", "Confined", 0.0)
     assert doc.model.areas["W0"].wall_hinge is not doc.model.areas["W1"].wall_hinge
     assert apply(["W0"], dict(v, spacing=0.0)) == "Spacing must be more than zero."
     doc.undo()
@@ -295,8 +298,8 @@ def test_hinge_results_window_lists_the_walls():
     d.case.setCurrentText("PUSHX")
     d._case()
     assert not d.walls.isHidden() and d.walls.rowCount() == 4
-    assert d.walls.horizontalHeaderItem(6).text() == "State"
+    assert d.walls.horizontalHeaderItem(11).text() == "State"
     d.step.setValue(1)
-    assert all(d.walls.item(i, 6).text() == "Elastic" for i in range(4))
+    assert all(d.walls.item(i, 11).text() == "Elastic" for i in range(4))
     d.close()
     app.processEvents()
