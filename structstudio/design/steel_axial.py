@@ -18,7 +18,13 @@ and 341-16) - 23 Dec 2026, read from the standards set Claude-Hinge-20261222, pa
   webs of I braces 1.49 sqrt(E/Fy) / 1.57 sqrt(E/(Ry Fy)), walls of rectangular HSS braces 0.55 sqrt(E/Fy)
   / 0.65 sqrt(E/(Ry Fy)), walls of round HSS 0.038 E/Fy / 0.053 E/(Ry Fy).
 
-Shapes: I, box (rectangular HSS), pipe (round HSS), single angle, double angle.  The program's own
+* (23 Dec 2026, second part) E4 (b)/(c) of 360-16 and E4 (b)(i)-(iii) of 360-10 for single angles (Eq. E4-4 /
+  E4-6, the cubic, on principal axes) and double channels (Eq. E4-2 / E4-4, doubly symmetric); E6.1 with
+  Ki 0.75 for channels back-to-back; E6.2 (a) of each edition (a/ri <= 3/4 of the built-up member's
+  governing slenderness, else refused); 360-10 E7 for double angles with slender legs (Fe by E4-5, Qs by
+  E7.1 (a) for the case-1 legs and (c) for the case-3 legs, the smaller - its user note).
+
+Shapes: I, box (rectangular HSS), pipe (round HSS), single angle, double angle, double channel.  The program's own
 readings (said in the notes): Lc = K L about every axis and for torsion; I, box and pipe sections take
 flexural buckling only (a doubly symmetric member whose torsional unbraced length is not longer than its
 lateral one, E4 first paragraph); element widths from the section's dimensions (B4.1b: I flanges bf/2,
@@ -26,10 +32,18 @@ web d - 2tf - 2r; box walls less two thicknesses and two inside radii; angle leg
 a single angle loaded through one leg as an individual member (E5 (a)); a double angle with a gap between
 its backs counts as "with separators" (B4.1a case 3), with no gap its outstanding legs as "pairs of
 angles connected with continuous contact" (case 1) and its backs each taken alone (case 3); the shear
-centre of a double angle at the mid-thickness of its outstanding legs on the symmetry axis.  Not done
-(refused, saying why): channels and double channels (a double channel's torsional buckling needs Cw,
-which AISC 360 does not give for it), single angles needing flexural-torsional buckling, a double angle
-with slender legs under 360-10 (E7.1 gives Qs for single angles only)."""
+centre of a double angle at the mid-thickness of its outstanding legs on the symmetry axis.
+
+Section constants AISC 360 leaves to the engineer (E4: "Cw = warping constant"; computed here by thin-walled
+theory on the plates' mid-lines, fillets left out, and checked in the tests by a separate finite-element
+solution of the Saint-Venant warping problem):
+* single angle: shear centre at the legs' mid-line intersection; Cw = (tv^3 bv'^3 + th^3 bh'^3)/36, b' the
+  leg's mid-line length from that point;
+* double channel back to back (gap g): the two channels twist together about the section's centre (they
+  are stitched - the same reading E6 makes for buckling as a unit); with h = d - tf, e = g/2 + tw/2 and
+  bf' = bf - tw/2: Cw = e^2 tw h^3/6 + h^2 tf (e^2 bf' - e bf'^2 + bf'^3/3) (e = 0: Iy h^2/4 of an I).
+Not done (refused, saying why): a single channel (ASCE 41 has no row), a double channel's tension row and
+a single angle's stocky row (not in ASCE 41 Table 9-7 / 9-8 - Unsupported, nothing guessed)."""
 from __future__ import annotations
 
 import math
@@ -80,6 +94,10 @@ class AxialSection:
     r1z: float = 0.0
     yo: float = 0.0
     gap: float = 0.0
+    # (23 Dec 2026) warping constant (double channel; a single angle's is from its legs) and, for a double
+    # channel, the back-to-back connectors' Ki of E6
+    Cw: float = 0.0
+    Ki: float = 0.50
 
     @property
     def r33(self) -> float:
@@ -110,6 +128,79 @@ def _angle_props(v: float, h: float, tv: float, th: float):
     Iy = sum(hh * w ** 3 / 12 + w * hh * (cx - ch) ** 2 for w, hh, cx, cy in (r1, r2))
     Ixy = sum(w * hh * (cx - ch) * (cy - cv) for w, hh, cx, cy in (r1, r2))
     return A, cv, ch, Ix, Iy, Ixy
+
+
+def channel_props(d: float, b: float, tf: float, tw: float, gap: float):
+    """(one channel's area, its least radius of gyration, Cw of the pair back to back) - plates, fillets left
+    out; Cw by thin-walled theory about the pair's centre (see the module's notes)."""
+    A1 = 2 * b * tf + (d - 2 * tf) * tw
+    xw = tw / 2  # (from the back of the web)
+    xf = b / 2
+    xc = (2 * b * tf * xf + (d - 2 * tf) * tw * xw) / A1
+    Iw = 2 * (tf * b ** 3 / 12 + b * tf * (xf - xc) ** 2) + (d - 2 * tf) * tw ** 3 / 12 + (d - 2 * tf) * tw * (xw - xc) ** 2
+    Is = (b * d ** 3 - (b - tw) * (d - 2 * tf) ** 3) / 12
+    r1z = math.sqrt(min(Iw, Is) / A1)
+    h, e, bf = d - tf, gap / 2 + tw / 2, b - tw / 2
+    Cw = e * e * tw * h ** 3 / 6 + h * h * tf * (e * e * bf - e * bf * bf + bf ** 3 / 3)
+    return A1, r1z, Cw
+
+
+def angle_principal(s: "AxialSection"):
+    """A single angle's (A, (Ix, xo), (Iy, yo), J, Cw) on its principal axes (plates, fillets left out): I
+    about each principal axis and the shear centre's coordinate along it from the centroid (the shear centre
+    at the legs' mid-line intersection)."""
+    ev, eh = s.elements[0], s.elements[1]  # (vertical leg v x tv, horizontal leg h x th)
+    v, tv, h, th = ev.b, ev.t, eh.b, eh.t
+    A, cv, ch, Ixx, Iyy, Ixy = _angle_props(v, h, tv, th)
+    # second moments: Syy = int y^2 (= Ixx, about the horizontal axis), Sxx = int x^2 (= Iyy), Sxy = Ixy
+    c, r = (Ixx + Iyy) / 2, math.hypot((Iyy - Ixx) / 2, Ixy)
+    th2 = 0.5 * math.atan2(2 * Ixy, Iyy - Ixx)  # (direction u1 of the larger int (r.u)^2)
+    u1 = (math.cos(th2), math.sin(th2))
+    u2 = (-u1[1], u1[0])
+    lam1, lam2 = c + r, c - r  # int (r.u1)^2, int (r.u2)^2
+    sx, sy = tv / 2 - ch, th / 2 - cv  # shear centre from the centroid (x along h, y along v)
+    a1 = sx * u1[0] + sy * u1[1]
+    a2 = sx * u2[0] + sy * u2[1]
+    J = s.J if s.J > 0 else (v * tv ** 3 + (h - tv) * th ** 3) / 3
+    Cw = (tv ** 3 * (v - th / 2) ** 3 + th ** 3 * (h - tv / 2) ** 3) / 36
+    # about the axis along u1 the moment is int (r.u2)^2 = lam2; the coordinate along u1 is a1
+    return A, (lam2, a1), (lam1, a2), J, Cw
+
+
+def fe_cubic(Fex: float, Fey: float, Fez: float, xo: float, yo: float, ro2: float) -> float:
+    """The lowest root of E4-4 (360-16) / E4-6 (360-10)."""
+    import numpy as np
+    px, py = xo * xo / ro2, yo * yo / ro2
+    # (Fe - Fex)(Fe - Fey)(Fe - Fez) - Fe^2 (Fe - Fey) px - Fe^2 (Fe - Fex) py
+    c3 = 1 - px - py
+    c2 = -(Fex + Fey + Fez) + Fey * px + Fex * py
+    c1 = Fex * Fey + Fex * Fez + Fey * Fez
+    c0 = -Fex * Fey * Fez
+    rts = [x.real for x in np.roots([c3, c2, c1, c0]) if abs(x.imag) <= 1e-9 * max(abs(x.real), 1.0) and x.real > 0]
+    if not rts:
+        raise AxialRefused("E4 cubic: no positive root")
+    return min(rts)
+
+
+def _ft_angle(s: "AxialSection", Lc: float) -> Tuple[float, str]:
+    """Fe of a single angle's flexural-torsional buckling by E4 (cubic; principal axes; Lcx = Lcy = Lcz = Lc)."""
+    A, (Ix, xo), (Iy, yo), J, Cw = angle_principal(s)
+    E = s.E
+    Fex, Fey = _fe(E, Lc / math.sqrt(Ix / A)), _fe(E, Lc / math.sqrt(Iy / A))
+    ro2 = xo * xo + yo * yo + (Ix + Iy) / A
+    Fez = (math.pi ** 2 * E * Cw / Lc ** 2 + G_AISC * J) / (A * ro2)
+    Fe = fe_cubic(Fex, Fey, Fez, xo, yo, ro2)
+    return Fe, (f"Fe {Fe / 1e6:.4g} MPa (principal axes, Fez {Fez / 1e6:.4g} MPa, shear centre {math.hypot(xo, yo) * 1e3:.3g} "
+                f"mm from the centroid, Cw {Cw * 1e18:.4g} mm6)")
+
+
+def _e62(s: "AxialSection", a: float, klr_gov: float, ed: str) -> None:
+    """E6.2 (a): the stitch spacing - a/ri (360-10: Ka/ri, K 1 between connectors) not over 3/4 of the
+    built-up member's governing slenderness (the larger of KL/r about its two axes as a unit)."""
+    ar = a / s.r1z
+    if ar > 0.75 * klr_gov:
+        raise AxialRefused(f"stitches a/ri {ar:.3g} > 3/4 of the member's KL/r {klr_gov:.3g} ({ed} E6.2 (a)) - closer "
+                           "stitches needed (set them under Braces...)")
 
 
 def axial_section(model, sec, mat) -> AxialSection:
@@ -163,11 +254,18 @@ def axial_section(model, sec, mat) -> AxialSection:
         els = [Element("outstanding leg", h, th, 2, out_case, False, "c", "flange"),
                Element("back-to-back leg", v, tv, 2, 3, False, "c", "flange")]
         return AxialSection("2L", A, I33, I22, J, E, fy, els, A1=A1, r1z=r1z, yo=yo, gap=gap)
-    if shape in ("Channel", "DoubleChannel"):
-        raise AxialRefused(f"a {'double ' if shape == 'DoubleChannel' else ''}channel brace: not done "
-                           + ("(its torsional buckling needs Cw of the built-up section, which AISC 360 does not "
-                              "give - Pending Reference)" if shape == "DoubleChannel" else
-                              "(ASCE 41 Table 9-8 has no single-channel brace row)"))
+    if shape == "DoubleChannel":
+        d, b, tf, tw, gap = g(sec.t3), g(sec.t2), g(sec.tf), g(sec.tw), g(sec.dis)
+        r = g(getattr(sec, "r", 0.0))
+        if not (d > 0 and b > 0 and tf > 0 and tw > 0):
+            raise AxialRefused("the channels' depth, flange width and thicknesses are not all given")
+        A1, r1z, Cw = channel_props(d, b, tf, tw, gap)
+        h = d - 2 * tf - 2 * r
+        els = [Element("flange", b, tf, 4, 1, False, "c", "flange"),
+               Element("web", h, tw, 2, 5, True, "a", "cweb")]
+        return AxialSection("2C", A, I33, I22, J, E, fy, els, A1=A1, r1z=r1z, gap=gap, Cw=Cw, Ki=0.75)
+    if shape == "Channel":
+        raise AxialRefused("a channel brace: ASCE 41 Table 9-7 / 9-8 has no single-channel row - not done")
     raise AxialRefused(f"a {shape or 'general'} section: I, box, pipe, angle and double angle braces only")
 
 
@@ -189,17 +287,17 @@ def _fe(E: float, klr: float) -> float:
     return math.pi ** 2 * E / klr ** 2
 
 
-def _e6(klr_o: float, a: float, ri: float, connectors: str) -> Tuple[float, str]:
-    """(Lc/r)m of E6.1 for a double angle back-to-back (Ki 0.50)."""
+def _e6(klr_o: float, a: float, ri: float, connectors: str, Ki: float = 0.50) -> Tuple[float, str]:
+    """(Lc/r)m of E6.1 for a double angle (Ki 0.50) or double channel (0.75) back to back."""
     if a <= 0:
-        raise AxialRefused("a double angle needs the spacing of its intermediate connectors (stitches) for "
-                           "AISC 360 E6 (set it under Braces...)")
+        raise AxialRefused("a built-up brace (2L, 2C) needs the spacing of its intermediate connectors (stitches) "
+                           "for AISC 360 E6 (set it under Braces...)")
     ar = a / ri
     if connectors == "snug":
         return math.hypot(klr_o, ar), f"E6-1 (snug-tight bolts), a/ri {ar:.3g}"
     if ar <= 40:
         return klr_o, f"E6-2a (welded / pretensioned), a/ri {ar:.3g} <= 40"
-    return math.hypot(klr_o, 0.50 * ar), f"E6-2b (welded / pretensioned), a/ri {ar:.3g}, Ki 0.50"
+    return math.hypot(klr_o, Ki * ar), f"E6-2b (welded / pretensioned), a/ri {ar:.3g}, Ki {Ki:.2f}"
 
 
 def _e5(s: AxialSection, L: float, leg: str, ed: str) -> Tuple[float, str]:
@@ -263,17 +361,19 @@ def pn_360_16(s: AxialSection, Fy: float, Lc: float, *, a: float = 0.0, connecto
             klr = lc / r
             modes.append((f"flexural about {ax} (E3)", _fe(E, klr), klr, "in" if ax == inplane else "out"))
     elif s.kind == "Angle":
-        if max(e.b / e.t for e in s.elements) > 0.71 * math.sqrt(E / Fy):
-            raise AxialRefused("single angle b/t > 0.71 sqrt(E/Fy): flexural-torsional buckling (E5, E4) needed, "
-                               "not done")
         klr, how = _e5(s, Lc, angle_leg, "AISC 360-16")
         modes.append((f"flexural, E5 {how}", _fe(E, klr), klr, "in"))
+        bt = max(e.b / e.t for e in s.elements)
+        if bt > 0.71 * math.sqrt(E / Fy):  # E5: and flexural-torsional by E4 (Pn = Fcr Ag, E4-1)
+            Fe, fth = _ft_angle(s, Lc)
+            modes.append((f"flexural-torsional (E5: b/t {bt:.3g} > 0.71 sqrt(E/Fy); E4-4, {fth})", Fe, klr, "in", "Ag"))
     elif s.kind == "2L":
         # local 2 = the symmetry axis (y): x-axis buckling (about local 3) moves no connector; y-axis
         # buckling and the flexural-torsional mode do (E6)
         klx = Lc / s.r33
         kly_o = Lc / s.r22
         kly, e6 = _e6(kly_o, a, s.r1z, connectors)
+        _e62(s, a, max(klx, kly_o), "AISC 360-16")
         modes.append(("flexural about the x-axis (local 3, E3)", _fe(E, klx), klx, "in" if inplane == "3" else "out"))
         modes.append((f"flexural about the y-axis (local 2, E3 with {e6})", _fe(E, kly), kly,
                       "in" if inplane == "2" else "out"))
@@ -284,12 +384,23 @@ def pn_360_16(s: AxialSection, Fy: float, Lc: float, *, a: float = 0.0, connecto
         Fe = (Fey + Fez) / (2 * H) * (1 - math.sqrt(max(1 - 4 * Fey * Fez * H / (Fey + Fez) ** 2, 0.0)))
         modes.append((f"flexural-torsional (E4-3, Cw left out, xo 0; Fey with {e6}, Fez {Fez / 1e6:.4g} MPa, H "
                       f"{H:.3g})", Fe, kly, "in" if inplane == "2" else "out"))
+    elif s.kind == "2C":
+        klx = Lc / s.r33
+        kly_o = Lc / s.r22
+        kly, e6 = _e6(kly_o, a, s.r1z, connectors, s.Ki)
+        _e62(s, a, max(klx, kly_o), "AISC 360-16")
+        modes.append(("flexural about the x-axis (local 3, E3)", _fe(E, klx), klx, "in" if inplane == "3" else "out"))
+        modes.append((f"flexural about the y-axis (local 2, E3 with {e6})", _fe(E, kly), kly,
+                      "in" if inplane == "2" else "out"))
+        Fe = (math.pi ** 2 * E * s.Cw / Lc ** 2 + G_AISC * s.J) / (s.I33 + s.I22)
+        modes.append((f"torsional (E4-2, Lcz {Lc:.3g} m, Cw {s.Cw * 1e18:.4g} mm6)", Fe, max(klx, kly), "out"))
     else:
         raise AxialRefused(f"{s.kind}: not done")
     best = None
-    for name, Fe, klr, plane in modes:
+    for m in modes:
+        name, Fe, klr, plane = m[:4]
         Fcr = _fcr_e3(Fy, Fe)
-        Ae = _ae_16(s, Fy, Fcr)
+        Ae = s.A if len(m) > 4 and m[4] == "Ag" else _ae_16(s, Fy, Fcr)
         Pn = Fcr * Ae
         if best is None or Pn < best["Pn"]:
             best = {"Pn": Pn, "mode": name, "Fcr": Fcr, "Ae": Ae, "plane": plane}
@@ -315,10 +426,13 @@ def _qs_10(s: AxialSection, Fy: float) -> float:
         elif e.case == 1:  # E7.1 (a): flanges, angles, plates projecting from rolled members
             k = math.sqrt(E / Fy)
             q = 1.0 if bt <= 0.56 * k else 1.415 - 0.74 * bt / k if bt < 1.03 * k else 0.69 * E / (Fy * bt ** 2)
+        elif e.case == 3:  # legs of double angles with separators (B4.1a case 3): E7.1 (c), the limits of
+            # that case (a reading: (c) is headed "single angles"; (a)'s "angles projecting" gives a higher Qs)
+            k = math.sqrt(E / Fy)
+            q = 1.0 if bt <= 0.45 * k else 1.34 - 0.76 * bt / k if bt <= 0.91 * k else 0.53 * E / (Fy * bt ** 2)
         else:
             if bt > lambda_r(e.case, E, Fy):
-                raise AxialRefused(f"{e.name} slender (b/t {bt:.3g}): AISC 360-10 E7.1 gives Qs for single angles "
-                                   "and projecting flanges only (not legs of double angles) - not done")
+                raise AxialRefused(f"{e.name} slender (b/t {bt:.3g}): no AISC 360-10 E7.1 row - not done")
             q = 1.0
         qs = min(qs, q)
     return qs
@@ -368,25 +482,44 @@ def pn_360_10(s: AxialSection, Fy: float, Lc: float, *, a: float = 0.0, connecto
             klr = lc / r
             modes.append((f"flexural about {ax} (E3)", _fe(E, klr), klr, "in" if ax == inplane else "out", None))
     elif s.kind == "Angle":
-        if max(e.b / e.t for e in s.elements) > 20:
-            raise AxialRefused("single angle b/t > 20: E4 needed (AISC 360-10 E5), not done")
         klr, how = _e5(s, Lc, angle_leg, "AISC 360-10")
         modes.append((f"flexural, E5 {how}", _fe(E, klr), klr, "in", None))
+        bt = max(e.b / e.t for e in s.elements)
+        if bt > 20:  # E5: "Section E4 shall be used"; E7: Fe by E4-6 (a reading: the lower of it and E5)
+            Fe, fth = _ft_angle(s, Lc)
+            modes.append((f"flexural-torsional (E5: b/t {bt:.3g} > 20; E4-6, {fth})", Fe, klr, "in", None))
     elif s.kind == "2L":
-        if sl:
-            raise AxialRefused(f"double angle with slender legs ({', '.join(e.name for e in sl)}): AISC 360-10 E7.1 "
-                               "gives Qs for single angles only - not done")
         klx = Lc / s.r33
-        kly, e6 = _e6(Lc / s.r22, a, s.r1z, connectors)
+        kly_o = Lc / s.r22
+        kly, e6 = _e6(kly_o, a, s.r1z, connectors)
+        _e62(s, a, max(klx, kly_o), "AISC 360-10")
         modes.append(("flexural about the x-axis (local 3, E3)", _fe(E, klx), klx,
                       "in" if inplane == "3" else "out", None))
-        Fcry = _fcr_e3(Fy, _fe(E, kly))
         ro2 = s.yo ** 2 + (s.I33 + s.I22) / s.A
         H = 1 - s.yo ** 2 / ro2
-        Fcrz = G_AISC * s.J / (s.A * ro2)
-        Fcr = (Fcry + Fcrz) / (2 * H) * (1 - math.sqrt(max(1 - 4 * Fcry * Fcrz * H / (Fcry + Fcrz) ** 2, 0.0)))
-        modes.append((f"flexural-torsional (E4-2: Fcry by E3 with {e6}, Fcrz {Fcrz / 1e6:.4g} MPa, H {H:.3g})",
-                      None, kly, "in" if inplane == "2" else "out", Fcr))
+        if sl:  # E7: Fe by E4-5 (the Cw term left out, xo 0 - E4's user note), then E7-2 / E7-3 with Q
+            Fey = _fe(E, kly)
+            Fez = G_AISC * s.J / (s.A * ro2)
+            Fe = (Fey + Fez) / (2 * H) * (1 - math.sqrt(max(1 - 4 * Fey * Fez * H / (Fey + Fez) ** 2, 0.0)))
+            modes.append((f"flexural-torsional (E7 with Fe by E4-5: Fey with {e6}, Fez {Fez / 1e6:.4g} MPa, H "
+                          f"{H:.3g})", Fe, kly, "in" if inplane == "2" else "out", None))
+        else:
+            Fcry = _fcr_e3(Fy, _fe(E, kly))
+            Fcrz = G_AISC * s.J / (s.A * ro2)
+            Fcr = (Fcry + Fcrz) / (2 * H) * (1 - math.sqrt(max(1 - 4 * Fcry * Fcrz * H / (Fcry + Fcrz) ** 2, 0.0)))
+            modes.append((f"flexural-torsional (E4-2: Fcry by E3 with {e6}, Fcrz {Fcrz / 1e6:.4g} MPa, H {H:.3g})",
+                          None, kly, "in" if inplane == "2" else "out", Fcr))
+    elif s.kind == "2C":
+        klx = Lc / s.r33
+        kly_o = Lc / s.r22
+        kly, e6 = _e6(kly_o, a, s.r1z, connectors, s.Ki)
+        _e62(s, a, max(klx, kly_o), "AISC 360-10")
+        modes.append(("flexural about the x-axis (local 3, E3)", _fe(E, klx), klx,
+                      "in" if inplane == "3" else "out", None))
+        modes.append((f"flexural about the y-axis (local 2, E3 with {e6})", _fe(E, kly), kly,
+                      "in" if inplane == "2" else "out", None))
+        Fe = (math.pi ** 2 * E * s.Cw / Lc ** 2 + G_AISC * s.J) / (s.I33 + s.I22)
+        modes.append((f"torsional (E4-4, KzL {Lc:.3g} m, Cw {s.Cw * 1e18:.4g} mm6)", Fe, max(klx, kly), "out", None))
     else:
         raise AxialRefused(f"{s.kind}: not done")
     Qs = _qs_10(s, Fy) if sl else 1.0
@@ -431,9 +564,13 @@ def compactness(std: str, s: AxialSection, Ry: float = 1.0) -> Tuple[float, str]
     E, Fy = s.E, s.fy
     k10, k16 = math.sqrt(E / Fy), math.sqrt(E / (Ry * Fy))
     hd = {"ASCE 41-13": {"flange": 0.30 * k10, "web": 1.49 * k10, "hss": 0.55 * k10, "pipe": 0.038 * E / Fy},
-          "ASCE 41-17": {"flange": 0.32 * k16, "web": 1.57 * k16, "hss": 0.65 * k16, "pipe": 0.053 * E / (Ry * Fy)}}[std]
+          "ASCE 41-17": {"flange": 0.32 * k16, "web": 1.57 * k16, "cweb": 1.57 * k16, "hss": 0.65 * k16,
+                         "pipe": 0.053 * E / (Ry * Fy)}}[std]
     fs, parts = [], []
     for e in s.elements:
+        if e.d11 not in hd:  # (341-10 D1.1 lists webs of I-shaped braces only, not of channels)
+            raise AxialRefused(f"{e.name}: no AISC 341 Table D1.1 highly ductile limit for it in the edition "
+                               f"{std} cites (note d) - not done")
         lam, lo, hi = e.b / e.t, hd[e.d11], lambda_r(e.case, E, Fy)
         if lam <= lo:
             f = 1.0

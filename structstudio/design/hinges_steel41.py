@@ -15,6 +15,9 @@ page images; never mixed):
   - Eq. 9-1 (beams) thy = Z Fye lb / (6 E Ib), Eq. 9-2 (columns) thy = Z Fye lc / (6 E Ic) (1 - P/Pye),
     Eq. 9-3 MCE = Z Fye, Eq. 9-4 MCE = 1.18 Z Fye (1 - P/Pye) <= Z Fye, Pye = Ag Fye;
   - 9.4.2.3.2 item 2: PCL by AISC 360 (2010), phi = 1, FyLB for Fy.
+  - 9.4.2.3.2: QCE of a beam the lowest of its limit states, web shear yielding included - Eq. 9-7 VCE =
+    0.6 Fye d tw (h/tw <= 418/sqrt(Fy)); a beam with 2 MCE/L > VCE is refused (Table 9-6 has flexure and
+    EBF-link rows only; no 41-13 clause takes a short beam as a link) - 23 Dec 2026.
 * ANSI/AISC 360-10 (p. 72, 89-90): Table B4.1a cases 1 and 5 (rolled I: bf/2tf <= 0.56 sqrt(E/Fy), h/tw <=
   1.49 sqrt(E/Fy) nonslender); E3: Fe = pi^2 E / (KL/r)^2, Fcr = 0.658^(Fy/Fe) Fy when Fy/Fe <= 2.25 else
   0.877 Fe, Pn = Fcr Ag; a slender element by E7 (Q = Qs Qa, steel_axial.pn_360_10).
@@ -202,6 +205,17 @@ def beam_13(s: ISection, Fye: float, L: float, axis: str = "33"):
         raise SteelRefused("a box (rectangular HSS) beam: the tables give HSS for columns only (their note a)")
     Z, I = (s.Z33, s.I33) if axis == "33" else (s.Z22, s.I22)
     My = Z * Fye
+    shear = ""
+    if axis == "33":  # (23 Dec 2026) 9.4.2.3.2: QCE the lowest of ... shear yielding of the web
+        lim = 418 / math.sqrt(s.fy / KSI)
+        if s.lam_w <= lim:
+            V = 0.6 * Fye * s.d * s.tw  # Eq. 9-7, Aw = d tw
+            if 2 * My / L > V:
+                raise SteelRefused(f"web shear yielding governs (Eq. 9-7: VCE {V / 1e3:.1f} kN < 2 MCE/L {2 * My / L / 1e3:.1f} "
+                                   "kN): 41-13 Table 9-6 has flexure and EBF-link rows only - Unsupported")
+            shear = f"; VCE {V / 1e3:.1f} kN (Eq. 9-7) >= 2 MCE/L"
+        else:
+            shear = f"; web shear not checked (h/tw {s.lam_w:.3g} > 418/sqrt(Fy) {lim:.3g}: Eq. 9-7 not applicable)"
     thy = Z * Fye * L / (6 * s.E * I)
     k = math.sqrt(Fye / KSI)
     v1 = (9, 11, 0.6, 1, 9, 11)
@@ -210,7 +224,7 @@ def beam_13(s: ISection, Fye: float, L: float, axis: str = "33"):
     v, line = _lines(v1, v2, tf, tw)
     vals = tuple(x * thy if i != 2 else x for i, x in enumerate(v))
     return My, vals, (f"41-13 Table 9-6 beams {line}: bf/2tf {s.lam_f:.3g}, h/tw {s.lam_w:.3g} "
-                      f"(x sqrt(Fye ksi) {s.lam_f * k:.3g}, {s.lam_w * k:.3g}); thy {thy:.4g} rad (Eq. 9-1)")
+                      f"(x sqrt(Fye ksi) {s.lam_f * k:.3g}, {s.lam_w * k:.3g}); thy {thy:.4g} rad (Eq. 9-1){shear}")
 
 
 def column_13(s: ISection, Fye: float, L: float, P: float, PCL: float, axis: str = "33"):
@@ -442,7 +456,7 @@ _B17 = {
 }
 BRACE_TABLES = {"ASCE 41-13": "Table 9-7 (AISC 341-10, AISC 360-10)", "ASCE 41-17": "Table 9-8 (AISC 341-16, AISC 360-16)"}
 _ROW_TEXT = {"W": "W, I", "2Lin": "2L in-plane", "2Lout": "2L out-of-plane", "HSS": "HSS, pipes, tubes",
-             "SA": "single angle"}
+             "SA": "single angle", "2Cin": "2C in-plane", "2Cout": "2C out-of-plane"}
 
 
 def _as_axial(s: ISection):
@@ -487,7 +501,8 @@ def brace(std: str, s, L: float, KL: float, Fye: float, f26: bool = True, tensio
     (note d, on the stocky row), F2.6 connections (b: x 0.8 the acceptance criteria in compression; g: x 0.8
     except IO in tension), stitches of 2L not to AISC 341 F2.5b (c: a, b and the acceptance criteria x 0.5,
     in compression), tension-only bracing (f: acceptance / 2).  ``a``, ``connectors``: the 2L's stitch
-    spacing and kind for E6; ``angle_leg``: the single angle's connected leg ("long" / "short") for E5."""
+    spacing and kind for E6; ``angle_leg``: the single angle's connected leg ("long" / "short") for E5.  A
+    double channel: its PCE is computed (E4 with Cw) but the table has no 2C tension row - refused."""
     from .steel_axial import AISC_OF, AxialRefused, AxialSection, pn
     if std not in BRACE_TABLES:
         raise SteelRefused(f"{std}: no brace table here")
@@ -512,9 +527,12 @@ def brace(std: str, s, L: float, KL: float, Fye: float, f26: bool = True, tensio
         crow, trow = "SA", "SA"
     elif ax.kind == "2L":
         crow, trow = ("2Lin" if d["plane"] == "in" else "2Lout"), "2L"
+    elif ax.kind == "2C":
+        raise SteelRefused(f"double channel: {std} {BRACE_TABLES[std].split(' (')[0]} has 2C rows in compression only, "
+                           f"none in tension - Unsupported (PCE {Pc / 1e3:.1f} kN by {AISC_OF[std]} Chapter E)")
     else:
         crow, trow = "W", "W"
-    key = "W" if crow == "2Lin" else crow
+    key = {"2Lin": "W", "2Cin": "W", "2Cout": "2Lout"}.get(crow, crow)
     if crow == "SA" and t < 1.0:
         raise SteelRefused(f"single angle KL/r {klr:.3g} < 4.2 sqrt(E/Fy) {hi:.3g}: {std} {BRACE_TABLES[std].split(' (')[0]} "
                            "gives single angles a slender row only (Pending Reference)")
@@ -530,7 +548,7 @@ def brace(std: str, s, L: float, KL: float, Fye: float, f26: bool = True, tensio
                 v[i] *= 0.8
         notes.append("connections not to AISC 341 F2.6: compression acceptance x 0.8 (note b), tension x 0.8 "
                      "except IO (note g)")
-    if ax.kind == "2L" and not stitches_ok:
+    if ax.kind in ("2L", "2C") and not stitches_ok:
         for v in (sl, st):
             for i in (0, 1, 3, 4, 5):
                 v[i] *= 0.5
