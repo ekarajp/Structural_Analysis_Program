@@ -2993,6 +2993,13 @@ class HingeResultsDialog(QtWidgets.QDialog):
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         self.table.verticalHeader().setVisible(False)
         split.addWidget(self.table)
+        # (22 Dec 2026) wall hinges: one row per wall, its vertical strains and state (shown when the case
+        # has nonlinear walls)
+        self.walls = QtWidgets.QTableWidget()
+        self.walls.verticalHeader().setVisible(False)
+        self.walls.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.walls.setVisible(False)
+        split.addWidget(self.walls)
         # (20 Dec 2026, as ETABS's hinge plot) the selected hinge's force against its deformation,
         # step by step, the step shown marked
         self.plot = XYPlot(min_size=(360, 200))
@@ -3123,10 +3130,31 @@ class HingeResultsDialog(QtWidgets.QDialog):
         du_ = "rad" if dof in ("M2", "M3", "T", "PMM") else self.doc.model.units.length
         return du_, fu, fk
 
+    def _show_walls(self, name):
+        """(22 Dec 2026) the wall hinge rows of the case and step."""
+        try:
+            rows = self.doc.results.wall_hinge_results(name, self.step_index())
+        except Exception:
+            rows = []
+        self.walls.setVisible(bool(rows))
+        if not rows:
+            return
+        cols = ["Wall", "Elements", "Max strain", "Min strain", "Peak tension", "Peak compression", "State"]
+        self.walls.setColumnCount(len(cols))
+        self.walls.setHorizontalHeaderLabels(cols)
+        self.walls.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            vals = [r["Wall"], str(r["Elements"]), f"{r['MaxStrain']:.5f}", f"{r['MinStrain']:.5f}",
+                    f"{r['PeakTension']:.5f}", f"{r['PeakCompression']:.5f}", r["State"]]
+            for j, v in enumerate(vals):
+                self.walls.setItem(i, j, QtWidgets.QTableWidgetItem(v))
+        self.walls.resizeColumnsToContents()
+
     def _show(self, *_):
         name = self.case.currentText()
         if not name:
             return
+        self._show_walls(name)
         keep = self._key(self.table.currentRow())
         res = self.doc.results
         here = self._filtered(res.hinge_results(name, self.step_index()))

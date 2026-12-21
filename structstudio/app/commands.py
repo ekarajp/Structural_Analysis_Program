@@ -2348,7 +2348,7 @@ ASSIGN_FIELDS = {
               "hinges"),
     "area": ("section", "diaphragm", "angle", "modifiers", "lateral_modifiers", "mass_per_area", "auto_mesh",
              "mesh_type", "max_mesh_size", "fine_mesh", "mesh_divisions", "edge_releases", "spring", "pier",
-             "spandrel"),
+             "spandrel", "wall_hinge"),
 }
 ASSIGN_TABLES = {"point": "points", "frame": "frames", "area": "areas"}
 

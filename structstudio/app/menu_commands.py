@@ -134,6 +134,8 @@ class MenuCommandsMixin:
             "assign.deck_section": lambda: self.load_command("deck_section"),
             "assign.deck_layout": self.assign_deck_layout,
             "assign.hinges": self.assign_hinges,
+            "assign.wall_hinge": self.assign_wall_hinge,
+            "define.wall_hinges": self.define_wall_hinges,
             "assign.auto_hinges": self.assign_auto_hinges,
             "display.pushover": self.display_pushover,
             "display.hinges": self.display_hinge_results,
@@ -1605,6 +1607,59 @@ class MenuCommandsMixin:
             QtWidgets.QMessageBox.information(self, "Hinges", "Select frames first.")
             return
         AssignHingesDialog(self.doc, frames, self).exec()
+
+    def assign_wall_hinge(self):
+        """Assign > Wall > Wall Hinge (22 Dec 2026): the walls picked become nonlinear in the nonlinear
+        cases - the membrane's vertical stress by the concrete's and the vertical bars' curves
+        (model.nonlinear.WallHinge); the bars are given here."""
+        from ..model.nonlinear import WallHinge
+        m = self.doc.model
+        mats = [n for n, x in m.materials.items() if getattr(x, "type", "") in ("Rebar", "Steel") and x.fy] or [""]
+        sizes = sorted(m.rebar_sizes, key=lambda n: m.rebar_sizes[n].diameter) or [""]
+
+        def fields(a):
+            wh = a.wall_hinge or WallHinge(bar_material=mats[0], bar_size=sizes[0], end_bar_size=sizes[0])
+            return [("on", "Nonlinear wall (vertical P-M3)", a.wall_hinge is not None),
+                    ("-", "Vertical bars (each curtain)"),
+                    ("mat", "Bar material", wh.bar_material or mats[0], {"choices": mats}),
+                    ("size", "Bar size", wh.bar_size or sizes[0], {"choices": sizes}),
+                    ("spacing", "Spacing", float(wh.spacing), {"item": "length"}),
+                    ("curtains", "Curtains", str(wh.curtains), {"choices": ["1", "2"]}),
+                    ("-", "Extra bars at each end of the wall"),
+                    ("end_bars", "Number of bars", int(wh.end_bars)),
+                    ("end_size", "Bar size", wh.end_bar_size or sizes[0], {"choices": sizes}),
+                    ("end_length", "Zone length", float(wh.end_length), {"item": "length"})]
+
+        def apply(names, v):
+            walls = self._of_kind(names, "Wall")
+            if not v["on"]:
+                C.assign(self.doc, "area", walls, wall_hinge=None)
+                return
+            n_end = int(round(v["end_bars"] or 0))
+            if float(v["spacing"] or 0) <= 0:
+                return "Spacing must be more than zero."
+            if n_end > 0 and float(v["end_length"] or 0) <= 0:
+                return "Give the end zone length."
+            C.assign(self.doc, "area", walls, wall_hinge=WallHinge(
+                bar_material=v["mat"], bar_size=v["size"], spacing=float(v["spacing"]), curtains=int(v["curtains"]),
+                end_bars=max(n_end, 0), end_bar_size=v["end_size"], end_length=float(v["end_length"] or 0.0)))
+        self.assign_form("wall.hinge", "Wall Hinge", ("area",), apply, fields=fields,
+                         note="Used by the nonlinear cases. Mesh the wall finer in the height where it yields "
+                              "(element aspect ratio 4 or less).")
+
+    def define_wall_hinges(self):
+        """Define > Nonlinear Hinges > Wall Hinges: the walls with a wall hinge and their bars."""
+        m = self.doc.model
+        L = m.units.label("length")
+        rows = []
+        for n, a in m.areas.items():
+            wh = getattr(a, "wall_hinge", None)
+            if wh is None:
+                continue
+            end = (f"{wh.end_bars} {wh.end_bar_size} over {wh.end_length:g} {L}" if wh.end_bars else "-")
+            rows.append(f"{n}: {wh.curtains} x {wh.bar_size} @ {wh.spacing:g} {L} ({wh.bar_material}); ends: {end}")
+        text = "\n".join(rows) if rows else "No wall has a wall hinge. Use Assign > Wall > Wall Hinge."
+        QtWidgets.QMessageBox.information(self, "Wall Hinges", text)
 
     def assign_auto_hinges(self):
         """Assign > Frame > Auto Hinges (DPT 1303-57): the beams and columns picked, or all of them;
