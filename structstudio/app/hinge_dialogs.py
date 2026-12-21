@@ -3139,13 +3139,24 @@ class HingeResultsDialog(QtWidgets.QDialog):
         self.walls.setVisible(bool(rows))
         if not rows:
             return
-        cols = ["Wall", "Elements", "Max strain", "Min strain", "Peak tension", "Peak compression", "State"]
+        du = _du()
+        fu = du.label("force") if du else self.doc.model.units.label("force")
+        mu = du.label("moment") if du else self.doc.model.units.label("moment")
+        fk = du.factor("force") if du else 1.0
+        mk = du.factor("moment") if du else 1.0
+        cols = ["Wall", "Type", f"P ({fu})", f"M bottom ({mu})", "θp bottom", "θp top", "Peak θp", "Status",
+                "Peak status", "Max strain", "Min strain", "State"]
         self.walls.setColumnCount(len(cols))
         self.walls.setHorizontalHeaderLabels(cols)
         self.walls.setRowCount(len(rows))
+
+        def num(r, k, f, fac=1.0):
+            return f"{r[k] * fac:{f}}" if k in r and r[k] is not None else "-"
         for i, r in enumerate(rows):
-            vals = [r["Wall"], str(r["Elements"]), f"{r['MaxStrain']:.5f}", f"{r['MinStrain']:.5f}",
-                    f"{r['PeakTension']:.5f}", f"{r['PeakCompression']:.5f}", r["State"]]
+            vals = [r["Wall"], r.get("Kind", ""), num(r, "P", ".1f", fk), num(r, "MBottom", ".1f", mk),
+                    num(r, "ThetaPBottom", ".5f"), num(r, "ThetaPTop", ".5f"), num(r, "PeakThetaP", ".5f"),
+                    r.get("Status", "-"), r.get("PeakStatus", "-"), num(r, "MaxStrain", ".5f"),
+                    num(r, "MinStrain", ".5f"), r["State"]]
             for j, v in enumerate(vals):
                 self.walls.setItem(i, j, QtWidgets.QTableWidgetItem(v))
         self.walls.resizeColumnsToContents()

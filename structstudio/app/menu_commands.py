@@ -1617,9 +1617,17 @@ class MenuCommandsMixin:
         mats = [n for n, x in m.materials.items() if getattr(x, "type", "") in ("Rebar", "Steel") and x.fy] or [""]
         sizes = sorted(m.rebar_sizes, key=lambda n: m.rebar_sizes[n].diameter) or [""]
 
+        kinds = {"Fiber": "Fiber P-M3 (one per wall object)", "Layered": "Layered membrane (each element)"}
+        bounds = ["Not confined", "Partial", "Confined"]
+
         def fields(a):
             wh = a.wall_hinge or WallHinge(bar_material=mats[0], bar_size=sizes[0], end_bar_size=sizes[0])
-            return [("on", "Nonlinear wall (vertical P-M3)", a.wall_hinge is not None),
+            return [("on", "Nonlinear wall", a.wall_hinge is not None),
+                    ("kind", "Type", kinds.get(wh.kind, kinds["Fiber"]), {"choices": list(kinds.values())}),
+                    ("lp", "Hinge length (0 = 0.5 lw, not over the height)", float(wh.hinge_length),
+                     {"item": "length"}),
+                    ("boundary", "Boundary (ASCE 41-17 Table 10-19)", wh.boundary if wh.boundary in bounds
+                     else bounds[0], {"choices": bounds}),
                     ("-", "Vertical bars (each curtain)"),
                     ("mat", "Bar material", wh.bar_material or mats[0], {"choices": mats}),
                     ("size", "Bar size", wh.bar_size or sizes[0], {"choices": sizes}),
@@ -1640,12 +1648,15 @@ class MenuCommandsMixin:
                 return "Spacing must be more than zero."
             if n_end > 0 and float(v["end_length"] or 0) <= 0:
                 return "Give the end zone length."
+            kind = next((k for k, t in kinds.items() if t == v.get("kind")), "Fiber")
             C.assign(self.doc, "area", walls, wall_hinge=WallHinge(
-                bar_material=v["mat"], bar_size=v["size"], spacing=float(v["spacing"]), curtains=int(v["curtains"]),
-                end_bars=max(n_end, 0), end_bar_size=v["end_size"], end_length=float(v["end_length"] or 0.0)))
+                kind=kind, bar_material=v["mat"], bar_size=v["size"], spacing=float(v["spacing"]),
+                curtains=int(v["curtains"]), end_bars=max(n_end, 0), end_bar_size=v["end_size"],
+                end_length=float(v["end_length"] or 0.0), boundary=v.get("boundary") or bounds[0],
+                hinge_length=max(float(v.get("lp") or 0.0), 0.0)))
         self.assign_form("wall.hinge", "Wall Hinge", ("area",), apply, fields=fields,
-                         note="Used by the nonlinear cases. Mesh the wall finer in the height where it yields "
-                              "(element aspect ratio 4 or less).")
+                         note="Used by the nonlinear cases. Fiber: rectangular walls, each kept as one element. "
+                              "Layered: mesh finer in the height where it yields (aspect ratio 4 or less).")
 
     def define_wall_hinges(self):
         """Define > Nonlinear Hinges > Wall Hinges: the walls with a wall hinge and their bars."""
@@ -1657,7 +1668,8 @@ class MenuCommandsMixin:
             if wh is None:
                 continue
             end = (f"{wh.end_bars} {wh.end_bar_size} over {wh.end_length:g} {L}" if wh.end_bars else "-")
-            rows.append(f"{n}: {wh.curtains} x {wh.bar_size} @ {wh.spacing:g} {L} ({wh.bar_material}); ends: {end}")
+            rows.append(f"{n}: {wh.kind}; {wh.curtains} x {wh.bar_size} @ {wh.spacing:g} {L} ({wh.bar_material}); "
+                        f"ends: {end}; {wh.boundary}")
         text = "\n".join(rows) if rows else "No wall has a wall hinge. Use Assign > Wall > Wall Hinge."
         QtWidgets.QMessageBox.information(self, "Wall Hinges", text)
 
