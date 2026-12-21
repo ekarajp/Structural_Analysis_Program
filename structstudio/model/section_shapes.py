@@ -158,6 +158,57 @@ class SectionProps:
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
 
 
+def _clip_above(P: np.ndarray, axis: int, c: float) -> np.ndarray:
+    """The part of loop P with coordinate ``axis`` >= c (Sutherland-Hodgman against one half-plane: the
+    signed area integrals of the result are exact, any degenerate edges cancel)."""
+    out = []
+    n = len(P)
+    for i in range(n):
+        a, b = P[i], P[(i + 1) % n]
+        ina, inb = a[axis] >= c, b[axis] >= c
+        if ina:
+            out.append(a)
+        if ina != inb:
+            t = (c - a[axis]) / (b[axis] - a[axis])
+            q = a + t * (b - a)
+            q[axis] = c
+            out.append(q)
+    return np.array(out) if len(out) >= 3 else np.zeros((0, 2))
+
+
+def plastic_modulus(loops: Sequence[np.ndarray], axis: int) -> Tuple[float, float]:
+    """(Z, plastic neutral axis) of the loops about the axis normal to coordinate ``axis`` (1: y - Z33, 0: x -
+    Z22): the axis halving the area found by bisection, Z = int |s - pna| dA exactly by clipping the polygons
+    (22 Dec 2026, Codex: the strip sums were 0.25 - 0.3 % off for I sections)."""
+    loops = [np.asarray(P, float) for P in loops if len(P) >= 3]
+
+    def above(c):
+        A = S = 0.0
+        for P in loops:
+            Q = _clip_above(P, axis, c)
+            if len(Q):
+                m = loop_moments(Q)
+                A += m[0]
+                S += m[2] if axis == 1 else m[1]
+        return A, S
+
+    allp = np.vstack(loops)
+    lo, hi = float(allp[:, axis].min()), float(allp[:, axis].max())
+    A, S = above(lo - 1.0)
+    a, b = lo, hi
+    for _ in range(200):
+        m = 0.5 * (a + b)
+        if above(m)[0] > 0.5 * A:
+            a = m
+        else:
+            b = m
+        if b - a <= 1e-15 * max(abs(lo), abs(hi), 1e-300):
+            break
+    c = 0.5 * (a + b)
+    Aa, Sa = above(c)
+    return float((Sa - c * Aa) - ((S - Sa) - c * (A - Aa))), c
+
+
 def region_properties(loops: Sequence[np.ndarray], strips: int = 1600) -> SectionProps:
     """Exact A, centroid, I33, I22, I23 of the oriented loops (solids
     counter-clockwise, holes clockwise; loops do not overlap), the moduli, and the
@@ -207,13 +258,7 @@ def region_properties(loops: Sequence[np.ndarray], strips: int = 1600) -> Sectio
         integral = float((Q[ok] ** 2 / b[ok]).sum() * h)
         I = p.I33 if axis == 1 else p.I22
         As = I * I / integral if integral > 0 else 0.0
-        cum = np.cumsum(dA)
-        k = int(np.searchsorted(cum, 0.5 * cum[-1]))
-        k = min(max(k, 0), len(mid) - 1)
-        prev = cum[k - 1] if k > 0 else 0.0
-        frac = (0.5 * cum[-1] - prev) / dA[k] if dA[k] > 0 else 0.5
-        pna = e[k] + frac * h
-        Z = float((np.abs(mid - pna) * dA).sum())
+        Z = plastic_modulus(loops, axis)[0]
         if axis == 1:
             p.As2, p.Z33 = As, Z
         else:
