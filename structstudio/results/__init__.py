@@ -913,6 +913,35 @@ class Results:
                         **extra})
         return out
 
+    def wall_hinge_results(self, case: str, step: int = -1) -> List[dict]:
+        """(22 Dec 2026) Wall hinges of a nonlinear case, one row per wall: the vertical strains of its
+        elements (tension +) now and the largest reached since the start, and the state - "Bars
+        yielded" once a bar strain passed fy / Es, "Concrete past peak" once a compression strain
+        passed the strain of the concrete's peak stress, else "Elastic".  ``step``: pushover step
+        (1-based, -1 = last); a time history: its end, with the peaks over the record.  (No
+        acceptance level yet: ASCE 41-17 Table 10-19 gives plastic hinge rotations - pending.)"""
+        h = self._hist(case)
+        ws = h["steps"][step].get("walls", []) if h.get("kind") == "NonlinearStatic" else h.get("walls", [])
+        rows: Dict[str, dict] = {}
+        for x in ws:
+            r = rows.setdefault(x["wall"], {"Wall": x["wall"], "Elements": 0, "MaxStrain": -np.inf,
+                                            "MinStrain": np.inf, "PeakTension": 0.0, "PeakCompression": 0.0,
+                                            "YieldStrain": x["eps_y"], "PeakStressStrain": x["eps_c0"]})
+            r["Elements"] += 1
+            r["MaxStrain"] = max(r["MaxStrain"], x["e_max"])
+            r["MinStrain"] = min(r["MinStrain"], x["e_min"])
+            r["PeakTension"] = max(r["PeakTension"], x["peak_max"])
+            r["PeakCompression"] = min(r["PeakCompression"], x["peak_min"])
+        out = []
+        for r in rows.values():
+            ey, ec = r["YieldStrain"], r["PeakStressStrain"]
+            yielded = ey is not None and r["PeakTension"] > ey
+            crushed = ec is not None and -r["PeakCompression"] > ec
+            r["State"] = ("Bars yielded, concrete past peak" if yielded and crushed else "Bars yielded" if yielded
+                          else "Concrete past peak" if crushed else "Elastic")
+            out.append(r)
+        return out
+
     def time_history(self, case: str, point: str, component: str = "UX", quantity: str = "displacement"):
         """(time, values) of a monitored point: ``quantity`` displacement | velocity |
         acceleration (relative) | absolute_acceleration; model units."""

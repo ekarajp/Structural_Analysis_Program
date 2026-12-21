@@ -372,6 +372,29 @@ class FrameHingeAssignment:
     distance: float = q("length", 0.0)
 
 
+@dataclass
+class WallHinge:
+    """A wall hinge on a wall area (Assign > Wall > Wall Hinge; 22 Dec 2026).  ``kind`` "Vertical":
+    the wall's membrane takes its vertical stress (local 2, the wall's height) by the concrete's
+    and the vertical bars' curves - the axial force and the in-plane bending (P-M3) of the wall
+    sampled at two fibers per element each way; horizontal and shear membrane stresses, bending
+    out of the plane and the drilling tie stay linear (Poisson's ratio zero in the membrane).
+
+    The vertical bars (the wall's reinforcement for the hinge): ``bar_size`` at ``spacing`` in
+    each of ``curtains`` curtains, of ``bar_material`` (its nonlinear curve; none: Menegotto-Pinto
+    steel, said); ``end_bars`` more bars of ``end_bar_size`` in a zone ``end_length`` long at each
+    end of the wall (along local 1), spread over that zone.  The concrete: the wall section's
+    material's nonlinear curve (none: unconfined concrete, said)."""
+    kind: str = "Vertical"
+    bar_material: str = ""
+    bar_size: str = ""
+    spacing: float = q("length", 0.2)
+    curtains: int = 2
+    end_bars: int = 0
+    end_bar_size: str = ""
+    end_length: float = q("length", 0.0)
+
+
 # ----------------------------------------------------------------------------
 @dataclass
 class LinkDOF:
@@ -595,4 +618,4 @@ def integrator_contract(integrator, gamma, beta, alpha):
 
 
 NONLINEAR_TYPES = (NonlinearMaterial, FiberSectionDef, FrameNonlinearProperty, HingeProperty, FrameHingeAssignment,
-                   LinkDOF, LinkProperty, LinkObject, NonlinearStaticCase, TimeHistoryLoad, TimeHistoryCase)
+                   WallHinge, LinkDOF, LinkProperty, LinkObject, NonlinearStaticCase, TimeHistoryLoad, TimeHistoryCase)

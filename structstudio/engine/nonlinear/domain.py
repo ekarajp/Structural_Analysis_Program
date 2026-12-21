@@ -28,13 +28,16 @@ def _scale_load(ld: ElementLoad, sf: float) -> ElementLoad:
 
 class NonlinearDomain:
     def __init__(self, asm: Assembler, nl_frames: Dict[int, NLFrame], links: Sequence[Link] = (),
-                 geometry: str = "None", patterns: Iterable[str] = ()):
+                 geometry: str = "None", patterns: Iterable[str] = (), walls: Sequence = ()):
         self.asm = asm
         self.am = asm.am
         self.dofs = asm.dofs
         self.nl_frames = dict(nl_frames)
         self.links = list(links)
-        self.elements = list(self.nl_frames.values()) + self.links
+        # (22 Dec 2026) nonlinear wall elements (wall.NLWallShell): each replaces the linear shell
+        # element of the same id
+        self.walls = list(walls)
+        self.elements = list(self.nl_frames.values()) + self.links + self.walls
         self.geometry = geometry.lower().replace("-", "")
         d = self.dofs
         T = d.T.tocsc()
@@ -73,7 +76,9 @@ class NonlinearDomain:
             rows.append(r.ravel())
             cols.append(c.ravel())
             vals.append(K.ravel())
-        shell_parts = list(asm.shell_stiffness_parts())
+        replaced = {w.replaces_shell for w in self.walls}
+        shell_parts = list(asm.shell_stiffness_parts(
+            [se for se in asm.shells if se.el.id not in replaced] if replaced else None))
         for node in self.am.nodes:
             if not node.has_springs():
                 continue
@@ -389,8 +394,29 @@ class NonlinearDomain:
                 out[eid] = fe.end_forces_local(u_full[d], loads.get(eid, []))
         return out
 
-    def shell_resultants(self, u_full: np.ndarray) -> dict:
-        return self.asm.shell_resultants(u_full)
+    def shell_resultants(self, u_full: np.ndarray, shells=None) -> dict:
+        """Resultants of the shells; a nonlinear wall's membrane forces (F11 F22 F12) are its own -
+        the element's last state (the converged one when called after a step)."""
+        res = self.asm.shell_resultants(u_full, shells)
+        if not self.walls:
+            return res
+        from ..elements import shell as S
+        pos = res._index() if hasattr(res, "_index") else None
+        s3 = np.sqrt(3.0)
+        ext = np.array([[S._shape(s3 * a, s3 * b)[0][k] for k in range(4)]
+                        for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+        order = [0, 2, 3, 1]
+        for w in self.walls:
+            if pos is not None:
+                k = pos.get(int(w.id))
+                if k is None:
+                    continue
+                res.F[k] = w.N
+                res.Fn[k] = ext @ w.N[order]
+            elif w.id in res:
+                res[w.id]["F"] = w.N.copy()
+                res[w.id]["F_nodes"] = ext @ w.N[order]
+        return res
 
     # ---- vertical hinge drops ----------------------------------------------
     def hinge_materials(self):
@@ -412,6 +438,10 @@ class NonlinearDomain:
     def pending_drops(self):
         """[(material, point, key, level)] for drops passed and not yet released."""
         return [(m, pt, key, lev) for m in self.hinge_materials() for pt, key, lev in m.pending_drops()]
+
+    def wall_results(self) -> List[dict]:
+        """(22 Dec 2026) the nonlinear walls' element states (wall.NLWallShell.result)."""
+        return [w.result() for w in self.walls]
 
     def hinge_results(self) -> List[dict]:
         out = []

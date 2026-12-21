@@ -93,7 +93,8 @@ class NonlinearRunner:
                     frames[fe.el.id] = ElasticHingeFrame(fe, [])
             if self.asm.shells:
                 b.warnings.append("Corotational analysis: shell elements stay small-displacement (linear geometry)")
-        dom = NonlinearDomain(self.asm, frames, links, geometry=geometry)
+        walls = b.walls()
+        dom = NonlinearDomain(self.asm, frames, links, geometry=geometry, walls=walls)
         for w in b.warnings:
             if w not in self.am.warnings:
                 self.am.warnings.append(w)
@@ -266,7 +267,8 @@ class NonlinearRunner:
             uf, react = self._state(dom)
             st = {"step": len(steps) + 1, "lambda": sa.lam,
                   "control": float(ctrl_c @ dom.u) if ctrl_c is not None else None,
-                  "base_reaction": self._base_reaction(react, uf), "hinges": dom.hinge_results()}
+                  "base_reaction": self._base_reaction(react, uf), "hinges": dom.hinge_results(),
+                  "walls": dom.wall_results()}
             if len(sa.branch_events) > held[0]:  # this step follows an arc-length branch hold
                 held[0] = len(sa.branch_events)
                 st["branch_hold"] = True
@@ -560,7 +562,7 @@ class NonlinearRunner:
         rmin: Dict[int, np.ndarray] = {}
         sta = StationEnvelope(self.asm, self.am)  # section forces at every step
         drifts = DriftEnvelope(self.model, self.am, mon)  # story drifts at every step (not only the saved ones)
-        shl = ShellEnvelope(self.asm, case.n_steps)  # shell resultants at every step (within its budget)
+        shl = ShellEnvelope(self.asm, case.n_steps, dom.shell_resultants)  # shell resultants at every step (budget)
         bpk = {}  # base resultant at every step (not only the saved ones)
         dt = float(case.dt)
         every = max(int(case.save_every), 1)
@@ -607,7 +609,7 @@ class NonlinearRunner:
                              "react_max": rmax, "react_min": rmin, "stations": sta.as_dict(),
                              "base_max": bpk.get("max"), "base_min": bpk.get("min"), "steps": "all",
                              **drifts.as_dict(), **shl.as_dict()},
-                "hinges": dom.hinge_results(), "failed": failed, "log": ta.log[-20:],
+                "hinges": dom.hinge_results(), "walls": dom.wall_results(), "failed": failed, "log": ta.log[-20:],
                 "iterations": ta.iterations,
                 "damping": {"alpha_m": damp.alpha_m, "beta_k": damp.beta_k, "stiffness": damp.stiffness,
                             "modal_ratio": damp.modal_ratio},
@@ -818,7 +820,7 @@ class NonlinearRunner:
         rmin: Dict[int, np.ndarray] = {}
         sta = StationEnvelope(self.asm, self.am)
         drifts = DriftEnvelope(self.model, self.am, mon)
-        shl = ShellEnvelope(self.asm, case.n_steps)
+        shl = ShellEnvelope(self.asm, case.n_steps, dom.shell_resultants)
         bpk = {}
         every = max(int(case.save_every), 1)
         iters = []

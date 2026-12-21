@@ -270,6 +270,8 @@ class Area:
     spandrel: Optional[str] = None
     loads: List[AreaLoad] = field(default_factory=list)
     group: Optional[str] = None
+    # (22 Dec 2026) the wall's hinge for nonlinear cases (walls only; model.nonlinear.WallHinge)
+    wall_hinge: Optional["WallHinge"] = None
 
     @property
     def is_opening(self) -> bool:

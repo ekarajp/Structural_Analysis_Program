@@ -148,8 +148,10 @@ class ShellEnvelope:
 
     BUDGET = 6_000_000  # shell-steps: 3 000 shells over 2 000 steps
 
-    def __init__(self, asm, n_steps: int):
+    def __init__(self, asm, n_steps: int, resultants=None):
         self.asm = asm
+        # (22 Dec 2026) the resultants of a nonlinear domain (its nonlinear walls) when given
+        self._res = resultants or asm.shell_resultants
         self.shells = sorted(asm.shells, key=lambda se: se.el.id)
         self.on = bool(self.shells) and len(self.shells) * (int(n_steps) + 1) <= self.BUDGET
         self.max = self.min = None
@@ -157,7 +159,7 @@ class ShellEnvelope:
     def update(self, u_full) -> None:
         if not self.on:
             return
-        v = stack_shell_resultants(self.asm.shell_resultants(np.asarray(u_full).reshape(-1), self.shells), self.shells)
+        v = stack_shell_resultants(self._res(np.asarray(u_full).reshape(-1), self.shells), self.shells)
         if self.max is None:
             self.max, self.min = v.copy(), v.copy()
         else:

@@ -689,6 +689,24 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   + LSP >= 2 LSP, k = 0.2 (fu/fy - 1) <= 0.08 - the two kept apart. LC = `lc_ratio` x the member
   length (0.5 double curvature, 1.0 a cantilever: the user's), fye = `fye_ratio` x fy (the user's;
   1.0 by default, i.e. nominal - said). No bars, no fu (PCK): refused. Hinge results give HingeLength.
+- Wall hinges (22 Dec 2026, Assign > Wall > Wall Hinge, `Area.wall_hinge` = model.nonlinear.WallHinge;
+  engine/nonlinear/wall.py NLWallShell). In nonlinear cases each four-node element of a wall with a
+  wall hinge replaces the linear shell: a layered membrane with directional components (the
+  layered-shell "practical shear-wall" model of the reference analysis manual, kept on G:) - s22
+  (vertical) by the concrete's curve over the thickness plus the vertical bars smeared (curtains x
+  bar area / spacing, plus end-zone bars spread over their zone), s11 = Ec e11 and s12 = Ec/2 g12
+  (linear, uncoupled, nu = 0); plate bending, transverse shear and the drilling tie linear as the
+  linear shell. Sampled at the 2 x 2 Gauss points; membrane = bilinear + the two QM6 incompatible
+  modes (amplitudes solved per element, condensed; a 1e-8 fraction of their elastic stiffness keeps
+  them determined when every point is at zero tangent). Linear limit = the linear shell exactly
+  (tested). Concrete curve: the material's nonlinear curve, else unconfined concrete without
+  tension (said); bars: their curve, else Menegotto-Pinto b = 0.01 (said). Elements over an aspect
+  ratio of 4 are warned (a 0.25 x 2.5 m mesh over-estimated the strength by 7 %; 0.25 x 0.5 m was
+  within 2 % of the hand plastic moment). Triangles and elements not upright stay linear (said).
+  Shell forces F11 F22 F12 of these elements are the element's own. Hinge Results lists each wall:
+  vertical strains now and peaks, state "Bars yielded" (past fy/Es of the bar curve) / "Concrete
+  past peak" (past epsc0) / "Elastic". No acceptance level for walls yet (ASCE 41-17 Table 10-19
+  gives plastic hinge rotations: the conversion is pending a decision).
 - Performance Check (21 Dec 2026; Hinge Results > Performance Check..., Static Pushover Curve >
   Check at dt...): the members with hinges at a step of a pushover against a level (IO / LS / CP;
   EN 1998-3: DL / SD / NC). Flexure: the worst range of the member's hinges within the level.

@@ -563,6 +563,95 @@ class NonlinearBuilder:
         raise ModelError("AUTO_HINGE", f"Hinge {prop.name}: unknown automatic hinge {prop.auto!r}")
 
     # ---------------------------------------------------------------- links
+    def walls(self) -> list:
+        """(22 Dec 2026) Nonlinear wall elements (wall.NLWallShell) for the elements of wall areas
+        with a wall hinge (model.nonlinear.WallHinge): the membrane's vertical stress by the
+        concrete's and the vertical bars' curves (see wall.py)."""
+        from ...model.nonlinear import NonlinearMaterial
+        from .wall import NLWallShell
+        m, U = self.model, self.U
+        areas = {n: a for n, a in m.areas.items() if getattr(a, "wall_hinge", None) is not None}
+        if not areas:
+            return []
+        L, A2, S_ = U.factor("length"), U.factor("length") ** 2, U.factor("stress")
+        out = []
+        notes = set()
+        tall = set()
+
+        def law(mat, make, what):
+            name = getattr(mat, "nonlinear", None) if mat is not None else None
+            nm = m.nonlinear_materials.get(name) if name else None
+            if nm is None:
+                nm = make()
+                if (what, nm.name) not in notes:
+                    notes.add((what, nm.name))
+                    self.warnings.append(f"Wall hinges: {nm.notes}")
+            return make_material(nm.type, nm.si_params(U))
+
+        by_area: Dict[str, list] = {}
+        for se in self.asm.shells:
+            if se.el.object in areas:
+                by_area.setdefault(se.el.object, []).append(se)
+        for name, ses in by_area.items():
+            a, wh = areas[name], areas[name].wall_hinge
+            if a.type != "Wall":
+                self.warnings.append(f"Wall hinge on {name}: not a wall area - ignored")
+                continue
+            sec = m.shell_sections.get(a.section)
+            cmat = m.materials.get(getattr(sec, "material", "") or "")
+            if cmat is None or not getattr(cmat, "fc", None):
+                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: the wall's material has no concrete "
+                                               "strength (fc)")
+            bmat = m.materials.get(wh.bar_material)
+            size = m.rebar_sizes.get(wh.bar_size)
+            if bmat is None or size is None or not getattr(bmat, "fy", None):
+                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: give the vertical bars (material with fy, "
+                                               "bar size)")
+            Ec_m = cmat.E
+            fc_m = cmat.fc
+            e0 = min(max(2.0 * fc_m / Ec_m, 1e-4), 0.01)
+            mc = law(cmat, lambda: _note(NonlinearMaterial.unconfined_concrete(
+                f"{cmat.name} (wall)", fc_m, e0, 0.005), f"{cmat.name}: unconfined concrete, no tension, for the walls "
+                                                         "(no curve given)"), "c")
+            mb = law(bmat, lambda: _note(NonlinearMaterial.rebar(f"{bmat.name} (wall)", bmat.fy, bmat.E, 0.01),
+                                         f"{bmat.name}: Menegotto-Pinto steel, b = 0.01, for the wall bars (no curve "
+                                         "given)"), "s")
+            if wh.spacing <= 0 or wh.curtains < 1:
+                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: bar spacing and curtains must be positive")
+            rho = wh.curtains * size.area * A2 / (wh.spacing * L)  # (m2 per m of wall)
+            # the wall's extent along its local 1 axis (the elements' axes) for the end zones
+            ax = ses[0].axes[0]
+            pts = np.array([m.points[p].xyz for p in a.points], float) * L
+            s_all = pts @ ax
+            s0, s1 = float(s_all.min()), float(s_all.max())
+            ze = wh.end_length * L if wh.end_bars > 0 else 0.0
+            esz = m.rebar_sizes.get(wh.end_bar_size) if wh.end_bars > 0 else None
+            if wh.end_bars > 0 and (esz is None or ze <= 0):
+                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: end bars need a bar size and an end length")
+            rho_end = wh.end_bars * esz.area * A2 / ze if ze > 0 else 0.0
+            for se in ses:
+                if len(set(se.el.nodes)) != 4:
+                    self.warnings.append(f"Wall hinge on {name}: element {se.el.id} is a triangle - kept linear")
+                    continue
+                if abs(se.axes[1][2]) < 0.99:
+                    self.warnings.append(f"Wall hinge on {name}: element {se.el.id} is not upright (local 2 not "
+                                         "vertical) - kept linear")
+                    continue
+                sx = se.xyz @ ax
+                x0, x1 = float(sx.min()), float(sx.max())
+                w = max(x1 - x0, 1e-12)
+                hz = float(np.ptp(se.xyz[:, 2]))
+                if hz > 4.0 * w or w > 4.0 * hz:
+                    tall.add(name)
+                over = (max(0.0, min(x1, s0 + ze) - max(x0, s0)) + max(0.0, min(x1, s1) - max(x0, s1 - ze))) if ze else 0.0
+                r = rho + rho_end * over / w
+                out.append(NLWallShell(se, mc, mb, r, se.el.E, name))
+        if tall:
+            self.warnings.append("Wall hinges: elements with an aspect ratio over 4 on " + ", ".join(sorted(tall)[:6])
+                                 + (" ..." if len(tall) > 6 else "") + " - the wall's strength is sampled at two "
+                                 "points per element each way: mesh finer in the height near where it yields")
+        return out
+
     def links(self) -> List[Link]:
         out = []
         U = self.U
@@ -626,6 +715,11 @@ class NonlinearBuilder:
             pts = [(abs(x) * dq, abs(f) * fq) for x, f in d.points if x != 0]
             return HingeMaterial(pts, None, d.hysteresis, drop=False)
         raise ModelError("LINK_TYPE", f"Unknown link DOF type {d.type!r}")
+
+
+def _note(nm, text):
+    nm.notes = text
+    return nm
 
 
 def _inside(poly: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
