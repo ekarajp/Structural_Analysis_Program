@@ -377,3 +377,96 @@ def test_wall_rebar_form_assigns_and_warns():
     doc.undo()
     assert doc.model.areas["W0"].wall_rebar is not None
     app.processEvents()
+
+
+# ------------------------------------------------------------------ shear hinge of P-M3 walls (Table 10-20)
+def _squat(H=1.0, vsize="DB12", vs=0.30, P=0.0):
+    """One wall object 4 m long, H high, 0.2 m thick, f'c 30 MPa, fy 400 MPa; horizontal DB10 @ 0.30 in two
+    curtains; a push at the top (and P on it before, with a gravity case)."""
+    from structstudio.model.loads import LoadPattern
+    from structstudio.model.model import Model
+    from structstudio.model.nonlinear import WallHinge
+    from structstudio.model.properties import Material, RebarSize, ShellSection
+    from structstudio.model.wall_rebar import WallRebar
+    m = Model("sq", "kN m")
+    m.materials["C30"] = Material("C30", type="Concrete", E=25e6, nu=0.2, fc=30e3)
+    m.materials["SD40"] = Material("SD40", type="Rebar", E=200e6, fy=400e3, fu=560e3)
+    for n, d in (("DB10", .010), ("DB12", .012), ("DB25", .025)):
+        m.rebar_sizes[n] = RebarSize(n, d, math.pi * d * d / 4)
+    m.add_shell_section(ShellSection("W", "C30", thickness=0.2))
+    m.add_point(0, 0, 0, name="L0", restraints=(True,) * 6)
+    m.add_point(4, 0, 0, name="R0", restraints=(True,) * 6)
+    m.add_point(0, 0, H, name="L1")
+    m.add_point(4, 0, H, name="R1")
+    a = m.add_area(["L0", "R0", "R1", "L1"], "W", name="W0", type="Wall")
+    a.wall_hinge = WallHinge(kind="PM3", shear="Table 10-20")
+    a.wall_rebar = WallRebar(material="SD40", size=vsize, spacing=vs, curtains=2, h_size="DB10", h_spacing=0.3)
+    m.load_patterns["PUSH"] = LoadPattern("PUSH", "Other", 0.0)
+    m.add_point_load("L1", "PUSH", force=(0.5, 0, 0))
+    m.add_point_load("R1", "PUSH", force=(0.5, 0, 0))
+    init = None
+    if P:
+        m.load_patterns["G"] = LoadPattern("G", "Other", 0.0)
+        m.add_point_load("L1", "G", force=(0, 0, -P / 2e3))
+        m.add_point_load("R1", "G", force=(0, 0, -P / 2e3))
+        m.add_nonlinear_static_case("GRAV", {"G": 1.0}, n_steps=2, geometric_nonlinearity="None")
+        init = "GRAV"
+    return m, init
+
+
+def _vn_by_hand():
+    # ACI 318-19 18.10.4.1: hw/lw = H/4 <= 1.5 -> alpha_c 0.25; rho_t = 2 x 78.54e-6 / (0.30 x 0.20)
+    rho_t = 2 * math.pi * 0.010 ** 2 / 4 / (0.30 * 0.20)
+    return (0.25 * math.sqrt(30.0) + rho_t * 400.0) * 4.0 * 0.20 * 1e6
+
+
+def test_shear_hinge_strength_and_table_10_20_row_le_005():
+    m, init = _squat(H=1.0)
+    r = _push(m, 0.025, n=50, initial=init)
+    curve = [(abs(p["Displacement"]), abs(p["BaseForce"]) * 1e3) for p in r.pushover_curve("PX")]
+    Vn = _vn_by_hand()
+    assert max(v for _d, v in curve) == pytest.approx(Vn, rel=0.005)
+    row = r.wall_hinge_results("PX")[0]
+    # (As - A's) fy / (tw lw f'c) of the light vertical bars <= 0.05: d 1.0 %, e 2.0 %, c 0.20
+    assert row["ShearCriteria"]["d"] == 1.0 and row["ShearCriteria"]["c"] == 0.20
+    # the full strength is held to a drift of d = 1.0 % (10 mm over 1 m), c x Vn after it, lost past e = 2.0 %
+    assert all(v == pytest.approx(Vn, rel=0.005) for d, v in curve if 0.002 <= d <= 0.0099)
+    assert any(v == pytest.approx(0.2 * Vn, rel=0.01) for d, v in curve if 0.0105 <= d <= 0.0195)
+    assert all(v < 0.01 * Vn for d, v in curve if d >= 0.0205)
+    assert row["Vn"] == pytest.approx(Vn / 1e3, rel=1e-6)
+    assert row["PeakDrift"] == pytest.approx(0.025, rel=1e-6) and row["PeakShearStatus"] == ">CP"
+
+
+def test_shear_status_by_story_drift_and_heavier_bars_row():
+    m, init = _squat(H=1.0, vsize="DB25", vs=0.15)
+    r = _push(m, 0.005, n=10, initial=init)
+    row = r.wall_hinge_results("PX")[0]
+    assert row["AxialRatio"] > 0.05 and row["ShearCriteria"]["d"] == 0.75 and row["ShearCriteria"]["c"] == 0.0
+    # drift 0.5 %: IO 0.40 < 0.5 <= LS 0.75
+    assert row["Drift"] == pytest.approx(0.005, rel=1e-6) and row["ShearStatus"] == "IO to LS"
+
+
+def test_shear_hinge_force_controlled_over_0_15_ag_fc():
+    m, init = _squat(H=1.0, P=0.16 * 4.0 * 0.2 * 30e6)
+    r = _push(m, 0.002, n=4, initial=init)
+    row = r.wall_hinge_results("PX")[0]
+    assert row["ShearStatus"] == "Force-controlled" and row["VRatio"] > 0
+
+
+def test_shear_hinge_needs_horizontal_bars():
+    from structstudio import analyze
+    from structstudio.model.base import ModelError
+    m, _ = _squat()
+    m.areas["W0"].wall_rebar.h_size = ""
+    m.add_nonlinear_static_case("PX", {"PUSH": 1.0}, n_steps=1, geometric_nonlinearity="None")
+    with pytest.raises(ModelError, match="horizontal bars"):
+        analyze(m, ["PX"])
+
+
+def test_aci_wall_shear_strength_alpha_and_cap():
+    from structstudio.design import hinges_walls41 as W
+    v, ac = W.shear_strength_aci(30e6, 400e6, 0.0025, 4.0, 0.2, 1.75)
+    assert ac == pytest.approx(0.21)  # halfway between 0.25 and 0.17
+    assert v == pytest.approx((0.21 * math.sqrt(30) + 0.0025 * 400) * 0.8e6)
+    v, _ = W.shear_strength_aci(30e6, 400e6, 0.05, 4.0, 0.2, 3.0)  # capped at 0.83 sqrt(f'c) Acw
+    assert v == pytest.approx(0.83 * math.sqrt(30) * 0.8e6)
