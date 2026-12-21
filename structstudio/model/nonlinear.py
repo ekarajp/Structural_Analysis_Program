@@ -410,6 +410,9 @@ class WallHinge:
     hinge_length: float = q("length", 0.0)
     fc_factor: float = 1.0
     fy_factor: float = 1.0
+    # (22 Dec 2026) the wall's in-plane shear (P-M3 walls): "Elastic" or "Table 10-20" - a rigid-plastic
+    # shear hinge in series, Vn of ACI 318-19 18.10.4.1, ASCE 41-17 Fig. 10-1(b) with Table 10-20 (i)
+    shear: str = "Elastic"
 
 
 # ----------------------------------------------------------------------------

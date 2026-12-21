@@ -442,9 +442,17 @@ class WallPMFrame(WallFrame):
         self._ug = np.asarray(ug, float).copy()
         super().set_trial(ug, vg)
 
+    def drift(self) -> float:
+        """The wall object's story drift (ASCE 41-17 Fig. 10-5): the top edge's mean displacement along
+        the wall less the bottom edge's, over the height (the trial state)."""
+        u = self.C @ self._ug
+        H = self.info.get("H") or 1.0
+        return float(self.shell.axes[0] @ (u[6:9] - u[0:3])) / H
+
     def commit(self):
         self.frame.commit()
         self._ug_c = self._ug.copy()
+        self.peak_drift = max(getattr(self, "peak_drift", 0.0), abs(self.drift()))
 
     def revert(self):
         self.frame.revert()
@@ -454,6 +462,7 @@ class WallPMFrame(WallFrame):
         self.frame.reset()
         self._ug = np.zeros(24)
         self._ug_c = np.zeros(24)
+        self.peak_drift = 0.0
 
     def yielded(self) -> bool:
         for h in self.frame.hinges:
@@ -499,4 +508,12 @@ class WallPMFrame(WallFrame):
             out[f"peak_perf_{end}"] = hg.performance(hg.max_def if pp >= pn else hg.min_def)
             out[f"ratio_{end}"] = row.get("pm_ratio", 1.0)
             out[f"deformation_{end}"] = d
+        out["drift"] = self.drift()
+        out["peak_drift"] = max(getattr(self, "peak_drift", 0.0), abs(out["drift"]))
+        if len(f.hinges) > 2:  # (the shear hinge, 22 Dec 2026)
+            hv = f.hinges[2]
+            rows = f.hinge_results()
+            out["shear_state"] = rows[2]["state"]
+            out["shear_slip"] = rows[2]["deformation"]
+            out["shear_peak_slip"] = max(hv.max_def, -hv.min_def)
         return out

@@ -1009,7 +1009,27 @@ class Results:
                 "TableFrom": "the start of the case" if x.get("calibrated") else "P = 0 (no case before it)",
                 "Status": worst([x.get("perf_i"), x.get("perf_j")], self._RANGES),
                 "PeakStatus": worst([x.get("peak_perf_i"), x.get("peak_perf_j")], self._RANGES),
-                "State": worst([x.get("state_i"), x.get("state_j")], self._STATES)}
+                "State": worst([x.get("state_i"), x.get("state_j")], self._STATES),
+                "Drift": x.get("drift"), "PeakDrift": x.get("peak_drift"), **self._wall_shear(x)}
+
+    def _wall_shear(self, x: dict) -> dict:
+        """(22 Dec 2026) The shear hinge of a P-M3 wall: Vn, V / Vn, the state of the hinge and ASCE 41-17
+        Table 10-20 (i) on the story drift (%) now and at its peak - or, with P over 0.15 Ag f'c (note
+        b), "Force-controlled" and V / Vn only."""
+        from ..design import hinges_walls41 as W
+        u = x.get("used") or {}
+        if "Vn" not in u:
+            return {}
+        crit = u["shear_criteria"]
+        out = {"Vn": u["Vn"] / self.U.factor("force"), "VRatio": abs(x["V"]) / u["Vn"] if u["Vn"] else None,
+               "ShearState": x.get("shear_state", ""),
+               "ShearCriteria": dict(zip(("d", "e", "g", "c", "f", "IO", "LS", "CP"), crit))}
+        if u.get("shear_force_controlled"):
+            out.update(ShearStatus="Force-controlled", PeakShearStatus="Force-controlled")
+        else:
+            out.update(ShearStatus=W.drift_level(100 * (x.get("drift") or 0.0), crit),
+                       PeakShearStatus=W.drift_level(100 * (x.get("peak_drift") or 0.0), crit))
+        return out
 
     def time_history(self, case: str, point: str, component: str = "UX", quantity: str = "displacement"):
         """(time, values) of a monitored point: ``quantity`` displacement | velocity |

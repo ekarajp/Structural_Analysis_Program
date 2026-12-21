@@ -678,6 +678,9 @@ class NonlinearBuilder:
         from ..elements.frame import FrameFormulation
         from ...mesh.analysis_model import FrameElement
         from .wall import WallFrame
+        if getattr(wh, "shear", "Elastic") == "Table 10-20":
+            self.warnings.append(f"Wall hinge on {name}: the shear hinge (Table 10-20) is for P-M3 walls - this fiber "
+                                 "wall's shear stays elastic")
         if len(ses) != 1 or len(set(ses[0].el.nodes)) != 4:
             self.warnings.append(f"Wall hinge on {name}: a fiber wall hinge needs the wall as one four-node "
                                  "element (a rectangular wall without openings) - kept linear")
@@ -807,6 +810,24 @@ class NonlinearBuilder:
         boundary = getattr(wh, "boundary", "Not confined")
         fM = self.U.factor("moment")
         builder = self
+        # (22 Dec 2026) the shear hinge: Vn of ACI 318-19 18.10.4.1 (the horizontal bars, expected strengths)
+        shear = getattr(wh, "shear", "Elastic") == "Table 10-20"
+        Vn = alpha_c = None
+        k_story = None
+        if shear:
+            from ...model.wall_rebar import wall_bars
+            r = wall_bars(self.model, a)
+            hs = self.model.rebar_sizes.get(getattr(r, "h_size", "") or "")
+            if hs is None or not getattr(r, "h_spacing", 0):
+                raise ModelError("WALL_HINGE", f"Wall hinge on {name}: a shear hinge needs the wall's horizontal bars "
+                                               "(Detailing > Add/Edit Wall Rebar)")
+            rho_t = r.curtains * hs.area * Lm * Lm / (r.h_spacing * Lm * t)
+            hw = (st["top"] - st["base"]) * Lm if st else H
+            Vn, alpha_c = W.shear_strength_aci(fcE, fyE, rho_t, lw, t, max(hw, H) / lw)
+            # the wall object's own lateral stiffness (ends held from turning): its elastic drift at Vn is
+            # taken off the table's total drifts to give the hinge's slip
+            k_story = 1.0 / (H / (G * t * lw * f12) + H ** 3 / (12.0 * Ec * Ig * f22))
+        fV = self.U.factor("force")
 
         def make(Pc: float):
             """The two hinges (I bottom, J top) and what they were made with, for the axial force Pc
@@ -815,9 +836,9 @@ class NonlinearBuilder:
             for th in (0.0, np.pi):
                 Mn, At, Ac = W.nominal_at(cs, Pc, th)
                 V = W.table_shear(Mn, h_above)
-                axial, shear = W.ratios_si(At, Ac, fyE, Pc, t, lw, fcE, V)
-                sides.append((Mn, axial, shear, W.table_10_19(axial, shear, boundary), V))
-            (mp, ax_p, sh_p, cp_, Vp), (mn, ax_n, sh_n, cn_, Vn) = sides
+                axial, shear_r = W.ratios_si(At, Ac, fyE, Pc, t, lw, fcE, V)
+                sides.append((Mn, axial, shear_r, W.table_10_19(axial, shear_r, boundary), V))
+            (mp, ax_p, sh_p, cp_, Vp), (mn, ax_n, sh_n, cn_, Vneg) = sides
             if mp <= 0 or mn <= 0:
                 raise ModelError("WALL_HINGE", f"Wall hinge on {name}: no moment strength at P = {Pc / 1e3:.4g} kN")
             ap, bp, c_p = cp_[:3]
@@ -836,7 +857,21 @@ class NonlinearBuilder:
                 h.pm_state = (Pc, 1.0)
                 hs.append(h)
             used = {"P": Pc, "Mn+": mp, "Mn-": mn, "axial+": ax_p, "shear+": sh_p, "axial-": ax_n, "shear-": sh_n,
-                    "criteria+": tuple(cp_), "criteria-": tuple(cn_), "V+": Vp, "V-": Vn, "h_above": h_above}
+                    "criteria+": tuple(cp_), "criteria-": tuple(cn_), "V+": Vp, "V-": Vneg, "h_above": h_above}
+            if shear:
+                crit = W.table_10_20(ax_p)
+                d_, e_, _g, c_ = crit[:4]
+                dy = Vn / k_story
+                sC = max(d_ / 100.0 * H - dy, 1e-6 * H)
+                sE = max(e_ / 100.0 * H - dy, sC * (1 + 1e-6))
+                vprop = HingeProperty(f"{name}-V2", dof="V2", points=[(0.0, 1.0), (sC, 1.0), (sC, c_), (sE, c_)],
+                                      force_sf=Vn / fV, deformation_sf=1.0 / Lm, hysteresis="Takeda")
+                hv = builder.hinge(vprop, fe, "I", None)
+                hv.name = f"{name}-V2"
+                hs.append(hv)
+                force_ctrl = Pc > 0.15 * lw * t * fcE
+                used.update({"Vn": Vn, "alpha_c": alpha_c, "shear_criteria": tuple(crit), "drift_y": dy / H,
+                             "shear_force_controlled": force_ctrl, "slip_C": sC, "slip_E": sE})
             return hs, used
 
         hinges, used = make(0.0)

@@ -128,3 +128,35 @@ def table_shear(Mn: float, h_above: float) -> float:
     height above the section, that develops ``Mn`` there - 2 Mn / h_above (the reading of 10.7.2.4.1's
     cantilever-wall design shear taken here); 0 with no height."""
     return 2.0 * Mn / h_above if h_above > 0 else 0.0
+
+
+# ------------------------------------------------------------------ shear-controlled walls (22 Dec 2026)
+# ASCE 41-17 Table 10-20 (i) (p. 170, page image checked; Errata 1-4 change Table 10-5 only): by
+# ((As - A's) fyE + P) / (tw lw f'cE) <= 0.05 or > 0.05 -> d, e, g (total drift %), c, f (ratios), IO,
+# LS, CP (total drift %).  Note b: the axial load must be <= 0.15 Ag f'cE, else force-controlled.
+T10_20_WALLS = {True: (1.0, 2.0, 0.4, 0.20, 0.6, 0.40, 1.5, 2.0),
+                False: (0.75, 1.0, 0.4, 0.0, 0.6, 0.40, 0.75, 1.0)}
+
+
+def table_10_20(axial: float) -> Tuple[float, ...]:
+    """(d, e, g, c, f, IO, LS, CP) of Table 10-20 (i) for the axial ratio (drifts in %)."""
+    return T10_20_WALLS[axial <= 0.05 + 1e-12]
+
+
+def shear_strength_aci(fc: float, fyt: float, rho_t: float, lw: float, tw: float, hw_lw: float,
+                       lam: float = 1.0) -> Tuple[float, float]:
+    """(Vn N, alpha_c) of a wall by ACI 318-19 18.10.4.1 (SI: Pa, m): Vn = (alpha_c lambda sqrt(f'c) +
+    rho_t fyt) Acv, Acv = lw tw, alpha_c 0.25 for hw/lw <= 1.5, 0.17 for >= 2.0, linear between; not over
+    0.83 sqrt(f'c) Acw for one vertical wall segment (18.10.4.4) - sqrt(f'c) in MPa."""
+    fcm = fc / 1e6
+    ac = 0.25 if hw_lw <= 1.5 else 0.17 if hw_lw >= 2.0 else 0.25 + (0.17 - 0.25) * (hw_lw - 1.5) / 0.5
+    Acv = lw * tw
+    vn = (ac * lam * math.sqrt(fcm) + rho_t * fyt / 1e6) * Acv * 1e6
+    return min(vn, 0.83 * math.sqrt(fcm) * Acv * 1e6), ac
+
+
+def drift_level(drift_pct: float, crit: Tuple[float, ...]) -> str:
+    """The range of a total drift (%) against Table 10-20's IO, LS, CP (the last three of ``crit``)."""
+    io, ls, cp = crit[-3:]
+    t = abs(drift_pct)
+    return "<IO" if t <= io else "IO to LS" if t <= ls else "LS to CP" if t <= cp else ">CP"
