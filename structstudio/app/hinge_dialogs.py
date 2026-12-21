@@ -3145,7 +3145,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         fk = du.factor("force") if du else 1.0
         mk = du.factor("moment") if du else 1.0
         cols = ["Wall", "Type", f"P ({fu})", f"M bottom ({mu})", "θp bottom", "θp top", "Peak θp", "Status",
-                "Peak status", "Max strain", "Min strain", "State"]
+                "Peak status", "Max strain", "Min strain", "State", "Drift %", "Shear"]
         self.walls.setColumnCount(len(cols))
         self.walls.setHorizontalHeaderLabels(cols)
         self.walls.setRowCount(len(rows))
@@ -3156,7 +3156,9 @@ class HingeResultsDialog(QtWidgets.QDialog):
             vals = [r["Wall"], r.get("Kind", ""), num(r, "P", ".1f", fk), num(r, "MBottom", ".1f", mk),
                     num(r, "ThetaPBottom", ".5f"), num(r, "ThetaPTop", ".5f"), num(r, "PeakThetaP", ".5f"),
                     r.get("Status", "-"), r.get("PeakStatus", "-"), num(r, "MaxStrain", ".5f"),
-                    num(r, "MinStrain", ".5f"), r["State"]]
+                    num(r, "MinStrain", ".5f"), r["State"],
+                    f"{100 * r['Drift']:.3f}" if r.get("Drift") is not None else "-",
+                    (f"{r['ShearStatus']} (V/Vn {r['VRatio']:.2f})" if r.get("ShearStatus") else "-")]
             for j, v in enumerate(vals):
                 self.walls.setItem(i, j, QtWidgets.QTableWidgetItem(v))
         self.walls.resizeColumnsToContents()

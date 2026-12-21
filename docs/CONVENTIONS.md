@@ -727,6 +727,19 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   that develops Mn - a reading for the table's V, said). Made again at the start of such a case
   unless already yielded. Results: P, M, V, plastic rotations at the bottom and top hinges, the
   worst state (A to B ... >E) and ranges now and at peak, the ratios and criteria used.
+- Shear hinge of P-M3 walls (22 Dec 2026, `WallHinge.shear` "Table 10-20"): a rigid-plastic V2 hinge in
+  series on the equivalent frame (ElasticHingeFrame). Vn = ACI 318-19 18.10.4.1 (alpha_c by hw/lw of the
+  wall stack - 18.10.4.2 the greater of the stack's and the object's - lambda 1, rho_t of the wall's
+  horizontal bars, f'c and fy times the expected / specified factors), not over 0.83 sqrt(f'c) Acw
+  (18.10.4.4; the 0.66 limit for walls sharing a lateral force is not applied - said). Curve ASCE 41-17
+  Fig. 10-1(b) (10.7.2.2 allows it; Fig. 10-1(c) needs the drift of D, which Table 10-20 does not give -
+  pending its source, Elwood et al. 2007): B-C flat, C at the total drift d, drop to c, E at e, then
+  lost; Table 10-20 (i) by the axial ratio <= 0.05 / > 0.05 (the same ratio as Table 10-19's, at the
+  start of the case). The hinge's slip = the table's drift x H less the wall object's own elastic drift
+  at Vn (H/(G t lw f12) + H^3/(12 Ec Ig f22), ends held from turning - a reading). Acceptance IO / LS /
+  CP on the wall object's story drift (Fig. 10-5: the top edge's mean displacement along the wall less
+  the bottom's, over H). P over 0.15 Ag f'cE (note b): "Force-controlled", V / Vn shown. Fiber walls
+  keep an elastic shear (said).
 - Walls' own bars (2026-12-22, Detailing > Add/Edit Wall Rebar, `Area.wall_rebar` =
   model.wall_rebar.WallRebar): vertical and horizontal web bars in 1 or 2 curtains; at each end no
   boundary element, boundary bars with ties, or a special boundary element (bars over a length,

@@ -1626,6 +1626,7 @@ class MenuCommandsMixin:
         kinds = {"Fiber": "Fiber P-M3 (one per wall object)", "PM3": "P-M3 hinges (ASCE 41-17 Table 10-19)",
                  "Layered": "Layered membrane (each element)"}
         bounds = ["Not confined", "Partial", "Confined"]
+        shears = {"Elastic": "Elastic", "Table 10-20": "Nonlinear (ASCE 41-17 Table 10-20)"}
 
         def fields(a):
             wh = a.wall_hinge or WallHinge()
@@ -1635,6 +1636,8 @@ class MenuCommandsMixin:
                      {"item": "length"}),
                     ("boundary", "Boundary (ASCE 41-17 Table 10-19)", wh.boundary if wh.boundary in bounds
                      else bounds[0], {"choices": bounds}),
+                    ("shear", "Shear (P-M3)", shears.get(getattr(wh, "shear", "Elastic"), shears["Elastic"]),
+                     {"choices": list(shears.values())}),
                     ("-", "P-M3: expected / specified strength"),
                     ("fc_f", "f'c factor", float(getattr(wh, "fc_factor", 1.0) or 1.0)),
                     ("fy_f", "fy factor", float(getattr(wh, "fy_factor", 1.0) or 1.0))]
@@ -1649,7 +1652,8 @@ class MenuCommandsMixin:
             kind = next((k for k, t in kinds.items() if t == v.get("kind")), "Fiber")
             C.assign(self.doc, "area", walls, wall_hinge=WallHinge(
                 kind=kind, boundary=v.get("boundary") or bounds[0], hinge_length=max(float(v.get("lp") or 0.0), 0.0),
-                fc_factor=float(v["fc_f"]), fy_factor=float(v["fy_f"])))
+                fc_factor=float(v["fc_f"]), fy_factor=float(v["fy_f"]),
+                shear=next((k for k, t_ in shears.items() if t_ == v.get("shear")), "Elastic")))
             from ..model.wall_rebar import wall_bars
             bare = [n for n in walls if wall_bars(self.doc.model, self.doc.model.areas[n]) is None]
             if bare:
