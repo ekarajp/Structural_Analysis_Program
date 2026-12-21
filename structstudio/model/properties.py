@@ -42,7 +42,8 @@ _MATERIAL_DEFAULTS_KSC = {
     "Tendon": dict(E=1970000 * _KSC, nu=0.3, weight_density=7850 * _KGFM3, alpha=1.17e-5, fc=None,
                    fy=17100 * _KSC, fu=19000 * _KSC),
 }
-_DEFAULT_QUANTITY = {"E": "stress", "fc": "stress", "fy": "stress", "fu": "stress",
+_DEFAULT_QUANTITY = {"E": "stress", "fc": "stress", "fy": "stress", "fu": "stress", "fye": "stress",
+                     "fue": "stress",
                      "weight_density": "weight_per_volume", "alpha": "per_temperature"}
 
 
@@ -103,6 +104,11 @@ class Material:
         "label": "Yield strength fy", "show_if": ("type", _BARS), "hidden_value": None})
     fu: Optional[float] = q("stress", None, metadata={
         "label": "Tensile strength fu", "show_if": ("type", _BARS), "hidden_value": None})
+    # (23 Dec 2026) expected strengths (ETABS's Fye, Fue): the hinges' Use Yield takes Fye when given
+    fye: Optional[float] = q("stress", None, metadata={
+        "label": "Expected yield Fye", "show_if": ("type", ("Steel", "Rebar")), "hidden_value": None})
+    fue: Optional[float] = q("stress", None, metadata={
+        "label": "Expected tensile Fue", "show_if": ("type", ("Steel", "Rebar")), "hidden_value": None})
     damping: float = field(default=0.0, metadata={"label": "Damping ratio (material)"})  # modal damping ratio
     color: Optional[str] = field(default=None, metadata={"label": "Display colour", "color": True})
     notes: str = field(default="", metadata={"label": "Notes", "multiline": True})

@@ -373,6 +373,8 @@ class NonlinearBuilder:
             if getattr(prop, "yield_from_member", False):
                 if steel_y is not None:
                     my_p = my_n = (steel_y[1] if kind == "strain" else steel_y[0])
+                    if kind != "strain" and len(steel_y) > 2 and steel_y[2]:
+                        my_n = steel_y[2]  # (P: the expected buckling strength on the compression side)
                 elif kind == "strain":
                     raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Stress is for steel members")
                 else:
@@ -382,11 +384,14 @@ class NonlinearBuilder:
                 sf_f = prop.force_sf * fq if prop.force_sf else fq
                 sf_fn = prop.force_sf_neg * fq if getattr(prop, "force_sf_neg", 0.0) else sf_f
             if getattr(prop, "use_yield_deformation", False):
-                if steel_y is None or dof not in ("M2", "M3", "P") or kind:
+                if steel_y is None or dof not in ("M2", "M3", "P", "V2", "V3") or kind:
                     raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Rotation / Displacement is for M2, "
-                                                    "M3 and P hinges (Moment-Rotation, Force-Displacement) of steel "
-                                                    "members")
-                sf_d = sf_dn = steel_y[0] / k_el  # (Eq. 9-1 with P = 0: Z fy L / (6 E I); P: A fy L / (E A))
+                                                    "M3, P, V2 and V3 hinges (Moment-Rotation, Force-Displacement) of "
+                                                    "steel members")
+                # (Eq. 9-1 / FEMA 273 Eq. 5-1 with P = 0: Z Fye L / (6 E I); P: A Fye L / (E A); V: Vy / (12 E I / L^3))
+                sf_d = sf_dn = steel_y[0] / k_el
+                if len(steel_y) > 2 and steel_y[2]:
+                    sf_dn = steel_y[2] / k_el  # (P in compression: Pcr / (E A / L))
             else:
                 sf_d = prop.deformation_sf * dq if prop.deformation_sf else dq
                 sf_dn = prop.deformation_sf_neg * dq if getattr(prop, "deformation_sf_neg", 0.0) else sf_d
@@ -563,8 +568,11 @@ class NonlinearBuilder:
         return Lp
 
     def _steel_yield(self, prop, fe, frame_obj):
-        """(23 Dec 2026) A steel member's yield (SI): (Z fy for M2 / M3, A fy for P, fy) with the section's
-        plastic modulus (model.section_shapes) and the material's fy; None for a member not of steel."""
+        """(23 Dec 2026) A steel member's yield (SI): (Z Fye for M2 / M3, A Fye for P, Vy for V2 / V3; Fye[, the P
+        hinge's compression strength]) with the section (model.section_shapes) and the material's Fye (fy x the
+        hinge's yield_factor when the material has none); None for a member not of steel.  Vy: FEMA 273 Eq. 5-8
+        (0.6 Fye d tw, an I section's web, h/tw <= 418/sqrt(Fy)), else AISC 360-16 Chapter G with Fye
+        (hinges_steel41.shear_strength)."""
         if frame_obj is None:
             return None
         sec = self.model.frame_sections.get(frame_obj.section)
@@ -573,10 +581,15 @@ class NonlinearBuilder:
             return None
         if not mat.fy:
             raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the steel of frame {frame_obj.name} has no fy")
-        fy = mat.fy * self.U.factor("stress") * float(getattr(prop, "yield_factor", 1.0) or 1.0)
+        S = self.U.factor("stress")
+        fye_mat = getattr(mat, "fye", None)
+        fy = fye_mat * S if fye_mat else mat.fy * S * float(getattr(prop, "yield_factor", 1.0) or 1.0)
         dof = prop.dof.upper()
         if dof == "P":
-            return sec.A * self.U.factor("area") * fy, fy
+            py = sec.A * self.U.factor("area") * fy
+            if getattr(prop, "compression_yield", "") == "buckling":
+                return py, fy, self._steel_buckling(prop, sec, mat, fy, frame_obj, fe)
+            return py, fy
         if dof in ("M2", "M3"):
             from ...model.section_shapes import section_properties
             sp = section_properties(sec, torsion=False)
@@ -584,7 +597,36 @@ class NonlinearBuilder:
             if not Z:
                 raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: no plastic modulus for section {sec.name}")
             return Z * self.U.factor("length") ** 3 * fy, fy
-        raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Force is for P, M2 and M3 hinges of steel members")
+        if dof in ("V2", "V3"):
+            from ...design import hinges_steel41 as S41
+            try:
+                s41 = S41.i_section(self.model, sec, mat)
+                if dof == "V2" and s41.kind == "I":
+                    try:
+                        return S41.shear_strength("ASCE 41-13", s41, fy, "M3")[0], fy
+                    except S41.SteelRefused:
+                        pass  # (h/tw over the limit: AISC 360-16 G2.1 with Cv1)
+                return S41.shear_strength("ASCE 41-17", s41, fy, "M3" if dof == "V2" else "M2")[0], fy
+            except S41.SteelRefused as exc:
+                raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Force of a shear hinge: {exc}") from None
+        raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Force of a steel torsion hinge is not done "
+                                        "(no source read for it) - give the force scale factor")
+
+    def _steel_buckling(self, prop, sec, mat, fye, frame_obj, fe) -> float:
+        """(23 Dec 2026) The expected buckling strength (N) of a steel P hinge's member: FEMA 273 5.5.2.3 (as
+        columns, 5.4.2.3: AISC with phi 1 and Fye) by AISC 360-10 E3 (= AISC LRFD 1993 E2), K 1 about both axes
+        over the frame's length; slender walls by E7 (hinges_steel41.pcl_360_10)."""
+        import dataclasses as _dc
+        from ...design import hinges_steel41 as S41
+        a, b = self.model.points.get(frame_obj.point_i), self.model.points.get(frame_obj.point_j)
+        L = (math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * self.U.factor("length")
+             if a is not None and b is not None else fe.kin.L)
+        try:
+            s41 = _dc.replace(S41.i_section(self.model, sec, mat), fy=fye)
+            return S41.pcl_360_10(s41, L, L)[0]
+        except S41.SteelRefused as exc:
+            raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the buckling strength of frame {frame_obj.name}: "
+                                            f"{exc}") from None
 
     def _member_yield(self, prop, fe, frame_obj, end):
         """(My+, My-) in SI of a table hinge taking the yield force from its member's bars."""
@@ -597,6 +639,14 @@ class NonlinearBuilder:
         except (AttributeError, IndexError, TypeError):
             src = fe.el
         rd = getattr(src, "rel_start", 0.0) if end == "I" else getattr(src, "rel_end", 1.0)
+        if prop.dof.upper() in ("V2", "V3") and not prop.table:
+            # (23 Dec 2026) ETABS's Use Yield Force of a concrete shear hinge: Vc + Vs of the member's ties
+            from ...design.performance import concrete_shear_yield
+            try:
+                v = concrete_shear_yield(self.model, frame_obj.name, "I" if rd <= 0.5 else "J", prop.dof)[0]
+            except ValueError as exc:
+                raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: {exc}") from None
+            return v, v
         table = prop.table or {"member": "column" if getattr(frame_obj, "type", "") == "Column" else "beam"}
         try:
             return member_yield(self.model, frame_obj.name, prop.dof.upper(), "I" if rd <= 0.5 else "J", table)

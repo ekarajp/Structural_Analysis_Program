@@ -1981,7 +1981,8 @@ class Model:
                 err("INVALID_MATERIAL", f"Material {name!r}: negative mass density", f"materials.{name}.mass_density")
             # strengths are entered positive (f'c too); a negative one broke sqrt(f'c) in the checks
             for attr, text in (("fc", "compressive strength f'c"), ("fy", "yield strength fy"),
-                               ("fu", "tensile strength fu"), ("damping", "damping ratio")):
+                               ("fu", "tensile strength fu"), ("fye", "expected yield Fye"),
+                               ("fue", "expected tensile Fue"), ("damping", "damping ratio")):
                 v = getattr(m, attr, None)
                 if v is not None and fin(v) and v < 0:
                     err("INVALID_MATERIAL", f"Material {name!r}: the {text} cannot be negative ({v:g})",

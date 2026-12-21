@@ -308,7 +308,9 @@ def test_new_property_starts_from_steel_concrete_or_user(app, monkeypatch):
     p = d.props[n]
     assert order == ["defaults", "type"]
     assert p.dof == "M3" and p.yield_from_member and p.use_yield_deformation and p.yield_factor == pytest.approx(1.10)
-    assert p.points == [(0.0, 1.0), (9.0, 1.0), (9.0, 0.6), (11.0, 0.6)] and p.acceptance == (1.0, 9.0, 11.0)
+    # (changed on purpose 23 Dec 2026: steel defaults from FEMA 273 Table 5-4 beams a. as ETABS - d 10, e 12,
+    # c 0.6, IO 2 / LS 7 / CP 9 as total ratios, 3 % hardening; were ASCE 41-13 Table 9-6)
+    assert p.points == [(0.0, 1.0), (9.0, 1.27), (9.0, 0.6), (11.0, 0.6)] and p.acceptance == (1.0, 6.0, 8.0)
     monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: QtWidgets.QDialog.Rejected)
     assert d.add() is None
 
@@ -324,5 +326,10 @@ def test_steel_defaults_push_at_z_times_1_1_fy():
     th_y = My / (6 * E * m.frame_sections["B"].I33 / L)
     res = _push(m, top, My / L / k_el + 5.0 * th_y * L, n=60)
     h = res.hinge_results("PUSH")[0]
-    assert abs(h["Force"]) == pytest.approx(My, rel=1e-6) and abs(h["PlasticDeformation"]) == pytest.approx(
-        5.0 * th_y, rel=3e-3)
+    # (changed on purpose 23 Dec 2026: FEMA 273's 3 % hardening B-C - the force My (1 + 0.03 theta_p / theta_y),
+    # and the top's deformation the member's elastic part at that force plus theta_p L)
+    tp = abs(h["PlasticDeformation"])
+    F = abs(h["Force"])
+    assert F == pytest.approx(My * (1 + 0.03 * tp / th_y), rel=2e-5)  # (the hinge is 1000 x stiff, not rigid)
+    assert F / L / k_el + tp * L == pytest.approx(My / L / k_el + 5.0 * th_y * L, rel=2e-3)
+    assert 4.0 * th_y < tp < 5.0 * th_y

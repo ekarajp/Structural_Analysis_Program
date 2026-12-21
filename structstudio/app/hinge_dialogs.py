@@ -382,13 +382,14 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.def_sf_neg = spin(0.0, 1e6, 6, "Negative side; 0: as the positive side")
         _narrow(self.force_sf, self.force_sf_neg, self.def_sf, self.def_sf_neg, width=110)
         self.yield_member = QtWidgets.QCheckBox("Use Yield Moment")
-        self.yield_member.setToolTip("The yield force of each member the hinge is on: steel Z fy (M2, M3) or A fy "
-                                     "(P); concrete the section and its bars (M2, M3) - Generated... lists them")
+        self.yield_member.setToolTip("The yield force of each member the hinge is on: steel Z Fye (M2, M3), A Fye "
+                                     "(P), Vy (V2, V3: FEMA 273 Eq. 5-8 / AISC 360-16 G); concrete the section and "
+                                     "its bars (M2, M3), Vc + Vs (V2, V3) - Generated... lists them")
         self.use_yd = QtWidgets.QCheckBox("Use Yield Rotation\n(Steel Objects Only)")
         self.use_yd.setToolTip("The yield deformation of each steel member: My / (6 E I / L) (ASCE 41-13 Eq. 9-1, "
-                               "P = 0) for M2 and M3, Py / (E A / L) for P")
-        self.yfac = spin(0.5, 2.0, 3, "Expected / specified yield of steel for Use Yield (ETABS: the material's Fye; "
-                                      "ASCE 41 Table 9-3: 1.10 for a material not listed)")
+                               "P = 0) for M2 and M3, Py / (E A / L) for P, Vy / (12 E I / L^3) for V2, V3")
+        self.yfac = spin(0.5, 2.0, 3, "Expected / specified yield of steel for Use Yield when the material has no "
+                                      "Fye (ASCE 41 Table 9-3: 1.10 for a material not listed)")
         self.yfac.setValue(1.0)
         _narrow(self.yfac, width=70)
         self.yfac_label = QtWidgets.QLabel("Steel Fye / fy")
@@ -411,6 +412,12 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         sl.addWidget(self.yfac_label, 3, 0)
         sl.addWidget(self.yfac, 3, 1)
         self.yfac.valueChanged.connect(self._changed)
+        # (23 Dec 2026) a steel P hinge's compression side at the buckling strength (FEMA 273 5.5.2.3)
+        self.p_buck = QtWidgets.QCheckBox("Compression: Pcr")
+        self.p_buck.setToolTip("Use Yield Force in compression: the expected buckling strength (AISC E3, phi 1, "
+                               "Fye, K 1, the frame's length); deformation SF Pcr / (E A / L)")
+        sl.addWidget(self.p_buck, 3, 2, 1, 2)
+        self.p_buck.toggled.connect(self._table_changed)
         cleft.addWidget(sg)
         # ---- Acceptance Criteria (Plastic Rotation/SF), both sides
         ag = self.agroup = QtWidgets.QGroupBox("Acceptance criteria")
@@ -890,7 +897,10 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         from_member = self.yield_member.isChecked()
         self.yield_member.setText(f"Use Yield {f_w}")
         self.use_yd.setText(f"Use Yield {d_w}\n(Steel Objects Only)")
-        self.use_yd.setEnabled(not on and not brittle and not alt and self.dof.currentText() in ("M2", "M3", "P"))
+        self.use_yd.setEnabled(not on and not brittle and not alt
+                               and self.dof.currentText() in ("M2", "M3", "P", "V2", "V3"))
+        self.p_buck.setVisible(self.dof.currentText() == "P")
+        self.p_buck.setEnabled(from_member and not brittle and not alt)
         if not self.use_yd.isEnabled() and self.use_yd.isChecked():
             self.use_yd.setChecked(False)
         yd = self.use_yd.isChecked()
@@ -1102,6 +1112,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.curve_len.setValue(float(getattr(p, "curve_length_rel", 0.1) if rel else getattr(p, "curve_length_abs", 0.0)))
         self.use_yd.setChecked(bool(getattr(p, "use_yield_deformation", False)))
         self.yfac.setValue(float(getattr(p, "yield_factor", 1.0) or 1.0))
+        self.p_buck.setChecked(getattr(p, "compression_yield", "") == "buckling")
         self.show_acc.setChecked(bool(getattr(p, "show_acceptance", True)))
         self.residual.setValue(p.residual or 0.0)
         (self.after_drop if p.drop_after_e else self.after_extra).setChecked(True)
@@ -1214,8 +1225,9 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                    curve_length_rel=self.curve_len.value() if rel else p.curve_length_rel,
                    curve_length_abs=p.curve_length_abs if rel else self.curve_len.value(),
                    use_yield_deformation=self.use_yd.isChecked() and not brittle, hyst_params=hp,
-                   yield_factor=self.yfac.value(),
-                   show_acceptance=self.show_acc.isChecked())
+                   yield_factor=self.yfac.value(), show_acceptance=self.show_acc.isChecked(),
+                   compression_yield="buckling" if (self.p_buck.isChecked() and self.dof.currentText() == "P"
+                                                    and not brittle) else "")
         if brittle:
             acc = tuple(b.value() for b in self.bf_acc)
             by_force = self.bf_by_force.isChecked()
@@ -1418,32 +1430,95 @@ def hinge_type_text(p: HingeProperty) -> str:
     return "Fiber P-M2-M3" if p.is_pmm else p.dof
 
 
-def default_hinge(name: str, kind: str) -> HingeProperty:
-    """(23 Dec 2026) A new property's starting values by the defaults picked (ETABS's Default For Added Hinges
-    workflow; the values from the standards verified here, not ETABS's FEMA 273 / ATC-40 ones, which are not at
-    hand):
+# (23 Dec 2026) ETABS's Default For Added Hinges (its help): steel from FEMA 273, concrete from ATC-40, read
+# from the documents (NAS International: fema273.pdf, ATC 40 Vol. 1) and checked against the page images.
+# Ratios d, e of FEMA 273 are total deformation / yield (Figure 5-1, B at 1): plastic = d - 1, e - 1, the
+# limits IO / LS / CP (primary) the same way (0 when under 1).  3 % strain hardening B-C (FEMA 273 5.4.2.2,
+# "3% of the elastic slope": C = 1 + 0.03 (d - 1)); concrete C 1.1 (ETABS's help: 10 % hardening).
+# Whether ETABS shows exactly these numbers: Codex's check C2 (reports/Claude-60-Progress/
+# codex-brief-etabs-hinge-20261223.md).
+FEMA273_STEEL = {
+    # FEMA 273 Table 5-4 (p. 5-16) beams a. (b/2tf < 52/sqrt(Fye)): d 10, e 12, c 0.6; IO 2, LS 7, CP 9
+    "M": dict(points=[(0.0, 1.0), (9.0, 1.27), (9.0, 0.6), (11.0, 0.6)], acceptance=(1.0, 6.0, 8.0),
+              src="FEMA 273 Table 5-4 beams a. (d 10, e 12, c 0.6; IO 2, LS 7, CP 9), Eq. 5-1 / 5-3, 3% hardening"),
+    # Table 5-8 (p. 5-28) braces in tension: d 12, e 15, c 0.8; IO 1, LS 8, CP 10;
+    # braces in compression c. W or I shape (d, e over the deformation at buckling): d 1, e 9, c 0.2;
+    # IO 0.8, LS 6, CP 8
+    "P": dict(points=[(0.0, 1.0), (11.0, 1.33), (11.0, 0.8), (14.0, 0.8)], acceptance=(0.0, 7.0, 9.0),
+              points_neg=[(0.0, 1.0), (0.0, 1.0), (0.0, 0.2), (8.0, 0.2)], acceptance_neg=(0.0, 5.0, 7.0),
+              src="FEMA 273 Table 5-8 braces in tension (d 12, e 15, c 0.8) and in compression c. W or I "
+                  "(d 1, e 9, c 0.2; force Pcr, 5.5.2.3), 3% hardening in tension"),
+    # Table 5-8 (p. 5-29) link beam a. (2MCE/eVCE <= 1.6): d 16, e 18, c 0.8; IO 1.5, LS 12, CP 15
+    "V": dict(points=[(0.0, 1.0), (15.0, 1.45), (15.0, 0.8), (17.0, 0.8)], acceptance=(0.5, 11.0, 14.0),
+              src="FEMA 273 Table 5-8 link beam a. (d 16, e 18, c 0.8; IO 1.5, LS 12, CP 15), Vy Eq. 5-8, "
+                  "3% hardening; the yield displacement Vy / (12 E I / L^3) (ETABS: 0.01 rad - Codex C3)"),
+}
+# ATC-40 Table 9-6 (p. 9-48) beams controlled by flexure, the 4 conforming rows averaged (ETABS's help):
+# a (0.025 + 0.02 + 0.02 + 0.015) / 4 = 0.02, b (0.05 + 0.04 + 0.03 + 0.02) / 4 = 0.035, c 0.2; the limits
+# Table 11-3 (p. 11-13) primary, same rows: IO 0.005, LS (0.02 + 0.01 + 0.01 + 0.005) / 4 = 0.01125,
+# SS (0.025 + 0.02 + 0.02 + 0.015) / 4 = 0.02 (ETABS's CP)
+ATC40_CONCRETE_M = dict(points=[(0.0, 1.0), (0.02, 1.1), (0.02, 0.2), (0.035, 0.2)],
+                        acceptance=(0.005, 0.01125, 0.02),
+                        src="ATC-40 Table 9-6 beams in flexure, conforming rows averaged (a 0.02, b 0.035, c 0.2); "
+                            "limits Table 11-3 (IO 0.005, LS 0.01125, SS 0.02); C 1.1")
+USER_START = dict(points=[(0.0, 1.0), (0.015, 1.1), (0.015, 0.2), (0.025, 0.2)], acceptance=(0.003, 0.012, 0.015))
 
-    * "steel": M3, Use Yield Moment (Z Fye) and Use Yield Rotation (theta_y, ASCE 41-13 Eq. 9-1), Fye = 1.10 fy
-      (ASCE 41-13 Table 9-3, a material not listed); ASCE 41-13 Table 9-6 beams row a. (compact): a 9, b 11
-      theta_y, c 0.6, IO 1, LS 9, CP 11 theta_y; B-C flat; Kinematic (CSI's default for metals);
-    * "concrete": M3 from DPT 1303-57's table (a conforming beam in flexure) with the yield moment of each
-      member's section and bars; Takeda;
-    * "user": ETABS's own starting curve (B 1/0, C 1.1/0.015, D 0.2/0.015, E 0.2/0.025, IO / LS / CP 0.003 /
-      0.012 / 0.015), Isotropic, Use Yield Moment."""
-    if kind == "steel":
-        return HingeProperty(name, "M3", [(0.0, 1.0), (9.0, 1.0), (9.0, 0.6), (11.0, 0.6)], force_sf=0.0,
-                             deformation_sf=1.0, acceptance=(1.0, 9.0, 11.0), hysteresis="Kinematic",
-                             yield_from_member=True, use_yield_deformation=True, yield_factor=1.10,
-                             source_info={"defaults": "steel: ASCE 41-13 Table 9-6 beams a. (compact) - check the "
-                                                      "member's bf/2tf and h/tw (Auto Hinges does it per member)"})
-    if kind == "concrete":
+
+def default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
+    """(23 Dec 2026) A new property's starting values by the defaults picked and its DOF (ETABS's Default For
+    Added Hinges): "steel" FEMA 273 (FEMA273_STEEL; Use Yield Force and Deformation, Kinematic), "concrete"
+    ATC-40 for M2 / M3 (yield moment of each member's bars, Takeda), "user" ETABS's own starting curve.  What
+    has no source read here (steel T; concrete P, V2, V3, T curves) starts from the user curve and says so;
+    concrete V2 / V3 still take Use Yield Force (Vc + Vs)."""
+    dof = (dof or "M3").upper()
+    if kind == "steel" and dof in ("M2", "M3", "P", "V2", "V3"):
+        d = FEMA273_STEEL["M" if dof in ("M2", "M3") else dof[0]]
+        p = HingeProperty(name, dof, list(d["points"]), force_sf=0.0, deformation_sf=1.0,
+                          acceptance=tuple(d["acceptance"]), hysteresis="Kinematic", yield_from_member=True,
+                          use_yield_deformation=True, yield_factor=1.10,
+                          source_info={"defaults": "steel: " + d["src"] + "; Fye the material's (else 1.10 fy)",
+                                       "defaults_kind": "steel"})
+        if "points_neg" in d:
+            p.points_neg, p.acceptance_neg = list(d["points_neg"]), tuple(d["acceptance_neg"])
+            p.compression_yield = "buckling"
+            p.hysteresis = "Takeda"  # (unsymmetric: Kinematic is built on the positive side here)
+            p.source_info["defaults"] += "; Takeda (ETABS: Kinematic - two-sided Kinematic pending Codex C1)"
+        return p
+    if kind == "dpt" and dof in ("M2", "M3"):
+        # (owner, 23 Dec 2026: our own code too) DPT 1303-57's table, a conforming beam in flexure, My of
+        # each member's bars (the earlier concrete default)
         tb = dict(HD.TABLE_DEFAULTS)
         vals, _row = HD.table_values(tb)
-        return HingeProperty(name, "M3", HD.table_points(vals), force_sf=1.0, deformation_sf=1.0,
-                             acceptance=tuple(vals[3:6]), hysteresis="Takeda", table=tb, yield_from_member=True)
-    return HingeProperty(name, "M3", [(0.0, 1.0), (0.015, 1.1), (0.015, 0.2), (0.025, 0.2)], force_sf=0.0,
-                         deformation_sf=1.0, acceptance=(0.003, 0.012, 0.015), hysteresis="Isotropic",
-                         yield_from_member=True)
+        return HingeProperty(name, dof, HD.table_points(vals), force_sf=1.0, deformation_sf=1.0,
+                             acceptance=tuple(vals[3:6]), hysteresis="Takeda", table=tb, yield_from_member=True,
+                             source_info={"defaults": "concrete: DPT 1303-57 table (conforming beam in flexure; "
+                                                      "change the row in the window)", "defaults_kind": "dpt"})
+    if kind == "concrete" and dof in ("M2", "M3"):
+        d = ATC40_CONCRETE_M
+        return HingeProperty(name, dof, list(d["points"]), force_sf=0.0, deformation_sf=1.0,
+                             acceptance=tuple(d["acceptance"]), hysteresis="Takeda", yield_from_member=True,
+                             source_info={"defaults": "concrete: " + d["src"], "defaults_kind": "concrete"})
+    d = USER_START
+    p = HingeProperty(name, dof, list(d["points"]), force_sf=0.0, deformation_sf=1.0,
+                      acceptance=tuple(d["acceptance"]), hysteresis="Isotropic", yield_from_member=dof != "T")
+    if kind == "steel" and dof == "T":
+        p.yield_from_member, p.force_sf = False, 1.0
+        p.source_info = {"defaults": "steel T: FEMA 273 gives no torsion row - ETABS's user curve; give the "
+                                     "scale factors (ETABS's own: Codex C2)", "defaults_kind": "steel"}
+    elif kind in ("concrete", "dpt"):
+        if dof in ("V2", "V3"):
+            p.source_info = {"defaults": "concrete V: Vy = Vc + Vs of the member's ties (ETABS's help); its "
+                                         "ATC-40 Table 9-12 curve is pending (Codex C2) - ETABS's user curve, "
+                                         "deformation SF to give", "defaults_kind": kind}
+        else:
+            p.yield_from_member, p.force_sf = False, 1.0
+            p.source_info = {"defaults": f"concrete {dof}: pending (ETABS's values: Codex C2) - ETABS's user "
+                                         "curve; give the scale factors", "defaults_kind": kind}
+    else:
+        p.yield_from_member = dof in ("M2", "M3")
+        if not p.yield_from_member:
+            p.force_sf = 1.0
+    return p
 
 
 class HingeDefaultsDialog(QtWidgets.QDialog):
@@ -1456,12 +1531,16 @@ class HingeDefaultsDialog(QtWidgets.QDialog):
         v = QtWidgets.QVBoxLayout(self)
         g = QtWidgets.QGroupBox("Start from")
         gl = QtWidgets.QVBoxLayout(g)
-        self.steel = QtWidgets.QRadioButton("Steel (ASCE 41-13, from each member)")
-        self.concrete = QtWidgets.QRadioButton("Concrete (DPT 1303-57 table, from each member's bars)")
+        self.steel = QtWidgets.QRadioButton("Steel (FEMA 273)")
+        self.concrete = QtWidgets.QRadioButton("Concrete (ATC-40)")
+        self.dpt = QtWidgets.QRadioButton("Concrete (DPT 1303-57)")
         self.user = QtWidgets.QRadioButton("User Defined")
         self.user.setChecked(True)
-        for w, tip in ((self.steel, "M3: Use Yield Moment and Rotation, Fye 1.10 fy, Table 9-6 beams a. (compact)"),
-                       (self.concrete, "M3 from the table (conforming beam in flexure), My of each member's bars"),
+        for w, tip in ((self.steel, "P, V, M: FEMA 273 Tables 5-4, 5-8; Use Yield from each member (material Fye)"),
+                       (self.concrete, "M: ATC-40 Table 9-6 (conforming rows averaged), My of each member's bars; "
+                                       "V: Vy = Vc + Vs"),
+                       (self.dpt, "M: DPT 1303-57 table (row picked in the window), My of each member's bars; "
+                                  "V: Vy = Vc + Vs"),
                        (self.user, "A curve to type")):
             w.setToolTip(tip)
             gl.addWidget(w)
@@ -1472,16 +1551,21 @@ class HingeDefaultsDialog(QtWidgets.QDialog):
         v.addWidget(bb)
 
     def choice(self) -> str:
-        return "steel" if self.steel.isChecked() else ("concrete" if self.concrete.isChecked() else "user")
+        for w, k in ((self.steel, "steel"), (self.concrete, "concrete"), (self.dpt, "dpt")):
+            if w.isChecked():
+                return k
+        return "user"
 
 
 class HingeTypeDialog(QtWidgets.QDialog):
     """(23 Dec 2026, ETABS's small Hinge Property Data - Codex's screen 17b) Add New: the name, Force Controlled
     (Brittle) or Deformation Controlled (Ductile) and the type; Modify/Show Hinge Property... opens its data."""
 
-    def __init__(self, list_dlg, name: str, parent=None):
+    def __init__(self, list_dlg, name: str, parent=None, defaults: str = ""):
         super().__init__(parent or list_dlg)
         self.ld, self.prop_name = list_dlg, name
+        # (23 Dec 2026) a new property: its values follow the type picked (default_hinge of these defaults)
+        self.defaults = defaults
         self.setWindowTitle("Hinge Property Data")
         v = QtWidgets.QVBoxLayout(self)
         g1 = QtWidgets.QGroupBox("Hinge Property Name")
@@ -1528,6 +1612,8 @@ class HingeTypeDialog(QtWidgets.QDialog):
             p.fiber_from_member = True
             p.table, p.yield_from_member = {}, False
             return
+        if self.defaults and code != p.dof:
+            p = self.ld.props[self.prop_name] = default_hinge(self.prop_name, self.defaults, code)
         p.dof = code
         p.behavior = "brittle" if self.brittle.isChecked() else "ductile"
         if p.table and code not in ("M2", "M3"):
@@ -1734,7 +1820,7 @@ class HingeListDialog(QtWidgets.QDialog):
         n = self._new_name("FH")
         self.props[n] = default_hinge(n, dd.choice())
         before = copy.deepcopy(self.props)
-        d = HingeTypeDialog(self, n)
+        d = HingeTypeDialog(self, n, defaults=dd.choice())
         if d.exec() != QtWidgets.QDialog.Accepted:
             self.props = before
             del self.props[n]

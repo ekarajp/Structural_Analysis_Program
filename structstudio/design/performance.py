@@ -435,6 +435,39 @@ def shear_dpt(model, frame, end, dof, info, N, V) -> ShearCheck:
     return ShearCheck(V, Vc + Vs, f"{info.get('standard', 'DPT 1303-57')} (as Auto): Vc + Vs")
 
 
+def concrete_shear_yield(model, frame, end, dof) -> Tuple[float, str]:
+    """(23 Dec 2026) ETABS's Use Yield Force of a concrete V2 / V3 hinge, "Vy = 2 As sqrt(f'c) + fy Asv d"
+    (its help on Default For Added Hinges, psi units): Vc = 0.17 sqrt(f'c MPa) b d (= 2 sqrt(f'c psi) b d) +
+    Vs = legs x a_leg x fyt d / s with the member's ties at that end (specified strengths, no axial force).
+    V2 is along the section's 2 axis (the M3 hinge's shear), V3 along 3.  (N, how); ValueError when the
+    member has no section with bars."""
+    from .interaction import ColumnSection, NotSupported
+    dof = dof.upper()
+    th = 0.0 if dof == "V2" else math.pi / 2
+    kind = "M3" if dof == "V2" else "M2"
+    fr = model.frames.get(frame)
+    if fr is None:
+        raise ValueError(f"no frame {frame}")
+    try:
+        if getattr(fr, "type", "") == "Column":
+            cs, a_leg, legs, sh, fyw = _column_parts(model, frame, kind, (1.0, 1.0))
+        else:
+            from . import hinges_en1998_3 as EN
+            from ..model.beam_lines import beam_lines
+            g = EN.beam_geometry(model, frame, beam_lines(model, [frame]), (1.0, 1.0))
+            bars, tie, _s, _r = g["ends"]["I" if end == "I" else "J"]
+            cs = ColumnSection(g["outline"], bars, g["fc"], g["fy"], g["Es"])
+            a_leg, legs, sh = tie if tie is not None else (0.0, 2, 0.0)
+            fyw = g["fyw"]
+    except (NotSupported, KeyError, TypeError) as exc:
+        raise ValueError(f"no section with bars for the shear strength ({exc})") from None
+    h, b, d, _dc, _As = _section_dims(cs, th)
+    vc = 0.17 * math.sqrt(cs.fc / 1e6) * b * d * 1e6
+    vs = legs * a_leg * fyw * d / sh if sh > 0 else 0.0
+    return vc + vs, (f"Vc 0.17 sqrt(f'c) b d {vc / 1e3:.1f} kN + Vs Av fyt d/s {vs / 1e3:.1f} kN "
+                     f"(b {b * 1e3:.0f}, d {d * 1e3:.0f} mm)")
+
+
 def shear_steel(model, frame, dof, info, V) -> ShearCheck:
     """(22 Dec 2026) a steel member end's shear against its expected strength (hinges_steel41.shear_strength:
     ASCE 41-13 Eq. 9-7 / ASCE 41-17 by AISC 360-16 Chapter G, Fye for Fy)."""

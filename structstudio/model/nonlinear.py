@@ -318,8 +318,13 @@ class HingeProperty:
     # for P; ``yield_from_member`` is ETABS's "Use Yield Moment / Force" (steel: Z fy, A fy; concrete: the
     # section and its bars)
     use_yield_deformation: bool = False
-    # (23 Dec 2026) expected / specified yield of steel for Use Yield (ETABS takes the material's Fye)
+    # (23 Dec 2026) expected / specified yield of steel for Use Yield when the material has no Fye (ETABS takes
+    # the material's Fye; a material's Fye, when given, is used instead of fy x this)
     yield_factor: float = 1.0
+    # (23 Dec 2026) Use Yield Force of a steel P hinge on its compression side: "" A Fye as tension;
+    # "buckling" the expected buckling strength (FEMA 273 5.5.2.3: as columns, AISC E3 with phi 1, Fye, K 1 and
+    # the frame's length), the deformation SF then Pcr / (E A / L)
+    compression_yield: str = ""
     # (23 Dec 2026) the hysteresis's parameters (CSI Analysis Reference Manual): "BRB Hardening": h, x2, x4, a
     # for each side (h_pos ... a_neg); "Concrete": f.  Unitless (x2, x4 are multiples of the deformation SF)
     hyst_params: Dict[str, float] = field(default_factory=dict)
