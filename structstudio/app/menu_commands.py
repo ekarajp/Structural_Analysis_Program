@@ -135,6 +135,7 @@ class MenuCommandsMixin:
             "assign.deck_layout": self.assign_deck_layout,
             "assign.hinges": self.assign_hinges,
             "assign.wall_hinge": self.assign_wall_hinge,
+            "detail.wall_rebar": self.add_wall_rebar,
             "define.wall_hinges": self.define_wall_hinges,
             "assign.auto_hinges": self.assign_auto_hinges,
             "display.pushover": self.display_pushover,
@@ -612,7 +613,15 @@ class MenuCommandsMixin:
     def remove_rebar(self):
         """Design > Concrete Frame Design > Remove Rebar from Selection: the selected beams (their
         whole spans) and columns lose their rebar set - to be designed; a set left with no
-        member goes.  Nothing selected: waits for them (Enter or right-click), as Assign does."""
+        member goes.  Nothing selected: waits for them (Enter or right-click), as Assign does.
+        (2026-12-22) Selected walls lose their bars too."""
+        m = self.doc.model
+        walls = [n for n in self.state.areas if n in m.areas and getattr(m.areas[n], "wall_rebar", None) is not None]
+        if walls:
+            C.assign(self.doc, "area", walls, wall_rebar=None)
+            if not self.state.frames:
+                self.state.status.emit(f"Rebar removed from {len(walls)} wall(s)")
+                return
         if not self._need("frame"):
             return
         from .reinforcement_dialogs import assign_sets
@@ -1522,8 +1531,8 @@ class MenuCommandsMixin:
         cols = [n for n, f in m.frames.items() if f.type == "Column" and own_bars(f) is not None]
         if not cols:
             return QtWidgets.QMessageBox.information(
-                self, "Interaction Diagram", "No column has bars yet (Design > Concrete Frame Design > "
-                "Add/Edit Column Rebar).")
+                self, "Interaction Diagram", "No column has bars yet (Detailing > Add/Edit "
+                "Column Rebar).")
         # (2026-12-16, owner's ask) columns only: a beam, brace or floor picked is not drawn as if it
         # had a P-M diagram - left out and told; nothing but those picked: not opened
         frames = [n for n in self.state.frames if n in m.frames]
@@ -1610,56 +1619,115 @@ class MenuCommandsMixin:
 
     def assign_wall_hinge(self):
         """Assign > Wall > Wall Hinge (22 Dec 2026): the walls picked become nonlinear in the nonlinear
-        cases - the membrane's vertical stress by the concrete's and the vertical bars' curves
-        (model.nonlinear.WallHinge); the bars are given here."""
+        cases (model.nonlinear.WallHinge) - their bars are the walls' own (Detailing > Add/Edit Wall
+        Rebar, 2026-12-22)."""
         from ..model.nonlinear import WallHinge
-        m = self.doc.model
-        mats = [n for n, x in m.materials.items() if getattr(x, "type", "") in ("Rebar", "Steel") and x.fy] or [""]
-        sizes = sorted(m.rebar_sizes, key=lambda n: m.rebar_sizes[n].diameter) or [""]
 
-        kinds = {"Fiber": "Fiber P-M3 (one per wall object)", "Layered": "Layered membrane (each element)"}
+        kinds = {"Fiber": "Fiber P-M3 (one per wall object)", "PM3": "P-M3 hinges (ASCE 41-17 Table 10-19)",
+                 "Layered": "Layered membrane (each element)"}
         bounds = ["Not confined", "Partial", "Confined"]
 
         def fields(a):
-            wh = a.wall_hinge or WallHinge(bar_material=mats[0], bar_size=sizes[0], end_bar_size=sizes[0])
+            wh = a.wall_hinge or WallHinge()
             return [("on", "Nonlinear wall", a.wall_hinge is not None),
                     ("kind", "Type", kinds.get(wh.kind, kinds["Fiber"]), {"choices": list(kinds.values())}),
-                    ("lp", "Hinge length (0 = 0.5 lw, not over the height)", float(wh.hinge_length),
+                    ("lp", "Fiber hinge length (0 = 0.5 lw, not over the height)", float(wh.hinge_length),
                      {"item": "length"}),
                     ("boundary", "Boundary (ASCE 41-17 Table 10-19)", wh.boundary if wh.boundary in bounds
                      else bounds[0], {"choices": bounds}),
-                    ("-", "Vertical bars (each curtain)"),
-                    ("mat", "Bar material", wh.bar_material or mats[0], {"choices": mats}),
-                    ("size", "Bar size", wh.bar_size or sizes[0], {"choices": sizes}),
-                    ("spacing", "Spacing", float(wh.spacing), {"item": "length"}),
-                    ("curtains", "Curtains", str(wh.curtains), {"choices": ["1", "2"]}),
-                    ("-", "Extra bars at each end of the wall"),
-                    ("end_bars", "Number of bars", int(wh.end_bars)),
-                    ("end_size", "Bar size", wh.end_bar_size or sizes[0], {"choices": sizes}),
-                    ("end_length", "Zone length", float(wh.end_length), {"item": "length"})]
+                    ("-", "P-M3: expected / specified strength"),
+                    ("fc_f", "f'c factor", float(getattr(wh, "fc_factor", 1.0) or 1.0)),
+                    ("fy_f", "fy factor", float(getattr(wh, "fy_factor", 1.0) or 1.0))]
 
         def apply(names, v):
             walls = self._of_kind(names, "Wall")
             if not v["on"]:
                 C.assign(self.doc, "area", walls, wall_hinge=None)
                 return
-            n_end = int(round(v["end_bars"] or 0))
-            if float(v["spacing"] or 0) <= 0:
-                return "Spacing must be more than zero."
-            if n_end > 0 and float(v["end_length"] or 0) <= 0:
-                return "Give the end zone length."
+            if float(v.get("fc_f") or 0) <= 0 or float(v.get("fy_f") or 0) <= 0:
+                return "Strength factors must be more than zero."
             kind = next((k for k, t in kinds.items() if t == v.get("kind")), "Fiber")
             C.assign(self.doc, "area", walls, wall_hinge=WallHinge(
-                kind=kind, bar_material=v["mat"], bar_size=v["size"], spacing=float(v["spacing"]),
-                curtains=int(v["curtains"]), end_bars=max(n_end, 0), end_bar_size=v["end_size"],
-                end_length=float(v["end_length"] or 0.0), boundary=v.get("boundary") or bounds[0],
-                hinge_length=max(float(v.get("lp") or 0.0), 0.0)))
+                kind=kind, boundary=v.get("boundary") or bounds[0], hinge_length=max(float(v.get("lp") or 0.0), 0.0),
+                fc_factor=float(v["fc_f"]), fy_factor=float(v["fy_f"])))
+            from ..model.wall_rebar import wall_bars
+            bare = [n for n in walls if wall_bars(self.doc.model, self.doc.model.areas[n]) is None]
+            if bare:
+                return (f"Wall Hinge: assigned to {len(walls)} wall(s); no bars on {', '.join(bare[:4])}"
+                        f"{' ...' if len(bare) > 4 else ''} - give them in Detailing > Add/Edit Wall Rebar")
         self.assign_form("wall.hinge", "Wall Hinge", ("area",), apply, fields=fields,
-                         note="Used by the nonlinear cases. Fiber: rectangular walls, each kept as one element. "
-                              "Layered: mesh finer in the height where it yields (aspect ratio 4 or less).")
+                         note="Used by the nonlinear cases. Bars: Detailing > Wall Rebar. Fiber and P-M3: "
+                              "rectangular walls, each kept as one element. Layered: mesh finer in the height "
+                              "where it yields.")
+
+    def add_wall_rebar(self):
+        """Detailing > Add/Edit Wall Rebar (2026-12-22): the bars of the walls picked - the web each way and
+        the ends with or without boundary elements (model.wall_rebar.WallRebar); what breaks an ACI
+        318-19 rule is told (the status line; all of it in Analyze > Check Model)."""
+        from ..model.wall_rebar import BOUNDARY_TEXT, WallRebar, wall_bars, wall_rebar_problems, wall_stacks
+        m = self.doc.model
+        mats = [n for n, x in m.materials.items() if getattr(x, "type", "") in ("Rebar", "Steel") and x.fy] or [""]
+        sizes = sorted(m.rebar_sizes, key=lambda n: m.rebar_sizes[n].diameter) or [""]
+        btext = list(BOUNDARY_TEXT.values())
+
+        def fields(a):
+            r = wall_bars(m, a) or WallRebar(material=mats[0], size=sizes[0], h_size=sizes[0], be_size=sizes[0],
+                                              tie_size=sizes[0])
+            return [("on", "Wall bars", wall_bars(m, a) is not None or a.name == ""),
+                    ("mat", "Bar material", r.material or mats[0], {"choices": mats}),
+                    ("curtains", "Curtains", str(r.curtains), {"choices": ["1", "2"]}),
+                    ("-", "Web (each curtain)"),
+                    ("size", "Vertical bar", r.size or sizes[0], {"choices": sizes}),
+                    ("spacing", "Vertical spacing", float(r.spacing), {"item": "length"}),
+                    ("h_size", "Horizontal bar", r.h_size or sizes[0], {"choices": sizes}),
+                    ("h_spacing", "Horizontal spacing", float(r.h_spacing), {"item": "length"}),
+                    ("-", "Each end of the wall"),
+                    ("boundary", "Boundary", BOUNDARY_TEXT.get(r.boundary, btext[0]), {"choices": btext}),
+                    ("be_length", "Boundary length", float(r.be_length), {"item": "length"}),
+                    ("be_bars", "Boundary bars (each end)", int(r.be_bars)),
+                    ("be_size", "Boundary bar", r.be_size or sizes[0], {"choices": sizes}),
+                    ("tie_size", "Tie / hoop", r.tie_size or sizes[0], {"choices": sizes}),
+                    ("tie_spacing", "Tie spacing", float(r.tie_spacing), {"item": "length"}),
+                    ("tie_legs", "Legs across the thickness (0 = one per bar pair)", int(r.tie_legs)),
+                    ("cover", "Cover to ties (0 = project's column cover)", float(r.cover), {"item": "length"})]
+
+        def apply(names, v):
+            walls = self._of_kind(names, "Wall")
+            if not walls:
+                return "Wall Rebar: pick walls"
+            if not v["on"]:
+                C.assign(self.doc, "area", walls, wall_rebar=None)
+                return f"Wall Rebar: removed from {len(walls)} wall(s)"
+            if float(v["spacing"] or 0) <= 0 or float(v["h_spacing"] or 0) <= 0:
+                return "Spacing must be more than zero."
+            b = next((k for k, t in BOUNDARY_TEXT.items() if t == v.get("boundary")), "None")
+            n = int(round(v.get("be_bars") or 0))
+            if b != "None" and (n <= 0 or float(v.get("be_length") or 0) <= 0):
+                return "Give the boundary bars and length."
+            if b != "None" and float(v.get("tie_spacing") or 0) <= 0:
+                return "Give the tie spacing."
+            r = WallRebar(material=v["mat"], size=v["size"], spacing=float(v["spacing"]), curtains=int(v["curtains"]),
+                          h_size=v["h_size"], h_spacing=float(v["h_spacing"]), boundary=b,
+                          be_length=float(v.get("be_length") or 0.0) if b != "None" else 0.0,
+                          be_bars=max(n, 0) if b != "None" else 0, be_size=v["be_size"], tie_size=v["tie_size"],
+                          tie_spacing=float(v.get("tie_spacing") or 0.1), tie_legs=max(int(v.get("tie_legs") or 0), 0),
+                          cover=max(float(v.get("cover") or 0.0), 0.0))
+            C.assign(self.doc, "area", walls, wall_rebar=r)
+            stacks = wall_stacks(m)
+            warn = [(w, msg) for w in walls for sev, msg in wall_rebar_problems(m, w, m.areas[w].wall_rebar, stacks)
+                    if sev == "warning"]
+            if warn:
+                w, msg = warn[0]
+                return (f"Wall Rebar: assigned to {len(walls)} wall(s) - {len(warn)} detailing warning(s), first: "
+                        f"{w}: {msg} (all: Analyze > Check Model)")
+            return f"Wall Rebar: assigned to {len(walls)} wall(s) - no detailing warnings"
+        self.assign_form("wall.rebar", "Wall Rebar", ("area",), apply, fields=fields,
+                         note="Checked to ACI 318-19 (Ch. 11; 18.10 when the project's seismic detailing is "
+                              "Special). Boundary fields apply with a boundary.")
 
     def define_wall_hinges(self):
         """Define > Nonlinear Hinges > Wall Hinges: the walls with a wall hinge and their bars."""
+        from ..model.wall_rebar import BOUNDARY_TEXT, wall_bars
         m = self.doc.model
         L = m.units.label("length")
         rows = []
@@ -1667,9 +1735,14 @@ class MenuCommandsMixin:
             wh = getattr(a, "wall_hinge", None)
             if wh is None:
                 continue
-            end = (f"{wh.end_bars} {wh.end_bar_size} over {wh.end_length:g} {L}" if wh.end_bars else "-")
-            rows.append(f"{n}: {wh.kind}; {wh.curtains} x {wh.bar_size} @ {wh.spacing:g} {L} ({wh.bar_material}); "
-                        f"ends: {end}; {wh.boundary}")
+            r = wall_bars(m, a)
+            if r is None:
+                bars = "no bars (Detailing > Wall Rebar)"
+            else:
+                bars = f"{r.curtains} x {r.size} @ {r.spacing:g} {L} ({r.material})"
+                if r.boundary != "None" and r.be_bars:
+                    bars += f"; ends: {r.be_bars} {r.be_size} over {r.be_length:g} {L} ({BOUNDARY_TEXT[r.boundary]})"
+            rows.append(f"{n}: {wh.kind}; {bars}; {wh.boundary}")
         text = "\n".join(rows) if rows else "No wall has a wall hinge. Use Assign > Wall > Wall Hinge."
         QtWidgets.QMessageBox.information(self, "Wall Hinges", text)
 

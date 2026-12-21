@@ -254,7 +254,7 @@ def column_section(model, frame: str, r=None) -> CompositeSection:
             from ..model.column_rebar import own_bars
             r = own_bars(f)
     if r is None:
-        raise NotSupported(f"{frame}: no column bars (Design > Concrete Frame Design > Column Rebar)")
+        raise NotSupported(f"{frame}: no column bars (Detailing > Add/Edit Column Rebar)")
     L = model.units.factor("length")
     S = model.units.factor("stress")
     lay = _column_layout(model, r, sec.name)

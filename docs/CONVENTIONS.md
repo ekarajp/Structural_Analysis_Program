@@ -712,6 +712,39 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   held outside; "Partial" boundary = 80 % of the confined values, note b) - ((As - A's) fy + P)/(tw lw
   f'c) with As / A's the bars in tension / compression at the end section, V/(tw lw sqrt f'c) in lb,
   in., psi; Status of the larger plastic rotation now and PeakStatus of the largest reached.
+- P-M3 wall hinges (22 Dec 2026, `WallHinge.kind` "PM3"; wall.WallPMFrame) - the same one-element
+  wall and equivalent frame as the fiber kind, but the frame is elastic (the wall section's stiffness
+  with its modifiers f22, f12 - said when f22 > 0.5: Table 10-5 gives 0.35 Ec Ig for cracked walls) with
+  a rigid-plastic M3 hinge at each end (ElasticHingeFrame, builder.hinge): ASCE 41-17 Fig. 10-1(a),
+  B-C flat (10.3.1.2.2 allows 0 to 10 % of the initial slope), C-D drop to c, E at b, then lost; a, b,
+  c and IO, LS, CP of Table 10-19 (i); hysteresis Takeda. My = Mn(P) of the wall section with its
+  own bars smeared in strips (ACI 318 block, eps_cu 0.003, phi 1, f'c and fy times the hinge's
+  expected / specified factors), following the axial force (pm, normalised at the P the hinge was
+  made for). The table's ratios: P = the wall's axial force when a case that continues from another
+  starts (the gravity case before a push; domain.start_case), 0 with no case before (said in the
+  results); As / A's = the bars in tension / compression at Mn(P); V = 2 Mn(P) / the height of the
+  wall stack above the section (ASCE 41-17 10.7.2.4.1: the lateral force, uniform over the height,
+  that develops Mn - a reading for the table's V, said). Made again at the start of such a case
+  unless already yielded. Results: P, M, V, plastic rotations at the bottom and top hinges, the
+  worst state (A to B ... >E) and ranges now and at peak, the ratios and criteria used.
+- Walls' own bars (2026-12-22, Detailing > Add/Edit Wall Rebar, `Area.wall_rebar` =
+  model.wall_rebar.WallRebar): vertical and horizontal web bars in 1 or 2 curtains; at each end no
+  boundary element, boundary bars with ties, or a special boundary element (bars over a length,
+  ties / hoops, legs across the thickness, cover - 0: the project's column cover). Wall hinges use
+  these bars (the bars given in a wall hinge of a file of 22 Dec 2026 before are still read: their
+  end bars were more bars on top of the web's; the walls' own boundary bars replace the web's over
+  the boundary). Detailing checks (Check Model, and the first one in the status line after Apply),
+  ACI 318-19 only (another detailing code: said not checked) - read from the page images: Table
+  11.6.1, 11.7.2.1, 11.7.2.3, 11.7.3.1; with the project's seismic detailing Special (a special
+  structural wall): 18.10.2.1, 18.10.2.2 (hw/lw of the wall stack), 18.10.6.5(b) (edge ratio over
+  2.8/fy without ties; ties' spacing by Table 18.10.6.5(b) - the critical-section row for walls
+  starting less than lw above the stack's base), 18.10.6.4(b) (hu = the story height), (e), (f)
+  (every boundary bar taken as held), (g) Table 18.10.6.4(g) (Ag = lbe b, Ach = bc1 bc2, bc1 = lbe -
+  cover, bc2 = b - 2 cover). The rules that need the forces (Vu triggers, whether special boundary
+  elements are required, c) are said as notes, not decided. The ACI 318-19 errata were not on hand.
+- Rebar commands (2026-12-22, owner): Add/Edit Beam / Column / Wall Rebar, Copy, Remove, Show Rebar
+  Labels / in 3D and More Rebar Commands are in the Detailing menu (same command ids); Design >
+  Concrete Frame Design keeps the design commands and the Interaction Diagram.
 - Layered wall hinges (22 Dec 2026, Assign > Wall > Wall Hinge, `Area.wall_hinge` = model.nonlinear.WallHinge,
   kind "Layered"; engine/nonlinear/wall.py NLWallShell). In nonlinear cases each four-node element of a wall with a
   wall hinge replaces the linear shell: a layered membrane with directional components (the

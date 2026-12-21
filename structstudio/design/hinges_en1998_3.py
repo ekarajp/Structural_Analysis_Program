@@ -395,7 +395,7 @@ def beam_geometry(model, f: str, lines, factors=(1.0, 1.0)) -> dict:
         raise ValueError("not a concrete section with f'c")
     ends = _beam_ends(model, f, lines)
     if not ends:
-        raise ValueError("no beam bars (Design > Concrete Frame Design > Beam Rebar)")
+        raise ValueError("no beam bars (Detailing > Add/Edit Beam Rebar)")
     b, h = (sec.t2 or 0.0) * L, (sec.t3 or 0.0) * L
     r0 = ends["I"][3]
     bm = _mat(model, r0.long_material)

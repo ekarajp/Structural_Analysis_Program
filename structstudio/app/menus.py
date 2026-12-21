@@ -51,25 +51,29 @@ def _frame_design(prefix: str, lateral: bool = False, auto_null: bool = True, ch
 
 
 def _concrete_frame_design():
-    """Concrete Frame Design: the bars are a property of each beam (span by span) and each column
-    (Add/Edit ... Rebar, Copy ... Rebar); a member with bars is checked with them (once the
-    concrete frame design is there), the others are designed."""
+    """Concrete Frame Design: the design commands; the members' bars are given under Detailing
+    (2026-12-22, owner: the rebar commands moved there) - a member with bars is checked with them."""
     items = _frame_design("design.concrete", auto_null=False)
-    # (the everyday commands first - they work as Assign: pick, Enter; the rest in a sub-menu)
-    return items[:2] + ["-", ("Add/Edit Beam Rebar...", "design.concrete.add_beam"),
-                        ("Add/Edit Column Rebar...", "design.concrete.add_column"),
-                        ("Copy Beam Rebar to Other Beams...", "design.concrete.copy_beam"),
-                        ("Copy Column Rebar to Other Columns...", "design.concrete.copy_column"),
-                        ("Remove Rebar from Selection", "design.concrete.remove_rebar"),
-                        ("Show Rebar Labels", "design.concrete.sets_show"),
-                        ("Show Rebar in 3D...", "design.concrete.rebar_3d"),
-                        ("Interaction Diagram...", "design.concrete.interaction"),
-                        ("More Rebar Commands", [
-                            ("Auto Tag Beams and Columns...", "design.concrete.auto_tag"), "-",
-                            ("Lock Rebar of Selection", "design.concrete.sets_lock_sel"),
-                            ("Unlock Rebar of Selection", "design.concrete.sets_unlock_sel"),
-                            ("Lock All Rebar", "design.concrete.tags_lock"),
-                            ("Unlock All Rebar", "design.concrete.tags_unlock")]), "-"] + items[2:]
+    return items[:2] + ["-", ("Interaction Diagram...", "design.concrete.interaction"), "-"] + items[2:]
+
+
+def _rebar_items():
+    """Detailing: the bars of the beams (span by span), the columns and the walls (2026-12-22, moved
+    from Design > Concrete Frame Design; the same commands - they work as Assign: pick, Enter)."""
+    return [("Add/Edit Beam Rebar...", "design.concrete.add_beam"),
+            ("Add/Edit Column Rebar...", "design.concrete.add_column"),
+            ("Add/Edit Wall Rebar...", "detail.wall_rebar"),
+            ("Copy Beam Rebar to Other Beams...", "design.concrete.copy_beam"),
+            ("Copy Column Rebar to Other Columns...", "design.concrete.copy_column"),
+            ("Remove Rebar from Selection", "design.concrete.remove_rebar"),
+            ("Show Rebar Labels", "design.concrete.sets_show"),
+            ("Show Rebar in 3D...", "design.concrete.rebar_3d"),
+            ("More Rebar Commands", [
+                ("Auto Tag Beams and Columns...", "design.concrete.auto_tag"), "-",
+                ("Lock Rebar of Selection", "design.concrete.sets_lock_sel"),
+                ("Unlock Rebar of Selection", "design.concrete.sets_unlock_sel"),
+                ("Lock All Rebar", "design.concrete.tags_lock"),
+                ("Unlock All Rebar", "design.concrete.tags_unlock")]), "-"]
 
 
 OBJECT_TYPES = ("Joints", "Columns", "Beams", "Braces", "Floors", "Walls", "Openings", "Null Lines", "Supports")
@@ -490,7 +494,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Set Lateral Displacement Targets...", "design.drift_targets"),
         ("Set Time Period Targets...", "design.period_targets"),
     ]),
-    ("De&tailing", [
+    ("De&tailing", _rebar_items() + [
         ("Bar Selection and Curtailment Rules", [("Beams...", "detail.rules_beams"),
                                                  ("Slabs / Mats / Footings...", "detail.rules_slabs"),
                                                  ("Column Stacks...", "detail.rules_columns"),

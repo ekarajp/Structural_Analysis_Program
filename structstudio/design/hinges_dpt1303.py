@@ -225,7 +225,7 @@ def member_yield(model, frame: str, dof: str, end: str, table: dict) -> Tuple[fl
         raise ValueError("not a concrete section with f'c")
     ends = _beam_ends(model, frame, beam_lines(model, [frame]))
     if not ends:
-        raise ValueError("no beam bars (Design > Concrete Frame Design > Beam Rebar)")
+        raise ValueError("no beam bars (Detailing > Add/Edit Beam Rebar)")
     bars, _tie, _sec, r = ends["I" if end == "I" else "J"]
     bm = _mat(model, r.long_material)
     if bm is None or not bm.fy:
@@ -566,7 +566,7 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
             continue
         ends = _beam_ends(model, f, lines)
         if not ends:
-            rep.skipped.append((f, "no beam bars (Design > Concrete Frame Design > Beam Rebar)"))
+            rep.skipped.append((f, "no beam bars (Detailing > Add/Edit Beam Rebar)"))
             continue
         b, h = (sec.t2 or 0.0) * L, (sec.t3 or 0.0) * L
         if b <= 0 or h <= 0:

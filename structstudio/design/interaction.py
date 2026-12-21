@@ -311,7 +311,7 @@ def column_section(model, frame: str, r=None) -> ColumnSection:
             from ..model.column_rebar import own_bars
             r = own_bars(f)
     if r is None:
-        raise NotSupported(f"{frame}: no column bars (Design > Concrete Frame Design > Column Rebar)")
+        raise NotSupported(f"{frame}: no column bars (Detailing > Add/Edit Column Rebar)")
     if sec.shape == "Section Designer":
         raise NotSupported(f"{frame}: a Section Designer section - not done yet")
     if composite_steel(model, sec.name):

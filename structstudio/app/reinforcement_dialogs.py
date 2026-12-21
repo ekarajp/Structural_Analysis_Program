@@ -615,7 +615,7 @@ class _ScheduleDialog(QtWidgets.QDialog):
             f"Bars given are not a strength check - {NO_CHECK}. Changing a set keeps the analysis results.")
         note.setToolTip(
             f"A rebar set is the bars of one place ({'a run of whole spans of one depth along a beam line' if self.kind == 'Beam' else 'a run of columns in a column stack'}). "
-            f"Make and place the sets with Design > Concrete Frame Design > Assign {self.kind} Rebar Set, or "
+            f"Make and place the sets with Detailing > Add/Edit {self.kind} Rebar, or "
             "right-click on the selected members > Rebar Set. Bars like another set's are copied, not shared.")
         note.setWordWrap(True)
         dim = QtGui.QColor(self.palette().color(QtGui.QPalette.WindowText))
