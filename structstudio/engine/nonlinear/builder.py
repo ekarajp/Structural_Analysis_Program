@@ -493,9 +493,6 @@ class NonlinearBuilder:
                 out.append((out[-1][0] * 10.0 + 1.0, out[-1][1]))
             return (out, drops) if vertical else out
 
-        if pts_n and prop.hysteresis.lower() in ("kinematic", "brb hardening") and pts_n != pts:
-            self.warnings.append(f"Hinge {prop.name}: the {prop.hysteresis} hysteresis is symmetric here (built on the "
-                                 "positive side) - its negative side is used with Takeda, Isotropic or Elastic")
         pos = total(pts)
         neg = total(pts_n) if pts_n else None
         vpos, dpos = total(pts, True)
@@ -509,10 +506,18 @@ class NonlinearBuilder:
         if prop.hysteresis.lower() == "brb hardening" and not prop.auto and brittle is None:
             hp.setdefault("d_sf_pos", sf_d)
             hp.setdefault("d_sf_neg", sf_dn)
+        if prop.hysteresis.lower() == "degrading" and not prop.auto and brittle is None:
+            hp.setdefault("d_sf_pos", sf_d)
+            hp.setdefault("d_sf_neg", sf_dn)
         try:
             mat = HingeMaterial(pos, neg, prop.hysteresis, drop=False, vertical=vertical, hparams=hp)
         except ValueError as exc:
             raise ModelError("HINGE_HYSTERESIS", f"Hinge {prop.name}: {exc}") from None
+        if neg is not None and prop.hysteresis.lower() in ("kinematic", "brb hardening", "degrading") \
+                and not getattr(mat, "iwan_paired", True):
+            self.warnings.append(f"Hinge {prop.name}: the {prop.hysteresis} hysteresis pairs the points of the two "
+                                 "sides - the sides have another number of hardening segments, so it is built on the "
+                                 "positive side")
 
         def state_pts(points):
             """Total deformations of B, C, D, E when the curve has extra points between them."""

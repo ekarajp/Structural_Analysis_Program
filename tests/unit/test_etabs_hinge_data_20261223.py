@@ -272,9 +272,10 @@ def test_window_groups_store_and_load(app):
     assert p.hysteresis == "BRB Hardening" and p.hyst_params["h_neg"] == pytest.approx(1.4)
     assert p.show_acceptance is False and p.points_neg is not None and p.points_neg[-1][1] == pytest.approx(0.5)
     assert d.sfgroup.title() == "Scale factors: moment and curvature"
-    # pending models listed, not pickable
+    # (changed on purpose 23 Dec 2026: Pivot (Dowell et al. 1998 read) and Degrading are done - pickable with
+    # their parameters)
     i = d.hyst.findText("Pivot")
-    assert i >= 0 and not d.hyst.model().item(i).isEnabled()
+    assert i >= 0 and d.hyst.model().item(i).isEnabled()
     # P: Force - Displacement / Stress - Strain; Use Yield Displacement for steel only
     d.dof.setCurrentText("P")
     assert d.type_def.text() == "Force - Displacement" and d.type_alt.text() == "Stress - Strain"

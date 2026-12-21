@@ -1533,13 +1533,28 @@ class _KinematicPoint:
             self.Tep = self.Cep.copy()
             return
         k, fy = m.iwan_k, m.iwan_fy
-        f = k * (d - self.Cep)
-        over = np.abs(f) > fy
-        fs = np.where(over, np.sign(f) * fy, f)
-        self.Tep = np.where(over, d - fs / k, self.Cep)
-        s = float(fs.sum())
-        kt = float(np.sum(np.where(over, 0.0, k))) + m.k_last
-        s += m.k_last * d
+        if getattr(m, "iwan_kn", None) is not None:
+            # (23 Dec 2026) paired springs of an unsymmetric curve: k+ / k- by the sign of the elastic part
+            kn, fyn = m.iwan_kn, m.iwan_fyn
+            u = d - self.Cep
+            pos = u >= 0.0
+            ke = np.where(pos, k, kn)
+            f = ke * u
+            up, dn_ = f > fy, f < -fyn
+            fs = np.where(up, fy, np.where(dn_, -fyn, f))
+            self.Tep = np.where(up, d - fy / k, np.where(dn_, d + fyn / kn, self.Cep))
+            s = float(fs.sum())
+            kl = m.k_last if d >= 0.0 else m.k_last_n
+            kt = float(np.sum(np.where(up | dn_, 0.0, ke))) + kl
+            s += kl * d
+        else:
+            f = k * (d - self.Cep)
+            over = np.abs(f) > fy
+            fs = np.where(over, np.sign(f) * fy, f)
+            self.Tep = np.where(over, d - fs / k, self.Cep)
+            s = float(fs.sum())
+            kt = float(np.sum(np.where(over, 0.0, k))) + m.k_last
+            s += m.k_last * d
         self.TdMax, self.TdMin = max(self.CdMax, d), min(self.CdMin, d)
         bb = self.bb
         # strength limit once the peak has been passed
@@ -1585,45 +1600,63 @@ class HingeMaterial(_ScalarGroup):
         self.vertical = vertical
         self.vbackbone = Backbone(vertical["pos"], vertical.get("neg"), False, 0.0) if vertical else None
         self.drop_mode = "regularise"
-        if hysteresis.lower() in ("kinematic", "brb hardening"):
+        if hysteresis.lower() in ("kinematic", "brb hardening", "degrading"):
             self._build_iwan()
         super().__init__(n)
 
-    def _build_iwan(self):
-        bb = self.backbone
-        # use the hardening (non-negative slope) part of the positive backbone
+    @staticmethod
+    def _iwan_side(points):
+        """(springs' stiffness, springs' yield deformation, last slope, deformation of the peak) of the hardening
+        (non-decreasing force) part of one side's backbone, magnitudes: an Iwan spring k_i = s_(i-1) - s_i yields
+        at breakpoint d_i; the last slope is a linear spring."""
         d, f = [0.0], [0.0]
-        for dd, ff in bb.pos_points():
-            if ff < f[-1]:
+        for dd, ff in points:
+            if abs(ff) < f[-1]:
                 break
-            d.append(dd)
-            f.append(ff)
+            d.append(abs(dd))
+            f.append(abs(ff))
         d, f = np.array(d), np.array(f)
         slopes = np.diff(f) / np.diff(d)
-        self.d_peak_p = d[-1]
-        dn = [0.0]
-        for dd, ff in bb.neg_points():
-            if abs(ff) < abs(bb.nf[len(dn) - 1]):
-                break
-            dn.append(dd)
-        self.d_peak_n = dn[-1]
-        # Iwan springs: k_i = s_{i-1} - s_i, yield at d_i ; last slope is a linear spring
-        ks, fys = [], []
-        for i in range(1, len(slopes) + 1):
-            s_prev = slopes[i - 1]
-            s_next = slopes[i] if i < len(slopes) else None
-            if s_next is None:
-                break
-            ki = s_prev - s_next
-            if ki > 0:
-                ks.append(ki)
-                fys.append(ki * d[i])
-        self.k_last = float(slopes[-1]) if len(slopes) > 1 else 0.0
         if len(slopes) == 1:  # elastic - perfectly plastic beyond B handled by the cap
-            ks, fys = [float(slopes[0])], [float(slopes[0] * d[1])]
-            self.k_last = 0.0
-        self.iwan_k = np.array(ks if ks else [float(slopes[0])])
-        self.iwan_fy = np.array(fys if fys else [float(slopes[0] * d[1])])
+            return [float(slopes[0])], [float(d[1])], 0.0, float(d[-1]), True
+        ks, ds, ok = [], [], True
+        for i in range(1, len(slopes)):
+            ki = slopes[i - 1] - slopes[i]
+            if ki > 0:
+                ks.append(float(ki))
+                ds.append(float(d[i]))
+            else:
+                ok = False
+        if not ks:
+            ks, ds = [float(slopes[0])], [float(d[1])]
+        return ks, ds, float(slopes[-1]), float(d[-1]), ok
+
+    def _build_iwan(self):
+        bb = self.backbone
+        kp, dp, klp, self.d_peak_p, okp = self._iwan_side(bb.pos_points())
+        kn, dn, kln, dpk_n, okn = self._iwan_side(bb.neg_points())
+        self.d_peak_n = -dpk_n
+        self.iwan_k = np.array(kp)
+        self.iwan_fy = np.array(kp) * np.array(dp)
+        self.k_last = klp
+        # (23 Dec 2026) both sides (CSI: "symmetrical pairs of points will be linked, even if the curve is not
+        # symmetrical"): spring i of the positive side paired with spring i of the negative side - each spring
+        # elastic with k_i+ / k_i- by the sign of its elastic deformation, yielding at +F_i+ / -F_i-; reloading
+        # the other way, a spring yields again after d_i+ + d_i- (the loaded segment and its counterpart).
+        # Equal sides: the classic (Masing) model.  None when the sides do not pair (other number of hardening
+        # segments): the positive side is used (builder warns).
+        self.iwan_kn = self.iwan_fyn = None
+        self.k_last_n = klp
+        self.iwan_paired = True
+        same = len(kp) == len(kn) and np.allclose(kp, kn, rtol=1e-12, atol=0.0) and np.allclose(dp, dn, rtol=1e-12) \
+            and abs(klp - kln) <= 1e-12 * max(abs(klp), 1.0)
+        if not same:
+            if len(kp) == len(kn) and okp and okn:
+                self.iwan_kn = np.array(kn)
+                self.iwan_fyn = np.array(kn) * np.array(dn)
+                self.k_last_n = kln
+            else:
+                self.iwan_paired = False
 
     def params(self):
         return dict(pos=self.pos, neg=self.neg, hysteresis=self.hysteresis, drop=self.drop, residual=self.residual,
@@ -1662,6 +1695,10 @@ class HingeMaterial(_ScalarGroup):
             return _BRBHardeningPoint(self)
         if h == "concrete":
             return _ConcretePoint(self)
+        if h == "pivot":
+            return _PivotPoint(self)
+        if h == "degrading":
+            return _DegradingPoint(self)
         raise ValueError(f"Unknown hinge hysteresis {self.hysteresis!r}")
 
     @property
@@ -1791,7 +1828,7 @@ class _BRBHardeningPoint(_KinematicPoint):
     def set_trial(self, d, rate=0.0):
         super().set_trial(d, rate)
         s, kt = self.Tstress, self.Ttangent
-        k0 = self.m.backbone.k0p
+        k0 = self.m.backbone.k0p if s >= 0.0 else self.m.backbone.k0n
         # the plastic deformation of the unscaled kinematic state
         pl = d - s / k0
         self.Tplast = pl
@@ -1804,6 +1841,303 @@ class _BRBHardeningPoint(_KinematicPoint):
         else:
             f = 1.0
         self.Tstress, self.Ttangent = s * f, kt * f
+
+
+class _PivotPoint:
+    """Pivot hysteresis (Dowell, Seible & Wilson 1998, ACI Structural Journal 95(5) 607-617, read from the
+    paper; CSI Analysis Reference Manual: parameters a1, a2, b1, b2, eta).
+
+    Quadrants (paper Fig. 3) by the horizontal axis and the elastic loading lines K1 (positive) / K2
+    (negative): Q1 F >= 0 right of K1, Q4 F >= 0 left of it, Q3 F < 0 left of K2, Q2 F < 0 right of it.
+    Pivot points (Fig. 4): P1 on the extension of K1 at -a1 Fy1, P2 on K2 at -a1 Fy1, P3 on the extension of
+    K2 at +a2 Fy2, P4 on K1 at +a2 Fy2; pinching points PP4 on K1 at b1* Fy1, PP2 on K2 at -b2* Fy2 with
+    b_i* = b_i (d_imax <= d_fi) or F_imax / F_yi b_i (beyond the strength degradation deformation d_fi, here
+    the peak of the backbone).  Rules (condensed): in Q1 and Q3 loading and unloading along the line through
+    P1 / P3; in Q2 and Q4 loading toward PP2 / PP4, unloading along the line through P2 / P4.  The modified
+    strength envelope (upper bound in Q1, lower bound in Q3) is the line PP4-S1 (PP2-S2) up to the largest
+    previous excursion S1 (S2), then the backbone.  Modified model (Fig. 6): after a new largest excursion
+    the unloading line S1-P1 continues to P1* at (1 + eta) times P1's force; the line from the origin
+    through P1* is the new elastic line K1*, with P4* on it at P4's force and PP4* where it meets PP4-S1
+    (likewise P3*, K2*, P2*, PP2*); eta = 0 is the original model."""
+
+    def __init__(self, m):
+        hp = m.hparams
+        self.a1, self.a2 = float(hp.get("a1", 10.0)), float(hp.get("a2", 10.0))
+        self.b1, self.b2 = float(hp.get("b1", 0.5)), float(hp.get("b2", 0.5))
+        self.eta = float(hp.get("eta", 0.0))
+        if self.a1 <= 0 or self.a2 <= 0 or not 0.0 < self.b1 <= 1.0 or not 0.0 < self.b2 <= 1.0 or self.eta < 0:
+            raise ValueError("Pivot: a1, a2 > 0; 0 < b1, b2 <= 1; eta >= 0")
+        self.m = m
+        self.levels = {}
+        self.bb = _PointEnvelope(m, self)
+        bb = m.backbone
+        self.K1, self.K2 = float(bb.k0p), float(bb.k0n)
+        self.Fy1, self.Fy2 = float(bb.pf[1]), float(-bb.nf[1])
+        ip, inn = int(np.argmax(bb.pf)), int(np.argmax(-bb.nf))
+        self.df1, self.df2 = float(bb.pd[ip]), float(-bb.nd[inn])
+        self.CdMax, self.CdMin = float(bb.pd[1]), float(bb.nd[1])
+        self.Cstrain = self.Cstress = 0.0
+        self.Ctangent = self.K1
+        self.revert()
+
+    def revert(self):
+        self.TdMax, self.TdMin = self.CdMax, self.CdMin
+        self.Tstrain, self.Tstress, self.Ttangent = self.Cstrain, self.Cstress, self.Ctangent
+
+    def commit(self):
+        self.CdMax, self.CdMin = self.TdMax, self.TdMin
+        self.Cstrain, self.Cstress, self.Ctangent = self.Tstrain, self.Tstress, self.Ttangent
+        self._dirty = False
+
+    # ---- geometry from the committed extremes
+    def _geom(self):
+        bb = self.bb
+        K1, K2, Fy1, Fy2 = self.K1, self.K2, self.Fy1, self.Fy2
+        x1, x2 = self.CdMax, self.CdMin
+        f1 = bb.force(x1)[0]
+        f2 = bb.force(x2)[0]
+        S1, S2 = (x1, f1), (x2, f2)
+        P1 = (-self.a1 * Fy1 / K1, -self.a1 * Fy1)
+        P3 = (self.a2 * Fy2 / K2, self.a2 * Fy2)
+        k1s, k2s = K1, K2
+        yielded1, yielded2 = x1 > float(bb.pd[1]) * (1 + 1e-12), x2 < float(bb.nd[1]) * (1 + 1e-12)
+        if yielded1 and self.eta > 0:
+            t = (f1 + (1 + self.eta) * self.a1 * Fy1) / (f1 + self.a1 * Fy1)
+            xs = x1 + t * (P1[0] - x1)
+            if xs < 0:
+                k1s = -(1 + self.eta) * self.a1 * Fy1 / xs
+                P1 = (xs, -(1 + self.eta) * self.a1 * Fy1)
+        if yielded2 and self.eta > 0:
+            t = (-f2 + (1 + self.eta) * self.a2 * Fy2) / (-f2 + self.a2 * Fy2)
+            xs = x2 + t * (P3[0] - x2)
+            if xs > 0:
+                k2s = (1 + self.eta) * self.a2 * Fy2 / xs
+                P3 = (xs, (1 + self.eta) * self.a2 * Fy2)
+        b1 = self.b1 if x1 <= self.df1 else self.b1 * abs(f1) / Fy1
+        b2 = self.b2 if -x2 <= self.df2 else self.b2 * abs(f2) / Fy2
+        PP4 = (b1 * Fy1 / K1, b1 * Fy1)
+        PP2 = (-b2 * Fy2 / K2, -b2 * Fy2)
+        PP4 = self._meet(PP4, S1, k1s) if yielded1 else PP4
+        PP2 = self._meet(PP2, S2, k2s) if yielded2 else PP2
+        P2 = (-self.a1 * Fy1 / k2s, -self.a1 * Fy1)
+        P4 = (self.a2 * Fy2 / k1s, self.a2 * Fy2)
+        return dict(K1=k1s, K2=k2s, P1=P1, P2=P2, P3=P3, P4=P4, PP2=PP2, PP4=PP4, S1=S1, S2=S2)
+
+    @staticmethod
+    def _meet(a, b, k):
+        """Where the line a-b meets F = k d (a when parallel)."""
+        dx, df = b[0] - a[0], b[1] - a[1]
+        den = df - k * dx
+        if abs(den) < 1e-300:
+            return a
+        t = (k * a[0] - a[1]) / den
+        return (a[0] + t * dx, a[1] + t * df)
+
+    @staticmethod
+    def _quad(x, f, s, g):
+        if f > 0 or (f == 0 and s > 0):
+            return 1 if (x >= f / g["K1"] if f > 0 else x >= 0) else 4
+        return 3 if (x <= f / g["K2"] if f < 0 else x <= 0) else 2
+
+    def _bound(self, x, g, side):
+        """Modified strength envelope: side 1 upper bound (Q1), side 3 lower bound (Q3)."""
+        bb = self.bb
+        if side == 1:
+            if x >= g["S1"][0]:
+                return bb.force(x)
+            a, b = g["PP4"], g["S1"]
+        else:
+            if x <= g["S2"][0]:
+                return bb.force(x)
+            a, b = g["PP2"], g["S2"]
+        if b[0] == a[0]:
+            return bb.force(x)
+        k = (b[1] - a[1]) / (b[0] - a[0])
+        return a[1] + k * (x - a[0]), k
+
+    def set_trial(self, d, rate=0.0):
+        bb = self.bb
+        self.TdMax, self.TdMin = self.CdMax, self.CdMin
+        self.Tstrain = d
+        if d == self.Cstrain and not getattr(self, "_dirty", False):
+            self.Tstress, self.Ttangent = self.Cstress, self.Ctangent
+            return
+        if _frozen_softening(self, bb, d):
+            return
+        g = self._geom()
+        x, f, kt = self.Cstrain, self.Cstress, self.Ctangent
+        s = 1.0 if d > x else -1.0
+        nextq = None
+        for _ in range(40):
+            if (d - x) * s <= 0.0:
+                break
+            q = nextq or self._quad(x, f, s, g)
+            nextq = None
+            piv = {1: g["P1"], 3: g["P3"], 2: g["PP2"] if s < 0 else g["P2"], 4: g["PP4"] if s > 0 else g["P4"]}[q]
+            k = (piv[1] - f) / (piv[0] - x) if piv[0] != x else (g["K1"] if s > 0 else g["K2"])
+            if q in (2, 4) and abs(piv[0] - x) <= 1e-15 * max(abs(x), 1e-30):
+                k = g["K1"] if q == 4 else g["K2"]
+            xe, fe = d, f + k * (d - x)
+            if f != 0.0 and fe * f < 0.0:  # the force reaches zero: the quadrant changes there
+                xe, fe = x - f / k, 0.0
+            if q in (2, 4) and f != 0.0:  # reaching the elastic line (the pinching point) changes the quadrant
+                kq = g["K1"] if q == 4 else g["K2"]
+                if k != kq:
+                    xc = (f - k * x) / (kq - k)
+                    if (xc - x) * s > 0 and (xe - xc) * s >= 0:
+                        xe, fe = xc, kq * xc
+                        nextq = 1 if q == 4 else 3
+            kt = k
+            if q == 1 and s > 0:
+                ub, kb = self._bound(xe, g, 1)
+                if fe >= ub:
+                    fe, kt = ub, kb
+            elif q == 3 and s < 0:
+                lb, kb = self._bound(xe, g, 3)
+                if fe <= lb:
+                    fe, kt = lb, kb
+            x, f = xe, fe
+        if d > self.CdMax:
+            self.TdMax = d
+            fb, kb = bb.force(d)
+            if f >= fb:
+                f, kt = fb, kb
+        if d < self.CdMin:
+            self.TdMin = d
+            fb, kb = bb.force(d)
+            if f <= fb:
+                f, kt = fb, kb
+        self.Tstress, self.Ttangent = f, kt
+
+
+class _DegradingPoint:
+    """CSI "Degrading" (CSI Analysis Reference Manual, Hysteresis Models): the kinematic loop squeezed toward the
+    diagonal joining the points of largest positive and negative deformation, so that a cycle dissipates f
+    times the kinematic loop's energy; the squeeze parallel to the elastic unloading line (elastic
+    degradation) and parallel to the deformation axis (stiffness degradation) apportioned by s.
+
+    Read here (CSI gives no formulas): the squeezes are affine maps fixing the diagonal - factor f^s
+    parallel to the deformation axis, then f^(1-s) parallel to the elastic line - so the loop's area is
+    exactly f times the kinematic one for any s; the kinematic (paired Iwan) state runs underneath and the
+    deformation the hinge sees is the mapped one.  f per side by linear interpolation of (0, f0), (d1, f1),
+    (d2, f2) against d_side = a d_acc + (1 - a) d_max (plastic deformations: deformation less force / elastic
+    slope; d1, d2 = x1, x2 times the side's deformation scale factor), then f = w f_max + (1 - w) f_min.
+    The loop is re-evaluated whenever the point is at its largest positive or negative deformation (on the
+    diagonal, where any squeeze leaves it in place): never during monotonic loading, and at every peak of a
+    cycle of constant amplitude (so a > 0 acts)."""
+
+    def __init__(self, m):
+        hp = m.hparams
+        self.p = {}
+        for side in ("pos", "neg"):
+            v = {k: float(hp.get(f"{k}_{side}", dflt)) for k, dflt in
+                 (("f0", 1.0), ("f1", 1.0), ("f2", 1.0), ("x1", 1.0), ("x2", 2.0), ("a", 0.0))}
+            if not (1.0 >= v["f0"] >= v["f1"] >= v["f2"] > 0.0) or not (0.0 < v["x1"] < v["x2"]) \
+                    or not 0.0 <= v["a"] <= 1.0:
+                raise ValueError("Degrading: 1 >= f0 >= f1 >= f2 > 0, 0 < x1 < x2, 0 <= a <= 1")
+            sf = float(hp.get(f"d_sf_{side}", 1.0)) or 1.0
+            v["d1"], v["d2"] = v["x1"] * sf, v["x2"] * sf
+            self.p[side] = v
+        self.s, self.w = float(hp.get("s", 0.0)), float(hp.get("w", 0.0))
+        if not 0.0 <= self.s <= 1.0 or not 0.0 <= self.w <= 1.0:
+            raise ValueError("Degrading: 0 <= s <= 1, 0 <= w <= 1")
+        self.m = m
+        self.kin = _KinematicPoint(m)
+        self.levels = self.kin.levels
+        self.bb = self.kin.bb
+        self.Cmap, self.Cacc, self.Cpl = None, 0.0, 0.0
+        self.Cstrain = self.Cstress = 0.0
+        self.Ctangent = self.kin.Ctangent
+        self.revert()
+
+    # extremes: those of the kinematic state underneath (equal at the extremes)
+    CdMax = property(lambda self: self.kin.CdMax)
+    CdMin = property(lambda self: self.kin.CdMin)
+    TdMax = property(lambda self: self.kin.TdMax)
+    TdMin = property(lambda self: self.kin.TdMin)
+
+    def revert(self):
+        self.kin.revert()
+        self.Tstrain, self.Tstress, self.Ttangent = self.Cstrain, self.Cstress, self.Ctangent
+        self.Tacc, self.Tpl = self.Cacc, self.Cpl
+
+    def _plastic(self, d, f):
+        bb = self.m.backbone
+        return d - f / (bb.k0p if f >= 0.0 else bb.k0n)
+
+    def commit(self):
+        self.kin.commit()
+        self.Cstrain, self.Cstress, self.Ctangent = self.Tstrain, self.Tstress, self.Ttangent
+        self.Cacc, self.Cpl = self.Tacc, self.Tpl
+        d = self.Cstrain
+        if d >= self.kin.CdMax * (1 - 1e-12) or d <= self.kin.CdMin * (1 - 1e-12):
+            self.Cmap = self._new_map()
+        self._dirty = False
+
+    def _f_side(self, side, pmax):
+        v = self.p[side]
+        dlev = v["a"] * self.Cacc + (1.0 - v["a"]) * pmax
+        return float(np.interp(dlev, [0.0, v["d1"], v["d2"]], [v["f0"], v["f1"], v["f2"]]))
+
+    def _new_map(self):
+        bb = self.bb
+        x1, x2 = self.kin.CdMax, self.kin.CdMin
+        f1, f2 = bb.force(x1)[0], bb.force(x2)[0]
+        fp = self._f_side("pos", max(self._plastic(x1, f1), 0.0))
+        fn = self._f_side("neg", max(-self._plastic(x2, f2), 0.0))
+        f = self.w * max(fp, fn) + (1.0 - self.w) * min(fp, fn)
+        if f >= 1.0 or x1 <= x2:
+            return None
+        B = (f1 - f2) / (x1 - x2)
+        if B <= 0.0:
+            return None
+        return (f1 - B * x1, B, f ** self.s, f ** (1.0 - self.s), float(self.m.backbone.k0p))
+
+    @staticmethod
+    def _map(mp, x, F):
+        A, B, ch, ce, k0 = mp
+        xq = (F - A) / B
+        x1 = xq + ch * (x - xq)
+        w = F - k0 * x1
+        den = B - k0
+        if abs(den) < 1e-300:
+            return x1, F
+        xq2 = (w - A) / den
+        fq2 = A + B * xq2
+        return xq2 + ce * (x1 - xq2), fq2 + ce * (F - fq2)
+
+    def set_trial(self, d, rate=0.0):
+        kin = self.kin
+        self.Tstrain = d
+        mp = self.Cmap
+        if getattr(self, "_dirty", False):
+            kin._dirty = True
+        if mp is None or d >= kin.CdMax or d <= kin.CdMin:
+            kin.set_trial(d, rate)
+            self.Tstress, self.Ttangent = kin.Tstress, kin.Ttangent
+        else:
+            lo, hi = kin.CdMin, kin.CdMax
+            for _ in range(200):
+                x = 0.5 * (lo + hi)
+                kin.set_trial(x, rate)
+                xm, _fm = self._map(mp, x, kin.Tstress)
+                if xm < d:
+                    lo = x
+                else:
+                    hi = x
+                if hi - lo <= 1e-15 * max(abs(hi), abs(lo), 1e-300):
+                    break
+            x = 0.5 * (lo + hi)
+            kin.set_trial(x, rate)
+            F, kt = kin.Tstress, kin.Ttangent
+            xm, fm = self._map(mp, x, F)
+            h = 1e-7 * max(kin.CdMax - kin.CdMin, 1e-30)
+            xh, fh = self._map(mp, x + h, F + kt * h)
+            self.Tstress = fm
+            self.Ttangent = (fh - fm) / (xh - xm) if xh != xm else kt
+        pl = self._plastic(d, self.Tstress)
+        self.Tacc = self.Cacc + abs(pl - self.Cpl)
+        self.Tpl = pl
 
 
 class _ConcretePoint:

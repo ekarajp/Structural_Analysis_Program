@@ -16,12 +16,22 @@ from ..model.nonlinear import FrameHingeAssignment, HingeProperty
 DOFS = ("M3", "M2", "P", "V2", "V3", "T", "PMM")  # (PMM: fiber P-M2-M3, 21 Dec 2026)
 # (23 Dec 2026) the hysteresis models the engine has (CSI Analysis Reference Manual, Hysteresis Models; Elastic:
 # nonlinear elastic) and those listed but not done, with why
-HYSTERESIS_TYPES = ("Isotropic", "Kinematic", "Takeda", "Concrete", "BRB Hardening", "Elastic")
-HYSTERESIS_PENDING = {
-    "Pivot": "Pending Reference: CSI's manual does not give how eta degrades the elastic slopes (Dowell, Seible "
-             "and Wilson 1998 to be read)",
-    "Degrading": "Pending Reference: CSI's manual does not give the squeezing of the loop for 0 < s < 1 or how it "
-                 "is applied branch by branch (to be checked against ETABS)"}
+HYSTERESIS_TYPES = ("Isotropic", "Kinematic", "Takeda", "Pivot", "Degrading", "Concrete", "BRB Hardening",
+                    "Elastic")
+HYSTERESIS_PENDING: Dict[str, str] = {}
+# (23 Dec 2026) the parameters of Pivot (Dowell, Seible & Wilson 1998) and Degrading (CSI): key, label, low,
+# high, default, tip
+PIVOT_PARAMS = (("a1", "Alpha1", 0.0, 1e6, 10.0, "Unloading from + force aims at -a1 Fy+ on the + elastic line"),
+                ("a2", "Alpha2", 0.0, 1e6, 10.0, "Unloading from - force aims at +a2 Fy- on the - elastic line"),
+                ("b1", "Beta1", 0.0, 1.0, 0.5, "Reloading toward + passes b1 Fy+ on the + elastic line (pinching)"),
+                ("b2", "Beta2", 0.0, 1.0, 0.5, "Reloading toward - passes b2 Fy- on the - elastic line (pinching)"),
+                ("eta", "Eta", 0.0, 1e3, 0.0, "Softening of the elastic slopes after plastic deformation (0: none)"))
+DEGRADING_SIDE = (("f0", "Energy factor f0 (yield)", 0.0, 1.0, 1.0, "1 >= f0 >= f1 >= f2 > 0"),
+                  ("f1", "Energy factor f1", 0.0, 1.0, 0.5, "at x1"),
+                  ("f2", "Energy factor f2", 0.0, 1.0, 0.2, "at x2 and beyond"),
+                  ("x1", "Plastic def. x1 / SF", 0.0, 1e6, 2.0, "x1 times the deformation SF"),
+                  ("x2", "Plastic def. x2 / SF", 0.0, 1e6, 10.0, "x2 times the deformation SF (x2 > x1)"),
+                  ("a", "Accumulated weight a", 0.0, 1.0, 0.0, "0 <= a <= 1 (small or zero recommended)"))
 POINT_NAMES = ("B", "C", "D", "E")
 from . import hinge_colours as HC
 
@@ -559,7 +569,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             it = self.hyst.model().item(self.hyst.count() - 1)
             it.setEnabled(False)
             it.setToolTip(why)
-        self.hyst.setToolTip("CSI hysteresis models; Pivot and Degrading: Pending Reference (see their tooltips)")
+        self.hyst.setToolTip("Cyclic behaviour of the hinge (CSI's hysteresis models)")
         hrow.addWidget(self.hyst, 1)
         hl.addLayout(hrow)
         self.hstack = QtWidgets.QStackedWidget()
@@ -597,6 +607,46 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         cl_.addWidget(QtWidgets.QLabel("Energy degradation factor f"), 0, 0)
         cl_.addWidget(self.conc_f, 0, 1)
         self.hstack.addWidget(conc)
+        piv = QtWidgets.QWidget()
+        pl_ = QtWidgets.QGridLayout(piv)
+        pl_.setContentsMargins(0, 0, 0, 0)
+        self.piv_w = {}
+        for r, (key, lab, lo, hi, val, tip) in enumerate(PIVOT_PARAMS):
+            w = spin(lo, hi, 4, tip)
+            w.setValue(val)
+            _narrow(w, width=80)
+            w.valueChanged.connect(self._changed)
+            pl_.addWidget(QtWidgets.QLabel(lab), r // 2, 2 * (r % 2))
+            pl_.addWidget(w, r // 2, 2 * (r % 2) + 1)
+            self.piv_w[key] = w
+        self.hstack.addWidget(piv)
+        deg = QtWidgets.QWidget()
+        dl_ = QtWidgets.QGridLayout(deg)
+        dl_.setContentsMargins(0, 0, 0, 0)
+        dl_.addWidget(QtWidgets.QLabel("Positive"), 0, 1)
+        dl_.addWidget(QtWidgets.QLabel("Negative"), 0, 2)
+        self.deg_w = {}
+        for r, (key, lab, lo, hi, val, tip) in enumerate(DEGRADING_SIDE, start=1):
+            dl_.addWidget(QtWidgets.QLabel(lab), r, 0)
+            for c, side in ((1, "pos"), (2, "neg")):
+                w = spin(lo, hi, 4, tip)
+                w.setValue(val)
+                _narrow(w, width=80)
+                w.valueChanged.connect(self._changed)
+                dl_.addWidget(w, r, c)
+                self.deg_w[f"{key}_{side}"] = w
+        r0 = len(DEGRADING_SIDE) + 1
+        for key, lab, val, tip in (("s", "Stiffness degradation s", 0.0, "0 all elastic degradation, 1 all stiffness"),
+                                   ("w", "Larger-smaller weight w", 0.0, "usually 0 (the smaller side's factor)")):
+            w = spin(0.0, 1.0, 4, tip)
+            w.setValue(val)
+            _narrow(w, width=80)
+            w.valueChanged.connect(self._changed)
+            dl_.addWidget(QtWidgets.QLabel(lab), r0, 0)
+            dl_.addWidget(w, r0, 1)
+            self.deg_w[key] = w
+            r0 += 1
+        self.hstack.addWidget(deg)
         hl.addWidget(self.hstack)
         cright.addWidget(hg)
         # (21 Dec 2026) P-M interaction: My follows the axial force (concrete columns)
@@ -918,7 +968,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.pm_p_label.setText("P: the row's" if on else f"P [{self.doc.model.units.label('force')}]")
         self.pm_p_label.setToolTip("The axial force of the curve: the table row's P/(Ag f'c)" if on else
                                    "The axial force the curve is for (compression +)")
-        hi = {"BRB Hardening": 1, "Concrete": 2}.get(self.hyst.currentText(), 0)
+        hi = {"BRB Hardening": 1, "Concrete": 2, "Pivot": 3, "Degrading": 4}.get(self.hyst.currentText(), 0)
         self.hstack.setCurrentIndex(hi)
         if from_member:
             self.force_label.setText("My: from each member" if k == "M" else f"{f_w}: from each member")
@@ -1105,6 +1155,13 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         for k, w in self.brb_w.items():
             w.setValue(float(hp.get(k, {"h": 1.0, "x2": 1.0, "x4": 1.0, "a": 0.0}[k.split("_")[0]])))
         self.conc_f.setValue(float(hp.get("f", 0.0)))
+        for key, _lab, _lo, _hi, val, _tip in PIVOT_PARAMS:
+            self.piv_w[key].setValue(float(hp.get(key, val)))
+        for key, _lab, _lo, _hi, val, _tip in DEGRADING_SIDE:
+            for side in ("pos", "neg"):
+                self.deg_w[f"{key}_{side}"].setValue(float(hp.get(f"{key}_{side}", val)))
+        for key in ("s", "w"):
+            self.deg_w[key].setValue(float(hp.get(key, 0.0)))
         kind = getattr(p, "curve_kind", "") or ""
         (self.type_alt if kind else self.type_def).setChecked(True)
         rel = bool(getattr(p, "curve_length_relative", True))
@@ -1217,6 +1274,10 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             hp = {k: w.value() for k, w in self.brb_w.items()}
         elif hyst == "Concrete":
             hp = {"f": self.conc_f.value()}
+        elif hyst == "Pivot":
+            hp = {k: w.value() for k, w in self.piv_w.items()}
+        elif hyst == "Degrading":
+            hp = {k: w.value() for k, w in self.deg_w.items()}
         rel = self.curve_rel.isChecked()
         new = dict(dof=self.dof.currentText(), force_sf=self.force_sf.value(), deformation_sf=self.def_sf.value(),
                    hysteresis=hyst, residual=self.residual.value(),
