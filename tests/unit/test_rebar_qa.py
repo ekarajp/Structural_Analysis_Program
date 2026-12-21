@@ -707,12 +707,15 @@ def test_add_rebar_works_as_assign_beams_by_span_columns_each(app, request):
     from structstudio.app import column_rebar_dialog as crd
     m = _stack_model(2)
     w = _window(request, m)
-    labels = [e[0] for e in menus._concrete_frame_design() if isinstance(e, tuple)]
+    labels = [e[0] for e in menus._rebar_items() if isinstance(e, tuple)]
     # (2026-12-10, on purpose: Show Rebar in 3D added; Rebar Table taken off; Show Rebar in
-    # Windows called Show Rebar Labels; 2026-12-16: Interaction Diagram added)
-    assert labels[2:11] == ["Add/Edit Beam Rebar...", "Add/Edit Column Rebar...", "Copy Beam Rebar to Other Beams...",
-                            "Copy Column Rebar to Other Columns...", "Remove Rebar from Selection",
-                            "Show Rebar Labels", "Show Rebar in 3D...", "Interaction Diagram...", "More Rebar Commands"]
+    # Windows called Show Rebar Labels; 2026-12-16: Interaction Diagram added; 2026-12-22, on purpose
+    # (owner): the rebar commands moved to the Detailing menu with Add/Edit Wall Rebar, the Interaction
+    # Diagram kept in Design > Concrete Frame Design)
+    assert labels == ["Add/Edit Beam Rebar...", "Add/Edit Column Rebar...", "Add/Edit Wall Rebar...",
+                      "Copy Beam Rebar to Other Beams...", "Copy Column Rebar to Other Columns...",
+                      "Remove Rebar from Selection", "Show Rebar Labels", "Show Rebar in 3D...", "More Rebar Commands"]
+    assert [e[0] for e in menus._concrete_frame_design() if isinstance(e, tuple)][2] == "Interaction Diagram..."
     seen = []
     ob, oc = brd.BeamRebarDialog.exec, crd.ColumnRebarDialog.exec
     brd.BeamRebarDialog.exec = lambda self: (seen.append([sp.frames for sp in self.spans]), self.accept(), 1)[2]

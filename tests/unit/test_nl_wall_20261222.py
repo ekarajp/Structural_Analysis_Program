@@ -248,16 +248,17 @@ def test_assign_wall_hinge_command(qapp=None):
     f = fields(m.areas["W0"])
     d = FormDialog(title, f)
     v = d.values()
-    assert v["on"] is False and v["mat"] == "SD40" and v["size"] == "DB16"
+    # (2026-12-22, on purpose: the bars moved to the walls' own (Detailing > Add/Edit Wall Rebar) - the
+    # form keeps the type, the hinge length, the boundary and the P-M3 strength factors)
+    assert v["on"] is False and "mat" not in v and v["fc_f"] == 1.0 and v["fy_f"] == 1.0
     assert v["kind"].startswith("Fiber") and v["boundary"] == "Not confined" and v["lp"] == 0.0
-    v.update(on=True, spacing=0.15, curtains="1", end_bars=4, end_length=0.5, boundary="Confined",
-             kind="Layered membrane (each element)")
-    assert apply(["W0", "W1"], v) is None
+    v.update(on=True, boundary="Confined", kind="Layered membrane (each element)")
+    msg = apply(["W0", "W1"], v)
+    assert "no bars on W0, W1" in msg and "Detailing > Add/Edit Wall Rebar" in msg
     wh = doc.model.areas["W1"].wall_hinge
-    assert (wh.spacing, wh.curtains, wh.end_bars, wh.end_length, wh.bar_size) == (0.15, 1, 4, 0.5, "DB16")
-    assert (wh.kind, wh.boundary, wh.hinge_length) == ("Layered", "Confined", 0.0)
+    assert (wh.kind, wh.boundary, wh.hinge_length, wh.fc_factor) == ("Layered", "Confined", 0.0, 1.0)
     assert doc.model.areas["W0"].wall_hinge is not doc.model.areas["W1"].wall_hinge
-    assert apply(["W0"], dict(v, spacing=0.0)) == "Spacing must be more than zero."
+    assert apply(["W0"], dict(v, fy_f=0.0)) == "Strength factors must be more than zero."
     doc.undo()
     assert doc.model.areas["W1"].wall_hinge is None
     app.processEvents()

@@ -316,7 +316,8 @@ def test_pm_every_command_is_available_by_context_or_planned_and_says_so(app, wi
     from structstudio.app import feature_status as fs
     rows = fs.inventory(window.menuBar())
     s = fs.summary(rows)
-    assert s[fs.PLANNED] == 219 and s["commands"] == 565
+    # (2026-12-22, on purpose: 566 / 219 with Detailing > Add/Edit Wall Rebar - available)
+    assert s[fs.PLANNED] == 219 and s["commands"] == 566
     assert s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == s["commands"]
     paths = [r["path"] for r in rows]
     assert "Analyze > Equilibrium Check..." in paths and "Help > Feature Status..." in paths

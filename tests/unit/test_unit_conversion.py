@@ -72,6 +72,7 @@ DIMENSIONLESS = {
     "GroundDisplacement": {"rotations"},
     "FrameSection": {"rebar"},  # design data, not used by the analysis yet
     "RebarSize": {"mass"},  # the nominal kg/m of its standard: kept as given in every unit system (CD05)
+    "WallHinge": {"fc_factor", "fy_factor"},  # (2026-12-22, on purpose) expected / specified strength ratios
 }
 NUMERIC = ("float", "int", "Tuple", "List", "Dict", "list", "dict", "tuple", "Vec3")
 

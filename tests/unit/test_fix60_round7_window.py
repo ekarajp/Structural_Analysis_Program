@@ -174,7 +174,8 @@ def test_pm_the_list_counts_this_build_and_shows_the_experimental_part(app, wind
     rows = fs.inventory(window.menuBar())
     s = fs.summary(rows)
     # (563 / 224 before the hinge commands, 2026-12-20; 565 / 219 with the wall hinge commands, 2026-12-22)
-    assert (s["commands"], s[fs.PLANNED]) == (565, 219) and s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == 565
+    # (2026-12-22, on purpose: 566 / 219 with Detailing > Add/Edit Wall Rebar - available)
+    assert (s["commands"], s[fs.PLANNED]) == (566, 219) and s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == 566
     paths = [r["path"] for r in rows if r["status"] == fs.AVAILABLE]
     assert "Help > Installation Check..." in paths and "Help > Support Bundle..." in paths
     noted = [r for r in rows if r["note"]]
