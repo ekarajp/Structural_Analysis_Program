@@ -133,14 +133,19 @@ class NonlinearBuilder:
                         continue
                     fe = self.asm.frames[eid]
                     pmm = [(p, e) for p, e in items if p.is_pmm]
-                    lumped = [(p, e) for p, e in items if not p.is_pmm]
+                    inter = [(p, e) for p, e in items if getattr(p, "is_interacting", False)]
+                    lumped = [(p, e) for p, e in items if not p.is_pmm and not getattr(p, "is_interacting", False)]
                     if pmm:
-                        if lumped:
+                        if lumped or inter:
                             self.warnings.append(f"Frame {name}: M/P hinges ignored where a fiber P-M2-M3 hinge "
                                                  "is assigned on the same element")
                         out[eid] = self._pmm_element(fe, pmm, fr)
                     else:
-                        out[eid] = ElasticHingeFrame(fe, [self.hinge(p, fe, e, fr) for p, e in lumped])
+                        try:
+                            out[eid] = ElasticHingeFrame(fe, [self.hinge(p, fe, e, fr) for p, e in lumped],
+                                                         coupled=[self.coupled_hinge(p, fe, e, fr) for p, e in inter])
+                        except ValueError as exc:
+                            raise ModelError("HINGE_INTERACTING", f"Frame {name}: {exc}") from None
         return out
 
     def _pmm_element(self, fe, pmm, frame_obj) -> NLFrame:
@@ -556,6 +561,96 @@ class NonlinearBuilder:
                    "def_sf": here.get("sf_d"), "def_sf_neg": here.get("sf_dn"),
                    "brittle": brittle, "force_unit": fq, "def_unit": dq, "pm": pm is not None}
         return fh
+
+    def coupled_hinge(self, prop, fe, end: str, frame_obj=None):
+        """(23 Dec 2026) An interacting P-M hinge (pmm_hinge.CoupledHinge) from its property: the surface by
+        ``pm_surface`` with the member's strengths or the typed ones, the curves, the hinge's elastic stiffness
+        rigid_factor x the member's (E A / L, 6 E I / L)."""
+        from . import pmm_hinge as PH
+        U = self.U
+        el = fe.el
+        dof = prop.dof.upper()
+        dims = {"P-M2": ("P", "M2"), "P-M3": ("P", "M3"), "M2-M3": ("M2", "M3"), "IPMM": ("P", "M2", "M3")}[dof]
+        fixed = {"P-M2": 0.0, "P-M3": 90.0}.get(dof)
+        kind = (prop.pm_surface or "AISC H1").upper()
+        F, M = U.factor("force"), U.factor("moment")
+        name = prop.name
+
+        def strengths():
+            if getattr(prop, "yield_from_member", False):
+                sec = self.model.frame_sections.get(frame_obj.section) if frame_obj is not None else None
+                mat = self.model.materials.get(sec.material) if sec is not None else None
+                if mat is None or (getattr(mat, "type", "") or "").lower() != "steel" or not mat.fy:
+                    raise ModelError("HINGE_YIELD", f"Hinge {name}: the strengths from the member are for steel "
+                                                    "members (a concrete member: the ACI surface) - type them")
+                fye = (mat.fye if getattr(mat, "fye", None) else mat.fy * float(prop.yield_factor or 1.0)) \
+                    * U.factor("stress")
+                from ...model.section_shapes import section_properties
+                sp = section_properties(sec, torsion=False)
+                if sp is None or not sp.Z33 or not sp.Z22:
+                    raise ModelError("HINGE_YIELD", f"Hinge {name}: no plastic moduli for section {sec.name}")
+                Py = sec.A * U.factor("area") * fye
+                L3 = U.factor("length") ** 3
+                return Py, Py, sp.Z22 * L3 * fye, sp.Z33 * L3 * fye
+            Pc, Pt, M2, M3 = (float(v) for v in prop.pm_strengths)
+            if min(Pc, Pt) <= 0 or ("M2" in dims and M2 <= 0) or ("M3" in dims and M3 <= 0):
+                raise ModelError("HINGE_INTERACTING", f"Hinge {name}: give the strengths Pc, Pt, M2, M3 (all over 0) "
+                                                      "or take them from the member")
+            return Pc * F, Pt * F, (M2 or M3) * M, (M3 or M2) * M
+
+        if kind.startswith("AISC"):
+            Pc, Pt, M2p, M3p = strengths()
+            surf = PH.Surface(PH.aisc_h1(Pc, Pt, M2p, M3p), (Pc, M2p, M3p), PH.COMP, "AISC H1 (phi 1)")
+        elif kind.startswith("ASCE"):
+            if dof not in ("P-M2", "P-M3"):
+                raise ModelError("HINGE_INTERACTING", f"Hinge {name}: ASCE 41-13 Eq. 9-4 is a P-M curve of one "
+                                                      "plane - for P-M2 or P-M3 hinges (P-M2-M3: pending the ETABS "
+                                                      "check of how it is combined)")
+            Pc, _Pt, M2p, M3p = strengths()
+            ax = "M2" if dof == "P-M2" else "M3"
+            Mp = M2p if ax == "M2" else M3p
+            surf = PH.Surface(PH.asce41_eq94(Pc, Mp, ax), (Pc, M2p, M3p), ("P", ax), "ASCE 41-13 Eq. 9-4")
+        elif kind.startswith("ACI"):
+            if frame_obj is None:
+                raise ModelError("HINGE_INTERACTING", f"Hinge {name}: the ACI surface needs the member")
+            try:
+                pts, ref = PH.aci_points(self.model, frame_obj.name,
+                                         tuple(getattr(prop, "pm_strength", (1.0, 1.0)) or (1.0, 1.0)))
+            except ValueError as exc:
+                raise ModelError("HINGE_INTERACTING", f"Frame {frame_obj.name}: hinge {name}: {exc}") from None
+            surf = PH.Surface(pts, ref, PH.COMP, "ACI 318 (phi 1)")
+        elif kind.startswith("USER"):
+            pts = [(a * F, b * M, c * M) for cv in prop.pm_user_surface for a, b, c in cv]
+            if len(pts) < 4:
+                raise ModelError("HINGE_INTERACTING", f"Hinge {name}: the user surface needs its curves")
+            arr = np.array(pts)
+            sd = tuple(c for k, c in enumerate(PH.COMP) if np.ptp(arr[:, k]) > 0)
+            ref = tuple(float(np.abs(arr[:, k]).max()) or 1.0 for k in range(3))
+            surf = PH.Surface(pts, ref, sd, "User")
+            if surf.pushed_in:
+                self.warnings.append(f"Hinge {name}: the user surface is not convex - {len(surf.pushed_in)} point(s) "
+                                     "pushed out to the convex surface")
+        else:
+            raise ModelError("HINGE_INTERACTING", f"Hinge {name}: unknown interaction surface {prop.pm_surface!r}")
+        dsf = float(prop.deformation_sf or 1.0)
+        curves = [dict(c, P=float(c.get("P", 0.0)) * F,
+                       points=[(float(r) * dsf, float(f)) for r, f in c["points"]],
+                       acceptance=None if c.get("acceptance") is None else tuple(float(a) * dsf
+                                                                                  for a in c["acceptance"]))
+                  for c in prop.pm_curves]
+        if not curves:
+            if not prop.points:
+                raise ModelError("HINGE_POINTS", f"Hinge {name}: no moment-rotation curve")
+            curves = [{"P": 0.0, "angle": fixed if fixed is not None else 0.0,
+                       "points": [(float(r) * dsf, float(f)) for r, f in prop.points],
+                       "acceptance": None if prop.acceptance is None else tuple(float(a) * dsf
+                                                                               for a in prop.acceptance)}]
+        Lf = fe.kin.Lf
+        kmap = {"P": el.E * el.A / fe.kin.L, "M2": 6.0 * el.E * el.I22 / Lf, "M3": 6.0 * el.E * el.I33 / Lf}
+        kh = [prop.rigid_factor * kmap[c] for c in dims]
+        return PH.CoupledHinge(dims, end, surf, curves, kh, name=name, axial_hardening=bool(prop.pm_axial_hardening),
+                               residual=float(prop.residual or 0.0), fixed_angle=fixed, label=prop.dof,
+                               drop_after_e=bool(prop.drop_after_e))
 
     def _curve_length(self, prop, frame_obj, fe) -> float:
         """(23 Dec 2026) The hinge length (SI) of a Moment-Curvature / Stress-Strain curve."""

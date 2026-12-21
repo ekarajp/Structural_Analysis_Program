@@ -216,6 +216,10 @@ class FrameNonlinearProperty:
     max_iterations: int = 10
 
 
+# (23 Dec 2026) the interacting P-M hinge types (HingeProperty.dof)
+INTERACTING_DOFS = ("P-M2", "P-M3", "M2-M3", "IPMM")
+
+
 @dataclass
 class HingeProperty:
     """CSI-style hinge property.
@@ -330,6 +334,24 @@ class HingeProperty:
     hyst_params: Dict[str, float] = field(default_factory=dict)
     # (23 Dec 2026) ETABS "Show Acceptance Criteria on Plot" (the window's plot only)
     show_acceptance: bool = True
+    # (23 Dec 2026) interacting P-M hinges (dof "P-M2", "P-M3", "M2-M3", "IPMM" - ETABS's Interacting P-M2,
+    # P-M3, M2-M3, P-M2-M3; CSI Analysis Reference Manual, Isotropic P-M2-M3 Hinge): the interaction surface
+    # ``pm_surface`` - "AISC H1" (H1-1a/b, phi 1), "ASCE 41-13 Eq 9-4" (one P-M plane), "ACI 318 phi 1" (the
+    # member's section and bars) or "User" (``pm_user_surface``: curves of (P, M2, M3), tension +); the
+    # strengths from each member (``yield_from_member``: steel A Fye, Z Fye) or typed ``pm_strengths`` (Pc,
+    # Pt, M2, M3 - all positive); ``pm_curves``: [{"P" (tension +), "angle" (deg, 0 = +M2, 90 = +M3),
+    # "points" [(rotation / SF, M / My) B first], "acceptance" (IO, LS, CP) or None}] - all with as many
+    # points; none given: one curve of ``points`` / ``acceptance``; ``pm_axial_hardening``: the surface grows
+    # or shrinks in P too (else in M2, M3 only)
+    pm_surface: str = "AISC H1"
+    pm_user_surface: List[List[Tuple[float, float, float]]] = field(default_factory=list)
+    pm_strengths: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    pm_curves: List[Dict[str, Any]] = field(default_factory=list)
+    pm_axial_hardening: bool = True
+
+    @property
+    def is_interacting(self) -> bool:
+        return self.dof.upper() in INTERACTING_DOFS
 
     @property
     def is_pmm(self) -> bool:
@@ -353,6 +375,14 @@ class HingeProperty:
     def _convert_points(self, src, dst) -> "HingeProperty":
         if self.is_pmm:
             return self
+        if self.is_interacting:
+            Pc, Pt, M2, M3 = self.pm_strengths
+            return dataclasses.replace(
+                self, pm_strengths=(_conv(Pc, "force", src, dst), _conv(Pt, "force", src, dst),
+                                    _conv(M2, "moment", src, dst), _conv(M3, "moment", src, dst)),
+                pm_user_surface=[[(_conv(a, "force", src, dst), _conv(b, "moment", src, dst),
+                                   _conv(c, "moment", src, dst)) for a, b, c in cv] for cv in self.pm_user_surface],
+                pm_curves=[dict(c, P=_conv(c.get("P", 0.0), "force", src, dst)) for c in self.pm_curves])
         fq, dq = self._quantities()
         normalized = bool(self.force_sf)
         extra = dict(force_sf_neg=_conv(self.force_sf_neg, fq, src, dst),

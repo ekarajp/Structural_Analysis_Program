@@ -683,7 +683,7 @@ class ElasticHingeFrame(NLFrame):
     uses_flexible_length_axial = False  # axial / torsion stiffness already over the full length
 
     def __init__(self, fe: FrameFormulation, hinges: Sequence[FrameHinge], geom: str = "Linear",
-                 max_iters: int = 50, tol: float = 1e-12):
+                 max_iters: int = 50, tol: float = 1e-12, coupled: Sequence = ()):
         super().__init__(fe, geom)
         el = fe.el
         L, Lfull = self.L, fe.kin.L
@@ -714,18 +714,40 @@ class ElasticHingeFrame(NLFrame):
             seen.add(key)
             kept.append(h)
         self.hinges = kept
-        rows = np.zeros((len(kept), 6))
+        # (23 Dec 2026) interacting P-M hinges (pmm_hinge.CoupledHinge): one row per component after the
+        # scalar hinges; an axial component may act at both ends (in series), not with a scalar P hinge
+        self.chinges = list(coupled)
+        self._cslices = []
+        crow = []
+        for ch_ in self.chinges:
+            start = len(kept) + len(crow)
+            for idx, _sg in ch_.rows:
+                if idx in seen and not (idx == 0 and ("V", "coupledP") in seen):
+                    raise ValueError(f"frame element {self.id}: an interacting hinge and another hinge act on the same "
+                                     f"DOF ({ch_.dof} {ch_.end})")
+                crow.append((idx, _sg))
+            for idx, _sg in ch_.rows:
+                if idx == 0:
+                    seen.add(("V", "coupledP"))
+                else:
+                    seen.add(idx)
+            self._cslices.append(slice(start, start + len(ch_.rows)))
+        self.ms = len(kept)
+        rows = np.zeros((len(kept) + len(crow), 6))
         for n, h in enumerate(kept):
             if h.index is not None:
                 rows[n, h.index] = 1.0
             else:
                 rows[n] = self.B.T[h.local]
+        for n, (idx, _sg) in enumerate(crow):
+            rows[len(kept) + n, idx] = 1.0
         self.Bh = rows
-        self.ch = np.zeros(len(kept))
+        self.csgn = np.array([sg for _i, sg in crow])
+        self.ch = np.zeros(len(rows))
         self.idx = np.array([h.index if h.index is not None else -1 for h in self.hinges], dtype=int)
         self.sgn = np.array([h.sign for h in self.hinges])
         self.max_iters, self.tol = max_iters, tol
-        m = len(self.hinges)
+        m = len(rows)
         self.pm_any = any(h.pm is not None for h in self.hinges)
         self._hdr = np.zeros(m)  # d(hinge force) / d(axial force, compression +) of P-M hinges
         self.Th = np.zeros(m)  # trial hinge deformations (basic sign)
@@ -775,7 +797,8 @@ class ElasticHingeFrame(NLFrame):
     def _loads_changed(self):
         # span loads' share of a shear hinge's force (the simply supported end shear)
         if hasattr(self, "Bh"):
-            self.ch = np.array([0.0 if h.index is not None else float(self.R_ss[h.local]) for h in self.hinges])
+            self.ch = np.array([0.0 if h.index is not None else float(self.R_ss[h.local]) for h in self.hinges]
+                               + [0.0] * (len(self.Bh) - len(self.hinges)))
         q0 = self._clamped_basic_forces()
         r = self._rel_idx
         if r.size:  # the span loads with the ends released: q0 - K_r (D + K_rr)^-1 q0_r
@@ -786,14 +809,21 @@ class ElasticHingeFrame(NLFrame):
         self.q0 = q0
 
     def basic_initial_stiffness(self):
-        if not len(self.hinges):
+        if not len(self.Bh):
             return self.kel.copy()
-        kh = np.array([float(h.material.initial_tangent[0]) for h in self.hinges])
+        kh = np.diag([float(h.material.initial_tangent[0]) for h in self.hinges] + [0.0] * (len(self.Bh) - self.ms))
+        for ch_, sl in zip(self.chinges, self._cslices):
+            sg = self.csgn[sl]
+            kh[sl, sl] = sg[:, None] * ch_.initial_k * sg[None, :]
         return self._condensed(kh)
+
+    @staticmethod
+    def _kmat(kh):
+        return np.diag(kh) if np.ndim(kh) == 1 else kh
 
     def _condensed(self, kh):
         K, Bh = self.kel, self.Bh
-        J = np.diag(kh) + Bh @ K @ Bh.T
+        J = self._kmat(kh) + Bh @ K @ Bh.T
         X = np.linalg.solve(J, Bh @ K)
         return K - K @ Bh.T @ X
 
@@ -806,6 +836,25 @@ class ElasticHingeFrame(NLFrame):
         f = np.zeros(len(h))
         k = np.zeros(len(h))
         Pc = self.axial_compression(v, h) if (self.pm_any and v is not None) else 0.0
+        if self.chinges:
+            k = np.zeros((len(h), len(h)))
+            for ch_, sl in zip(self.chinges, self._cslices):
+                sg = self.csgn[sl]
+                q, Kc = ch_.set_trial(sg * h[sl])
+                f[sl] = sg * q
+                k[sl, sl] = sg[:, None] * Kc * sg[None, :]
+            for n, (hg, s) in enumerate(zip(self.hinges, self.sgn)):
+                hg.material.set_trial(np.array([s * h[n]]))
+                sig = float(hg.material.stress[0])
+                f[n] = s * sig
+                k[n, n] = float(hg.material.tangent[0])
+                if hg.pm is not None and v is not None:
+                    r, dr = hg.pm_ratio(Pc, sig >= 0.0)
+                    f[n] *= r
+                    k[n, n] *= r
+                    self._hdr[n] = s * sig * dr
+                    hg.pm_state = (Pc, r)
+            return f, k
         for n, (hg, s) in enumerate(zip(self.hinges, self.sgn)):
             hg.material.set_trial(np.array([s * h[n]]))
             sig = float(hg.material.stress[0])
@@ -844,7 +893,7 @@ class ElasticHingeFrame(NLFrame):
             scale = np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0
             if np.abs(g).max() <= 1e-11 * scale:
                 return h, f, kh
-            J = np.diag(kh) + BKB
+            J = self._kmat(kh) + BKB
             try:
                 h = h - np.linalg.solve(J, g)
             except np.linalg.LinAlgError:
@@ -852,14 +901,25 @@ class ElasticHingeFrame(NLFrame):
         h = h0.copy()
         for sweep in range(200):
             h_old = h.copy()
-            for k in range(len(h)):
+            for k in range(self.ms):
                 h[k] = self._scalar_root(v, h, k)
+            for sl in self._cslices:  # (interacting hinges: Newton on their block, the others fixed)
+                for _ in range(30):
+                    g, f, kh, qel = self._residual(v, h)
+                    gc = g[sl]
+                    if np.abs(gc).max() <= 1e-12 * (np.abs(f).max() + 1.0):
+                        break
+                    Jc = self._kmat(kh)[sl, sl] + BKB[sl, sl]
+                    try:
+                        h[sl] = h[sl] - np.linalg.solve(Jc, gc)
+                    except np.linalg.LinAlgError:
+                        break
             g, f, kh, qel = self._residual(v, h)
             scale = np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0
             if np.abs(g).max() <= 1e-10 * scale:
                 # Newton polish (quadratic once the branches are settled)
                 for _ in range(3):
-                    J = np.diag(kh) + BKB
+                    J = self._kmat(kh) + BKB
                     hn = h - np.linalg.solve(J, g)
                     gn, fn, khn, qn = self._residual(v, hn)
                     if np.abs(gn).max() < np.abs(g).max():
@@ -921,7 +981,7 @@ class ElasticHingeFrame(NLFrame):
         return c
 
     def basic_state(self, v):
-        if not len(self.hinges):
+        if not len(self.Bh):
             return self.kel @ v + self.q0, self.kel.copy()
         sol = self._solve_hinges(v, self.Th)
         if sol is None:
@@ -944,7 +1004,7 @@ class ElasticHingeFrame(NLFrame):
             K, Bh = self.kel, self.Bh
             Fv = np.zeros((len(h), 6))
             Fv[:, 0] = self._hdr * (-float(K[0, 0]))
-            J = np.diag(kh) + Bh @ K @ Bh.T
+            J = self._kmat(kh) + Bh @ K @ Bh.T
             Kt = Kt + K @ Bh.T @ np.linalg.solve(J, Fv)
         return q, Kt
 
@@ -954,6 +1014,9 @@ class ElasticHingeFrame(NLFrame):
             d = s * h
             hg.max_def = max(hg.max_def, d)
             hg.min_def = min(hg.min_def, d)
+        for ch_, sl in zip(self.chinges, self._cslices):
+            ch_.set_trial(self.csgn[sl] * self.Th[sl])
+            ch_.commit()
         self.Ch = self.Th.copy()
         self.Cv = self.v.copy()
         self._commit_ext = [(hg.max_def, hg.min_def) for hg in self.hinges]
@@ -961,14 +1024,18 @@ class ElasticHingeFrame(NLFrame):
     def revert(self):
         for hg in self.hinges:
             hg.material.revert()
+        for ch_ in self.chinges:
+            ch_.revert()
         self.Th = self.Ch.copy()
 
     def reset(self):
         for hg in self.hinges:
             hg.material.reset()
             hg.max_def = hg.min_def = 0.0
-        self.Th = np.zeros(len(self.hinges))
-        self.Ch = np.zeros(len(self.hinges))
+        for ch_ in self.chinges:
+            ch_.reset()
+        self.Th = np.zeros(len(self.Bh))
+        self.Ch = np.zeros(len(self.Bh))
         self.Cv = np.zeros(6)
 
     def hinge_results(self) -> List[dict]:
@@ -985,6 +1052,20 @@ class ElasticHingeFrame(NLFrame):
                 Pc, r = hg.pm_state
                 row.update(force=F * r, pm_axial=-Pc, pm_ratio=r, pm_beyond=bool(hg.pm_beyond(Pc)))
             out.append(row)
+        for ch_ in self.chinges:
+            T = ch_.C
+            R, Rp, M = ch_.rotation(T)
+            state, perf = ch_.state_and_performance()
+            comp = dict(zip(ch_.dims, T["q"]))
+            rot = dict(zip(ch_.dims, T["x"]))
+            out.append({"element": self.id, "dof": ch_.dof, "end": ch_.end, "name": ch_.name, "deformation": R,
+                        "force": M, "plastic_deformation": Rp, "state": state, "performance": perf,
+                        "max_deformation": ch_.max_def, "min_deformation": ch_.min_def,
+                        "P": float(comp.get("P", 0.0)), "M2": float(comp.get("M2", 0.0)),
+                        "M3": float(comp.get("M3", 0.0)), "R2": float(rot.get("M2", 0.0)),
+                        "R3": float(rot.get("M3", 0.0)), "U1": float(rot.get("P", 0.0)),
+                        "U1p": float(T["ep"][ch_.dims.index("P")]) if "P" in ch_.dims else 0.0,
+                        "angle": ch_._angle(T), "size": float(T["s"]), "interacting": True})
         return out
 
     def response(self):

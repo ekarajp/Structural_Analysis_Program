@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Sequence
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..design import hinges_dpt1303 as HD
-from ..model.nonlinear import FrameHingeAssignment, HingeProperty
+from ..model.nonlinear import INTERACTING_DOFS, FrameHingeAssignment, HingeProperty
 
 DOFS = ("M3", "M2", "P", "V2", "V3", "T", "PMM")  # (PMM: fiber P-M2-M3, 21 Dec 2026)
 # (23 Dec 2026) the hysteresis models the engine has (CSI Analysis Reference Manual, Hysteresis Models; Elastic:
@@ -1142,7 +1142,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self._loading = True
         self.current = name
         p = self.props[name]
-        if p.is_pmm:  # (a fiber P-M2-M3 hinge: no backbone typed here)
+        if p.is_pmm or p.is_interacting:  # (fiber / interacting hinges: no backbone typed here)
             self.dof.addItem(p.dof) if self.dof.findText(p.dof) < 0 else None
         self.name.setText(name)
         self.dof.setCurrentText(p.dof)
@@ -1247,6 +1247,8 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         if self.current is None or self.current not in self.props:
             return
         p = self.props[self.current]
+        if p.is_interacting:  # (its own window: InteractingHingeDialog; nothing stored from this one)
+            return
         if self.dof.currentText() == "PMM":
             acc = tuple(b.value() for b in self.f_acc)
             sec = self.f_sec.currentData() or ""
@@ -1469,14 +1471,11 @@ class HingePropertiesDialog(QtWidgets.QDialog):
 # (23 Dec 2026) ETABS's hinge types (the DOF list of Hinge Property Data, Codex's screen 03-dof-list) -> ours;
 # None: listed, not done yet (said in the tooltip)
 HINGE_TYPES = (("Axial P", "P"), ("Shear V2", "V2"), ("Shear V3", "V3"), ("Torsion T", "T"), ("Moment M2", "M2"),
-               ("Moment M3", "M3"), ("Interacting M2-M3", None), ("Interacting P-M2", None), ("Interacting P-M3", None),
-               ("Interacting P-M2-M3", None), ("Parametric Concrete P-M2-M3", None), ("Parametric Steel P-M2-M3", None),
+               ("Moment M3", "M3"), ("Interacting M2-M3", "M2-M3"), ("Interacting P-M2", "P-M2"),
+               ("Interacting P-M3", "P-M3"), ("Interacting P-M2-M3", "IPMM"),
+               ("Parametric Concrete P-M2-M3", None), ("Parametric Steel P-M2-M3", None),
                ("Fiber P-M3", None), ("Fiber P-M2-M3", "PMM"))
 HINGE_TYPE_PENDING = {
-    "Interacting M2-M3": "Not done yet (next step: curves at several axial forces and angles, interaction surface)",
-    "Interacting P-M2": "Not done yet (next step); for a concrete column use M2 with P-M: My follows P",
-    "Interacting P-M3": "Not done yet (next step); for a concrete column use M3 with P-M: My follows P",
-    "Interacting P-M2-M3": "Not done yet (next step: curves at several axial forces and angles, interaction surface)",
     "Parametric Concrete P-M2-M3": "Pending Reference: its sub-windows and definition are not in the ETABS screens "
                                    "or manuals at hand",
     "Parametric Steel P-M2-M3": "Pending Reference: its sub-windows and definition are not in the ETABS screens "
@@ -1532,6 +1531,17 @@ def default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
     has no source read here (steel T; concrete P, V2, V3, T curves) starts from the user curve and says so;
     concrete V2 / V3 still take Use Yield Force (Vc + Vs)."""
     dof = (dof or "M3").upper()
+    if dof in INTERACTING_DOFS:
+        # (23 Dec 2026) interacting hinges (ETABS's help: steel ASCE 41-13 Eq. 9-4 - one P-M plane here, AISC H1
+        # for M2-M3 / P-M2-M3 until the ETABS check; concrete ACI 318 with phi 1); the curve in radians:
+        # concrete ATC-40's, otherwise ETABS's user curve
+        d = ATC40_CONCRETE_M if kind in ("concrete", "dpt") else USER_START
+        surf = {"steel": "ASCE 41-13 Eq 9-4" if dof in ("P-M2", "P-M3") else "AISC H1", "concrete": "ACI 318 phi 1",
+                "dpt": "ACI 318 phi 1"}.get(kind, "AISC H1")
+        return HingeProperty(name, dof, list(d["points"]), force_sf=0.0, deformation_sf=1.0,
+                             acceptance=tuple(d["acceptance"]), hysteresis="Isotropic", pm_surface=surf,
+                             yield_from_member=kind == "steel",
+                             source_info={"defaults": f"{kind}: {surf}; curve in radians", "defaults_kind": kind})
     if kind == "steel" and dof in ("M2", "M3", "P", "V2", "V3"):
         d = FEMA273_STEEL["M" if dof in ("M2", "M3") else dof[0]]
         p = HingeProperty(name, dof, list(d["points"]), force_sf=0.0, deformation_sf=1.0,
@@ -1580,6 +1590,392 @@ def default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
         if not p.yield_from_member:
             p.force_sf = 1.0
     return p
+
+
+def _dspin(lo, hi, dec, tip="", width=96):
+    s = QtWidgets.QDoubleSpinBox()
+    s.setRange(lo, hi)
+    s.setDecimals(dec)
+    s.setToolTip(tip)
+    s.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
+    s.setMaximumWidth(width)
+    return s
+
+
+PM_SURFACES = (("AISC H1 (phi 1)", "AISC H1", "Steel: H1-1a / H1-1b with phi = 1"),
+               ("ASCE 41-13 Eq 9-4", "ASCE 41-13 Eq 9-4", "Steel: M = 1.18 Mp (1 - P/Pye) <= Mp (P-M2, P-M3)"),
+               ("ACI 318 (phi 1)", "ACI 318 phi 1", "Concrete: the member's section and bars, nominal"),
+               ("User", "User", "Curves of P, M2, M3 points"))
+
+
+class InteractingHingeDialog(QtWidgets.QDialog):
+    """(23 Dec 2026, ETABS's Interacting P-M2 / P-M3 / M2-M3 / P-M2-M3 hinge data; own layout) the
+    interaction surface (formula or user curves, Check Surface), the strengths (from each member or typed),
+    the axial forces and angles and a moment - rotation curve for each pair, the acceptance criteria, how the
+    surface changes size and what happens after point E."""
+
+    def __init__(self, doc, parent, name: str, props: Dict[str, HingeProperty]):
+        super().__init__(parent)
+        self.doc, self.props, self.name_ = doc, props, name
+        p = props[name]
+        self.p = p
+        U = doc.model.units
+        fu, mu = U.label("force"), U.label("moment")
+        self.setWindowTitle(f"Interacting Hinge Property Data - {name}")
+        v = QtWidgets.QVBoxLayout(self)
+        v.addWidget(QtWidgets.QLabel(f"{name}: {hinge_type_text(p)}"))
+        body = QtWidgets.QHBoxLayout()
+        v.addLayout(body)
+        left, right = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
+        body.addLayout(left)
+        body.addLayout(right, 1)
+        # ---- the surface
+        g = QtWidgets.QGroupBox("Interaction surface")
+        gl = QtWidgets.QGridLayout(g)
+        self.surf = QtWidgets.QComboBox()
+        for lab, code, tip in PM_SURFACES:
+            self.surf.addItem(lab, code)
+            self.surf.setItemData(self.surf.count() - 1, tip, QtCore.Qt.ToolTipRole)
+        i = self.surf.findData(p.pm_surface)
+        self.surf.setCurrentIndex(max(i, 0))
+        gl.addWidget(self.surf, 0, 0, 1, 3)
+        self.from_member = QtWidgets.QRadioButton("Strengths from each member (A Fye, Z Fye)")
+        self.typed = QtWidgets.QRadioButton("Strengths typed")
+        (self.from_member if p.yield_from_member else self.typed).setChecked(True)
+        gl.addWidget(self.from_member, 1, 0, 1, 3)
+        gl.addWidget(self.typed, 2, 0, 1, 3)
+        self.st = []
+        for r, (lab, unit) in enumerate((("Pc (compression)", fu), ("Pt (tension)", fu), ("M2", mu), ("M3", mu))):
+            w = _dspin(0.0, 1e15, 3)
+            w.setValue(float(p.pm_strengths[r]) if len(p.pm_strengths) > r else 0.0)
+            gl.addWidget(QtWidgets.QLabel(lab), 3 + r, 0)
+            gl.addWidget(w, 3 + r, 1)
+            gl.addWidget(QtWidgets.QLabel(unit), 3 + r, 2)
+            self.st.append(w)
+        self.user_btn = QtWidgets.QPushButton("User Surface...")
+        self.user_btn.setAutoDefault(False)
+        self.user_btn.clicked.connect(self.edit_user)
+        gl.addWidget(self.user_btn, 7, 0)
+        self.check_btn = QtWidgets.QPushButton("Check Surface")
+        self.check_btn.setAutoDefault(False)
+        self.check_btn.clicked.connect(self.check_surface)
+        gl.addWidget(self.check_btn, 7, 1, 1, 2)
+        left.addWidget(g)
+        # ---- options
+        go = QtWidgets.QGroupBox("Options")
+        ol = QtWidgets.QGridLayout(go)
+        self.axial_h = QtWidgets.QCheckBox("Surface size changes in P too")
+        self.axial_h.setToolTip("Unticked: only in M2, M3 (the axial behaviour elastic - perfectly plastic)")
+        self.axial_h.setChecked(bool(p.pm_axial_hardening))
+        ol.addWidget(self.axial_h, 0, 0, 1, 2)
+        self.dsf = _dspin(0.0, 1e6, 6, "Rotations of the curves times this (0: as typed)")
+        self.dsf.setValue(float(p.deformation_sf or 0.0))
+        ol.addWidget(QtWidgets.QLabel("Rotation SF"), 1, 0)
+        ol.addWidget(self.dsf, 1, 1)
+        self.drop = QtWidgets.QCheckBox("Drop after point E")
+        self.drop.setChecked(bool(p.drop_after_e))
+        ol.addWidget(self.drop, 2, 0, 1, 2)
+        self.hyst = QtWidgets.QLabel("Hysteresis: Isotropic")
+        self.hyst.setToolTip("Interacting hinges use the isotropic model (CSI)")
+        ol.addWidget(self.hyst, 3, 0, 1, 2)
+        left.addWidget(go)
+        left.addStretch(1)
+        # ---- curves
+        gc = QtWidgets.QGroupBox("Moment - rotation curves")
+        cl = QtWidgets.QGridLayout(gc)
+        self.p_edit = QtWidgets.QLineEdit()
+        self.p_edit.setToolTip(f"Axial forces of the curves [{fu}], tension +, separated by commas")
+        self.a_edit = QtWidgets.QLineEdit()
+        self.a_edit.setToolTip("Moment angles of the curves [deg]: 0 = +M2, 90 = +M3")
+        cl.addWidget(QtWidgets.QLabel(f"P values [{fu}]"), 0, 0)
+        cl.addWidget(self.p_edit, 0, 1)
+        cl.addWidget(QtWidgets.QLabel("Angles [deg]"), 1, 0)
+        cl.addWidget(self.a_edit, 1, 1)
+        apply_btn = QtWidgets.QPushButton("Set Curves")
+        apply_btn.setAutoDefault(False)
+        apply_btn.clicked.connect(self.set_grid)
+        cl.addWidget(apply_btn, 0, 2, 2, 1)
+        self.pick = QtWidgets.QComboBox()
+        self.pick.currentIndexChanged.connect(self._show_curve)
+        cl.addWidget(QtWidgets.QLabel("Curve"), 2, 0)
+        cl.addWidget(self.pick, 2, 1)
+        copy_btn = QtWidgets.QPushButton("Copy to All")
+        copy_btn.setAutoDefault(False)
+        copy_btn.clicked.connect(self.copy_all)
+        cl.addWidget(copy_btn, 2, 2)
+        self.tab = QtWidgets.QTableWidget(4, 2)
+        self.tab.setHorizontalHeaderLabels(["M / My", "Rotation / SF"])
+        self.tab.setVerticalHeaderLabels(list(POINT_NAMES))
+        self.tab.verticalHeader().setDefaultSectionSize(20)
+        self.tab.itemChanged.connect(self._read_curve)
+        cl.addWidget(self.tab, 3, 0, 1, 3)
+        self.acc = []
+        ar = QtWidgets.QHBoxLayout()
+        for lab in ("IO", "LS", "CP"):
+            w = _dspin(0.0, 1e6, 6, f"{lab}: plastic rotation / SF", width=80)
+            w.valueChanged.connect(self._read_curve)
+            ar.addWidget(QtWidgets.QLabel(lab))
+            ar.addWidget(w)
+            self.acc.append(w)
+        cl.addLayout(ar, 4, 0, 1, 3)
+        right.addWidget(gc)
+        self.note = QtWidgets.QLabel("")
+        self.note.setWordWrap(True)
+        v.addWidget(self.note)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.user_surface = [list(map(tuple, cv)) for cv in p.pm_user_surface]
+        self.curves = [dict(c, points=[tuple(x) for x in c["points"]]) for c in p.pm_curves]
+        if not self.curves:
+            self.curves = [{"P": 0.0, "angle": self._default_angle(), "points": list(p.points or USER_START["points"]),
+                            "acceptance": tuple(p.acceptance) if p.acceptance else None}]
+        self._loading = False
+        self._fill_grid()
+        self.surf.currentIndexChanged.connect(self._shown)
+        self.from_member.toggled.connect(self._shown)
+        self._shown()
+        self.resize(820, 520)
+
+    def _default_angle(self):
+        return {"P-M2": 0.0, "P-M3": 90.0}.get(self.p.dof.upper(), 0.0)
+
+    def _shown(self, *_):
+        code = self.surf.currentData()
+        self.user_btn.setEnabled(code == "User")
+        need = code in ("AISC H1", "ASCE 41-13 Eq 9-4")
+        self.from_member.setEnabled(need)
+        self.typed.setEnabled(need)
+        for w in self.st:
+            w.setEnabled(need and self.typed.isChecked())
+        dof = self.p.dof.upper()
+        self.a_edit.setEnabled(dof in ("M2-M3", "IPMM"))
+        self.p_edit.setEnabled(dof != "M2-M3")
+        msg = ""
+        if code == "ASCE 41-13 Eq 9-4" and dof not in ("P-M2", "P-M3"):
+            msg = "ASCE 41-13 Eq 9-4 is for P-M2 / P-M3 hinges"
+        elif code == "ACI 318 phi 1":
+            msg = "The surface of each member's section and bars (concrete)"
+        self.note.setText(msg)
+
+    # ---- curves
+    def _fill_grid(self):
+        Ps = sorted({float(c["P"]) for c in self.curves})
+        As = sorted({float(c["angle"]) for c in self.curves})
+        self.p_edit.setText(", ".join(_num(x) for x in Ps))
+        self.a_edit.setText(", ".join(_num(x) for x in As))
+        self.pick.blockSignals(True)
+        self.pick.clear()
+        for k, c in enumerate(self.curves):
+            self.pick.addItem(f"P {_num(c['P'])}, angle {_num(c['angle'])}", k)
+        self.pick.blockSignals(False)
+        self._show_curve()
+
+    def set_grid(self):
+        try:
+            Ps = [float(x) for x in self.p_edit.text().replace(";", ",").split(",") if x.strip()] or [0.0]
+            As = [float(x) for x in self.a_edit.text().replace(";", ",").split(",") if x.strip()] \
+                or [self._default_angle()]
+        except ValueError:
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), "Type numbers separated by commas.")
+            return
+        old = {(round(float(c["P"]), 9), round(float(c["angle"]), 9)): c for c in self.curves}
+        base = self.curves[0]
+        self.curves = []
+        for P in sorted(set(Ps)):
+            for a in sorted(set(As)):
+                c = old.get((round(P, 9), round(a, 9)))
+                self.curves.append(dict(c) if c else {"P": P, "angle": a, "points": list(base["points"]),
+                                                      "acceptance": base.get("acceptance")})
+        self._fill_grid()
+
+    def _cur(self):
+        k = self.pick.currentData()
+        return None if k is None else self.curves[int(k)]
+
+    def _show_curve(self, *_):
+        c = self._cur()
+        if c is None:
+            return
+        self._loading = True
+        self.tab.setRowCount(len(c["points"]))
+        self.tab.setVerticalHeaderLabels(list(POINT_NAMES)[:len(c["points"])])
+        for r, (rot, f) in enumerate(c["points"]):
+            self.tab.setItem(r, 0, QtWidgets.QTableWidgetItem(_num(f, ".6g")))
+            self.tab.setItem(r, 1, QtWidgets.QTableWidgetItem(_num(rot, ".6g")))
+        acc = c.get("acceptance") or (0.0, 0.0, 0.0)
+        for w, a in zip(self.acc, acc):
+            w.setValue(float(a))
+        self._loading = False
+
+    def _read_curve(self, *_):
+        if self._loading:
+            return
+        c = self._cur()
+        if c is None:
+            return
+        pts = []
+        for r in range(self.tab.rowCount()):
+            try:
+                f = float(self.tab.item(r, 0).text())
+                rot = float(self.tab.item(r, 1).text())
+            except (AttributeError, ValueError):
+                return
+            pts.append((rot, f))
+        c["points"] = pts
+        a = tuple(w.value() for w in self.acc)
+        c["acceptance"] = a if any(a) else None
+
+    def copy_all(self):
+        c = self._cur()
+        if c is None:
+            return
+        for o in self.curves:
+            o["points"], o["acceptance"] = list(c["points"]), c.get("acceptance")
+
+    # ---- the user surface
+    def edit_user(self):
+        d = UserSurfaceDialog(self, self.user_surface, self.doc.model.units)
+        if d.exec() == QtWidgets.QDialog.Accepted:
+            self.user_surface = d.curves
+
+    def check_surface(self):
+        """Check the surface as the analysis will build it (for the user surface: convex, around the origin)."""
+        import numpy as np
+        from ..engine.nonlinear import pmm_hinge as PH
+        code = self.surf.currentData()
+        if code != "User":
+            QtWidgets.QMessageBox.information(self, "Check Surface", "A formula surface: made for each member "
+                                              "when the analysis is built (no check needed here).")
+            return
+        pts = [pt for cv in self.user_surface for pt in cv]
+        if len(pts) < 4:
+            QtWidgets.QMessageBox.warning(self, "Check Surface", "Give the surface's curves first (User Surface...).")
+            return
+        ns = len({len(cv) for cv in self.user_surface})
+        msgs = []
+        if ns > 1:
+            msgs.append("The curves have different numbers of points (CSI: all the same).")
+        firsts = {tuple(cv[0]) for cv in self.user_surface}
+        lasts = {tuple(cv[-1]) for cv in self.user_surface}
+        if len(firsts) > 1 or len(lasts) > 1:
+            msgs.append("The first (and the last) points of all curves must be the same.")
+        arr = np.array(pts, float)
+        sd = tuple(c for k, c in enumerate(PH.COMP) if np.ptp(arr[:, k]) > 0)
+        try:
+            S = PH.Surface(pts, tuple(float(np.abs(arr[:, k]).max()) or 1.0 for k in range(3)), sd, "User")
+            if S.pushed_in:
+                msgs.append(f"Not convex: {len(S.pushed_in)} point(s) will be pushed out to the convex surface.")
+        except (ValueError, Exception) as exc:  # noqa: B014 (scipy's QhullError)
+            msgs.append(str(exc))
+        QtWidgets.QMessageBox.information(self, "Check Surface", "\n".join(msgs) if msgs else "The surface is fine.")
+
+    def accept(self):
+        self._read_curve()
+        n = {len(c["points"]) for c in self.curves}
+        if len(n) > 1:
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), "All curves need the same number of points.")
+            return
+        p = self.p
+        p.pm_surface = self.surf.currentData()
+        p.yield_from_member = self.from_member.isChecked() and self.from_member.isEnabled()
+        p.pm_strengths = tuple(w.value() for w in self.st)
+        p.pm_user_surface = [list(cv) for cv in self.user_surface]
+        p.pm_curves = [dict(c) for c in self.curves]
+        p.pm_axial_hardening = self.axial_h.isChecked()
+        p.deformation_sf = self.dsf.value()
+        p.drop_after_e = self.drop.isChecked()
+        p.hysteresis = "Isotropic"
+        p.points = list(self.curves[0]["points"])
+        p.acceptance = self.curves[0].get("acceptance")
+        if p.generated:
+            p.generated = ""
+        super().accept()
+
+
+class UserSurfaceDialog(QtWidgets.QDialog):
+    """(23 Dec 2026, ETABS's Interaction Surface Data, own layout) the user surface: curves of (P, M2, M3)
+    points, ordered from the most compressive P to the most tensile (tension +); all curves with as many
+    points and the same first and last points."""
+
+    def __init__(self, parent, curves, units):
+        super().__init__(parent)
+        self.setWindowTitle("User Interaction Surface")
+        fu, mu = units.label("force"), units.label("moment")
+        v = QtWidgets.QVBoxLayout(self)
+        top = QtWidgets.QHBoxLayout()
+        self.n_curves = QtWidgets.QSpinBox()
+        self.n_curves.setRange(1, 72)
+        self.n_pts = QtWidgets.QSpinBox()
+        self.n_pts.setRange(2, 60)
+        curves = [list(cv) for cv in curves] or [[(-1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)],
+                                                 [(-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0)],
+                                                 [(-1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0)],
+                                                 [(-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (1.0, 0.0, 0.0)]]
+        self.n_curves.setValue(len(curves))
+        self.n_pts.setValue(max(len(cv) for cv in curves))
+        for lab, w in (("Curves", self.n_curves), ("Points per curve", self.n_pts)):
+            top.addWidget(QtWidgets.QLabel(lab))
+            top.addWidget(w)
+        rb = QtWidgets.QPushButton("Resize")
+        rb.setAutoDefault(False)
+        rb.clicked.connect(self._resize)
+        top.addWidget(rb)
+        top.addStretch(1)
+        v.addLayout(top)
+        self.tab = QtWidgets.QTableWidget(0, 4)
+        self.tab.setHorizontalHeaderLabels(["Curve", f"P [{fu}]", f"M2 [{mu}]", f"M3 [{mu}]"])
+        self.tab.verticalHeader().setDefaultSectionSize(20)
+        v.addWidget(self.tab)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self._fill(curves)
+        self.resize(460, 420)
+
+    def _fill(self, curves):
+        rows = [(k, pt) for k, cv in enumerate(curves) for pt in cv]
+        self.tab.setRowCount(len(rows))
+        for r, (k, pt) in enumerate(rows):
+            it = QtWidgets.QTableWidgetItem(str(k + 1))
+            it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+            self.tab.setItem(r, 0, it)
+            for c in range(3):
+                self.tab.setItem(r, c + 1, QtWidgets.QTableWidgetItem(_num(pt[c], ".6g")))
+
+    def _read(self):
+        out = {}
+        for r in range(self.tab.rowCount()):
+            k = int(self.tab.item(r, 0).text()) - 1
+            vals = []
+            for c in range(3):
+                it = self.tab.item(r, c + 1)
+                vals.append(float(it.text()) if it is not None and it.text().strip() else 0.0)
+            out.setdefault(k, []).append(tuple(vals))
+        return [out[k] for k in sorted(out)]
+
+    def _resize(self):
+        try:
+            cur = self._read()
+        except ValueError:
+            cur = []
+        nc, npts = self.n_curves.value(), self.n_pts.value()
+        new = []
+        for k in range(nc):
+            cv = list(cur[k]) if k < len(cur) else list(cur[-1] if cur else [(0.0, 0.0, 0.0)])
+            cv = (cv + [cv[-1]] * npts)[:npts]
+            new.append(cv)
+        self._fill(new)
+
+    def accept(self):
+        try:
+            self.curves = self._read()
+        except ValueError:
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), "Type numbers.")
+            return
+        super().accept()
 
 
 class HingeDefaultsDialog(QtWidgets.QDialog):
@@ -1665,8 +2061,9 @@ class HingeTypeDialog(QtWidgets.QDialog):
         """The property follows the type picked (a new user property: ETABS's defaults)."""
         p = self.ld.props[self.prop_name]
         code = self.kind.currentData()
-        self.brittle.setEnabled(code != "PMM")
-        if code == "PMM":
+        coupled = code == "PMM" or code in INTERACTING_DOFS
+        self.brittle.setEnabled(not coupled)
+        if coupled:
             self.ductile.setChecked(True)
         if code == "PMM":
             p.dof = "PMM"
@@ -1682,6 +2079,9 @@ class HingeTypeDialog(QtWidgets.QDialog):
 
     def modify(self):
         self._rename()
+        if self.ld.props[self.prop_name].is_interacting:
+            InteractingHingeDialog(self.ld.doc, self, self.prop_name, self.ld.props).exec()
+            return
         HingePropertiesDialog(self.ld.doc, self, edit=self.prop_name, props=self.ld.props).exec()
 
     def _rename(self) -> bool:
@@ -1858,7 +2258,10 @@ class HingeListDialog(QtWidgets.QDialog):
 
     def _edit(self, name) -> bool:
         before = copy.deepcopy(self.props.get(name))
-        d = HingePropertiesDialog(self.doc, self, selected=self.selected, edit=name, props=self.props)
+        if self.props[name].is_interacting:
+            d = InteractingHingeDialog(self.doc, self, name, self.props)
+        else:
+            d = HingePropertiesDialog(self.doc, self, selected=self.selected, edit=name, props=self.props)
         if d.exec() == QtWidgets.QDialog.Accepted:
             return True
         if before is not None:
@@ -2128,7 +2531,7 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
         mf = self.model.units.factor(fq)
         fk = (du.factor(fq) if du else 1.0) / mf  # SI -> shown
         fu = du.label(fq) if du else self.model.units.label(fq)
-        if dof in ("M2", "M3", "T"):
+        if dof in ("M2", "M3", "T") + INTERACTING_DOFS:
             return 1.0, "rad", fk, fu
         lf = self.model.units.factor("length")
         return self._lk / lf, self._lu, fk, fu
@@ -3720,6 +4123,7 @@ class PushoverCurveDialog(QtWidgets.QDialog):
 _DOF_WORDS = {"PMM": ("Moment (resultant)", "Rotation"), "M2": ("Moment", "Rotation"), "M3": ("Moment", "Rotation"), "T": ("Torque", "Twist"),
               "P": ("Axial force", "Axial deformation"), "V2": ("Shear", "Shear deformation"),
               "V3": ("Shear", "Shear deformation")}
+_DOF_WORDS.update({d: ("Moment (projected)", "Rotation (projected)") for d in INTERACTING_DOFS})
 
 
 class HingeResultsDialog(QtWidgets.QDialog):
@@ -3927,7 +4331,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         fq = "force" if dof in ("P", "V2", "V3") else "moment"
         fk = du.factor(fq) if du else 1.0
         fu = du.label(fq) if du else self.doc.model.units.label(fq)
-        du_ = "rad" if dof in ("M2", "M3", "T", "PMM") else self.doc.model.units.length
+        du_ = "rad" if dof in ("M2", "M3", "T", "PMM") + INTERACTING_DOFS else self.doc.model.units.length
         return du_, fu, fk
 
     def _show_walls(self, name):
@@ -3984,8 +4388,9 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if self.only.isChecked():
             rows = [r for r in rows if not HC.elastic(r["State"])]
         self.rows = rows
-        kinds = {("rot" if r["DOF"] in ("M2", "M3", "T", "PMM") else "len") for r in rows}
-        moments = {("m" if r["DOF"] in ("M2", "M3", "T", "PMM") else "f") for r in rows}
+        rotl = ("M2", "M3", "T", "PMM") + INTERACTING_DOFS
+        kinds = {("rot" if r["DOF"] in rotl else "len") for r in rows}
+        moments = {("m" if r["DOF"] in rotl else "f") for r in rows}
         one = len(kinds) == 1 and len(moments) == 1 and rows
         pmcols = any("MyRatio" in r for r in rows)
         du = _du()

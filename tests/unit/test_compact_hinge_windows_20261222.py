@@ -174,7 +174,9 @@ def test_add_new_type_window_and_generated_rows(app, doc, monkeypatch):
     n = d.add()
     assert n == "MYP" and d.props[n].dof == "P" and d.props[n].behavior == "brittle"
     assert seen["types"][:6] == ["Axial P", "Shear V2", "Shear V3", "Torsion T", "Moment M2", "Moment M3"]
-    assert "Interacting P-M3" in seen["disabled"] and "Fiber P-M2-M3" not in seen["disabled"]
+    # (changed on purpose 23 Dec 2026: the interacting hinges are done - only Parametric and Fiber P-M3 wait)
+    assert "Interacting P-M3" not in seen["disabled"] and "Fiber P-M2-M3" not in seen["disabled"]
+    assert "Parametric Steel P-M2-M3" in seen["disabled"]
     n_def = d.table.rowCount()
     d.show_generated_box.setChecked(True)
     assert d.listgroup.title() == "All Hinge Props" and d.table.rowCount() > n_def

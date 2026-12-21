@@ -152,6 +152,13 @@ def generated(model, am, asm) -> List[dict]:
                 row["note"] = "a fiber member: concentrated hinges not used"
             elif prop.is_pmm:
                 row["note"] = "fiber P-M2-M3: its curve comes from the fibers"
+            elif getattr(prop, "is_interacting", False):
+                try:
+                    ch = b.coupled_hinge(prop, asm.frames[t["element"]], t["end"], fr)
+                    row["note"] = (f"interacting: surface {ch.surface.name}, ref P {ch.surface.ref[0]:.6g} N, "
+                                   f"M2 {ch.surface.ref[1]:.6g}, M3 {ch.surface.ref[2]:.6g} N m")
+                except Exception as exc:  # (the analysis would stop with this message)
+                    row["error"] = str(exc)
             else:
                 try:
                     row["used"] = b.hinge(prop, asm.frames[t["element"]], t["end"], fr).used
