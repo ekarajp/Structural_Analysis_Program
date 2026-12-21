@@ -272,6 +272,8 @@ class Area:
     group: Optional[str] = None
     # (22 Dec 2026) the wall's hinge for nonlinear cases (walls only; model.nonlinear.WallHinge)
     wall_hinge: Optional["WallHinge"] = None
+    # (22 Dec 2026) the wall's bars (Detailing > Add/Edit Wall Rebar; model.wall_rebar.WallRebar)
+    wall_rebar: Optional[object] = None
 
     @property
     def is_opening(self) -> bool:

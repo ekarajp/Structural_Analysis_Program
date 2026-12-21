@@ -30,6 +30,7 @@ from .project_settings import ProjectSettings
 from .beam_rebar import REBAR_SPAN_TYPES
 from .column_rebar import COLUMN_REBAR_TYPES
 from .deck import DECK_TYPES
+from .wall_rebar import WALL_REBAR_TYPES
 from .reinforcement import REINFORCEMENT_TYPES
 from .references import Blob, CadReference
 from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, FrameNonlinearProperty,
@@ -244,7 +245,7 @@ _TYPE_REGISTRY = {
         PDeltaCase, LinearBucklingCase, ComboItem, LoadCombination, SpectrumLoad,
         DesignPreferences, ConcreteFramePrefs, ProjectSettings, SlabColumnDriftPrefs, SlabDesignModelPrefs, CadReference,
         SlendernessPrefs, ColumnSlenderness,
-    ) + NONLINEAR_TYPES + REINFORCEMENT_TYPES + REBAR_SPAN_TYPES + COLUMN_REBAR_TYPES + DECK_TYPES
+    ) + NONLINEAR_TYPES + REINFORCEMENT_TYPES + REBAR_SPAN_TYPES + COLUMN_REBAR_TYPES + DECK_TYPES + WALL_REBAR_TYPES
 }
 
 

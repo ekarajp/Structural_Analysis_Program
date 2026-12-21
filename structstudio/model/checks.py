@@ -237,6 +237,9 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
     from .column_rebar import column_problems, column_tag_conflicts
     for sev, code, msg, frames in span_problems(model) + column_problems(model):
         out.append(GeometryIssue(sev, code, msg, frames=frames))
+    from .wall_rebar import wall_problems  # (22 Dec 2026: walls' bars, ACI 318-19 11.6, 11.7, 18.10)
+    for sev, code, msg, areas in wall_problems(model):
+        out.append(GeometryIssue(sev, code, msg, areas=areas))
     for tag, cols in column_tag_conflicts(model):
         out.append(GeometryIssue("warning", "REBAR_TAG_CONFLICT",
                                  f"Column tag {tag} is on column stacks with different bars or sizes "
@@ -289,8 +292,8 @@ def _reinforcement_marks(model, tol) -> List[GeometryIssue]:
                 out.append(GeometryIssue(
                     "warning", "REBAR_TAG_IN_SPAN",
                     f"the {what} {fr[0]} ... {fr[-1]} of a beam line has more than one rebar set "
-                    f"({', '.join(tags)}): a set changes only at a support (Design > Concrete Frame Design > "
-                    f"Assign Beam Rebar Set, whole spans)", frames=list(fr)))
+                    f"({', '.join(tags)}): a set changes only at a support (Detailing > "
+                    f"Add/Edit Beam Rebar, whole spans)", frames=list(fr)))
         if not ln.supports:
             out.append(GeometryIssue(
                 "warning", "REBAR_LINE_UNSUPPORTED",
