@@ -217,7 +217,8 @@ class FrameNonlinearProperty:
 
 
 # (23 Dec 2026) the interacting P-M hinge types (HingeProperty.dof)
-INTERACTING_DOFS = ("P-M2", "P-M3", "M2-M3", "IPMM")
+INTERACTING_DOFS = ("P-M2", "P-M3", "M2-M3", "IPMM", "PARS", "PARC")
+# (24 Dec 2026) the parametric P-M2-M3 hinges (steel, concrete): HingeProperty.par
 
 
 @dataclass
@@ -348,6 +349,11 @@ class HingeProperty:
     pm_strengths: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
     pm_curves: List[Dict[str, Any]] = field(default_factory=list)
     pm_axial_hardening: bool = True
+    # (24 Dec 2026) parametric P-M2-M3 hinge (dof "PARS" steel / "PARC" concrete; CSI Technical Note and ETABS
+    # Help - engine.nonlinear.pmm_hinge.ParametricHinge): the shape, curve, strength loss, cyclic degradation and
+    # capacity values (PARAM_DEFAULTS' keys) and the typed scale factors sf_Pt, sf_Pc, sf_M2, sf_M3 (force,
+    # moment) and dsf_Pt, dsf_Pc (length), dsf_M2, dsf_M3 (rad) - used unless taken from the member
+    par: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def is_interacting(self) -> bool:
@@ -382,7 +388,9 @@ class HingeProperty:
                                     _conv(M2, "moment", src, dst), _conv(M3, "moment", src, dst)),
                 pm_user_surface=[[(_conv(a, "force", src, dst), _conv(b, "moment", src, dst),
                                    _conv(c, "moment", src, dst)) for a, b, c in cv] for cv in self.pm_user_surface],
-                pm_curves=[dict(c, P=_conv(c.get("P", 0.0), "force", src, dst)) for c in self.pm_curves])
+                pm_curves=[dict(c, P=_conv(c.get("P", 0.0), "force", src, dst)) for c in self.pm_curves],
+                par={k: (_conv(v, _PAR_QUANTITY[k], src, dst) if k in _PAR_QUANTITY else v)
+                     for k, v in self.par.items()})
         fq, dq = self._quantities()
         normalized = bool(self.force_sf)
         extra = dict(force_sf_neg=_conv(self.force_sf_neg, fq, src, dst),
@@ -408,6 +416,8 @@ class HingeProperty:
                                    auto_params=_conv_auto(self.auto_params, src, dst), **extra)
 
 
+_PAR_QUANTITY = {"sf_Pt": "force", "sf_Pc": "force", "sf_M2": "moment", "sf_M3": "moment", "dsf_Pt": "length",
+                 "dsf_Pc": "length"}
 _AUTO_QUANTITY = {"fy": "stress", "fc": "stress", "My": "moment", "Py": "force", "V": "force", "d": "length"}
 
 

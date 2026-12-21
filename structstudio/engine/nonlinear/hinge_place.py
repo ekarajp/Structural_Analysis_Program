@@ -155,8 +155,12 @@ def generated(model, am, asm) -> List[dict]:
             elif getattr(prop, "is_interacting", False):
                 try:
                     ch = b.coupled_hinge(prop, asm.frames[t["element"]], t["end"], fr)
-                    row["note"] = (f"interacting: surface {ch.surface.name}, ref P {ch.surface.ref[0]:.6g} N, "
-                                   f"M2 {ch.surface.ref[1]:.6g}, M3 {ch.surface.ref[2]:.6g} N m")
+                    if hasattr(ch, "par"):
+                        row["note"] = (f"parametric {ch.kind}: Pt {ch.sf['Pt']:.6g}, Pc {ch.sf['Pc']:.6g} N, M2 "
+                                       f"{ch.sf['M2']:.6g}, M3 {ch.sf['M3']:.6g} N m")
+                    else:
+                        row["note"] = (f"interacting: surface {ch.surface.name}, ref P {ch.surface.ref[0]:.6g} N, "
+                                       f"M2 {ch.surface.ref[1]:.6g}, M3 {ch.surface.ref[2]:.6g} N m")
                 except Exception as exc:  # (the analysis would stop with this message)
                     row["error"] = str(exc)
             else:

@@ -39,7 +39,9 @@ def test_steel_defaults_are_fema_273_rows():
     # link beam a.: d 16, e 18, c 0.8; IO 1.5, LS 12, CP 15
     assert v.points == [(0.0, 1.0), (15.0, 1.45), (15.0, 0.8), (17.0, 0.8)] and v.acceptance == (0.5, 11.0, 14.0)
     t = default_hinge("D", "steel", "T")
-    assert not t.yield_from_member and "no torsion row" in t.source_info["defaults"]
+    # (changed on purpose 24 Dec 2026: the yield torque by AISC 360-16 H3 - Use Yield Torque; the curve still
+    # ETABS's user one, no torsion curve in FEMA 273 nor in ETABS's defaults)
+    assert t.yield_from_member and "H3" in t.source_info["defaults"]
 
 
 def test_concrete_defaults_atc40_average_and_dpt_table():

@@ -392,11 +392,12 @@ class NonlinearBuilder:
                 sf_f = prop.force_sf * fq if prop.force_sf else fq
                 sf_fn = prop.force_sf_neg * fq if getattr(prop, "force_sf_neg", 0.0) else sf_f
             if getattr(prop, "use_yield_deformation", False):
-                if steel_y is None or dof not in ("M2", "M3", "P", "V2", "V3") or kind:
+                if steel_y is None or dof not in ("M2", "M3", "P", "V2", "V3", "T") or kind:
                     raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Rotation / Displacement is for M2, "
-                                                    "M3, P, V2 and V3 hinges (Moment-Rotation, Force-Displacement) of "
-                                                    "steel members")
-                # (Eq. 9-1 / FEMA 273 Eq. 5-1 with P = 0: Z Fye L / (6 E I); P: A Fye L / (E A); V: Vy / (12 E I / L^3))
+                                                    "M3, P, V2, V3 and T hinges (Moment-Rotation, Force-Displacement) "
+                                                    "of steel members")
+                # (Eq. 9-1 / FEMA 273 Eq. 5-1 with P = 0: Z Fye L / (6 E I); P: A Fye L / (E A); V: Vy / (12 E I / L^3);
+                # T: Ty / (G J / L))
                 sf_d = sf_dn = steel_y[0] / k_el
                 if len(steel_y) > 2 and steel_y[2]:
                     sf_dn = steel_y[2] / k_el  # (P in compression: Pcr / (E A / L))
@@ -573,6 +574,8 @@ class NonlinearBuilder:
         U = self.U
         el = fe.el
         dof = prop.dof.upper()
+        if dof in ("PARS", "PARC"):
+            return self._parametric_hinge(prop, fe, end, frame_obj)
         dims = {"P-M2": ("P", "M2"), "P-M3": ("P", "M3"), "M2-M3": ("M2", "M3"), "IPMM": ("P", "M2", "M3")}[dof]
         fixed = {"P-M2": 0.0, "P-M3": 90.0}.get(dof)
         kind = (prop.pm_surface or "AISC H1").upper()
@@ -655,6 +658,63 @@ class NonlinearBuilder:
                                residual=float(prop.residual or 0.0), fixed_angle=fixed, label=prop.dof,
                                drop_after_e=bool(prop.drop_after_e))
 
+    def _parametric_hinge(self, prop, fe, end, frame_obj):
+        """(24 Dec 2026) A parametric P-M2-M3 hinge: its scale factors from the member (ETABS's Use Yield Forces -
+        steel A Fye, Z Fye; concrete the nominal Po, As fy and Mn at the balance point of the section and its
+        bars; Use Yield Deformations, steel only - Py L / (E A), My L / (6 E I)) or typed."""
+        from . import pmm_hinge as PH
+        U = self.U
+        el = fe.el
+        kind = "steel" if prop.dof.upper() == "PARS" else "concrete"
+        par = dict(PH.PARAM_DEFAULTS)
+        par.update(prop.par or {})
+        name = prop.name
+        a, b = (self.model.points.get(frame_obj.point_i), self.model.points.get(frame_obj.point_j)) \
+            if frame_obj is not None else (None, None)
+        Lm = (math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * U.factor("length")
+              if a is not None and b is not None else fe.kin.L)
+        F, M, L1 = U.factor("force"), U.factor("moment"), U.factor("length")
+        sf = {"Pt": float(par.get("sf_Pt", 0.0)) * F, "Pc": float(par.get("sf_Pc", 0.0)) * F,
+              "M2": float(par.get("sf_M2", 0.0)) * M, "M3": float(par.get("sf_M3", 0.0)) * M}
+        dsf = {"Pt": float(par.get("dsf_Pt", 0.0)) * L1, "Pc": float(par.get("dsf_Pc", 0.0)) * L1,
+               "M2": float(par.get("dsf_M2", 0.0)), "M3": float(par.get("dsf_M3", 0.0))}
+        if getattr(prop, "yield_from_member", False):
+            if frame_obj is None:
+                raise ModelError("HINGE_YIELD", f"Hinge {name}: the yield forces from the member need the frame")
+            if kind == "steel":
+                sec = self.model.frame_sections.get(frame_obj.section)
+                mat = self.model.materials.get(sec.material) if sec is not None else None
+                if mat is None or (getattr(mat, "type", "") or "").lower() != "steel" or not mat.fy:
+                    raise ModelError("HINGE_YIELD", f"Hinge {name}: a parametric steel hinge on a member not of steel")
+                fye = (mat.fye if getattr(mat, "fye", None) else mat.fy * float(prop.yield_factor or 1.0)) \
+                    * U.factor("stress")
+                from ...model.section_shapes import section_properties
+                sp = section_properties(sec, torsion=False)
+                if sp is None or not sp.Z33 or not sp.Z22:
+                    raise ModelError("HINGE_YIELD", f"Hinge {name}: no plastic moduli for section {sec.name}")
+                Py = sec.A * U.factor("area") * fye
+                sf = {"Pt": Py, "Pc": Py, "M2": sp.Z22 * L1 ** 3 * fye, "M3": sp.Z33 * L1 ** 3 * fye}
+            else:
+                import copy as _copy
+                from ...design.hinges_dpt1303 import mn_at
+                from ...design.interaction import NotSupported, column_section
+                try:
+                    cs = _copy.deepcopy(column_section(self.model, frame_obj.name))
+                except NotSupported as exc:
+                    raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {name}: {exc}") from None
+                Po = 0.85 * cs.fc * (cs.Ag - cs.Ast) + cs.fy * cs.Ast
+                PB = float(par["pb"]) * Po
+                sf = {"Pt": cs.fy * cs.Ast, "Pc": Po, "M2": mn_at(cs, PB, math.pi / 2), "M3": mn_at(cs, PB, 0.0)}
+        if getattr(prop, "use_yield_deformation", False):
+            if kind != "steel":
+                raise ModelError("HINGE_YIELD", f"Hinge {name}: Use Yield Deformations is for the steel hinge only")
+            dsf = {"Pt": sf["Pt"] * Lm / (el.E * el.A), "Pc": sf["Pc"] * Lm / (el.E * el.A),
+                   "M2": sf["M2"] * Lm / (6.0 * el.E * el.I22), "M3": sf["M3"] * Lm / (6.0 * el.E * el.I33)}
+        Lf = fe.kin.Lf
+        kh = [prop.rigid_factor * k for k in (el.E * el.A / fe.kin.L, 6.0 * el.E * el.I22 / Lf,
+                                              6.0 * el.E * el.I33 / Lf)]
+        return PH.ParametricHinge(end, par, sf, dsf, kh, kind=kind, name=name, label=prop.dof.upper())
+
     def _curve_length(self, prop, frame_obj, fe) -> float:
         """(23 Dec 2026) The hinge length (SI) of a Moment-Curvature / Stress-Strain curve."""
         if getattr(prop, "curve_length_relative", True):
@@ -712,8 +772,50 @@ class NonlinearBuilder:
                 return S41.shear_strength("ASCE 41-17", s41, fy, "M3" if dof == "V2" else "M2")[0], fy
             except S41.SteelRefused as exc:
                 raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Force of a shear hinge: {exc}") from None
-        raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Force of a steel torsion hinge is not done "
-                                        "(no source read for it) - give the force scale factor")
+        if dof == "T":
+            return self._steel_torsion(prop, sec, mat, fy, frame_obj, fe), fy
+        raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Force is not done for a {dof} hinge")
+
+    def _steel_torsion(self, prop, sec, mat, fy, frame_obj, fe) -> float:
+        """(24 Dec 2026) The yield torque (N m) of a steel member, AISC 360-16 H3 with Fye: rectangular HSS / box
+        Tn = Fcr C (H3-1), Fcr by H3-3 to H3-5 (h the flat width of the longer side, B4.1b(d)), C = 2 (B - t) (H
+        - t) t - 4.5 (4 - pi) t^3 (the User Note); round HSS / pipe C = pi (D - t)^2 t / 2, Fcr the larger of
+        H3-2a (the frame's length) and H3-2b, not over 0.6 Fy; other (open) shapes H3.3(b) shear yielding Fn =
+        0.6 Fy with the St. Venant stress T t / J (the thickest plate; warping stresses not included)."""
+        U = self.U
+        L1 = U.factor("length")
+        E = mat.E * U.factor("stress")
+        shape = sec.shape or ""
+        if shape == "Box":
+            H, B = sec.t3 * L1, sec.t2 * L1
+            t = min(sec.tf, sec.tw) * L1
+            r_in = max((sec.r or 0.0) * L1 - t, 0.0)
+            h = max(H, B) - 2 * t - 2 * r_in if sec.r else max(H, B) - 3 * t
+            C = 2 * (B - t) * (H - t) * t - 4.5 * (4 - math.pi) * t ** 3
+            lim1, lim2 = 2.45 * math.sqrt(E / fy), 3.07 * math.sqrt(E / fy)
+            ht = h / t
+            if ht <= lim1:
+                Fcr = 0.6 * fy
+            elif ht <= lim2:
+                Fcr = 0.6 * fy * lim1 / ht
+            elif ht <= 260:
+                Fcr = 0.458 * math.pi ** 2 * E / ht ** 2
+            else:
+                raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: h/t {ht:.0f} over 260 (AISC 360-16 H3.1)")
+            return Fcr * C
+        if shape in ("Pipe", "Circular") and sec.tw:
+            D, t = sec.t3 * L1, sec.tw * L1
+            a, b = self.model.points.get(frame_obj.point_i), self.model.points.get(frame_obj.point_j)
+            Lm = (math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * L1 if a is not None and b is not None else fe.kin.L)
+            C = math.pi * (D - t) ** 2 * t / 2
+            Fcr = min(max(1.23 * E / (math.sqrt(Lm / D) * (D / t) ** 1.25), 0.60 * E / (D / t) ** 1.5), 0.6 * fy)
+            return Fcr * C
+        tmax = max(sec.tf or 0.0, sec.tw or 0.0) * L1
+        J = sec.J * U.factor("length") ** 4
+        if tmax <= 0 or J <= 0:
+            raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the section's J and plate thickness are needed for the "
+                                            "yield torque")
+        return 0.6 * fy * J / tmax
 
     def _steel_buckling(self, prop, sec, mat, fye, frame_obj, fe) -> float:
         """(23 Dec 2026) The expected buckling strength (N) of a steel P hinge's member: FEMA 273 5.5.2.3 (as

@@ -948,7 +948,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.yield_member.setText(f"Use Yield {f_w}")
         self.use_yd.setText(f"Use Yield {d_w}\n(Steel Objects Only)")
         self.use_yd.setEnabled(not on and not brittle and not alt
-                               and self.dof.currentText() in ("M2", "M3", "P", "V2", "V3"))
+                               and self.dof.currentText() in ("M2", "M3", "P", "V2", "V3", "T"))
         self.p_buck.setVisible(self.dof.currentText() == "P")
         self.p_buck.setEnabled(from_member and not brittle and not alt)
         if not self.use_yd.isEnabled() and self.use_yd.isChecked():
@@ -1473,14 +1473,9 @@ class HingePropertiesDialog(QtWidgets.QDialog):
 HINGE_TYPES = (("Axial P", "P"), ("Shear V2", "V2"), ("Shear V3", "V3"), ("Torsion T", "T"), ("Moment M2", "M2"),
                ("Moment M3", "M3"), ("Interacting M2-M3", "M2-M3"), ("Interacting P-M2", "P-M2"),
                ("Interacting P-M3", "P-M3"), ("Interacting P-M2-M3", "IPMM"),
-               ("Parametric Concrete P-M2-M3", None), ("Parametric Steel P-M2-M3", None),
+               ("Parametric Concrete P-M2-M3", "PARC"), ("Parametric Steel P-M2-M3", "PARS"),
                ("Fiber P-M3", "FPM3"), ("Fiber P-M2-M3", "PMM"))
-HINGE_TYPE_PENDING = {
-    "Parametric Concrete P-M2-M3": "Pending Reference: its sub-windows and definition are not in the ETABS screens "
-                                   "or manuals at hand",
-    "Parametric Steel P-M2-M3": "Pending Reference: its sub-windows and definition are not in the ETABS screens "
-                                "or manuals at hand",
-}
+HINGE_TYPE_PENDING: Dict[str, str] = {}
 
 
 def hinge_type_text(p: HingeProperty) -> str:
@@ -1531,6 +1526,14 @@ def default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
     has no source read here (steel T; concrete P, V2, V3, T curves) starts from the user curve and says so;
     concrete V2 / V3 still take Use Yield Force (Vc + Vs)."""
     dof = (dof or "M3").upper()
+    if dof in ("PARS", "PARC"):
+        # (24 Dec 2026) the scale factors from each member (deformations too for steel); the rest as
+        # PARAM_DEFAULTS (shape exponents: ETABS's Help; others ours - Codex C5)
+        return HingeProperty(name, dof, list(USER_START["points"]), force_sf=0.0, deformation_sf=1.0,
+                             hysteresis="Isotropic", yield_from_member=True, use_yield_deformation=dof == "PARS",
+                             source_info={"defaults": "parametric: Use Yield Forces" +
+                                          (" and Deformations" if dof == "PARS" else " (deformation SFs to type)"),
+                                          "defaults_kind": kind})
     if dof in INTERACTING_DOFS:
         # (23 Dec 2026) interacting hinges (ETABS's help: steel ASCE 41-13 Eq. 9-4 - one P-M plane here, AISC H1
         # for M2-M3 / P-M2-M3 until the ETABS check; concrete ACI 318 with phi 1); the curve in radians:
@@ -1573,14 +1576,22 @@ def default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
     p = HingeProperty(name, dof, list(d["points"]), force_sf=0.0, deformation_sf=1.0,
                       acceptance=tuple(d["acceptance"]), hysteresis="Isotropic", yield_from_member=dof != "T")
     if kind == "steel" and dof == "T":
-        p.yield_from_member, p.force_sf = False, 1.0
-        p.source_info = {"defaults": "steel T: FEMA 273 gives no torsion row - ETABS's user curve; give the "
-                                     "scale factors (ETABS's own: Codex C2)", "defaults_kind": "steel"}
+        p.yield_from_member, p.force_sf = True, 0.0
+        p.source_info = {"defaults": "steel T: Use Yield Torque (AISC 360-16 H3 with Fye); FEMA 273 and ETABS's "
+                                     "defaults give no torsion curve - ETABS's user curve in radians",
+                         "defaults_kind": "steel"}
     elif kind in ("concrete", "dpt"):
         if dof in ("V2", "V3"):
-            p.source_info = {"defaults": "concrete V: Vy = Vc + Vs of the member's ties (ETABS's help); its "
-                                         "ATC-40 Table 9-12 curve is pending (Codex C2) - ETABS's user curve, "
-                                         "deformation SF to give", "defaults_kind": kind}
+            # (24 Dec 2026, ETABS's help - Default For Added Hinges, concrete shear: Vy = 2 As sqrt(f'c) + fy Asv
+            # d; C, D, E from ATC-40 Table 9.12 item 2, the average of the two rows "conventional longitudinal
+            # reinforcement" with "conforming transverse reinforcement" - d (0.018 + 0.012) / 2, e (0.030 +
+            # 0.020) / 2, c (0.60 + 0.30) / 2 - and 10 % hardening)
+            p.points = [(0.0, 1.0), (0.015, 1.1), (0.015, 0.45), (0.025, 0.45)]
+            p.acceptance = None
+            p.hysteresis = "Takeda"
+            p.source_info = {"defaults": "concrete V: Vy = Vc + Vs of the member's ties; ATC-40 Table 9.12 item 2, "
+                                         "conforming rows averaged (d 0.015, e 0.025, c 0.45), 10% hardening - the "
+                                         "deformation SF as ETABS (Codex D4)", "defaults_kind": kind}
         else:
             p.yield_from_member, p.force_sf = False, 1.0
             p.source_info = {"defaults": f"concrete {dof}: pending (ETABS's values: Codex C2) - ETABS's user "
@@ -1894,6 +1905,151 @@ class InteractingHingeDialog(QtWidgets.QDialog):
         super().accept()
 
 
+class ParametricHingeDialog(QtWidgets.QDialog):
+    """(24 Dec 2026, ETABS's Hinge Property Data for a Parametric Steel / Concrete P-M2-M3 Hinge and its forms -
+    own layout, in tabs) scale factors (Use Yield Forces / Deformations), yield surface shape, force -
+    deformation (e-p-p or trilinear, strength loss), cyclic degradation and deformation capacities."""
+
+    TIPS = {"aT2": "1.5 to 3.0", "aC2": "1.5 to 3.0", "aT3": "1.5 to 3.0", "aC3": "1.5 to 3.0",
+            "beta": "1.1 to 3.0", "gamma": "1.1 to 3.0"}
+
+    def __init__(self, doc, parent, name: str, props: Dict[str, HingeProperty]):
+        super().__init__(parent)
+        from ..engine.nonlinear.pmm_hinge import PARAM_DEFAULTS
+        self.p = props[name]
+        self.steel = self.p.dof.upper() == "PARS"
+        par = dict(PARAM_DEFAULTS)
+        par.update(self.p.par or {})
+        self.par = par
+        U = doc.model.units
+        fu, mu, lu = U.label("force"), U.label("moment"), U.label("length")
+        self.setWindowTitle(f"Parametric {'Steel' if self.steel else 'Concrete'} P-M2-M3 Hinge - {name}")
+        v = QtWidgets.QVBoxLayout(self)
+        tabs = self.tabs = QtWidgets.QTabWidget()
+        v.addWidget(tabs)
+        self.w: Dict[str, QtWidgets.QWidget] = {}
+
+        def page(title):
+            wdg = QtWidgets.QWidget()
+            f = QtWidgets.QFormLayout(wdg)
+            tabs.addTab(wdg, title)
+            return f
+
+        def num(form, key, label, lo=0.0, hi=1e12, dec=4, tip=""):
+            s = _dspin(lo, hi, dec, tip, width=110)
+            s.setValue(float(par.get(key, 0.0) or 0.0))
+            form.addRow(label, s)
+            self.w[key] = s
+            return s
+
+        def combo(form, key, label, items):
+            c = QtWidgets.QComboBox()
+            for t, d in items:
+                c.addItem(t, d)
+            c.setCurrentIndex(max(c.findData(par.get(key)), 0))
+            form.addRow(label, c)
+            self.w[key] = c
+            return c
+        # ---- scale factors
+        f = page("Scale factors")
+        self.use_f = QtWidgets.QCheckBox("Use Yield Forces (from each member)")
+        self.use_f.setChecked(bool(self.p.yield_from_member))
+        f.addRow(self.use_f)
+        for k, lab, un in (("sf_Pt", "Tension", fu), ("sf_Pc", "Compression", fu), ("sf_M2", "Bending, axis 2", mu),
+                           ("sf_M3", "Bending, axis 3", mu)):
+            num(f, k, f"{lab} [{un}]")
+        self.use_d = QtWidgets.QCheckBox("Use Yield Deformations (steel only)")
+        self.use_d.setChecked(bool(self.p.use_yield_deformation) and self.steel)
+        self.use_d.setEnabled(self.steel)
+        f.addRow(self.use_d)
+        for k, lab, un in (("dsf_Pt", "Tension", lu), ("dsf_Pc", "Compression", lu), ("dsf_M2", "Bending, axis 2", "rad"),
+                           ("dsf_M3", "Bending, axis 3", "rad")):
+            num(f, k, f"{lab} [{un}]", dec=6)
+        # ---- yield surface
+        f = page("Yield surface")
+        for k, lab in (("aT2", "Alpha T2 (tension, P-M2)"), ("aC2", "Alpha C2 (compression, P-M2)"),
+                       ("aT3", "Alpha T3 (tension, P-M3)"), ("aC3", "Alpha C3 (compression, P-M3)"),
+                       ("beta", "Beta (M exponent, P-M)"), ("gamma", "Gamma (M exponent, M2-M3)")):
+            num(f, k, lab, 1.0, 10.0, 3, self.TIPS[k])
+        if not self.steel:
+            num(f, "pb", "Balance point P / Comp SF", 0.0, 0.999, 3, "0 to under 1")
+        # ---- force - deformation
+        f = page("Force - deformation")
+        combo(f, "curve", "Curve shape", (("Elastic perfectly plastic", "epp"), ("Trilinear", "trilinear")))
+        loss = (("None", "none"), ("Independent of P", "independent")) + \
+            ((("Dependent on P", "dependent"),) if self.steel else ())
+        combo(f, "loss", "Strength loss (M2, M3)", loss)
+        num(f, "u", "U / B", 1.0, 100.0, 3)
+        num(f, "dB_axial", "D / B, axial", 0.0, 1.0, 3)
+        num(f, "dB_bend", "D / B, bending", 0.0, 1.0, 3)
+        for k, lab in (("uT", "U, tension"), ("uC", "U, compression"), ("u2", "U, bending 2"), ("u3", "U, bending 3"),
+                       ("c2", "C, bending 2"), ("c3", "C, bending 3"), ("dc", "D / C, bending"),
+                       ("eT", "E, tension"), ("eC", "E, compression"), ("e2", "E, bending 2"),
+                       ("e3", "E, bending 3")):
+            num(f, k, lab + " (/SF)", 0.0, 1e6, 4)
+        if self.steel:
+            for k, lab in (("PU", "P upper / Comp SF"), ("PL", "P lower / Comp SF"), ("dB_axial_L", "D / B axial at PL"),
+                           ("dB_bend_L", "D / B bending at PL"), ("c2L", "C bending 2 at PL (/SF)"),
+                           ("c3L", "C bending 3 at PL (/SF)"), ("dcL", "D / C at PL")):
+                num(f, k, lab, 0.0, 1e6, 4)
+        # ---- cyclic
+        f = page("Cyclic degradation")
+        combo(f, "cyclic", "Option", (("None", "none"), ("Based on B, U, C, D, E", "bucde"), ("User defined", "user")))
+        self.cyc = []
+        defs, fac = list(par.get("cyc_defs", [0, 0, 0, 0, 0])), list(par.get("cyc_f", [1, 1, 1, 1, 1]))
+        for k, lab in enumerate(("B", "1", "2", "3", "E")):
+            d = _dspin(0.0, 1e6, 4, "bending deformation / SF", width=90)
+            e = _dspin(0.0, 1.0, 3, "energy degradation factor", width=70)
+            d.setValue(float(defs[k]) if k < len(defs) else 0.0)
+            e.setValue(float(fac[k]) if k < len(fac) else 1.0)
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(d)
+            row.addWidget(e)
+            f.addRow(f"Point {lab}: deformation / SF, factor", row)
+            self.cyc.append((d, e))
+        # ---- capacities
+        f = page("Capacities")
+        for k, lab in (("io", "IO, bending 3 (/SF)"), ("ls", "LS, bending 3 (/SF)"), ("cp", "CP, bending 3 (/SF)"),
+                       ("ratio2", "Axis 2 / axis 3 capacity")):
+            num(f, k, lab, 0.0, 1e6, 4)
+        note = QtWidgets.QLabel("Interaction by the CSI technical note's surfaces; isotropic, Mroz trilinear.")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.use_f.toggled.connect(self._shown)
+        self.use_d.toggled.connect(self._shown)
+        self._shown()
+        self.resize(520, 560)
+
+    def _shown(self, *_):
+        for k in ("sf_Pt", "sf_Pc", "sf_M2", "sf_M3"):
+            self.w[k].setEnabled(not self.use_f.isChecked())
+        for k in ("dsf_Pt", "dsf_Pc", "dsf_M2", "dsf_M3"):
+            self.w[k].setEnabled(not self.use_d.isChecked())
+
+    def accept(self):
+        par = {}
+        for k, w in self.w.items():
+            par[k] = w.currentData() if isinstance(w, QtWidgets.QComboBox) else w.value()
+        par["cyc_defs"] = [d.value() for d, _e in self.cyc]
+        par["cyc_f"] = [e.value() for _d, e in self.cyc]
+        for k in ("aT2", "aC2", "aT3", "aC3", "beta", "gamma"):
+            if par[k] <= 1.0:
+                QtWidgets.QMessageBox.warning(self, self.windowTitle(), f"{k} must be over 1.")
+                return
+        p = self.p
+        p.par = par
+        p.yield_from_member = self.use_f.isChecked()
+        p.use_yield_deformation = self.use_d.isChecked() and self.steel
+        p.hysteresis = "Isotropic"
+        if p.generated:
+            p.generated = ""
+        super().accept()
+
+
 class UserSurfaceDialog(QtWidgets.QDialog):
     """(23 Dec 2026, ETABS's Interaction Surface Data, own layout) the user surface: curves of (P, M2, M3)
     points, ordered from the most compressive P to the most tensile (tension +); all curves with as many
@@ -2080,7 +2236,9 @@ class HingeTypeDialog(QtWidgets.QDialog):
     def modify(self):
         self._rename()
         if self.ld.props[self.prop_name].is_interacting:
-            InteractingHingeDialog(self.ld.doc, self, self.prop_name, self.ld.props).exec()
+            cls = ParametricHingeDialog if self.ld.props[self.prop_name].dof in ("PARS", "PARC") \
+                else InteractingHingeDialog
+            cls(self.ld.doc, self, self.prop_name, self.ld.props).exec()
             return
         HingePropertiesDialog(self.ld.doc, self, edit=self.prop_name, props=self.ld.props).exec()
 
@@ -2259,7 +2417,8 @@ class HingeListDialog(QtWidgets.QDialog):
     def _edit(self, name) -> bool:
         before = copy.deepcopy(self.props.get(name))
         if self.props[name].is_interacting:
-            d = InteractingHingeDialog(self.doc, self, name, self.props)
+            cls = ParametricHingeDialog if self.props[name].dof in ("PARS", "PARC") else InteractingHingeDialog
+            d = cls(self.doc, self, name, self.props)
         else:
             d = HingePropertiesDialog(self.doc, self, selected=self.selected, edit=name, props=self.props)
         if d.exec() == QtWidgets.QDialog.Accepted:

@@ -911,9 +911,32 @@ class ElasticHingeFrame(NLFrame):
                         break
                     Jc = self._kmat(kh)[sl, sl] + BKB[sl, sl]
                     try:
-                        h[sl] = h[sl] - np.linalg.solve(Jc, gc)
+                        dh = np.linalg.solve(Jc, gc)
                     except np.linalg.LinAlgError:
                         break
+                    # (a line search: the block's equations are the gradient of a convex energy (Kmat + BKB is its
+                    # Hessian on each piece); a surface of many facets - a sampled one - makes the plain step jump
+                    # between vertices around an edge, so the step length is where the slope along dh vanishes)
+                    def slope(t):
+                        hh = h.copy()
+                        hh[sl] = h[sl] - t * dh
+                        return float(self._residual(v, hh)[0][sl] @ dh)
+                    t = 1.0
+                    if slope(1.0) < 0.0:
+                        lo, hi, flo, fhi = 0.0, 1.0, float(gc @ dh), slope(1.0)
+                        for _ls in range(40):
+                            t = lo + flo * (hi - lo) / (flo - fhi) if flo != fhi else 0.5 * (lo + hi)
+                            t = min(max(t, lo + 0.05 * (hi - lo)), hi - 0.05 * (hi - lo))
+                            ft = slope(t)
+                            if abs(ft) <= 1e-12 * abs(float(gc @ dh)):
+                                break
+                            if ft > 0.0:
+                                lo, flo = t, ft
+                            else:
+                                hi, fhi = t, ft
+                            if hi - lo <= 1e-12:
+                                break
+                    h[sl] = h[sl] - t * dh
             g, f, kh, qel = self._residual(v, h)
             scale = np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0
             if np.abs(g).max() <= 1e-10 * scale:
