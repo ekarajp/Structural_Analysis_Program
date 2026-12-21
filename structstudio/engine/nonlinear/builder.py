@@ -164,6 +164,8 @@ class NonlinearBuilder:
                 raise ModelError("PMM_HINGE", f"Hinge {prop.name}: a P-M2-M3 hinge needs a fiber section")
             else:
                 sec[end] = self.fiber_section(prop.fiber_section, fe)
+            if prop.dof.upper() == "FPM3":  # (CSI Fiber P-M3: P and M3 from the fibers, M2 elastic)
+                sec[end] = sec[end].pm3(el.E * el.I22)
             lpe = prop.hinge_length * L
             rule = getattr(prop, "hinge_length_rule", "") or ""
             if rule:
@@ -176,7 +178,8 @@ class NonlinearBuilder:
                 depth = (fs.t3 * L) if fs is not None and getattr(fs, "t3", None) else 0.1 * Lf
                 lpe = 0.5 * depth
             lp[end] = lpe
-            info.append({"end": end, "name": prop.name, "acceptance": prop.acceptance, "lp_note": info_note})
+            info.append({"end": end, "name": prop.name, "acceptance": prop.acceptance, "lp_note": info_note,
+                         "dof": "FPM3" if prop.dof.upper() == "FPM3" else "PMM"})
         if 4.0 * (lp["I"] + lp["J"]) >= 0.9 * Lf:
             f = 0.9 * Lf / (4.0 * (lp["I"] + lp["J"]))
             self.warnings.append(f"Frame {frame_obj.name if frame_obj else el.object}: fiber hinge lengths reduced "

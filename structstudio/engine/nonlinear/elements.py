@@ -455,7 +455,7 @@ class ForceBeamColumn(NLFrame):
                 io, ls, cp = h["acceptance"]
                 pl = st["plastic"]
                 perf = "<IO" if pl <= io else "IO to LS" if pl <= ls else "LS to CP" if pl <= cp else ">CP"
-            out.append({"element": self.id, "dof": "PMM", "end": h["end"], "name": h["name"],
+            out.append({"element": self.id, "dof": h.get("dof", "PMM"), "end": h["end"], "name": h["name"],
                         "deformation": st["deformation"], "force": float(np.hypot(st["M3"], st["M2"])),
                         "plastic_deformation": st["plastic"], "state": "B to C" if st["plastic"] > 1e-5 else "A to B",
                         "performance": perf, "max_deformation": max(h["max"], st["deformation"]), "min_deformation": 0.0,

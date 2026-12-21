@@ -355,7 +355,7 @@ class HingeProperty:
 
     @property
     def is_pmm(self) -> bool:
-        return self.dof.upper().replace("-", "") in ("PMM", "PM2M3", "FIBER")
+        return self.dof.upper().replace("-", "") in ("PMM", "PM2M3", "FIBER", "FPM3")
 
     def _quantities(self):
         if self.curve_kind == "strain":

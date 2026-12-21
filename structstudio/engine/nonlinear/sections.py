@@ -176,7 +176,17 @@ class FiberSection3D(Section3D):
             self.groups.append((mat.clone(len(y)), y, z, A))
         self.e = np.zeros(4)
         self.s = np.zeros(4)
+        # (23 Dec 2026, CSI "Fiber P-M3" hinge) EI about the section's y axis when only P and Mz come from the
+        # fibers (the curvature about y not seen by them; My = EIy ky); None: all from the fibers
+        self.elastic_my: Optional[float] = None
         self.ks = self.initial_stiffness()
+
+    def pm3(self, EIy: float) -> "FiberSection3D":
+        """A copy taking P and Mz from the fibers and My elastic (EIy)."""
+        out = self.copy()
+        out.elastic_my = float(EIy)
+        out.ks = out.initial_stiffness()
+        return out
 
     # ---------------------------------------------------------------- geometry
     @property
@@ -211,11 +221,20 @@ class FiberSection3D(Section3D):
         k[2, 2] = (EA * z * z).sum()
         return k
 
+    def _pm3_one(self, s, k, e):
+        emy = getattr(self, "elastic_my", None)
+        if emy is not None:
+            k[2, :] = 0.0
+            k[:, 2] = 0.0
+            k[2, 2] = emy
+            s[2] = emy * e[2]
+
     def initial_stiffness(self) -> np.ndarray:
         k = np.zeros((4, 4))
         for mat, y, z, A in self.groups:
             k += self._k_from(mat.initial_tangent, y, z, A)
         k[3, 3] = self.GJ
+        self._pm3_one(np.zeros(4), k, np.zeros(4))
         return k
 
     def set_trial(self, e):
@@ -223,8 +242,9 @@ class FiberSection3D(Section3D):
         self.e = e.copy()
         s = np.zeros(4)
         k = np.zeros((4, 4))
+        emy = getattr(self, "elastic_my", None)
         for mat, y, z, A in self.groups:
-            eps = e[0] - y * e[1] + z * e[2]
+            eps = e[0] - y * e[1] + (z * e[2] if emy is None else 0.0)
             mat.set_trial(eps)
             sA = mat.stress * A
             s[0] += sA.sum()
@@ -233,6 +253,7 @@ class FiberSection3D(Section3D):
             k += self._k_from(mat.tangent, y, z, A)
         s[3] = self.GJ * e[3]
         k[3, 3] = self.GJ
+        self._pm3_one(s, k, e)
         self.s, self.ks = s, k
         return s, k
 
@@ -260,6 +281,7 @@ class FiberSection3D(Section3D):
             k += self._k_from(mat.tangent, y, z, A)
         s[3] = self.GJ * self.e[3]
         k[3, 3] = self.GJ
+        self._pm3_one(s, k, self.e)
         self.s, self.ks = s, k
 
     def reset(self):
@@ -514,17 +536,29 @@ class StackedSections:
             self.s, self.ks = s, k
             return s, k
         out = []
+        emy = getattr(self.template, "elastic_my", None)
         for mat, y, z, A, nf in self.groups:
             e0 = np.repeat(e[:, 0], nf)
             kz = np.repeat(e[:, 1], nf)
-            ky = np.repeat(e[:, 2], nf)
+            ky = np.repeat(e[:, 2], nf) if emy is None else 0.0
             mat.set_trial(e0 - y * kz + z * ky)
             out.append((mat.stress, mat.tangent))
         s, k = self._forces(out)
         s[:, 3] = self.GJ * e[:, 3]
         k[:, 3, 3] = self.GJ
+        self._pm3(s, k, e)
         self.s, self.ks = s, k
         return s, k
+
+    def _pm3(self, s, k, e):
+        """Fiber P-M3: My elastic, no coupling with it."""
+        emy = getattr(self.template, "elastic_my", None)
+        if emy is None:
+            return
+        k[:, 2, :] = 0.0
+        k[:, :, 2] = 0.0
+        k[:, 2, 2] = emy
+        s[:, 2] = emy * e[:, 2]
 
     def commit(self):
         if self.fiber:
@@ -540,6 +574,7 @@ class StackedSections:
             s, k = self._forces([(g[0].stress, g[0].tangent) for g in self.groups])
             s[:, 3] = self.GJ * self.e[:, 3]
             k[:, 3, 3] = self.GJ
+            self._pm3(s, k, self.e)
             self.s, self.ks = s, k
         else:
             self.s = np.einsum("nij,nj->ni", self.k0, self.e)

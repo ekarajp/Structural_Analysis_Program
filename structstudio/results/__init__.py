@@ -889,7 +889,7 @@ class Results:
             fq = "force" if x["dof"] in ("P", "V2", "V3") else "moment"
             dq = self.U.factor("length") if x["dof"] in ("P", "V2", "V3") else 1.0
             extra = {}
-            if x["dof"] == "PMM":
+            if x["dof"] in ("PMM", "FPM3"):
                 extra = {"P": x["P"] / self.U.factor("force"), "M2": x["M2"] / self.U.factor("moment"),
                          "M3": x["M3"] / self.U.factor("moment"), "R2": x["R2"], "R3": x["R3"],
                          "HingeLength": x.get("lp", 0.0) / self.U.factor("length")}

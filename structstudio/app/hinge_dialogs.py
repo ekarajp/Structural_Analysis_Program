@@ -13,7 +13,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..design import hinges_dpt1303 as HD
 from ..model.nonlinear import INTERACTING_DOFS, FrameHingeAssignment, HingeProperty
 
-DOFS = ("M3", "M2", "P", "V2", "V3", "T", "PMM")  # (PMM: fiber P-M2-M3, 21 Dec 2026)
+DOFS = ("M3", "M2", "P", "V2", "V3", "T", "PMM", "FPM3")  # (PMM: fiber P-M2-M3, 21 Dec 2026; FPM3: fiber P-M3)
 # (23 Dec 2026) the hysteresis models the engine has (CSI Analysis Reference Manual, Hysteresis Models; Elastic:
 # nonlinear elastic) and those listed but not done, with why
 HYSTERESIS_TYPES = ("Isotropic", "Kinematic", "Takeda", "Pivot", "Degrading", "Concrete", "BRB Hardening",
@@ -879,7 +879,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
 
     def _shown(self):
         """Which parts show / are typed, from the source, the DOF, the type and the behaviour."""
-        pmm = self.dof.currentText() == "PMM"
+        pmm = self.dof.currentText() in ("PMM", "FPM3")
         self.fgroup.setVisible(pmm)
         if pmm:  # (a fiber hinge: no curve, table, scale factors or brittle behaviour)
             for g in (self.tablegroup, self.sfgroup, self.dgroup, self.agroup, self.bgroup, self.pmgroup,
@@ -1249,10 +1249,10 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         p = self.props[self.current]
         if p.is_interacting:  # (its own window: InteractingHingeDialog; nothing stored from this one)
             return
-        if self.dof.currentText() == "PMM":
+        if self.dof.currentText() in ("PMM", "FPM3"):
             acc = tuple(b.value() for b in self.f_acc)
             sec = self.f_sec.currentData() or ""
-            new = dict(dof="PMM", fiber_section=sec or None, fiber_from_member=not sec,
+            new = dict(dof=self.dof.currentText(), fiber_section=sec or None, fiber_from_member=not sec,
                        hinge_length=self.f_lp.value(), hinge_length_rule=(self.f_rule.currentData() or "") if not sec
                        else "", lc_ratio=self.f_lc.value(), fye_ratio=self.f_fye.value(),
                        acceptance=acc if any(acc) else None, acceptance_neg=None,
@@ -1474,13 +1474,13 @@ HINGE_TYPES = (("Axial P", "P"), ("Shear V2", "V2"), ("Shear V3", "V3"), ("Torsi
                ("Moment M3", "M3"), ("Interacting M2-M3", "M2-M3"), ("Interacting P-M2", "P-M2"),
                ("Interacting P-M3", "P-M3"), ("Interacting P-M2-M3", "IPMM"),
                ("Parametric Concrete P-M2-M3", None), ("Parametric Steel P-M2-M3", None),
-               ("Fiber P-M3", None), ("Fiber P-M2-M3", "PMM"))
+               ("Fiber P-M3", "FPM3"), ("Fiber P-M2-M3", "PMM"))
 HINGE_TYPE_PENDING = {
     "Parametric Concrete P-M2-M3": "Pending Reference: its sub-windows and definition are not in the ETABS screens "
                                    "or manuals at hand",
     "Parametric Steel P-M2-M3": "Pending Reference: its sub-windows and definition are not in the ETABS screens "
                                 "or manuals at hand",
-    "Fiber P-M3": "Not done yet as a hinge property (walls: Assign > Shell > Wall Hinge, Fiber P-M3)"}
+}
 
 
 def hinge_type_text(p: HingeProperty) -> str:
@@ -2061,12 +2061,12 @@ class HingeTypeDialog(QtWidgets.QDialog):
         """The property follows the type picked (a new user property: ETABS's defaults)."""
         p = self.ld.props[self.prop_name]
         code = self.kind.currentData()
-        coupled = code == "PMM" or code in INTERACTING_DOFS
+        coupled = code in ("PMM", "FPM3") or code in INTERACTING_DOFS
         self.brittle.setEnabled(not coupled)
         if coupled:
             self.ductile.setChecked(True)
-        if code == "PMM":
-            p.dof = "PMM"
+        if code in ("PMM", "FPM3"):
+            p.dof = code
             p.fiber_from_member = True
             p.table, p.yield_from_member = {}, False
             return
@@ -4124,6 +4124,7 @@ _DOF_WORDS = {"PMM": ("Moment (resultant)", "Rotation"), "M2": ("Moment", "Rotat
               "P": ("Axial force", "Axial deformation"), "V2": ("Shear", "Shear deformation"),
               "V3": ("Shear", "Shear deformation")}
 _DOF_WORDS.update({d: ("Moment (projected)", "Rotation (projected)") for d in INTERACTING_DOFS})
+_DOF_WORDS["FPM3"] = ("Moment (resultant)", "Rotation")
 
 
 class HingeResultsDialog(QtWidgets.QDialog):
@@ -4331,7 +4332,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         fq = "force" if dof in ("P", "V2", "V3") else "moment"
         fk = du.factor(fq) if du else 1.0
         fu = du.label(fq) if du else self.doc.model.units.label(fq)
-        du_ = "rad" if dof in ("M2", "M3", "T", "PMM") + INTERACTING_DOFS else self.doc.model.units.length
+        du_ = "rad" if dof in ("M2", "M3", "T", "PMM", "FPM3") + INTERACTING_DOFS else self.doc.model.units.length
         return du_, fu, fk
 
     def _show_walls(self, name):
@@ -4388,7 +4389,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if self.only.isChecked():
             rows = [r for r in rows if not HC.elastic(r["State"])]
         self.rows = rows
-        rotl = ("M2", "M3", "T", "PMM") + INTERACTING_DOFS
+        rotl = ("M2", "M3", "T", "PMM", "FPM3") + INTERACTING_DOFS
         kinds = {("rot" if r["DOF"] in rotl else "len") for r in rows}
         moments = {("m" if r["DOF"] in rotl else "f") for r in rows}
         one = len(kinds) == 1 and len(moments) == 1 and rows
