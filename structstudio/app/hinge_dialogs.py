@@ -425,9 +425,15 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         # (23 Dec 2026) a steel P hinge's compression side at the buckling strength (FEMA 273 5.5.2.3)
         self.p_buck = QtWidgets.QCheckBox("Compression: Pcr")
         self.p_buck.setToolTip("Use Yield Force in compression: the expected buckling strength (AISC E3, phi 1, "
-                               "Fye, K 1, the frame's length); deformation SF Pcr / (E A / L)")
+                               "Fye, K x the frame's length); deformation SF Pcr / (E A / L)")
         sl.addWidget(self.p_buck, 3, 2, 1, 2)
         self.p_buck.toggled.connect(self._table_changed)
+        # (22 Dec 2026, Codex E1) its effective length factor
+        self.p_k = _dspin(0.1, 10.0, 3, "Effective length factor K of Pcr (both axes); a cantilever: 2.0 in "
+                          "theory", width=60)
+        self.p_k.setValue(1.0)
+        sl.addWidget(self.p_k, 3, 4)
+        self.p_k.valueChanged.connect(self._changed)
         cleft.addWidget(sg)
         # ---- Acceptance Criteria (Plastic Rotation/SF), both sides
         ag = self.agroup = QtWidgets.QGroupBox("Acceptance criteria")
@@ -951,6 +957,8 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                                and self.dof.currentText() in ("M2", "M3", "P", "V2", "V3", "T"))
         self.p_buck.setVisible(self.dof.currentText() == "P")
         self.p_buck.setEnabled(from_member and not brittle and not alt)
+        self.p_k.setVisible(self.dof.currentText() == "P")
+        self.p_k.setEnabled(from_member and not brittle and not alt and self.p_buck.isChecked())
         if not self.use_yd.isEnabled() and self.use_yd.isChecked():
             self.use_yd.setChecked(False)
         yd = self.use_yd.isChecked()
@@ -1170,6 +1178,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.use_yd.setChecked(bool(getattr(p, "use_yield_deformation", False)))
         self.yfac.setValue(float(getattr(p, "yield_factor", 1.0) or 1.0))
         self.p_buck.setChecked(getattr(p, "compression_yield", "") == "buckling")
+        self.p_k.setValue(float(getattr(p, "buckling_k", 1.0) or 1.0))
         self.show_acc.setChecked(bool(getattr(p, "show_acceptance", True)))
         self.residual.setValue(p.residual or 0.0)
         (self.after_drop if p.drop_after_e else self.after_extra).setChecked(True)
@@ -1290,7 +1299,8 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                    use_yield_deformation=self.use_yd.isChecked() and not brittle, hyst_params=hp,
                    yield_factor=self.yfac.value(), show_acceptance=self.show_acc.isChecked(),
                    compression_yield="buckling" if (self.p_buck.isChecked() and self.dof.currentText() == "P"
-                                                    and not brittle) else "")
+                                                    and not brittle) else "",
+                   buckling_k=self.p_k.value())
         if brittle:
             acc = tuple(b.value() for b in self.bf_acc)
             by_force = self.bf_by_force.isChecked()
@@ -1519,7 +1529,39 @@ ATC40_CONCRETE_M = dict(points=[(0.0, 1.0), (0.02, 1.1), (0.02, 0.2), (0.035, 0.
 USER_START = dict(points=[(0.0, 1.0), (0.015, 1.1), (0.015, 0.2), (0.025, 0.2)], acceptance=(0.003, 0.012, 0.015))
 
 
-def default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
+def _si_scale(units, q: str, si: float) -> float:
+    """``si`` (SI) in the model's units of quantity ``q``."""
+    return si / units.factor(q)
+
+
+def default_hinge(name: str, kind: str, dof: str = "M3", units=None) -> HingeProperty:
+    """(22 Dec 2026) As _default_hinge, the typed scale factors of the user curves the same physical values in
+    any units (Codex E2: 1 model unit was 1 m in kN m models, 1 mm in N mm): forces 1 kN (1 kN m), deformations
+    1 mm (1 rad) - placeholders to set, no engineering source; the parametric hinges' deformation SFs 1 mm and
+    1 rad in place of 0.  Without ``units``: as before (1 model unit)."""
+    p = _default_hinge(name, kind, dof)
+    if units is None:
+        return p
+    d = p.dof.upper()
+    if d in ("PARS", "PARC"):
+        par = dict(p.par or {})
+        for k, q, si in (("dsf_Pt", "length", 1e-3), ("dsf_Pc", "length", 1e-3), ("dsf_M2", None, 1.0),
+                         ("dsf_M3", None, 1.0)):
+            if not par.get(k):
+                par[k] = _si_scale(units, q, si) if q else si
+        p.par = par
+        return p
+    if d in INTERACTING_DOFS or d in ("PMM", "FPM3") or p.table:
+        return p
+    trans = d in ("P", "V2", "V3")
+    if not p.use_yield_deformation and p.deformation_sf == 1.0 and trans:
+        p.deformation_sf = _si_scale(units, "length", 1e-3)
+    if not p.yield_from_member and p.force_sf == 1.0:
+        p.force_sf = _si_scale(units, "force" if trans else "moment", 1e3)
+    return p
+
+
+def _default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
     """(23 Dec 2026) A new property's starting values by the defaults picked and its DOF (ETABS's Default For
     Added Hinges): "steel" FEMA 273 (FEMA273_STEEL; Use Yield Force and Deformation, Kinematic), "concrete"
     ATC-40 for M2 / M3 (yield moment of each member's bars, Takeda), "user" ETABS's own starting curve.  What
@@ -1592,6 +1634,12 @@ def default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
             p.source_info = {"defaults": "concrete V: Vy = Vc + Vs of the member's ties; ATC-40 Table 9.12 item 2, "
                                          "conforming rows averaged (d 0.015, e 0.025, c 0.45), 10% hardening - the "
                                          "deformation SF as ETABS (Codex D4)", "defaults_kind": kind}
+        elif dof == "P":
+            # (22 Dec 2026, Codex E2) Use Yield Force from the member: tension As fy, compression Po (ACI 318-19
+            # 22.4.3.1, 22.4.2.2); the user curve; the displacement SF to set (1 mm here)
+            p.yield_from_member, p.force_sf = True, 0.0
+            p.source_info = {"defaults": "concrete P: Use Yield Force - tension As fy, compression Po (ACI 318-19 "
+                                         "22.4); ETABS's user curve; set the displacement SF", "defaults_kind": kind}
         else:
             p.yield_from_member, p.force_sf = False, 1.0
             p.source_info = {"defaults": f"concrete {dof}: pending (ETABS's values: Codex C2) - ETABS's user "
@@ -1920,8 +1968,13 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         self.steel = self.p.dof.upper() == "PARS"
         par = dict(PARAM_DEFAULTS)
         par.update(self.p.par or {})
-        self.par = par
         U = doc.model.units
+        # (22 Dec 2026, Codex E1 C0) no deformation SF yet: 1 mm and 1 rad (a placeholder - 0 cannot be analysed)
+        for k, q, si in (("dsf_Pt", "length", 1e-3), ("dsf_Pc", "length", 1e-3), ("dsf_M2", None, 1.0),
+                         ("dsf_M3", None, 1.0)):
+            if not par.get(k):
+                par[k] = si / U.factor(q) if q else si
+        self.par = par
         fu, mu, lu = U.label("force"), U.label("moment"), U.label("length")
         self.setWindowTitle(f"Parametric {'Steel' if self.steel else 'Concrete'} P-M2-M3 Hinge - {name}")
         v = QtWidgets.QVBoxLayout(self)
@@ -1958,6 +2011,20 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         for k, lab, un in (("sf_Pt", "Tension", fu), ("sf_Pc", "Compression", fu), ("sf_M2", "Bending, axis 2", mu),
                            ("sf_M3", "Bending, axis 3", mu)):
             num(f, k, f"{lab} [{un}]")
+        if self.steel:
+            # (22 Dec 2026, Codex E1) the compression SF at the member's buckling strength
+            self.pcr = QtWidgets.QCheckBox("Compression: Pcr")
+            self.pcr.setToolTip("Use Yield Forces in compression: the expected buckling strength (AISC E3, phi 1, "
+                                "Fye, K x the frame's length); off: A Fye (ASCE 41-13 Eq. 9-4, Pye)")
+            self.pcr.setChecked(getattr(self.p, "compression_yield", "") == "buckling")
+            self.kbuck = _dspin(0.1, 10.0, 3, "Effective length factor K (both axes); a cantilever: 2.0 in theory")
+            self.kbuck.setValue(float(getattr(self.p, "buckling_k", 1.0) or 1.0))
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(self.pcr)
+            row.addWidget(QtWidgets.QLabel("K"))
+            row.addWidget(self.kbuck)
+            row.addStretch(1)
+            f.addRow(row)
         self.use_d = QtWidgets.QCheckBox("Use Yield Deformations (steel only)")
         self.use_d.setChecked(bool(self.p.use_yield_deformation) and self.steel)
         self.use_d.setEnabled(self.steel)
@@ -1972,7 +2039,8 @@ class ParametricHingeDialog(QtWidgets.QDialog):
                        ("beta", "Beta (M exponent, P-M)"), ("gamma", "Gamma (M exponent, M2-M3)")):
             num(f, k, lab, 1.0, 10.0, 3, self.TIPS[k])
         if not self.steel:
-            num(f, "pb", "Balance point P / Comp SF", 0.0, 0.999, 3, "0 to under 1")
+            num(f, "pb", "Balance point P / Comp SF", 0.0, 0.999, 3,
+                "0 to under 1; with Use Yield Forces: the section's balanced point")
         # ---- force - deformation
         f = page("Force - deformation")
         combo(f, "curve", "Curve shape", (("Elastic perfectly plastic", "epp"), ("Trilinear", "trilinear")))
@@ -2009,9 +2077,33 @@ class ParametricHingeDialog(QtWidgets.QDialog):
             self.cyc.append((d, e))
         # ---- capacities
         f = page("Capacities")
+        combo(f, "cap", "Option", (("Independent of P" + ("" if self.steel else " and V"), "independent"),
+                                   ("Dependent on P" + ("" if self.steel else " and V"), "dependent")))
         for k, lab in (("io", "IO, bending 3 (/SF)"), ("ls", "LS, bending 3 (/SF)"), ("cp", "CP, bending 3 (/SF)"),
                        ("ratio2", "Axis 2 / axis 3 capacity")):
             num(f, k, lab, 0.0, 1e6, 4)
+        # (22 Dec 2026, Codex E4) dependent on P (and V): the columns at PU / PL (and VU / VL), compression +
+        for k, lab in (("capPU", "P upper, PU"), ("capPL", "P lower, PL")) + \
+                (() if self.steel else (("capVU", "V upper, VU"), ("capVL", "V lower, VL"))):
+            num(f, k, f"{lab} [{fu}]", -1e12, 1e12, 3, "compression +" if k[3] == "P" else "the end shear")
+        heads = ["at PU", "at PL"] if self.steel else ["PU, VU", "PU, VL", "PL, VU", "PL, VL"]
+        dep = list(par.get("cap_dep") or [])
+        grid = QtWidgets.QGridLayout()
+        for c, h in enumerate(heads):
+            grid.addWidget(QtWidgets.QLabel(h), 0, c + 1)
+        self.capd = []
+        for r, lv in enumerate(("IO", "LS", "CP")):
+            grid.addWidget(QtWidgets.QLabel(lv), r + 1, 0)
+        for c in range(len(heads)):
+            col = []
+            for r, key in enumerate(("io", "ls", "cp")):
+                sp = _dspin(0.0, 1e6, 4, "deformation / SF, bending 3", width=70)
+                sp.setValue(float(dep[c][r]) if c < len(dep) and r < len(dep[c]) else float(par[key]))
+                grid.addWidget(sp, r + 1, c + 1)
+                col.append(sp)
+            self.capd.append(col)
+        f.addRow(grid)
+        self.w["cap"].currentIndexChanged.connect(self._shown)
         note = QtWidgets.QLabel("Interaction by the CSI technical note's surfaces; isotropic, Mroz trilinear.")
         note.setWordWrap(True)
         v.addWidget(note)
@@ -2021,6 +2113,8 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         v.addWidget(bb)
         self.use_f.toggled.connect(self._shown)
         self.use_d.toggled.connect(self._shown)
+        if self.steel:
+            self.pcr.toggled.connect(self._shown)
         self._shown()
         self.resize(520, 560)
 
@@ -2029,6 +2123,21 @@ class ParametricHingeDialog(QtWidgets.QDialog):
             self.w[k].setEnabled(not self.use_f.isChecked())
         for k in ("dsf_Pt", "dsf_Pc", "dsf_M2", "dsf_M3"):
             self.w[k].setEnabled(not self.use_d.isChecked())
+        dep = self.w["cap"].currentData() == "dependent" if "cap" in self.w else False
+        for k in ("capPU", "capPL", "capVU", "capVL"):
+            if k in self.w:
+                self.w[k].setEnabled(dep)
+        for k in ("io", "ls", "cp"):
+            if k in self.w:
+                self.w[k].setEnabled(not dep)
+        for col in getattr(self, "capd", []):
+            for sp in col:
+                sp.setEnabled(dep)
+        if self.steel:
+            self.pcr.setEnabled(self.use_f.isChecked())
+            self.kbuck.setEnabled(self.use_f.isChecked() and self.pcr.isChecked())
+        elif "pb" in self.w:
+            self.w["pb"].setEnabled(not self.use_f.isChecked())  # (from the section's balanced point)
 
     def accept(self):
         par = {}
@@ -2036,14 +2145,34 @@ class ParametricHingeDialog(QtWidgets.QDialog):
             par[k] = w.currentData() if isinstance(w, QtWidgets.QComboBox) else w.value()
         par["cyc_defs"] = [d.value() for d, _e in self.cyc]
         par["cyc_f"] = [e.value() for _d, e in self.cyc]
+        par["cap_dep"] = [[sp.value() for sp in col] for col in self.capd]
+        if par["cap"] == "dependent":
+            for col in par["cap_dep"]:
+                if not col[0] <= col[1] <= col[2]:
+                    QtWidgets.QMessageBox.warning(self, self.windowTitle(), "Capacities: IO <= LS <= CP in each column.")
+                    return
         for k in ("aT2", "aC2", "aT3", "aC3", "beta", "gamma"):
             if par[k] <= 1.0:
                 QtWidgets.QMessageBox.warning(self, self.windowTitle(), f"{k} must be over 1.")
                 return
+        # (22 Dec 2026, Codex E1 C0) scale factors over 0 - the analysis cannot use 0
+        names = {"Pt": "Tension", "Pc": "Compression", "M2": "Bending, axis 2", "M3": "Bending, axis 3"}
+        bad = []
+        if not self.use_f.isChecked():
+            bad += [f"force SF, {names[k[3:]]}" for k in ("sf_Pt", "sf_Pc", "sf_M2", "sf_M3") if par[k] <= 0]
+        if not (self.use_d.isChecked() and self.steel):
+            bad += [f"deformation SF, {names[k[4:]]}" for k in ("dsf_Pt", "dsf_Pc", "dsf_M2", "dsf_M3")
+                    if par[k] <= 0]
+        if bad:
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), "Must be over 0:\n" + "\n".join(bad))
+            return
         p = self.p
         p.par = par
         p.yield_from_member = self.use_f.isChecked()
         p.use_yield_deformation = self.use_d.isChecked() and self.steel
+        if self.steel:
+            p.compression_yield = "buckling" if self.pcr.isChecked() else ""
+            p.buckling_k = self.kbuck.value()
         p.hysteresis = "Isotropic"
         if p.generated:
             p.generated = ""
@@ -2227,7 +2356,8 @@ class HingeTypeDialog(QtWidgets.QDialog):
             p.table, p.yield_from_member = {}, False
             return
         if self.defaults and code != p.dof:
-            p = self.ld.props[self.prop_name] = default_hinge(self.prop_name, self.defaults, code)
+            p = self.ld.props[self.prop_name] = default_hinge(self.prop_name, self.defaults, code,
+                                                              self.ld.doc.model.units)
         p.dof = code
         p.behavior = "brittle" if self.brittle.isChecked() else "ductile"
         if p.table and code not in ("M2", "M3"):
@@ -2441,7 +2571,7 @@ class HingeListDialog(QtWidgets.QDialog):
         if dd.exec() != QtWidgets.QDialog.Accepted:
             return None
         n = self._new_name("FH")
-        self.props[n] = default_hinge(n, dd.choice())
+        self.props[n] = default_hinge(n, dd.choice(), units=self.doc.model.units)
         before = copy.deepcopy(self.props)
         d = HingeTypeDialog(self, n, defaults=dd.choice())
         if d.exec() != QtWidgets.QDialog.Accepted:

@@ -157,7 +157,11 @@ def generated(model, am, asm) -> List[dict]:
                     ch = b.coupled_hinge(prop, asm.frames[t["element"]], t["end"], fr)
                     if hasattr(ch, "par"):
                         row["note"] = (f"parametric {ch.kind}: Pt {ch.sf['Pt']:.6g}, Pc {ch.sf['Pc']:.6g} N, M2 "
-                                       f"{ch.sf['M2']:.6g}, M3 {ch.sf['M3']:.6g} N m")
+                                       f"{ch.sf['M2']:.6g}, M3 {ch.sf['M3']:.6g} N m"
+                                       + (f", PB {ch.par['pb']:.4g} Pc" if ch.kind == "concrete" else "")
+                                       + (f" (Pc: Pcr, K {getattr(prop, 'buckling_k', 1.0):g})"
+                                          if ch.kind == "steel" and getattr(prop, "compression_yield", "")
+                                          == "buckling" and prop.yield_from_member else ""))
                     else:
                         row["note"] = (f"interacting: surface {ch.surface.name}, ref P {ch.surface.ref[0]:.6g} N, "
                                        f"M2 {ch.surface.ref[1]:.6g}, M3 {ch.surface.ref[2]:.6g} N m")

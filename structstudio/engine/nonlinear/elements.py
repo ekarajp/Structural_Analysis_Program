@@ -1037,9 +1037,15 @@ class ElasticHingeFrame(NLFrame):
             d = s * h
             hg.max_def = max(hg.max_def, d)
             hg.min_def = min(hg.min_def, d)
+        pl = getattr(self, "pl", None)
         for ch_, sl in zip(self.chinges, self._cslices):
             ch_.set_trial(self.csgn[sl] * self.Th[sl])
             ch_.commit()
+            if pl is not None and len(pl) >= 12:
+                # (22 Dec 2026) the member's end shear at the hinge (resultant of V2, V3) - capacities that
+                # depend on V (parametric concrete hinges)
+                o = 0 if ch_.end == "I" else 6
+                ch_.V = float(np.hypot(pl[o + 1], pl[o + 2]))
         self.Ch = self.Th.copy()
         self.Cv = self.v.copy()
         self._commit_ext = [(hg.max_def, hg.min_def) for hg in self.hinges]

@@ -40,24 +40,46 @@ def _walk(h, path):
     return out
 
 
+def _on(h, z):
+    """f of the formula's surface at the normalised point z (0 on it)."""
+    return h.fz(np.array(z, float))[0]
+
+
 def test_steel_surface_equations():
+    # (changed on purpose 22 Dec 2026: the hinge's surface function is fz now (the smooth gauge was removed);
+    # the same points, f 0 on the surface - |x| is rounded within eps^2 / 2 = 5e-7 of the axes)
     h = ParametricHinge("I", {}, SF, DSF, kh=(1e9, 1e8, 1e8))
     # P-M plane: (P/PY0)^2 + (M/MY0)^1.1 = 1; M2-M3: (M2/M2Y)^1.4 + (M3/M3Y)^1.4 = 1 (Help's defaults)
     p = 0.5
     m = (1 - p ** 2.0) ** (1 / 1.1)
-    assert h.gauge(np.array([p, 0.0, m])) == pytest.approx(1.0, rel=1e-9)
-    assert h.gauge(np.array([-p, m, 0.0])) == pytest.approx(1.0, rel=1e-9)
+    assert _on(h, [p, 0.0, m]) == pytest.approx(0.0, abs=1e-5)
+    assert _on(h, [-p, m, 0.0]) == pytest.approx(0.0, abs=1e-5)
     a = 0.5 ** (1 / 1.4)
-    assert h.gauge(np.array([0.0, a, a])) == pytest.approx(1.0, rel=1e-9)
+    assert _on(h, [0.0, a, a]) == pytest.approx(0.0, abs=1e-5)
 
 
 def test_concrete_surface_about_the_balance_point():
+    # (changed on purpose 22 Dec 2026: fz in place of the removed gauge, as above)
     h = ParametricHinge("I", {"pb": 0.4}, SF, DSF, kh=(1e9, 1e8, 1e8), kind="concrete")
     # (|P - PB| / (PY0 - PB))^2 + (M / MY0)^1.1 = 1, PB = -0.4 Pc: full M at PB, none at Pt and -Pc
-    assert h.gauge(np.array([-0.4, 0.0, 1.0])) == pytest.approx(1.0, rel=1e-9)
+    assert _on(h, [-0.4, 0.0, 1.0]) == pytest.approx(0.0, abs=1e-5)
     w = (0.2 + 0.4) / (1.0 + 0.4)
-    assert h.gauge(np.array([0.2, 0.0, (1 - w ** 2) ** (1 / 1.1)])) == pytest.approx(1.0, rel=1e-9)
-    assert h.gauge(np.array([1.0, 0.0, 0.0])) == pytest.approx(1.0, rel=1e-6)
+    assert _on(h, [0.2, 0.0, (1 - w ** 2) ** (1 / 1.1)]) == pytest.approx(0.0, abs=1e-5)
+    assert h.fz(np.array([1.001, 0.0, 0.0])) is None  # (past PY0 in tension: outside the surface)
+
+
+def test_concrete_surface_when_tension_and_compression_differ():
+    """22 Dec 2026 (Codex E1 C1): |P - PB| / (PY0 - PB) in forces when Pt != Pc.  Pt 1000, Pc 5000, PB 0.4 Pc =
+    2000 N in compression: at P = 0, w = 2000 / (2000 + 1000) = 2/3; at P = -1000 (between PB and 0),
+    w = 1000 / 3000; at P = +500, w = 2500 / 3000.  (Before: the tension side was measured in Pt units against
+    PB in Pc units - w 0.286 at P = 0.)"""
+    sf = dict(Pt=1000.0, Pc=5000.0, M2=50.0, M3=100.0)
+    h = ParametricHinge("I", {"pb": 0.4}, sf, DSF, kh=(1e9, 1e8, 1e8), kind="concrete")
+    for P, w in ((0.0, 2 / 3), (-1000.0, 1 / 3), (500.0, 2.5 / 3), (-3500.0, 1.5 / 3)):
+        m = (1 - w ** 2) ** (1 / 1.1)
+        z0 = P / sf["Pc"]  # (concrete: normalised by Pc both ways)
+        # (|x| is rounded within eps^2 / 2 = 5e-7 at the balance point: f within 1e-4 here)
+        assert _on(h, [z0, 0.0, m]) == pytest.approx(0.0, abs=1e-4), P
 
 
 def test_trilinear_mroz_hardening_and_reversal():
@@ -126,10 +148,12 @@ def test_steel_parametric_on_a_column_uses_the_member():
 
 
 def test_concrete_parametric_scale_factors_from_the_bars():
-    """Use Yield Forces (concrete): M3 the section's Mn at the balance point P = pb Po (pb 0.4 by default), from
-    the bars and concrete (design.hinges_dpt1303.mn_at); the generated-hinge row lists it."""
+    """Use Yield Forces (concrete): M3 the section's Mn at the balance point, from the bars and concrete
+    (design.hinges_dpt1303.mn_at); the generated-hinge row lists it.  (Changed on purpose 22 Dec 2026, Codex
+    E1: the balance point is the section's balanced strain condition (balanced_point) with Use Yield Forces,
+    not 0.4 Po.)"""
     from test_hinges_dpt1303_20261220 import _portal
-    from structstudio.design.hinges_dpt1303 import mn_at
+    from structstudio.design.hinges_dpt1303 import balanced_point, mn_at
     from structstudio.design.interaction import column_section
     from structstudio.engine.nonlinear import hinge_place as HP
     from structstudio.engine.solvers import Engine
@@ -137,8 +161,7 @@ def test_concrete_parametric_scale_factors_from_the_bars():
     from structstudio.model.nonlinear import FrameHingeAssignment
     m = _portal()
     cs = column_section(m, "C0")
-    Po = 0.85 * cs.fc * (cs.Ag - cs.Ast) + cs.fy * cs.Ast
-    want = mn_at(cs, 0.4 * Po, 0.0)
+    want = mn_at(cs, balanced_point(cs, 0.0)[0], 0.0)
     m.hinge_properties["PC"] = HingeProperty("PC", "PARC", yield_from_member=True,
                                              par={"dsf_Pt": 0.001, "dsf_Pc": 0.001, "dsf_M2": 0.01,
                                                   "dsf_M3": 0.01})

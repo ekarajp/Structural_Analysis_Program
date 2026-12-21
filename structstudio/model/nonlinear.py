@@ -330,6 +330,9 @@ class HingeProperty:
     # "buckling" the expected buckling strength (FEMA 273 5.5.2.3: as columns, AISC E3 with phi 1, Fye, K 1 and
     # the frame's length), the deformation SF then Pcr / (E A / L)
     compression_yield: str = ""
+    # (22 Dec 2026) the effective length factor K (both axes, over the frame's length) of that buckling
+    # strength - also the Parametric Steel hinge's "Compression: Pcr" (Codex E1)
+    buckling_k: float = 1.0
     # (23 Dec 2026) the hysteresis's parameters (CSI Analysis Reference Manual): "BRB Hardening": h, x2, x4, a
     # for each side (h_pos ... a_neg); "Concrete": f.  Unitless (x2, x4 are multiples of the deformation SF)
     hyst_params: Dict[str, float] = field(default_factory=dict)
@@ -417,7 +420,7 @@ class HingeProperty:
 
 
 _PAR_QUANTITY = {"sf_Pt": "force", "sf_Pc": "force", "sf_M2": "moment", "sf_M3": "moment", "dsf_Pt": "length",
-                 "dsf_Pc": "length"}
+                 "dsf_Pc": "length", "capPU": "force", "capPL": "force", "capVU": "force", "capVL": "force"}
 _AUTO_QUANTITY = {"fy": "stress", "fc": "stress", "My": "moment", "Py": "force", "V": "force", "d": "length"}
 
 

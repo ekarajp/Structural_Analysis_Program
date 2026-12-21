@@ -28,6 +28,10 @@ class NonlinearBuilder:
         # load drops (CSI C-D, after E) are given a slope of k_member / drop_regularisation
         self.drop_regularisation = 10.0
 
+    def _warn_once(self, text: str):
+        if text not in self.warnings:
+            self.warnings.append(text)
+
     # ---------------------------------------------------------------- pieces
     def material(self, name: str) -> UniaxialMaterial:
         if name not in self._mat:
@@ -391,6 +395,10 @@ class NonlinearBuilder:
             else:
                 sf_f = prop.force_sf * fq if prop.force_sf else fq
                 sf_fn = prop.force_sf_neg * fq if getattr(prop, "force_sf_neg", 0.0) else sf_f
+                if not prop.force_sf and getattr(prop, "behavior", "ductile") != "brittle":
+                    # (22 Dec 2026, Codex E2) as before, but said: no SF is 1 model unit
+                    self._warn_once(f"Hinge {prop.name}: no force scale factor - 1 {U.label(_fq_name(dof, kind))} "
+                                    "(one model unit) used; set it or Use Yield Force")
             if getattr(prop, "use_yield_deformation", False):
                 if steel_y is None or dof not in ("M2", "M3", "P", "V2", "V3", "T") or kind:
                     raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Rotation / Displacement is for M2, "
@@ -404,6 +412,10 @@ class NonlinearBuilder:
             else:
                 sf_d = prop.deformation_sf * dq if prop.deformation_sf else dq
                 sf_dn = prop.deformation_sf_neg * dq if getattr(prop, "deformation_sf_neg", 0.0) else sf_d
+                if not prop.deformation_sf and not prop.auto:
+                    self._warn_once(f"Hinge {prop.name}: no deformation scale factor - 1 "
+                                    f"{U.label('length') if dof in ('P', 'V2', 'V3') else 'rad'} (one model unit) "
+                                    "used")
             if kind:
                 Lp = self._curve_length(prop, frame_obj, fe)
                 sf_d, sf_dn = sf_d * Lp, sf_dn * Lp
@@ -660,8 +672,9 @@ class NonlinearBuilder:
 
     def _parametric_hinge(self, prop, fe, end, frame_obj):
         """(24 Dec 2026) A parametric P-M2-M3 hinge: its scale factors from the member (ETABS's Use Yield Forces -
-        steel A Fye, Z Fye; concrete the nominal Po, As fy and Mn at the balance point of the section and its
-        bars; Use Yield Deformations, steel only - Py L / (E A), My L / (6 E I)) or typed."""
+        steel A Fye, Z Fye; concrete the nominal Po, As fy and Mn at the balanced point of the section and its
+        bars, PB that point (22 Dec 2026); Use Yield Deformations, steel only - Py L / (E A), My L / (6 E I)) or
+        typed."""
         from . import pmm_hinge as PH
         U = self.U
         el = fe.el
@@ -694,22 +707,45 @@ class NonlinearBuilder:
                     raise ModelError("HINGE_YIELD", f"Hinge {name}: no plastic moduli for section {sec.name}")
                 Py = sec.A * U.factor("area") * fye
                 sf = {"Pt": Py, "Pc": Py, "M2": sp.Z22 * L1 ** 3 * fye, "M3": sp.Z33 * L1 ** 3 * fye}
+                if getattr(prop, "compression_yield", "") == "buckling":
+                    # (22 Dec 2026, Codex E1) the compression scale factor at the member's expected buckling
+                    # strength (AISC E3, phi 1, Fye, K x the frame's length) - by default A Fye, the Pye of
+                    # ASCE 41-13 Eq. 9-4
+                    sf["Pc"] = self._steel_buckling(prop, sec, mat, fye, frame_obj, fe)
             else:
                 import copy as _copy
-                from ...design.hinges_dpt1303 import mn_at
+                from ...design.hinges_dpt1303 import balanced_point, mn_at
                 from ...design.interaction import NotSupported, column_section
                 try:
                     cs = _copy.deepcopy(column_section(self.model, frame_obj.name))
                 except NotSupported as exc:
                     raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {name}: {exc}") from None
+                if not cs.bars:
+                    raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {name}: the yield forces from "
+                                                    "the member need its bars")
                 Po = 0.85 * cs.fc * (cs.Ag - cs.Ast) + cs.fy * cs.Ast
-                PB = float(par["pb"]) * Po
+                # (22 Dec 2026, Codex E1 C1) PB: the section's balanced point (ACI 318-19 21.2.2.1: 0.003 at the
+                # extreme fibre as the extreme tension bar reaches fy / Es) about axis 3, not the typed ratio; the
+                # moment scale factors: Mn at PB
+                PB = min(max(balanced_point(cs, 0.0)[0], 0.0), 0.999 * Po)
+                par["pb"] = PB / Po
                 sf = {"Pt": cs.fy * cs.Ast, "Pc": Po, "M2": mn_at(cs, PB, math.pi / 2), "M3": mn_at(cs, PB, 0.0)}
         if getattr(prop, "use_yield_deformation", False):
             if kind != "steel":
                 raise ModelError("HINGE_YIELD", f"Hinge {name}: Use Yield Deformations is for the steel hinge only")
             dsf = {"Pt": sf["Pt"] * Lm / (el.E * el.A), "Pc": sf["Pc"] * Lm / (el.E * el.A),
                    "M2": sf["M2"] * Lm / (6.0 * el.E * el.I22), "M3": sf["M3"] * Lm / (6.0 * el.E * el.I33)}
+        for k in ("PU", "PL", "VU", "VL"):  # (22 Dec 2026) capacities dependent on P (and V): SI forces
+            par[k + "f"] = float(par.get("cap" + k, 0.0) or 0.0) * F
+        where = f"frame {frame_obj.name}" if frame_obj is not None else "a frame"
+        for k, lab in (("Pt", "tension"), ("Pc", "compression"), ("M2", "bending axis 2"), ("M3", "bending axis 3")):
+            if not sf[k] > 0:
+                raise ModelError("HINGE_PARAMETRIC", f"Hinge {name} ({where}): the force scale factor, {lab}, must be "
+                                                     "over 0 - Use Yield Forces or type it")
+            if not dsf[k] > 0:
+                un = U.label("length") if k[0] == "P" else "rad"
+                raise ModelError("HINGE_PARAMETRIC", f"Hinge {name} ({where}): the deformation scale factor, {lab} "
+                                                     f"[{un}], must be over 0")
         Lf = fe.kin.Lf
         kh = [prop.rigid_factor * k for k in (el.E * el.A / fe.kin.L, 6.0 * el.E * el.I22 / Lf,
                                               6.0 * el.E * el.I33 / Lf)]
@@ -819,16 +855,20 @@ class NonlinearBuilder:
 
     def _steel_buckling(self, prop, sec, mat, fye, frame_obj, fe) -> float:
         """(23 Dec 2026) The expected buckling strength (N) of a steel P hinge's member: FEMA 273 5.5.2.3 (as
-        columns, 5.4.2.3: AISC with phi 1 and Fye) by AISC 360-10 E3 (= AISC LRFD 1993 E2), K 1 about both axes
-        over the frame's length; slender walls by E7 (hinges_steel41.pcl_360_10)."""
+        columns, 5.4.2.3: AISC with phi 1 and Fye) by AISC 360-10 E3 (= AISC LRFD 1993 E2), K about both axes
+        over the frame's length - the hinge's ``buckling_k`` (1 by default; 22 Dec 2026, a cantilever: 2.0 in
+        theory, AISC 360-16 Commentary Table C-A-7.1); slender walls by E7 (hinges_steel41.pcl_360_10)."""
         import dataclasses as _dc
         from ...design import hinges_steel41 as S41
         a, b = self.model.points.get(frame_obj.point_i), self.model.points.get(frame_obj.point_j)
         L = (math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * self.U.factor("length")
              if a is not None and b is not None else fe.kin.L)
+        K = float(getattr(prop, "buckling_k", 1.0) or 1.0)
+        if K <= 0:
+            raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the effective length factor K must be over 0")
         try:
             s41 = _dc.replace(S41.i_section(self.model, sec, mat), fy=fye)
-            return S41.pcl_360_10(s41, L, L)[0]
+            return S41.pcl_360_10(s41, K * L, K * L)[0]
         except S41.SteelRefused as exc:
             raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the buckling strength of frame {frame_obj.name}: "
                                             f"{exc}") from None
@@ -844,6 +884,18 @@ class NonlinearBuilder:
         except (AttributeError, IndexError, TypeError):
             src = fe.el
         rd = getattr(src, "rel_start", 0.0) if end == "I" else getattr(src, "rel_end", 1.0)
+        if prop.dof.upper() == "P" and not prop.table:
+            # (22 Dec 2026, Codex E2) a concrete axial hinge's Use Yield Force: tension As fy (ACI 318-19
+            # 22.4.3.1, Pnt), compression Po = 0.85 f'c (Ag - Ast) + fy Ast (22.4.2.2) of the member's section
+            from ...design.interaction import NotSupported, column_section
+            try:
+                cs = column_section(self.model, frame_obj.name)
+            except NotSupported as exc:
+                raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: {exc}") from None
+            if not cs.bars:
+                raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: the yield force from "
+                                                "the member needs its bars")
+            return cs.fy * cs.Ast, 0.85 * cs.fc * (cs.Ag - cs.Ast) + cs.fy * cs.Ast
         if prop.dof.upper() in ("V2", "V3") and not prop.table:
             # (23 Dec 2026) ETABS's Use Yield Force of a concrete shear hinge: Vc + Vs of the member's ties
             from ...design.performance import concrete_shear_yield
@@ -1320,6 +1372,13 @@ class WallFiberMember(ForceBeamColumn):
 def _note(nm, text):
     nm.notes = text
     return nm
+
+
+def _fq_name(dof: str, kind: str) -> str:
+    """The quantity of a hinge's force scale factor."""
+    if kind == "strain":
+        return "stress"
+    return "force" if dof in ("P", "V2", "V3") else "moment"
 
 
 def _inside(poly: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:

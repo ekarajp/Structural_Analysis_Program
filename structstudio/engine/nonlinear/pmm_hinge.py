@@ -486,6 +486,9 @@ PARAM_DEFAULTS = {
     "eT": 20.0, "eC": 20.0, "e2": 20.0, "e3": 20.0, "dc": 1.5, "dcL": 1.5,
     "cyclic": "none", "cyc_defs": [0.0, 2.0, 4.0, 8.0, 20.0], "cyc_f": [1.0, 1.0, 1.0, 1.0, 1.0],
     "cap": "independent", "io": 1.0, "ls": 6.0, "cp": 8.0, "ratio2": 1.0,
+    # (22 Dec 2026) capacities dependent on P (and V for concrete): PU, PL, VU, VL (model units, compression +)
+    # and the columns of (IO, LS, CP) - steel [at PU, at PL], concrete [PU-VU, PU-VL, PL-VU, PL-VL]
+    "capPU": 0.0, "capPL": 0.0, "capVU": 0.0, "capVL": 0.0, "cap_dep": [],
 }
 
 
@@ -548,14 +551,17 @@ class ParametricHinge(CoupledHinge):
         out = []
         pb = -p["pb"]
         if self.kind == "concrete":
+            # (in compression-SF units: from -1 (PY0 compression) through PB to Pt / Pc (PY0 tension))
+            r = self.sf["Pt"] / self.sf["Pc"]
             k = np.linspace(0, np.pi / 2, nP // 2 + 1)
-            zs = np.concatenate([(pb - (1.0 + pb) * (1 - np.cos(k)))[::-1][:-1], pb + (1.0 - pb) * (1 - np.cos(k))])
+            ps = np.concatenate([(pb - (1.0 + pb) * (1 - np.cos(k)))[::-1][:-1], pb + (r - pb) * (1 - np.cos(k))])
+            zs = list(ps)  # (concrete: P / Pc both ways)
         else:
-            zs = -np.cos(np.linspace(0, np.pi, nP))
-        for P in zs:
+            ps = zs = -np.cos(np.linspace(0, np.pi, nP))
+        for P, pc in zip(zs, ps):
             if self.kind == "concrete":
-                w = (P - pb) / (1.0 - pb) if P >= pb else (pb - P) / (pb + 1.0)
-                side = "T" if P >= pb else "C"
+                w = (pc - pb) / (r - pb) if pc >= pb else (pb - pc) / (pb + 1.0)
+                side = "T" if pc >= pb else "C"
             else:
                 w, side = abs(P), ("T" if P >= 0 else "C")
             if w >= 1.0 - 1e-12:
@@ -581,81 +587,20 @@ class ParametricHinge(CoupledHinge):
         return float(np.max(G @ qq / b))
 
     # ---- the surface
+    def _Pr(self, P):
+        """The axial force's normalising scale: steel Pt in tension, Pc in compression; concrete Pc both ways
+        (its surface is in |P - PB| / (PY0 - PB), smooth through P = 0 in one scale - 22 Dec 2026)."""
+        if self.kind == "concrete":
+            return self.sf["Pc"]
+        return self.sf["Pt"] if P >= 0 else self.sf["Pc"]
+
     def _z(self, q):
         P = float(q[0])
-        return np.array([P / (self.sf["Pt"] if P >= 0 else self.sf["Pc"]), q[1] / self.sf["M2"], q[2] / self.sf["M3"]])
+        return np.array([P / self._Pr(P), q[1] / self.sf["M2"], q[2] / self.sf["M3"]])
 
     def _q(self, z):
         p = float(z[0])
-        return np.array([p * (self.sf["Pt"] if p >= 0 else self.sf["Pc"]), z[1] * self.sf["M2"], z[2] * self.sf["M3"]])
-
-    def _inside(self, z):
-        """F(z) (1 on the unit surface; inf past the axial capacity)."""
-        p = self.par
-        P = float(z[0])
-        if self.kind == "concrete":
-            pb = -p["pb"]  # (the balance point in normalised P: compression -)
-            w = (P - pb) / (1.0 - pb) if P >= pb else (pb - P) / (pb + 1.0)
-            side = "T" if P >= pb else "C"
-        else:
-            w, side = abs(P), ("T" if P >= 0 else "C")
-        if w >= 1.0:
-            return math.inf if (z[1] or z[2]) or w > 1.0 else 1.0
-        m2y = (1.0 - w ** p[f"a{side}2"]) ** (1.0 / p["beta"])
-        m3y = (1.0 - w ** p[f"a{side}3"]) ** (1.0 / p["beta"])
-        f = (abs(z[1]) / m2y) ** p["gamma"] + (abs(z[2]) / m3y) ** p["gamma"]
-        if z[1] == 0 and z[2] == 0:
-            return w  # (on the axis: w itself measures it)
-        return f
-
-    def gauge(self, z):
-        """g(z): z / g on the unit surface (radially from the origin)."""
-        z = np.asarray(z, float)
-        if not np.any(z):
-            return 0.0
-        nz = float(np.linalg.norm(z))
-        last = getattr(self, "_gcache", None)
-        if last is not None and float(np.dot(last[0], z)) > 0.999 * nz:
-            # (warm start: a direction close to the last one - a narrow bracket around its root)
-            t0 = last[1] / nz
-            a, b = 0.995 * t0, 1.005 * t0
-            fa, fb = self._inside(a * z) - 1.0, self._inside(b * z) - 1.0
-            if fa < 0 < fb and math.isfinite(fb):
-                t = _illinois(lambda tt: self._inside(tt * z) - 1.0, a, b, fa, fb, 1e-12)
-                self._gcache = (z / nz, t * nz)
-                return 1.0 / t
-        lo, hi = 0.0, 1.0
-        while self._inside(hi * z) < 1.0:
-            lo, hi = hi, hi * 2.0
-            if hi > 1e12:
-                return 0.0
-        fhi = self._inside(hi * z)
-        if not math.isfinite(fhi):  # (past the axial capacity: halve into the finite part first)
-            for _ in range(200):
-                mid = 0.5 * (lo + hi)
-                fm = self._inside(mid * z)
-                if fm < 1.0:
-                    lo = mid
-                elif math.isfinite(fm):
-                    hi, fhi = mid, fm
-                    break
-                else:
-                    hi = mid
-            if not math.isfinite(fhi):
-                return 1.0 / hi
-        t = _illinois(lambda tt: self._inside(tt * z) - 1.0, lo, hi, self._inside(lo * z) - 1.0, fhi - 1.0, 1e-12)
-        self._gcache = (z / nz, t * nz)
-        return 1.0 / t
-
-    def _normal(self, z):
-        h = 1e-6 * max(1.0, float(np.abs(z).max()))
-        n = np.zeros(3)
-        for i in range(3):
-            e = np.zeros(3)
-            e[i] = h
-            n[i] = (self.gauge(z + e) - self.gauge(z - e)) / (2 * h)
-        nn = np.linalg.norm(n)
-        return n / nn if nn > 0 else np.array([0.0, 0.0, 1.0])
+        return np.array([p * self._Pr(p), z[1] * self.sf["M2"], z[2] * self.sf["M3"]])
 
     EPS = 1e-3  # (|x| rounded at 0 as x^2 / sqrt(x^2 + eps^2): within eps^2 / 2 of |x| away from 0)
 
@@ -669,11 +614,14 @@ class ParametricHinge(CoupledHinge):
         """(w, dw / dz0, side) of the normalised axial force z0, smoothed at the centre of the axial range."""
         e = self.EPS
         if self.kind == "concrete":
+            # |P - PB| / (PY0 - PB) in forces: z0 = P / Pc both ways, the tension side to Pt / Pc
+            r = self.sf["Pt"] / self.sf["Pc"]
+            pc, dp = z0, 1.0
             pb = -self.par["pb"]
-            d = z0 - pb
-            sc = (1.0 - pb) if d >= 0 else (pb + 1.0)
+            d = pc - pb
+            sc = (r - pb) if d >= 0 else (pb + 1.0)
             a, da = self._sabs(d, e)
-            return a / sc, da / sc, ("T" if d >= 0 else "C")
+            return a / sc, da * dp / sc, ("T" if d >= 0 else "C")
         a, da = self._sabs(z0, e)
         return a, da, ("T" if z0 >= 0 else "C")
 
@@ -702,7 +650,7 @@ class ParametricHinge(CoupledHinge):
 
     def _D(self, q, S, scale):
         """d z / d q (diagonal) at q, sizes S, the surface scaled by ``scale``."""
-        Pr = self.sf["Pt"] if q[0] >= 0 else self.sf["Pc"]
+        Pr = self._Pr(float(q[0]))
         return np.array([1.0 / (Pr * S[0]), 1.0 / (self.sf["M2"] * S[1]), 1.0 / (self.sf["M3"] * S[1])]) / scale
 
     def project(self, t, kd, S, scale=1.0):
@@ -768,11 +716,6 @@ class ParametricHinge(CoupledHinge):
         Kt = np.diag(kd) - np.outer(r, r) / rr if rr > 0.0 else Kt0
         return q0, Kt, True
 
-    def _scaled(self, z, S):
-        sP, sM = S
-        return np.array([z[0] / sP, z[1] / sM, z[2] / sM])
-
-    # ---- state
     def reset(self):
         self.C = {"ep": np.zeros(3), "W": 0.0, "yield": None, "x": np.zeros(3), "q": np.zeros(3), "s": 1.0,
                   "alpha": np.zeros(3), "S": (1.0, 1.0), "lost": False, "lamC": 1.0, "failed": False,
@@ -891,6 +834,34 @@ class ParametricHinge(CoupledHinge):
     def initial_k(self):
         return np.diag(self.kh)
 
+    def capacities(self, T=None):
+        """(IO, LS, CP) / SF of bending axis 3 now: independent - the typed ones; dependent (22 Dec 2026, Codex
+        E4; ETABS 21 Help, Deformation Capacity forms) - interpolated linearly between the columns at the upper
+        and lower axial forces PU, PL (compression +, N) and for concrete also between VU, VL (the member's end
+        shear, its resultant) - in V at PU and at PL, then in P - and held at the end columns outside them (as
+        ASCE 41's tables: linear interpolation between the values listed).  ``par["cap_dep"]``: steel [at PU, at
+        PL], concrete [PU-VU, PU-VL, PL-VU, PL-VL], each (IO, LS, CP)."""
+        p = self.par
+        if p.get("cap") != "dependent" or not p.get("cap_dep"):
+            return (p["io"], p["ls"], p["cp"])
+        T = self.C if T is None else T
+
+        def frac(x, lo, hi):
+            if hi == lo:
+                return 1.0 if x >= hi else 0.0
+            return min(max((x - lo) / (hi - lo), 0.0), 1.0)
+
+        cols = [np.asarray(c, float) for c in p["cap_dep"]]
+        Pc = -float(T["q"][0])
+        tp = frac(Pc, float(p.get("PLf", 0.0)), float(p.get("PUf", 0.0)))
+        if self.kind == "concrete" and len(cols) >= 4:
+            tv = frac(abs(float(getattr(self, "V", 0.0))), float(p.get("VLf", 0.0)), float(p.get("VUf", 0.0)))
+            up = cols[1] + tv * (cols[0] - cols[1])
+            lo = cols[3] + tv * (cols[2] - cols[3])
+        else:
+            up, lo = cols[0], cols[1]
+        return tuple(float(v) for v in lo + tp * (up - lo))
+
     def state_and_performance(self):
         T = self.C
         p = self.par
@@ -904,9 +875,10 @@ class ParametricHinge(CoupledHinge):
             state = "B to C"
         perf = ""
         lv = []
-        for k in ("io", "ls", "cp"):
-            c3 = p[k] * self.dsf["M3"]
-            c2 = p["ratio2"] * p[k] * self.dsf["M2"]
+        caps = self.capacities(T)
+        for k, cap in zip(("io", "ls", "cp"), caps):
+            c3 = cap * self.dsf["M3"]
+            c2 = p["ratio2"] * cap * self.dsf["M2"]
             lv.append(math.hypot(T["ep"][1] / c2, T["ep"][2] / c3) if c2 > 0 and c3 > 0 else 0.0)
         if lv:
             perf = "<IO" if lv[0] <= 1 else "IO to LS" if lv[1] <= 1 else "LS to CP" if lv[2] <= 1 else ">CP"

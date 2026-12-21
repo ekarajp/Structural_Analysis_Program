@@ -350,6 +350,19 @@ def mn_at(sec, P: float, theta: float) -> float:
     return abs(M3 * math.cos(theta) + M2 * math.sin(theta))
 
 
+def balanced_point(sec, theta: float) -> Tuple[float, float]:
+    """(Pb, Mb) (N, N m; compression +) of ``sec`` at the balanced strain condition (ACI 318-19 21.2.2.1 and
+    R21.2.2: the extreme compression fibre at 0.003 as the extreme tension bar reaches fy / Es), the
+    compression side towards ``theta`` - the 'balance point' of the parametric concrete hinge (22 Dec 2026)."""
+    from .interaction import EPS_CU, section_point
+    n = (math.cos(theta), math.sin(theta))
+    top = max(p[0] * n[0] + p[1] * n[1] for p in sec.outline)
+    dt = max(top - (b[0] * n[0] + b[1] * n[1]) for b in sec.bars)
+    c = EPS_CU * dt / (EPS_CU + sec.fy / sec.Es)
+    P, M2, M3, _e = section_point(sec, theta, c)
+    return P, abs(M3 * math.cos(theta) + M2 * math.sin(theta))
+
+
 def beta1(fc: float) -> float:
     from .interaction import beta1 as b1
     return b1(fc)
