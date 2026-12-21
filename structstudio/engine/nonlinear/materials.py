@@ -1572,9 +1572,12 @@ class HingeMaterial(_ScalarGroup):
             self.tangent = np.where(small, floor, self.tangent)
 
     def __init__(self, pos, neg=None, hysteresis: str = "Kinematic", drop: bool = True, residual: float = 0.0,
-                 vertical: Optional[dict] = None, n: int = 1):
+                 vertical: Optional[dict] = None, n: int = 1, hparams: Optional[dict] = None):
         self.pos, self.neg = [tuple(p) for p in pos], (None if neg is None else [tuple(p) for p in neg])
         self.hysteresis = hysteresis
+        # (23 Dec 2026) the hysteresis's parameters (CSI): BRB Hardening {h_pos, x2_pos, x4_pos, a_pos, h_neg, ...,
+        # d_sf_pos, d_sf_neg - the deformation scale factors in SI}; Concrete {f}
+        self.hparams = dict(hparams or {})
         self.drop, self.residual = drop, residual
         self.backbone = Backbone(self.pos, self.neg, drop, residual)
         # vertical drops (CSI): {"pos", "neg": backbone points with vertical slivers,
@@ -1582,7 +1585,7 @@ class HingeMaterial(_ScalarGroup):
         self.vertical = vertical
         self.vbackbone = Backbone(vertical["pos"], vertical.get("neg"), False, 0.0) if vertical else None
         self.drop_mode = "regularise"
-        if hysteresis.lower() == "kinematic":
+        if hysteresis.lower() in ("kinematic", "brb hardening"):
             self._build_iwan()
         super().__init__(n)
 
@@ -1624,7 +1627,7 @@ class HingeMaterial(_ScalarGroup):
 
     def params(self):
         return dict(pos=self.pos, neg=self.neg, hysteresis=self.hysteresis, drop=self.drop, residual=self.residual,
-                    vertical=self.vertical)
+                    vertical=self.vertical, hparams=self.hparams)
 
     # ---- vertical drops (static cases) ------------------------------------
     def pending_drops(self):
@@ -1653,6 +1656,12 @@ class HingeMaterial(_ScalarGroup):
             return _TakedaPoint(self)
         if h == "elastic":
             return _ElasticNLPoint(self)
+        if h == "isotropic":
+            return _IsotropicPoint(self)
+        if h == "brb hardening":
+            return _BRBHardeningPoint(self)
+        if h == "concrete":
+            return _ConcretePoint(self)
         raise ValueError(f"Unknown hinge hysteresis {self.hysteresis!r}")
 
     @property
@@ -1688,6 +1697,241 @@ class _ElasticNLPoint:
     @property
     def CdMin(self):
         return min(self.Cstrain, 0.0)
+
+
+class _IsotropicPoint:
+    """CSI "Isotropic" (CSI Analysis Reference Manual, Hysteresis Models): plastic deformation in one direction
+    pushes the other direction's curve away so both strengths grow together; the backbone itself does not
+    grow.  Unloading and reverse loading are parallel to the elastic line until the force reaches the
+    backbone's force at the same amount of deformation in the reverse direction (matching pairs of points
+    linked), then horizontal to the backbone.  Read here: with D the largest deformation reached in either
+    direction, the force stays between bb(-D) and bb(+D), and beyond +/-D it is the backbone."""
+
+    def __init__(self, m):
+        self.m = m
+        self.levels = {}
+        self.bb = _PointEnvelope(m, self)
+        bb = m.backbone
+        self.CdMax, self.CdMin = bb.pd[1], bb.nd[1]
+        self.Cstrain = self.Cstress = 0.0
+        self.Ctangent = bb.k0p
+        self.revert()
+
+    def revert(self):
+        self.TdMax, self.TdMin = self.CdMax, self.CdMin
+        self.Tstrain, self.Tstress, self.Ttangent = self.Cstrain, self.Cstress, self.Ctangent
+
+    def commit(self):
+        self.CdMax, self.CdMin = self.TdMax, self.TdMin
+        self.Cstrain, self.Cstress, self.Ctangent = self.Tstrain, self.Tstress, self.Ttangent
+
+    def set_trial(self, d, rate=0.0):
+        bb = self.bb
+        self.Tstrain = d
+        self.TdMax, self.TdMin = self.CdMax, self.CdMin
+        if _frozen_softening(self, bb, d):
+            return
+        D = max(self.CdMax, -self.CdMin)
+        k0 = bb.k0p if d >= self.Cstrain else bb.k0n
+        s = self.Cstress + k0 * (d - self.Cstrain)
+        kt = k0
+        if d >= D:
+            up, kup = bb.force(d)
+            self.TdMax = d
+        else:
+            up, kup = bb.force(D)[0], 0.0
+        if d <= -D:
+            lo, klo = bb.force(d)
+            self.TdMin = d
+        else:
+            lo, klo = bb.force(-D)[0], 0.0
+        if s >= up:
+            s, kt = up, kup
+        elif s <= lo:
+            s, kt = lo, klo
+        self.Tstress, self.Ttangent = s, kt
+
+
+class _BRBHardeningPoint(_KinematicPoint):
+    """CSI "BRB Hardening": the kinematic model whose action values in one direction are scaled by a hardening
+    factor from the plastic deformation in the other direction (positive deformation hardens the negative
+    strength and vice versa).  For each side: h_max by linear interpolation from 1 (no plastic deformation)
+    to h at x2 times the deformation scale factor (then h), h_acc likewise against the accumulated plastic
+    deformation with x4, and h_side = a h_acc + (1 - a) h_max.  Read here: the plastic deformation is the
+    deformation less force / elastic stiffness; the interpolation from 1 at zero is linear."""
+
+    def __init__(self, m):
+        hp = m.hparams
+        for side in ("pos", "neg"):
+            if hp.get(f"h_{side}", 1.0) < 1.0 or hp.get(f"x2_{side}", 1.0) <= 0 or hp.get(f"x4_{side}", 1.0) <= 0 \
+                    or not 0.0 <= hp.get(f"a_{side}", 0.0) <= 1.0:
+                raise ValueError("BRB Hardening: h >= 1, x2 > 0, x4 > 0, 0 <= a <= 1")
+        self.CpMax = self.CpMin = self.Cacc = 0.0
+        self.Cplast = 0.0
+        super().__init__(m)
+
+    def revert(self):
+        super().revert()
+        self.TpMax, self.TpMin, self.Tacc, self.Tplast = self.CpMax, self.CpMin, self.Cacc, self.Cplast
+
+    def commit(self):
+        super().commit()
+        self.CpMax, self.CpMin, self.Cacc, self.Cplast = self.TpMax, self.TpMin, self.Tacc, self.Tplast
+
+    def _h(self, side, pmax, acc):
+        hp = self.m.hparams
+        h = float(hp.get(f"h_{side}", 1.0))
+        sf = float(hp.get(f"d_sf_{side}", 1.0)) or 1.0
+        d2, d4 = float(hp.get(f"x2_{side}", 1.0)) * sf, float(hp.get(f"x4_{side}", 1.0)) * sf
+        a = float(hp.get(f"a_{side}", 0.0))
+        hmax = 1.0 + (h - 1.0) * min(pmax / d2, 1.0)
+        hacc = 1.0 + (h - 1.0) * min(acc / d4, 1.0)
+        return a * hacc + (1.0 - a) * hmax
+
+    def set_trial(self, d, rate=0.0):
+        super().set_trial(d, rate)
+        s, kt = self.Tstress, self.Ttangent
+        k0 = self.m.backbone.k0p
+        # the plastic deformation of the unscaled kinematic state
+        pl = d - s / k0
+        self.Tplast = pl
+        self.Tacc = self.Cacc + abs(pl - self.Cplast)
+        self.TpMax, self.TpMin = max(self.CpMax, pl), min(self.CpMin, pl)
+        if s > 0.0:  # positive strength: hardened by the negative plastic deformation
+            f = self._h("neg", -self.TpMin, self.Tacc)
+        elif s < 0.0:
+            f = self._h("pos", self.TpMax, self.Tacc)
+        else:
+            f = 1.0
+        self.Tstress, self.Ttangent = s * f, kt * f
+
+
+class _ConcretePoint:
+    """CSI "Concrete" (CSI Analysis Reference Manual, Hysteresis Models): compression and tension independent;
+    the side with the largest force on the backbone is compression.  Compression: loading on the backbone;
+    unloading to zero along a line aimed at a pivot on the extension of the compressive elastic line, placed
+    so that the unloading slope at the maximum compressive force is half the elastic slope; then zero force
+    toward tension; reloading in compression along the previous unloading line (f = 0), along the secant from
+    the origin to the largest previous compressive deformation (f = 1), or for 0 < f < 1 along the secant from
+    the horizontal axis at (1 - f) times the unloading line's zero (a reading).  Tension: loading on the
+    backbone, unloading and reloading along the secant to the origin."""
+
+    def __init__(self, m):
+        self.m = m
+        f = float(m.hparams.get("f", 0.0))
+        if not 0.0 <= f <= 1.0:
+            raise ValueError("Concrete hysteresis: 0 <= f <= 1")
+        self.f = f
+        self.levels = {}
+        self.bb = _PointEnvelope(m, self)
+        bb = m.backbone
+        cp = float(np.max(np.abs(bb.pf)))
+        cn = float(np.max(np.abs(bb.nf)))
+        self.cs = 1.0 if cp >= cn else -1.0  # the sign of compression
+        # in the compression-positive frame u = cs d: elastic slope, peak (pivot)
+        k0 = bb.k0p if self.cs > 0 else bb.k0n
+        self.k0 = abs(k0)
+        D = bb.pd if self.cs > 0 else -bb.nd
+        F = bb.pf if self.cs > 0 else -bb.nf
+        i = int(np.flatnonzero(F >= F.max() * (1 - 1e-12))[-1])  # (a flat top: its far end)
+        self.dpk, self.fpk = float(D[i]), float(F[i])
+        if self.fpk >= self.k0 * self.dpk * (1 - 1e-9):
+            raise ValueError("Concrete hysteresis: the largest compressive force must come after the elastic segment "
+                             "(the unloading pivot is placed from it)")
+        self.dpiv = 2.0 * self.fpk / self.k0 - self.dpk  # the pivot (dpiv, k0 dpiv)
+        if self.dpiv > 1e-12 * self.dpk:
+            raise ValueError("Concrete hysteresis: the unloading pivot would fall inside the compression range (the "
+                             "deformation at the largest force is under twice force / elastic stiffness) - not done")
+        self.Cstrain = self.Cstress = 0.0
+        self.Ctangent = k0
+        self.Cum = self.Cfm = 0.0  # largest compression reached (u, force)
+        self.Ctm = self.Ctf = 0.0  # largest tension reached (u < 0, force < 0)
+        self.revert()
+
+    def revert(self):
+        self.Tum, self.Tfm, self.Ttm, self.Ttf = self.Cum, self.Cfm, self.Ctm, self.Ctf
+        self.Tstrain, self.Tstress, self.Ttangent = self.Cstrain, self.Cstress, self.Ctangent
+
+    def commit(self):
+        self.Cum, self.Cfm, self.Ctm, self.Ctf = self.Tum, self.Tfm, self.Ttm, self.Ttf
+        self.Cstrain, self.Cstress, self.Ctangent = self.Tstrain, self.Tstress, self.Ttangent
+
+    @property
+    def CdMax(self):
+        return max(self.cs * self.Cum, self.cs * self.Ctm, 0.0)
+
+    @property
+    def CdMin(self):
+        return min(self.cs * self.Cum, self.cs * self.Ctm, 0.0)
+
+    def _bbu(self, u):
+        f, k = self.bb.force(self.cs * u)
+        return self.cs * f, k
+
+    def _u0(self, um, fm):
+        """Where the unloading line from (um, fm) (aimed at the pivot) reaches zero force."""
+        fp = self.k0 * self.dpiv
+        if fm <= 0.0 or abs(um - self.dpiv) < 1e-300:
+            return um
+        k = (fm - fp) / (um - self.dpiv)
+        return um - fm / k if k > 0 else um
+
+    def set_trial(self, d, rate=0.0):
+        cs = self.cs
+        u, uc, fc = cs * d, cs * self.Cstrain, cs * self.Cstress
+        self.Tstrain = d
+        self.Tum, self.Tfm, self.Ttm, self.Ttf = self.Cum, self.Cfm, self.Ctm, self.Ctf
+        if u >= 0.0:
+            if u >= self.Cum:  # compression beyond the largest reached: backbone (the reloading line ends on it)
+                f, k = self._bbu(u)
+                self.Tum, self.Tfm = u, f
+                self.Tstress, self.Ttangent = cs * f, k
+                return
+            # inside: unloading line from the committed point (aimed at the pivot) or reloading secant
+            fp = self.k0 * self.dpiv
+            if fc > 0.0 and abs(uc - self.dpiv) > 0.0:
+                ku = (fc - fp) / (uc - self.dpiv)
+                line = fc + ku * (u - uc)
+            else:
+                ku, line = self.k0, (np.inf if u > uc else 0.0)
+            rel = self._reload(u)
+            relf, relk = rel if rel is not None else (0.0, 0.0)
+            if u <= uc:  # unloading
+                if line > 0.0:
+                    self.Tstress, self.Ttangent = cs * min(line, max(fc, 0.0)), cs * ku
+                else:
+                    self.Tstress, self.Ttangent = 0.0, 1e-9 * self.k0
+            else:  # reloading: the lower of the line back up and the reloading secant
+                if line <= relf:
+                    self.Tstress, self.Ttangent = cs * max(line, 0.0), cs * ku if line > 0 else 1e-9 * self.k0
+                else:
+                    self.Tstress, self.Ttangent = cs * relf, (cs * relk if relf > 0 else 1e-9 * self.k0)
+            return
+        # tension side (u < 0): backbone beyond the largest reached, else the secant to the origin
+        if u <= self.Ctm:
+            f, k = self._bbu(u)
+            self.Ttm, self.Ttf = u, f
+            self.Tstress, self.Ttangent = cs * f, k
+            return
+        if self.Ctm < 0.0 and self.Ctf < 0.0:
+            ks = self.Ctf / self.Ctm
+            self.Tstress, self.Ttangent = cs * ks * u, ks
+        else:  # no tension reached yet: elastic tension line of the backbone
+            f, k = self._bbu(u)
+            self.Ttm, self.Ttf = u, f
+            self.Tstress, self.Ttangent = cs * f, k
+
+    def _reload(self, u):
+        """(force, slope) on the compression reloading line at u (u <= the largest compression), or None."""
+        um, fm = self.Cum, self.Cfm
+        if um <= 0.0 or fm <= 0.0:
+            return None
+        u0 = self._u0(um, fm)
+        us = (1.0 - self.f) * u0
+        if um <= us:
+            return None
+        k = fm / (um - us)
+        return max(k * (u - us), 0.0), k
 
 
 # ============================================================================

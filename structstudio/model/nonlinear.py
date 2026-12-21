@@ -304,20 +304,46 @@ class HingeProperty:
     # (21 Dec 2026) how Auto made it - {standard, member, primary, factors, EN options} - for the
     # Performance Check (the member's shear capacity by the same standard); {} typed
     source_info: Dict[str, Any] = field(default_factory=dict)
+    # (23 Dec 2026, ETABS's Hinge Property Data) the curve's type: "" Moment-Rotation / Force-Displacement;
+    # "curvature" Moment-Curvature (M2, M3: rotation = curvature x hinge length); "strain" Stress-Strain (P,
+    # V2, V3: force = stress x the section's area (A, As2, As3), displacement = strain x hinge length).  The
+    # hinge length: ``curve_length_rel`` x the frame's length when ``curve_length_relative`` else
+    # ``curve_length_abs``
+    curve_kind: str = ""
+    curve_length_rel: float = 0.1
+    curve_length_abs: float = q("length", 0.0)
+    curve_length_relative: bool = True
+    # (23 Dec 2026) ETABS "Use Yield Rotation / Displacement (Steel Objects Only)": the deformation SF is the
+    # member's yield deformation, My / (6 E I / L) for M2 and M3 (ASCE 41-13 Eq. 9-1, P = 0), Py / (E A / L)
+    # for P; ``yield_from_member`` is ETABS's "Use Yield Moment / Force" (steel: Z fy, A fy; concrete: the
+    # section and its bars)
+    use_yield_deformation: bool = False
+    # (23 Dec 2026) expected / specified yield of steel for Use Yield (ETABS takes the material's Fye)
+    yield_factor: float = 1.0
+    # (23 Dec 2026) the hysteresis's parameters (CSI Analysis Reference Manual): "BRB Hardening": h, x2, x4, a
+    # for each side (h_pos ... a_neg); "Concrete": f.  Unitless (x2, x4 are multiples of the deformation SF)
+    hyst_params: Dict[str, float] = field(default_factory=dict)
+    # (23 Dec 2026) ETABS "Show Acceptance Criteria on Plot" (the window's plot only)
+    show_acceptance: bool = True
 
     @property
     def is_pmm(self) -> bool:
         return self.dof.upper().replace("-", "") in ("PMM", "PM2M3", "FIBER")
 
     def _quantities(self):
+        if self.curve_kind == "strain":
+            return "stress", None
         if self.dof.upper() in ("P", "V2", "V3"):
             return "force", "length"
+        if self.curve_kind == "curvature":
+            return "moment", "inverse_length"
         return "moment", None
 
     def convert_units(self, src, dst) -> "HingeProperty":
         out = self._convert_points(src, dst)
         return dataclasses.replace(out, hinge_length=_conv(self.hinge_length, "length", src, dst),
-                                   pm_p_ref=_conv(self.pm_p_ref, "force", src, dst))
+                                   pm_p_ref=_conv(self.pm_p_ref, "force", src, dst),
+                                   curve_length_abs=_conv(self.curve_length_abs, "length", src, dst))
 
     def _convert_points(self, src, dst) -> "HingeProperty":
         if self.is_pmm:

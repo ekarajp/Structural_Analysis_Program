@@ -358,14 +358,46 @@ class NonlinearBuilder:
             pts, acc = self._auto_hinge(prop, fe, frame_obj, k_el)
             pts_n, acc_n = None, None
         else:
+            kind = getattr(prop, "curve_kind", "") or ""
+            if kind == "curvature" and dof not in ("M2", "M3"):
+                raise ModelError("HINGE_TYPE", f"Hinge {prop.name}: Moment-Curvature is for M2 / M3 hinges")
+            if kind == "strain" and dof not in ("P", "V2", "V3"):
+                raise ModelError("HINGE_TYPE", f"Hinge {prop.name}: Stress-Strain is for P / V2 / V3 hinges")
+            if kind == "strain":  # the curve in stress: forces of the section's area
+                fq = U.factor("stress")
+            if kind == "curvature":
+                dq = 1.0 / U.factor("length")
+            steel_y = None
+            if getattr(prop, "yield_from_member", False) or getattr(prop, "use_yield_deformation", False):
+                steel_y = self._steel_yield(prop, fe, frame_obj)  # (My SI, the yield stress) or None
             if getattr(prop, "yield_from_member", False):
-                my_p, my_n = self._member_yield(prop, fe, frame_obj, end)
+                if steel_y is not None:
+                    my_p = my_n = (steel_y[1] if kind == "strain" else steel_y[0])
+                elif kind == "strain":
+                    raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Stress is for steel members")
+                else:
+                    my_p, my_n = self._member_yield(prop, fe, frame_obj, end)
                 sf_f, sf_fn = my_p, my_n
             else:
                 sf_f = prop.force_sf * fq if prop.force_sf else fq
                 sf_fn = prop.force_sf_neg * fq if getattr(prop, "force_sf_neg", 0.0) else sf_f
-            sf_d = prop.deformation_sf * dq if prop.deformation_sf else dq
-            sf_dn = prop.deformation_sf_neg * dq if getattr(prop, "deformation_sf_neg", 0.0) else sf_d
+            if getattr(prop, "use_yield_deformation", False):
+                if steel_y is None or dof not in ("M2", "M3", "P") or kind:
+                    raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Rotation / Displacement is for M2, "
+                                                    "M3 and P hinges (Moment-Rotation, Force-Displacement) of steel "
+                                                    "members")
+                sf_d = sf_dn = steel_y[0] / k_el  # (Eq. 9-1 with P = 0: Z fy L / (6 E I); P: A fy L / (E A))
+            else:
+                sf_d = prop.deformation_sf * dq if prop.deformation_sf else dq
+                sf_dn = prop.deformation_sf_neg * dq if getattr(prop, "deformation_sf_neg", 0.0) else sf_d
+            if kind:
+                Lp = self._curve_length(prop, frame_obj, fe)
+                sf_d, sf_dn = sf_d * Lp, sf_dn * Lp
+            if kind == "strain":
+                area = el.A if dof == "P" else (el.As2 if dof == "V2" else el.As3)
+                if not area:
+                    raise ModelError("HINGE_TYPE", f"Hinge {prop.name}: Stress-Strain needs the section's area")
+                sf_f, sf_fn = sf_f * area, sf_fn * area
             if getattr(prop, "behavior", "ductile") == "brittle":
                 # force controlled: rigid up to Fmax, then all lost (lose_at_max) or elastic
                 fmax = prop.max_force * fq if prop.max_force else prop.max_force_ratio * sf_f
@@ -456,9 +488,9 @@ class NonlinearBuilder:
                 out.append((out[-1][0] * 10.0 + 1.0, out[-1][1]))
             return (out, drops) if vertical else out
 
-        if pts_n and prop.hysteresis.lower() == "kinematic" and pts_n != pts:
-            self.warnings.append(f"Hinge {prop.name}: the Kinematic hysteresis is symmetric (built on the positive "
-                                 "side) - its negative side is used with Takeda or Elastic")
+        if pts_n and prop.hysteresis.lower() in ("kinematic", "brb hardening") and pts_n != pts:
+            self.warnings.append(f"Hinge {prop.name}: the {prop.hysteresis} hysteresis is symmetric here (built on the "
+                                 "positive side) - its negative side is used with Takeda, Isotropic or Elastic")
         pos = total(pts)
         neg = total(pts_n) if pts_n else None
         vpos, dpos = total(pts, True)
@@ -468,7 +500,14 @@ class NonlinearBuilder:
         vertical = None
         if dpos or dneg:
             vertical = {"pos": vpos, "neg": vneg, "drops_pos": dpos, "drops_neg": dneg}
-        mat = HingeMaterial(pos, neg, prop.hysteresis, drop=False, vertical=vertical)
+        hp = dict(getattr(prop, "hyst_params", {}) or {})
+        if prop.hysteresis.lower() == "brb hardening" and not prop.auto and brittle is None:
+            hp.setdefault("d_sf_pos", sf_d)
+            hp.setdefault("d_sf_neg", sf_dn)
+        try:
+            mat = HingeMaterial(pos, neg, prop.hysteresis, drop=False, vertical=vertical, hparams=hp)
+        except ValueError as exc:
+            raise ModelError("HINGE_HYSTERESIS", f"Hinge {prop.name}: {exc}") from None
 
         def state_pts(points):
             """Total deformations of B, C, D, E when the curve has extra points between them."""
@@ -508,6 +547,45 @@ class NonlinearBuilder:
                    "brittle": brittle, "force_unit": fq, "def_unit": dq, "pm": pm is not None}
         return fh
 
+    def _curve_length(self, prop, frame_obj, fe) -> float:
+        """(23 Dec 2026) The hinge length (SI) of a Moment-Curvature / Stress-Strain curve."""
+        if getattr(prop, "curve_length_relative", True):
+            L = None
+            if frame_obj is not None:
+                a, b = self.model.points.get(frame_obj.point_i), self.model.points.get(frame_obj.point_j)
+                if a is not None and b is not None:
+                    L = math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * self.U.factor("length")
+            Lp = float(prop.curve_length_rel) * (L if L else fe.kin.L)
+        else:
+            Lp = float(prop.curve_length_abs) * self.U.factor("length")
+        if Lp <= 0:
+            raise ModelError("HINGE_TYPE", f"Hinge {prop.name}: the hinge length must be over 0")
+        return Lp
+
+    def _steel_yield(self, prop, fe, frame_obj):
+        """(23 Dec 2026) A steel member's yield (SI): (Z fy for M2 / M3, A fy for P, fy) with the section's
+        plastic modulus (model.section_shapes) and the material's fy; None for a member not of steel."""
+        if frame_obj is None:
+            return None
+        sec = self.model.frame_sections.get(frame_obj.section)
+        mat = self.model.materials.get(sec.material) if sec is not None else None
+        if mat is None or (getattr(mat, "type", "") or "").lower() != "steel":
+            return None
+        if not mat.fy:
+            raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the steel of frame {frame_obj.name} has no fy")
+        fy = mat.fy * self.U.factor("stress") * float(getattr(prop, "yield_factor", 1.0) or 1.0)
+        dof = prop.dof.upper()
+        if dof == "P":
+            return sec.A * self.U.factor("area") * fy, fy
+        if dof in ("M2", "M3"):
+            from ...model.section_shapes import section_properties
+            sp = section_properties(sec, torsion=False)
+            Z = (sp.Z33 if dof == "M3" else sp.Z22) if sp is not None else 0.0
+            if not Z:
+                raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: no plastic modulus for section {sec.name}")
+            return Z * self.U.factor("length") ** 3 * fy, fy
+        raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Force is for P, M2 and M3 hinges of steel members")
+
     def _member_yield(self, prop, fe, frame_obj, end):
         """(My+, My-) in SI of a table hinge taking the yield force from its member's bars."""
         from ...design.hinges_dpt1303 import member_yield
@@ -519,8 +597,9 @@ class NonlinearBuilder:
         except (AttributeError, IndexError, TypeError):
             src = fe.el
         rd = getattr(src, "rel_start", 0.0) if end == "I" else getattr(src, "rel_end", 1.0)
+        table = prop.table or {"member": "column" if getattr(frame_obj, "type", "") == "Column" else "beam"}
         try:
-            return member_yield(self.model, frame_obj.name, prop.dof.upper(), "I" if rd <= 0.5 else "J", prop.table)
+            return member_yield(self.model, frame_obj.name, prop.dof.upper(), "I" if rd <= 0.5 else "J", table)
         except ValueError as exc:
             raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: {exc}") from None
 

@@ -14,6 +14,14 @@ from ..design import hinges_dpt1303 as HD
 from ..model.nonlinear import FrameHingeAssignment, HingeProperty
 
 DOFS = ("M3", "M2", "P", "V2", "V3", "T", "PMM")  # (PMM: fiber P-M2-M3, 21 Dec 2026)
+# (23 Dec 2026) the hysteresis models the engine has (CSI Analysis Reference Manual, Hysteresis Models; Elastic:
+# nonlinear elastic) and those listed but not done, with why
+HYSTERESIS_TYPES = ("Isotropic", "Kinematic", "Takeda", "Concrete", "BRB Hardening", "Elastic")
+HYSTERESIS_PENDING = {
+    "Pivot": "Pending Reference: CSI's manual does not give how eta degrades the elastic slopes (Dowell, Seible "
+             "and Wilson 1998 to be read)",
+    "Degrading": "Pending Reference: CSI's manual does not give the squeezing of the loop for 0 < s < 1 or how it "
+                 "is applied branch by branch (to be checked against ETABS)"}
 POINT_NAMES = ("B", "C", "D", "E")
 from . import hinge_colours as HC
 
@@ -280,6 +288,11 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         left.addLayout(row)
         lay.addLayout(left, 0)
         self._left_widgets = [self.list, self.gen_btn] + [row.itemAt(k).widget() for k in range(row.count())]
+        # (23 Dec 2026, owner: as detailed as ETABS's Hinge Property Data - its groups, seen in Codex's ETABS
+        # 21.1 screens 03a-03c: Displacement Control Parameters with the A-E table of both sides and its plot,
+        # Symmetric, BC / CD; Scaling with Use Yield Moment / Rotation; Acceptance Criteria both sides and Show
+        # on Plot; Type (Moment-Rotation / -Curvature, Force-Displacement / Stress-Strain, hinge length);
+        # Load Carrying Capacity Beyond Point E; Hysteresis Type and Parameters)
         right = QtWidgets.QVBoxLayout()
         right.setSpacing(4)
         top = QtWidgets.QGridLayout()
@@ -288,30 +301,25 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.name.setReadOnly(True)
         self.source = QtWidgets.QComboBox()
         self.source.addItem("User-defined", "user")
-        for s in HD.TABLE_STANDARDS:
-            self.source.addItem(f"{s} Annex A (from each member)" if HD.member_based({"standard": s}) else f"{s} table", s)
+        for s_ in HD.TABLE_STANDARDS:
+            self.source.addItem(f"{s_} Annex A (from each member)" if HD.member_based({"standard": s_})
+                                else f"{s_} table", s_)
         self.source.setToolTip("Take a, b, c and IO / LS / CP from a standard's table, or type them")
-        self.b_ductile = QtWidgets.QRadioButton("Ductile")
-        self.b_ductile.setToolTip("Deformation controlled")
-        self.b_brittle = QtWidgets.QRadioButton("Brittle")
-        self.b_brittle.setToolTip("Force controlled")
+        self.b_ductile = QtWidgets.QRadioButton("Deformation Controlled (Ductile)")
+        self.b_brittle = QtWidgets.QRadioButton("Force Controlled (Brittle)")
         self.b_ductile.setChecked(True)
         self.dof = QtWidgets.QComboBox()
         self.dof.addItems(DOFS)
-        self.hyst = QtWidgets.QComboBox()
-        self.hyst.addItems(["Takeda", "Kinematic", "Elastic"])
-        self.hyst.setToolTip("Hysteresis; Kinematic is symmetric (from the positive side)")
-        top.addWidget(QtWidgets.QLabel("Name"), 0, 0)
+        top.addWidget(QtWidgets.QLabel("Hinge Property Name"), 0, 0)
         top.addWidget(self.name, 0, 1)
         top.addWidget(QtWidgets.QLabel("DOF"), 0, 2)
         top.addWidget(self.dof, 0, 3)
-        top.addWidget(self.hyst, 0, 4)
-        top.addWidget(QtWidgets.QLabel("Source"), 1, 0)
+        top.addWidget(QtWidgets.QLabel("Values from"), 1, 0)
         top.addWidget(self.source, 1, 1)
         bh = QtWidgets.QHBoxLayout()
         bh.addWidget(self.b_ductile)
         bh.addWidget(self.b_brittle)
-        top.addLayout(bh, 1, 2, 1, 3)
+        top.addLayout(bh, 1, 2, 1, 2)
         top.setColumnStretch(1, 1)
         right.addLayout(top)
 
@@ -320,82 +328,120 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             s.setRange(lo, hi)
             s.setDecimals(dec)
             s.setToolTip(tip)
+            s.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
             return s
-        # scale factors (+ / -): one row
-        sg = self.sfgroup = QtWidgets.QWidget()
-        sl = QtWidgets.QHBoxLayout(sg)
-        sl.setContentsMargins(0, 0, 0, 0)
+        body = QtWidgets.QHBoxLayout()
+        cleft = QtWidgets.QVBoxLayout()
+        cright = QtWidgets.QVBoxLayout()
+        body.addLayout(cleft, 3)
+        body.addLayout(cright, 2)
+        right.addLayout(body, 1)
+        # ---- Displacement Control Parameters: the points of both sides, the plot, Symmetric, BC / CD
+        dg = self.dgroup = QtWidgets.QGroupBox("Backbone curve (A - E, both sides)")
+        dl = QtWidgets.QGridLayout(dg)
+        dl.setContentsMargins(6, 4, 6, 4)
+        dl.setVerticalSpacing(3)
+        self.pts = QtWidgets.QTableWidget(9, 3)
+        self.pts.verticalHeader().setVisible(False)
+        self.pts.verticalHeader().setDefaultSectionSize(20)
+        self.pts.setHorizontalHeaderLabels(["Point", "Moment/SF", "Rotation/SF"])
+        self.pts.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.pts.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        self.pts.setMinimumWidth(250)
+        self.pts.itemChanged.connect(self._changed)
+        dl.addWidget(self.pts, 0, 0, 3, 1)
+        self.plot = XYPlot(min_size=(240, 170))
+        dl.addWidget(self.plot, 0, 1)
+        self.sym = QtWidgets.QCheckBox("Same curve both sides (symmetric)")
+        self.unsym = QtWidgets.QCheckBox("Negative side its own")  # (kept: the model's flag; hidden, in step)
+        self.unsym.setVisible(False)
+        self.sym.setChecked(True)
+        self.sym.toggled.connect(lambda v: self.unsym.setChecked(not v))
+        self.unsym.toggled.connect(lambda v: (self.sym.blockSignals(True), self.sym.setChecked(not v),
+                                              self.sym.blockSignals(False)))
+        extra = QtWidgets.QVBoxLayout()
+        extra.setSpacing(1)
+        extra.addWidget(self.sym)
+        extra.addWidget(QtWidgets.QLabel("Extra points"))
+        self.extra_bc = QtWidgets.QCheckBox("BC (between B and C)")
+        self.extra_cd = QtWidgets.QCheckBox("CD (between C and D)")
+        extra.addWidget(self.extra_bc)
+        extra.addWidget(self.extra_cd)
+        dl.addLayout(extra, 1, 1)
+        dl.setColumnStretch(0, 3)
+        dl.setColumnStretch(1, 2)
+        cleft.addWidget(dg)
+        # ---- Scaling (Positive / Negative)
+        sg = self.sfgroup = QtWidgets.QGroupBox("Scale factors")
+        sl = QtWidgets.QGridLayout(sg)
+        sl.setContentsMargins(6, 4, 6, 4)
+        sl.setVerticalSpacing(3)
         self.force_sf = spin(0.0, 1e12, 3, "Forces of the curve times this (0: the curve's forces as they are)")
-        self.def_sf = spin(0.0, 1e6, 6, "Deformations of the curve times this (rad for M and T, length for P and V)")
+        self.def_sf = spin(0.0, 1e6, 6, "Deformations of the curve times this")
         self.force_sf_neg = spin(0.0, 1e12, 3, "Negative side; 0: as the positive side")
         self.def_sf_neg = spin(0.0, 1e6, 6, "Negative side; 0: as the positive side")
-        self.force_label = QtWidgets.QLabel("Force SF")
-        _narrow(self.force_sf, self.force_sf_neg, self.def_sf, self.def_sf_neg, width=104)
-        for w in (self.force_label, self.force_sf, QtWidgets.QLabel("-"), self.force_sf_neg,
-                  QtWidgets.QLabel("Deformation SF"), self.def_sf, QtWidgets.QLabel("-"), self.def_sf_neg):
-            sl.addWidget(w)
-        sl.addStretch(1)
-        right.addWidget(sg)
-        self.tabs = QtWidgets.QTabWidget()
-        curve_page = QtWidgets.QWidget()
-        cl = QtWidgets.QHBoxLayout(curve_page)
-        cl.setContentsMargins(4, 4, 4, 4)
-        cleft = QtWidgets.QVBoxLayout()
-        # the ductile curve
-        dg = self.dgroup = QtWidgets.QWidget()
-        dl = QtWidgets.QVBoxLayout(dg)
-        dl.setContentsMargins(0, 0, 0, 0)
-        dl.setSpacing(3)
-        opts = QtWidgets.QHBoxLayout()
-        self.unsym = QtWidgets.QCheckBox("Negative side its own")
-        self.extra_bc = QtWidgets.QCheckBox("B-C point")
-        self.extra_bc.setToolTip("A point between B and C")
-        self.extra_cd = QtWidgets.QCheckBox("C-D point")
-        self.extra_cd.setToolTip("A point between C and D")
-        for w in (self.unsym, self.extra_bc, self.extra_cd):
-            opts.addWidget(w)
-        opts.addStretch(1)
-        dl.addLayout(opts)
-        self.tab_pos = self._table("Positive")
-        self.tab_neg = self._table("Negative")
-        pn = QtWidgets.QHBoxLayout()
-        pn.setSpacing(4)
-        pn.addWidget(self.tab_pos[0])
-        pn.addWidget(self.tab_neg[0])
-        dl.addLayout(pn)
-        after = QtWidgets.QHBoxLayout()
-        after.addWidget(QtWidgets.QLabel("Beyond E"))
-        self.after_drop = QtWidgets.QRadioButton("Drops to")
-        self.after_extra = QtWidgets.QRadioButton("Extrapolated")
-        self.after_drop.setChecked(True)
-        self.residual = spin(0.0, 1.0, 2, "Force left after E, as a part of E's")
-        self.residual.setSuffix(" of E")
-        _narrow(self.residual, width=80)
-        for w in (self.after_drop, self.residual, self.after_extra):
-            after.addWidget(w)
-        after.addStretch(1)
-        dl.addLayout(after)
-        cleft.addWidget(dg)
-        # (21 Dec 2026) P-M interaction: My follows the axial force (concrete columns) - one row
-        pg = self.pmgroup = QtWidgets.QWidget()
-        pl = QtWidgets.QHBoxLayout(pg)
-        pl.setContentsMargins(0, 0, 0, 0)
-        self.pm_on = QtWidgets.QCheckBox("P-M: My follows P")
-        self.pm_on.setToolTip("While pushed, the curve's moments times Mn(P) / Mn(P of the curve) of the member's "
-                              "section and bars (concrete columns; isotropic, as ETABS's P-M hinges)")
-        self.pm_p = QtWidgets.QDoubleSpinBox()
-        self.pm_p.setRange(-1e12, 1e12)
-        self.pm_p.setDecimals(3)
-        self.pm_p.setToolTip("The axial force the curve is for (compression +)")
-        self.pm_p_label = QtWidgets.QLabel("P")
-        _narrow(self.pm_p, width=100)
-        pl.addWidget(self.pm_on)
-        pl.addStretch(1)
-        pl.addWidget(self.pm_p_label)
-        pl.addWidget(self.pm_p)
-        self.pm_on.toggled.connect(self._changed)
-        self.pm_p.valueChanged.connect(self._changed)
-        cleft.addWidget(pg)
+        _narrow(self.force_sf, self.force_sf_neg, self.def_sf, self.def_sf_neg, width=110)
+        self.yield_member = QtWidgets.QCheckBox("Use Yield Moment")
+        self.yield_member.setToolTip("The yield force of each member the hinge is on: steel Z fy (M2, M3) or A fy "
+                                     "(P); concrete the section and its bars (M2, M3) - Generated... lists them")
+        self.use_yd = QtWidgets.QCheckBox("Use Yield Rotation\n(Steel Objects Only)")
+        self.use_yd.setToolTip("The yield deformation of each steel member: My / (6 E I / L) (ASCE 41-13 Eq. 9-1, "
+                               "P = 0) for M2 and M3, Py / (E A / L) for P")
+        self.yfac = spin(0.5, 2.0, 3, "Expected / specified yield of steel for Use Yield (ETABS: the material's Fye; "
+                                      "ASCE 41 Table 9-3: 1.10 for a material not listed)")
+        self.yfac.setValue(1.0)
+        _narrow(self.yfac, width=70)
+        self.yfac_label = QtWidgets.QLabel("Steel Fye / fy")
+        self.force_label = QtWidgets.QLabel("Moment SF")
+        self.def_label = QtWidgets.QLabel("Rotation SF")
+        self.f_unit = QtWidgets.QLabel("")
+        self.d_unit = QtWidgets.QLabel("")
+        sl.addWidget(QtWidgets.QLabel("Positive"), 0, 2)
+        sl.addWidget(QtWidgets.QLabel("Negative"), 0, 3)
+        sl.addWidget(self.yield_member, 1, 0)
+        sl.addWidget(self.force_label, 1, 1)
+        sl.addWidget(self.force_sf, 1, 2)
+        sl.addWidget(self.force_sf_neg, 1, 3)
+        sl.addWidget(self.f_unit, 1, 4)
+        sl.addWidget(self.use_yd, 2, 0)
+        sl.addWidget(self.def_label, 2, 1)
+        sl.addWidget(self.def_sf, 2, 2)
+        sl.addWidget(self.def_sf_neg, 2, 3)
+        sl.addWidget(self.d_unit, 2, 4)
+        sl.addWidget(self.yfac_label, 3, 0)
+        sl.addWidget(self.yfac, 3, 1)
+        self.yfac.valueChanged.connect(self._changed)
+        cleft.addWidget(sg)
+        # ---- Acceptance Criteria (Plastic Rotation/SF), both sides
+        ag = self.agroup = QtWidgets.QGroupBox("Acceptance criteria")
+        al = QtWidgets.QGridLayout(ag)
+        al.setContentsMargins(6, 4, 6, 4)
+        al.setVerticalSpacing(3)
+        al.addWidget(QtWidgets.QLabel("Positive"), 0, 2)
+        al.addWidget(QtWidgets.QLabel("Negative"), 0, 3)
+        self.acc_pos, self.acc_neg = [], []
+        for r, (lab, key) in enumerate((("Immediate Occupancy", "<IO"), ("Life Safety", "IO to LS"),
+                                        ("Collapse Prevention", "LS to CP")), start=1):
+            sw = QtWidgets.QLabel()
+            sw.setFixedSize(22, 14)
+            col = PERF_COLOURS[key]
+            sw.setStyleSheet(f"background: rgb({col.red()}, {col.green()}, {col.blue()}); border: 1px solid #555;")
+            al.addWidget(sw, r, 0)
+            al.addWidget(QtWidgets.QLabel(lab), r, 1)
+            for side, lst in ((2, self.acc_pos), (3, self.acc_neg)):
+                b = spin(0.0, 1e6, 5, f"{lab}: plastic deformation / deformation SF")
+                _narrow(b, width=110)
+                b.valueChanged.connect(self._changed)
+                al.addWidget(b, r, side)
+                lst.append(b)
+        self.show_acc = QtWidgets.QCheckBox("Show IO / LS / CP on the graph")
+        self.show_acc.toggled.connect(self._changed)
+        al.addWidget(self.show_acc, 4, 0, 1, 4)
+        cleft.addWidget(ag)
+        # (kept names: a side's group, table and IO / LS / CP boxes)
+        self.tab_pos = (dg, self.pts, self.acc_pos)
+        self.tab_neg = (dg, self.pts, self.acc_neg)
+        cleft.addWidget(self._brittle_group())
         # (21 Dec 2026) fiber P-M2-M3 hinge: the section's fibers over a hinge length
         fg = self.fgroup = QtWidgets.QGroupBox("Fiber P-M2-M3")
         fl = QtWidgets.QGridLayout(fg)
@@ -426,7 +472,6 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             if k:
                 fl.addWidget(QtWidgets.QLabel(lab), 2, 2 * k)
             fl.addWidget(b, 2, 2 * k + 1)
-        # (22 Dec 2026) the hinge length by a rule from the member's bars
         from ..engine.nonlinear.hinges import HINGE_LENGTH_RULES
         self.f_rule = QtWidgets.QComboBox()
         for k, v in HINGE_LENGTH_RULES.items():
@@ -457,20 +502,123 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             w.valueChanged.connect(self._changed)
         self._rule_shown()
         cleft.addWidget(fg)
-        cleft.addWidget(self._brittle_group())
         cleft.addStretch(1)
-        cl.addLayout(cleft, 3)
-        self.plot = XYPlot(min_size=(300, 170))
-        cl.addWidget(self.plot, 2)
-        self.tabs.addTab(curve_page, "Curve")
-        # the table's inputs (a standard's table as the source)
-        t_page = QtWidgets.QWidget()
-        tl = QtWidgets.QVBoxLayout(t_page)
-        tl.setContentsMargins(4, 4, 4, 4)
-        tl.addWidget(self._table_group())
-        tl.addStretch(1)
-        self._t_tab = self.tabs.addTab(t_page, "Table")
-        right.addWidget(self.tabs, 1)
+        # ---- Type
+        tg = self.typegroup = QtWidgets.QGroupBox("Curve type")
+        tl_ = QtWidgets.QGridLayout(tg)
+        tl_.setContentsMargins(6, 4, 6, 4)
+        tl_.setVerticalSpacing(3)
+        self.type_def = QtWidgets.QRadioButton("Moment - Rotation")
+        self.type_alt = QtWidgets.QRadioButton("Moment - Curvature")
+        self.type_def.setChecked(True)
+        self.curve_len = spin(0.0, 1e6, 4, "The hinge length: rotation = curvature x length (strain x length)")
+        _narrow(self.curve_len, width=96)
+        self.curve_rel = QtWidgets.QCheckBox("Relative to the frame length")
+        self.curve_rel.setToolTip("The length as a part of the frame's length")
+        self.curve_len_label = QtWidgets.QLabel("Hinge length")
+        tl_.addWidget(self.type_def, 0, 0, 1, 2)
+        tl_.addWidget(self.type_alt, 1, 0, 1, 2)
+        tl_.addWidget(self.curve_len_label, 2, 0)
+        tl_.addWidget(self.curve_len, 2, 1)
+        tl_.addWidget(self.curve_rel, 3, 1)
+        cright.addWidget(tg)
+        # ---- Load Carrying Capacity Beyond Point E
+        eg = self.egroup = QtWidgets.QGroupBox("After point E")
+        el_ = QtWidgets.QGridLayout(eg)
+        el_.setContentsMargins(6, 4, 6, 4)
+        el_.setVerticalSpacing(3)
+        self.after_drop = QtWidgets.QRadioButton("Force drops (to the residual)")
+        self.after_extra = QtWidgets.QRadioButton("Last segment extended")
+        self.after_drop.setChecked(True)
+        self.residual = spin(0.0, 1.0, 2, "Force left after E, as a part of E's (0: drops to zero as ETABS)")
+        self.residual.setSuffix(" of E")
+        _narrow(self.residual, width=80)
+        el_.addWidget(self.after_drop, 0, 0)
+        el_.addWidget(QtWidgets.QLabel("Residual"), 0, 1)
+        el_.addWidget(self.residual, 0, 2)
+        el_.addWidget(self.after_extra, 1, 0, 1, 3)
+        cright.addWidget(eg)
+        # ---- Hysteresis Type and Parameters (CSI Analysis Reference Manual, Hysteresis Models)
+        hg = self.hgroup = QtWidgets.QGroupBox("Hysteresis (cyclic behaviour)")
+        hl = QtWidgets.QVBoxLayout(hg)
+        hl.setContentsMargins(6, 4, 6, 4)
+        hrow = QtWidgets.QHBoxLayout()
+        hrow.addWidget(QtWidgets.QLabel("Hysteresis"))
+        self.hyst = QtWidgets.QComboBox()
+        for h in HYSTERESIS_TYPES:
+            self.hyst.addItem(h)
+        for h, why in HYSTERESIS_PENDING.items():
+            self.hyst.addItem(h)
+            it = self.hyst.model().item(self.hyst.count() - 1)
+            it.setEnabled(False)
+            it.setToolTip(why)
+        self.hyst.setToolTip("CSI hysteresis models; Pivot and Degrading: Pending Reference (see their tooltips)")
+        hrow.addWidget(self.hyst, 1)
+        hl.addLayout(hrow)
+        self.hstack = QtWidgets.QStackedWidget()
+        none = QtWidgets.QLabel("No parameters for this model")
+        none.setWordWrap(True)
+        none.setAlignment(QtCore.Qt.AlignCenter)
+        self.hstack.addWidget(none)
+        brb = QtWidgets.QWidget()
+        bl = QtWidgets.QGridLayout(brb)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.addWidget(QtWidgets.QLabel("Positive"), 0, 1)
+        bl.addWidget(QtWidgets.QLabel("Negative"), 0, 2)
+        self.brb_w = {}
+        for r, (key, lab, lo, hi, val, tip) in enumerate((
+                ("h", "Hardening factor h", 1.0, 100.0, 1.0, "h >= 1 at full hardening"),
+                ("x2", "Max plastic def. x2 / SF", 0.0, 1e6, 1.0, "full hardening at x2 times the deformation SF"),
+                ("x4", "Accumulated x4 / SF", 0.0, 1e6, 1.0, "full hardening at x4 times the deformation SF "
+                                                             "(accumulated plastic deformation)"),
+                ("a", "Accumulated weight a", 0.0, 1.0, 0.0, "0 <= a <= 1 (small or zero recommended)")), start=1):
+            bl.addWidget(QtWidgets.QLabel(lab), r, 0)
+            for c, side in ((1, "pos"), (2, "neg")):
+                w = spin(lo, hi, 4, tip)
+                w.setValue(val)
+                _narrow(w, width=80)
+                w.valueChanged.connect(self._changed)
+                bl.addWidget(w, r, c)
+                self.brb_w[f"{key}_{side}"] = w
+        self.hstack.addWidget(brb)
+        conc = QtWidgets.QWidget()
+        cl_ = QtWidgets.QGridLayout(conc)
+        cl_.setContentsMargins(0, 0, 0, 0)
+        self.conc_f = spin(0.0, 1.0, 3, "Energy degradation factor f: 0 a clean gap, 1 the most energy")
+        _narrow(self.conc_f, width=80)
+        self.conc_f.valueChanged.connect(self._changed)
+        cl_.addWidget(QtWidgets.QLabel("Energy degradation factor f"), 0, 0)
+        cl_.addWidget(self.conc_f, 0, 1)
+        self.hstack.addWidget(conc)
+        hl.addWidget(self.hstack)
+        cright.addWidget(hg)
+        # (21 Dec 2026) P-M interaction: My follows the axial force (concrete columns)
+        pg = self.pmgroup = QtWidgets.QWidget()
+        pl = QtWidgets.QHBoxLayout(pg)
+        pl.setContentsMargins(0, 0, 0, 0)
+        self.pm_on = QtWidgets.QCheckBox("P-M: My follows P")
+        self.pm_on.setToolTip("While pushed, the curve's moments times Mn(P) / Mn(P of the curve) of the member's "
+                              "section and bars (concrete columns; isotropic, as ETABS's P-M hinges)")
+        self.pm_p = QtWidgets.QDoubleSpinBox()
+        self.pm_p.setRange(-1e12, 1e12)
+        self.pm_p.setDecimals(3)
+        self.pm_p.setToolTip("The axial force the curve is for (compression +)")
+        self.pm_p_label = QtWidgets.QLabel("P")
+        _narrow(self.pm_p, width=100)
+        pl.addWidget(self.pm_on)
+        pl.addStretch(1)
+        pl.addWidget(self.pm_p_label)
+        pl.addWidget(self.pm_p)
+        self.pm_on.toggled.connect(self._changed)
+        self.pm_p.valueChanged.connect(self._changed)
+        cright.addWidget(pg)
+        # a standard's table as the source: its inputs
+        self.tablegroup = QtWidgets.QGroupBox("Standard's Table")
+        tgl = QtWidgets.QVBoxLayout(self.tablegroup)
+        tgl.setContentsMargins(6, 4, 6, 4)
+        tgl.addWidget(self._table_group())
+        cright.addWidget(self.tablegroup)
+        cright.addStretch(1)
         self.note = _OneLineLabel()
         self.note.setStyleSheet("color: palette(dark);")
         right.addWidget(self.note)
@@ -479,12 +627,13 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         right.addWidget(bb)
         lay.addLayout(right, 3)
-        for w in (self.force_sf, self.def_sf, self.force_sf_neg, self.def_sf_neg, self.residual):
+        for w in (self.force_sf, self.def_sf, self.force_sf_neg, self.def_sf_neg, self.residual, self.curve_len):
             w.valueChanged.connect(self._changed)
         for w in (self.dof, self.hyst):
             w.currentIndexChanged.connect(self._changed)
-        for w in (self.unsym, self.after_drop, self.after_extra):
+        for w in (self.unsym, self.after_drop, self.after_extra, self.type_alt, self.curve_rel, self.use_yd):
             w.toggled.connect(self._changed)
+        self.yield_member.toggled.connect(self._table_changed)
         for w in (self.extra_bc, self.extra_cd):
             w.toggled.connect(self._extra_changed)
         self.b_brittle.toggled.connect(self._behavior_changed)
@@ -494,14 +643,14 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             for w in self._left_widgets:
                 if w is not None:
                     w.setVisible(False)
-            self.setWindowTitle(f"Hinge Property Data - {edit}")
+            self.setWindowTitle(f"Hinge Property Data for {edit}")
         self._sized = False
 
     def showEvent(self, ev):  # noqa: N802 (Qt)
         super().showEvent(ev)
         if not self._sized:  # (the first show: the compact size, never below what the content needs)
             self._sized = True
-            w, h = (860, 470) if self.single is not None else (1100, 500)
+            w, h = (900, 640) if self.single is not None else (1150, 660)
 
             def fit():
                 ms = self.minimumSizeHint()
@@ -598,9 +747,6 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                                             "(My > Lv VR,c, EN 1992-1-1 6.2.2(1)), else 0; Auto: worked out at each end")
         self.t_av.setSpecialValueText("Auto")
         self.t_lv = spin(0.1, 1.0, 2, 0.05, "Shear span Lv = this x the clear length (0.5: double curvature)")
-        self.yield_member = check("Yield force from the member (its bars)")
-        self.yield_member.setToolTip("My of each member end it is assigned to, worked out for the analysis "
-                                     "(Generated... lists them)")
         self.t_rows = []
         for r, (lab, w) in enumerate((("Member", self.t_member), ("Controlled by", self.t_mode),
                                        ("Component", self.t_primary), ("(rho - rho')/rho_bal", self.t_rho),
@@ -612,7 +758,6 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             f.addWidget(lw, r // 2, (r % 2) * 2)
             f.addWidget(w, r // 2, (r % 2) * 2 + 1)
             self.t_rows.append((lw, w))
-        f.addWidget(self.yield_member, 7, 0, 1, 4)
         self.t_row = QtWidgets.QLabel("")
         self.t_row.setWordWrap(True)
         f.addWidget(self.t_row, 8, 0, 1, 4)
@@ -652,26 +797,70 @@ class HingePropertiesDialog(QtWidgets.QDialog):
     def _is_table(self) -> bool:
         return self.source.currentData() not in ("user", "auto")
 
+    # ETABS's words for each DOF: (force, deformation) of Moment-Rotation and of the second type
+    _WORDS = {"M": (("Moment", "Rotation"), ("Moment", "Curvature")), "PV": (("Force", "Displacement"),
+                                                                            ("Stress", "Strain")),
+              "T": (("Moment", "Rotation"), None)}
+
+    def _dof_kind(self) -> str:
+        d = self.dof.currentText()
+        return "M" if d in ("M2", "M3") else ("PV" if d in ("P", "V2", "V3") else "T")
+
+    def _words(self):
+        w = self._WORDS[self._dof_kind()]
+        alt = self.type_alt.isChecked() and w[1] is not None
+        return w[1] if alt else w[0]
+
+    def _units(self):
+        """(force SF unit, deformation SF unit) shown beside the scale factors."""
+        U = self.doc.model.units
+        k = self._dof_kind()
+        alt = self.type_alt.isChecked() and k != "T"
+        if k == "PV":
+            return (U.label("stress"), "") if alt else (U.label("force"), U.label("length"))
+        return U.label("moment"), (f"1/{U.label('length')}" if alt else "rad")
+
     def _shown(self):
-        """Which parts show / are typed, from the source and the behaviour."""
+        """Which parts show / are typed, from the source, the DOF, the type and the behaviour."""
         pmm = self.dof.currentText() == "PMM"
         self.fgroup.setVisible(pmm)
         if pmm:  # (a fiber hinge: no curve, table, scale factors or brittle behaviour)
-            for g in (self.tgroup, self.sfgroup, self.dgroup, self.bgroup, self.pmgroup):
+            for g in (self.tablegroup, self.sfgroup, self.dgroup, self.agroup, self.bgroup, self.pmgroup,
+                      self.typegroup, self.egroup, self.hgroup):
                 g.setVisible(False)
-            self.tabs.setTabVisible(self._t_tab, False)
             self.b_brittle.setEnabled(False)
             self.source.setEnabled(False)
             return
         self.source.setEnabled(True)
-        self.sfgroup.setVisible(True)
         on = self._is_table()
         brittle = self.b_brittle.isChecked()
+        self.tablegroup.setVisible(on)
         self.tgroup.setVisible(on)
-        self.tabs.setTabVisible(self._t_tab, on)
-        self.dgroup.setVisible(not brittle)
+        for g in (self.dgroup, self.agroup, self.typegroup, self.egroup, self.hgroup):
+            g.setVisible(not brittle)
+        self.sfgroup.setVisible(True)
         self.bgroup.setVisible(brittle)
         self.b_brittle.setEnabled(not on)
+        k = self._dof_kind()
+        # Type: the second kind (curvature / strain) for M2 M3 and P V2 V3; a table's curve is a rotation
+        alt_ok = k != "T" and not on and not brittle
+        if not alt_ok and self.type_alt.isChecked():
+            self.type_def.setChecked(True)
+        f_w, d_w = self._words()
+        tw = self._WORDS[k]
+        self.type_def.setText(f"{tw[0][0]} - {tw[0][1]}")
+        self.type_alt.setText(f"{tw[1][0]} - {tw[1][1]}" if tw[1] else "")
+        self.type_alt.setVisible(tw[1] is not None)
+        self.type_alt.setEnabled(alt_ok)
+        alt = self.type_alt.isChecked()
+        for w in (self.curve_len, self.curve_rel, self.curve_len_label):
+            w.setEnabled(alt)
+        self.pts.setHorizontalHeaderLabels(["Point", f"{f_w}/SF", f"{d_w}/SF"])
+        self.sfgroup.setTitle(f"Scale factors: {f_w.lower()} and {d_w.lower()}")
+        self.agroup.setTitle(f"Acceptance criteria (plastic {d_w.lower()} / SF)")
+        fu, du = self._units()
+        self.f_unit.setText(fu)
+        self.d_unit.setText(du)
         beam = self.t_member.currentData() == "beam"
         shear = self.t_mode.currentData() == "shear"
         en = on and HD.member_based({"standard": self.source.currentData()})
@@ -685,42 +874,56 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             show[w] = en
         if en and not self.yield_member.isChecked():
             self.yield_member.setChecked(True)
-        self.yield_member.setEnabled(not en)
+        self.yield_member.setEnabled(not en and not brittle)
         for lw, w in self.t_rows:
             vis = show.get(w, True)
             lw.setVisible(vis)
             w.setVisible(vis)
-        for g, tb, boxes in (self.tab_pos, self.tab_neg):
-            tb.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers if on else
-                               QtWidgets.QAbstractItemView.AllEditTriggers)
-            for b in boxes:
-                b.setReadOnly(on)
-        from_member = on and self.yield_member.isChecked()
-        self.def_sf.setEnabled(not on and not brittle)
-        self.def_sf_neg.setEnabled(not on and not brittle and self.unsym.isChecked())
-        self.force_sf_neg.setEnabled(not on and self.unsym.isChecked())
+        sym = not self.unsym.isChecked()
+        self.pts.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers if on else
+                                 QtWidgets.QAbstractItemView.AllEditTriggers)
+        for b in self.acc_pos:
+            b.setReadOnly(on)
+        for b in self.acc_neg:
+            b.setReadOnly(on or sym)
+            b.setEnabled(not sym)
+        from_member = self.yield_member.isChecked()
+        self.yield_member.setText(f"Use Yield {f_w}")
+        self.use_yd.setText(f"Use Yield {d_w}\n(Steel Objects Only)")
+        self.use_yd.setEnabled(not on and not brittle and not alt and self.dof.currentText() in ("M2", "M3", "P"))
+        if not self.use_yd.isEnabled() and self.use_yd.isChecked():
+            self.use_yd.setChecked(False)
+        yd = self.use_yd.isChecked()
+        self.def_sf.setEnabled(not on and not brittle and not yd)
+        self.def_sf_neg.setEnabled(not on and not brittle and not sym and not yd)
+        self.force_sf_neg.setEnabled(not on and not sym and not from_member)
         self.force_sf.setEnabled(not from_member)
+        self.sym.setEnabled(not on)
         self.unsym.setEnabled(not on)
         self.extra_bc.setEnabled(not on)
         self.extra_cd.setEnabled(not on)
-        self.tab_neg[0].setVisible(self.unsym.isChecked() and not brittle)
         pm_ok = self.dof.currentText() in ("M2", "M3") and not brittle
         self.pmgroup.setVisible(pm_ok)
-        # a table hinge's curve is for the row's P/(Ag f'c): no P to type
         self.pm_p.setEnabled(self.pm_on.isChecked() and not on)
         self.pm_p_label.setText("P: the row's" if on else f"P [{self.doc.model.units.label('force')}]")
         self.pm_p_label.setToolTip("The axial force of the curve: the table row's P/(Ag f'c)" if on else
                                    "The axial force the curve is for (compression +)")
+        hi = {"BRB Hardening": 1, "Concrete": 2}.get(self.hyst.currentText(), 0)
+        self.hstack.setCurrentIndex(hi)
         if from_member:
-            self.force_label.setText("My: from each member")
-            self.force_sf.setToolTip("Worked out from the bars of each member end (Generated... lists them)")
+            self.force_label.setText("My: from each member" if k == "M" else f"{f_w}: from each member")
+            self.force_sf.setToolTip("Worked out for each member end (Generated... lists them)")
         elif on or brittle:
             self.force_label.setText("My (yield moment)" if on else "Yield force (Force SF)")
             self.force_sf.setToolTip("The member's yield moment: the table's curve is in My" if on else
                                      "The force the maximum is a part of")
         else:
-            self.force_label.setText("Force SF")
+            self.force_label.setText(f"{f_w} SF")
             self.force_sf.setToolTip("Forces of the curve times this (0: the curve's forces as they are)")
+        self.def_label.setText(f"{d_w} SF")
+        steel_use = (from_member and not on) or yd
+        self.yfac.setEnabled(steel_use)
+        self.yfac_label.setEnabled(steel_use)
 
     # backwards name (tests, callers)
     _table_shown = _shown
@@ -788,39 +991,59 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         p.point_labels = None if new == list(POINT_NAMES) else new
         self._load(self.current)
 
-    def _table(self, title):
-        g = QtWidgets.QGroupBox(title)
-        v = QtWidgets.QVBoxLayout(g)
-        v.setContentsMargins(4, 2, 4, 2)
-        v.setSpacing(2)
-        t = QtWidgets.QTableWidget(4, 2)
-        t.verticalHeader().setDefaultSectionSize(22)
-        _fit_rows(t)
-        t.setVerticalHeaderLabels(list(POINT_NAMES))
-        t.setHorizontalHeaderLabels(["Plastic def.", "Force"])
-        t.horizontalHeaderItem(0).setToolTip("Plastic deformation / deformation SF")
-        t.horizontalHeaderItem(1).setToolTip("Force / force SF")
-        t.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        t.horizontalHeader().setMinimumSectionSize(60)
-        t.setMinimumWidth(170)
-        t.itemChanged.connect(self._changed)
-        v.addWidget(t)
-        acc = QtWidgets.QHBoxLayout()
-        acc.setSpacing(2)
-        boxes = []
-        for lab in ("IO", "LS", "CP"):
-            s = QtWidgets.QDoubleSpinBox()
-            s.setRange(0.0, 1e6)
-            s.setDecimals(5)
-            s.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
-            s.setToolTip(f"{lab}: plastic deformation / deformation SF")
-            _narrow(s, width=62)
-            s.valueChanged.connect(self._changed)
-            acc.addWidget(QtWidgets.QLabel(lab))
-            acc.addWidget(s)
-            boxes.append(s)
-        v.addLayout(acc)
-        return g, t, boxes
+    # ---- the points of both sides in one table, as ETABS: E- D- C- B- A B C D E
+    _PT_COLOURS = {"A": (200, 200, 200), "B": (0, 220, 0), "BC": (150, 230, 150), "C": (0, 230, 230),
+                   "CD": (150, 230, 230), "D": (230, 0, 230), "E": (230, 0, 0)}
+
+    def _rows(self, labels):
+        return [(lab, -1) for lab in reversed(labels)] + [("A", 0)] + [(lab, 1) for lab in labels]
+
+    def _fill_pts(self, pos, neg, labels):
+        """Rows of both sides: (force, plastic deformation) as typed (the negative side with its sign)."""
+        t = self.pts
+        sym = neg is None
+        neg = neg if neg is not None else pos
+        rows = self._rows(labels)
+        t.blockSignals(True)
+        t.setRowCount(len(rows))
+        grey = QtGui.QColor(225, 225, 225)
+        for r, (lab, side) in enumerate(rows):
+            name = lab + ("-" if side < 0 else "")
+            it = QtWidgets.QTableWidgetItem(name)
+            it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+            it.setBackground(QtGui.QColor(*self._PT_COLOURS.get(lab, (240, 240, 240))))
+            t.setItem(r, 0, it)
+            if side == 0:
+                vals = (0.0, 0.0)
+            else:
+                pts_ = pos if side > 0 else neg
+                i = labels.index(lab)
+                d, f = pts_[i] if i < len(pts_) else (0.0, 0.0)
+                vals = (side * abs(f), side * abs(d)) if side < 0 else (f, d)
+            for c, v in enumerate(vals, start=1):
+                x = QtWidgets.QTableWidgetItem(_num(v, ".6g"))
+                if side == 0 or (side < 0 and sym):
+                    x.setFlags(x.flags() & ~QtCore.Qt.ItemIsEditable)
+                    x.setBackground(grey)
+                t.setItem(r, c, x)
+        t.blockSignals(False)
+        hh = t.horizontalHeader().sizeHint().height() or 24
+        t.setMinimumHeight(min(hh + 20 * len(rows) + 6, 300))
+
+    def _read_side(self, side):
+        """(plastic deformation, force) magnitudes of a side from the table, B first."""
+        out = []
+        labels = self._labels()
+        rows = self._rows(labels)
+        for lab in labels:
+            r = rows.index((lab, side))
+            try:
+                f = float(self.pts.item(r, 1).text().replace(",", ""))
+                d = float(self.pts.item(r, 2).text().replace(",", ""))
+            except (AttributeError, ValueError):
+                d = f = 0.0
+            out.append((abs(d), abs(f)) if side < 0 else (d, f))
+        return out
 
     @staticmethod
     def _kind_text(p: HingeProperty) -> str:
@@ -868,27 +1091,35 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.force_sf_neg.setValue(getattr(p, "force_sf_neg", 0.0) or 0.0)
         self.def_sf_neg.setValue(getattr(p, "deformation_sf_neg", 0.0) or 0.0)
         self.hyst.setCurrentText(p.hysteresis if self.hyst.findText(p.hysteresis) >= 0 else "Takeda")
+        hp = dict(getattr(p, "hyst_params", {}) or {})
+        for k, w in self.brb_w.items():
+            w.setValue(float(hp.get(k, {"h": 1.0, "x2": 1.0, "x4": 1.0, "a": 0.0}[k.split("_")[0]])))
+        self.conc_f.setValue(float(hp.get("f", 0.0)))
+        kind = getattr(p, "curve_kind", "") or ""
+        (self.type_alt if kind else self.type_def).setChecked(True)
+        rel = bool(getattr(p, "curve_length_relative", True))
+        self.curve_rel.setChecked(rel)
+        self.curve_len.setValue(float(getattr(p, "curve_length_rel", 0.1) if rel else getattr(p, "curve_length_abs", 0.0)))
+        self.use_yd.setChecked(bool(getattr(p, "use_yield_deformation", False)))
+        self.yfac.setValue(float(getattr(p, "yield_factor", 1.0) or 1.0))
+        self.show_acc.setChecked(bool(getattr(p, "show_acceptance", True)))
         self.residual.setValue(p.residual or 0.0)
         (self.after_drop if p.drop_after_e else self.after_extra).setChecked(True)
         self.unsym.setChecked(p.points_neg is not None)
+        self.sym.blockSignals(True)
+        self.sym.setChecked(p.points_neg is None)
+        self.sym.blockSignals(False)
         brittle = getattr(p, "behavior", "ductile") == "brittle"
         (self.b_brittle if brittle else self.b_ductile).setChecked(True)
         labels = list(p.point_labels or POINT_NAMES)
         self.extra_bc.setChecked("BC" in labels)
         self.extra_cd.setChecked("CD" in labels)
-        for (g, t, boxes), pts, acc in ((self.tab_pos, p.points, p.acceptance),
-                                        (self.tab_neg, p.points_neg or p.points, p.acceptance_neg or p.acceptance)):
-            t.blockSignals(True)
-            t.setRowCount(len(labels))
-            _fit_rows(t)
-            t.setVerticalHeaderLabels(labels)
-            for i in range(len(labels)):
-                d, f = pts[i] if i < len(pts) else (0.0, 0.0)
-                t.setItem(i, 0, QtWidgets.QTableWidgetItem(f"{d:.6g}"))
-                t.setItem(i, 1, QtWidgets.QTableWidgetItem(f"{f:.6g}"))
-            t.blockSignals(False)
+        self._fill_pts(p.points or [], p.points_neg, labels)
+        for boxes, acc in ((self.acc_pos, p.acceptance), (self.acc_neg, p.acceptance_neg or p.acceptance)):
             for b, v in zip(boxes, (acc if not brittle else None) or (0.0, 0.0, 0.0)):
+                b.blockSignals(True)
                 b.setValue(v)
+                b.blockSignals(False)
         # brittle inputs
         by_force = bool(getattr(p, "max_force", 0.0))
         (self.bf_by_force if by_force else self.bf_by_ratio).setChecked(True)
@@ -929,7 +1160,8 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         if p.table and not HD.member_based(p.table):
             vals, row = HD.table_values(p.table)
             self._row_text(vals, row)
-        self.note.setText(p.generated or ("" if p.table else "Typed (Manual)"))
+        self.note.setText(p.generated or ("" if p.table else
+                                          ((getattr(p, "source_info", {}) or {}).get("defaults") or "Typed (Manual)")))
         self._loading = False
         self._refresh()
 
@@ -939,14 +1171,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
 
     def _read(self, tab):
         g, t, boxes = tab
-        pts = []
-        for i in range(t.rowCount()):
-            try:
-                d = float(t.item(i, 0).text().replace(",", ""))
-                f = float(t.item(i, 1).text().replace(",", ""))
-            except (AttributeError, ValueError):
-                d = f = 0.0
-            pts.append((d, f))
+        pts = self._read_side(1 if tab is self.tab_pos else -1)
         acc = tuple(b.value() for b in boxes)
         return pts, (acc if any(acc) else None)
 
@@ -972,9 +1197,25 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                 it.setText(f"{self.current}   ({self._kind_text(p)})")
             return
         brittle = self.b_brittle.isChecked()
+        kind = ""
+        if self.type_alt.isChecked() and not self.type_alt.isHidden() and self._dof_kind() != "T":
+            kind = "curvature" if self._dof_kind() == "M" else "strain"
+        hyst = self.hyst.currentText()
+        hp = {}
+        if hyst == "BRB Hardening":
+            hp = {k: w.value() for k, w in self.brb_w.items()}
+        elif hyst == "Concrete":
+            hp = {"f": self.conc_f.value()}
+        rel = self.curve_rel.isChecked()
         new = dict(dof=self.dof.currentText(), force_sf=self.force_sf.value(), deformation_sf=self.def_sf.value(),
-                   hysteresis=self.hyst.currentText(), residual=self.residual.value(),
-                   drop_after_e=self.after_drop.isChecked(), behavior="brittle" if brittle else "ductile")
+                   hysteresis=hyst, residual=self.residual.value(),
+                   drop_after_e=self.after_drop.isChecked(), behavior="brittle" if brittle else "ductile",
+                   curve_kind=kind if not brittle else "", curve_length_relative=rel,
+                   curve_length_rel=self.curve_len.value() if rel else p.curve_length_rel,
+                   curve_length_abs=p.curve_length_abs if rel else self.curve_len.value(),
+                   use_yield_deformation=self.use_yd.isChecked() and not brittle, hyst_params=hp,
+                   yield_factor=self.yfac.value(),
+                   show_acceptance=self.show_acc.isChecked())
         if brittle:
             acc = tuple(b.value() for b in self.bf_acc)
             by_force = self.bf_by_force.isChecked()
@@ -1014,7 +1255,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                     p.generated = ""
                 self._row_text(vals, row)
             else:
-                new.update(table={}, yield_from_member=False)
+                new.update(table={}, yield_from_member=self.yield_member.isChecked())
         pm = (not brittle) and new["dof"] in ("M2", "M3") and self.pm_on.isChecked()
         new.update(pm_interaction=pm, pm_p_ref=self.pm_p.value() if pm else 0.0)
         changed = any(getattr(p, k) != v for k, v in new.items())
@@ -1029,16 +1270,8 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             it.setText(f"{self.current}   ({self._kind_text(p)})")
 
     def _show_points(self, p):
-        g, t, boxes = self.tab_pos
-        t.blockSignals(True)
-        t.setRowCount(len(p.points))
-        _fit_rows(t)
-        t.setVerticalHeaderLabels(list(p.point_labels or POINT_NAMES))
-        for i, (d, f) in enumerate(p.points):
-            t.setItem(i, 0, QtWidgets.QTableWidgetItem(f"{d:.6g}"))
-            t.setItem(i, 1, QtWidgets.QTableWidgetItem(f"{f:.6g}"))
-        t.blockSignals(False)
-        for b, v in zip(boxes, p.acceptance or (0.0, 0.0, 0.0)):
+        self._fill_pts(p.points, p.points_neg, list(p.point_labels or POINT_NAMES))
+        for b, v in zip(self.acc_pos, p.acceptance or (0.0, 0.0, 0.0)):
             b.blockSignals(True)
             b.setValue(v)
             b.blockSignals(False)
@@ -1078,7 +1311,8 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             xs, ys = backbone_xy(p, True)
             series.append(([-x for x in xs], [-y for y in ys], QtGui.QColor(200, 90, 30), "-"))
         marks = []
-        for acc, sg in ((p.acceptance, 1), (p.acceptance_neg if p.points_neg else None, -1)):
+        for acc, sg in (((p.acceptance, 1), (p.acceptance_neg if p.points_neg else None, -1))
+                        if getattr(p, "show_acceptance", True) else ()):
             if not acc:
                 continue
             xs, ys = backbone_xy(p, sg < 0)
@@ -1093,9 +1327,9 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             xs, ys = backbone_xy(p)
             if len(xs) >= 2:
                 series.append(([xs[-1], xs[-1] * 1.4 + 1e-9], [ys[-1], ys[-1]], QtGui.QColor(30, 90, 200, 110), ""))
-        unit = "rad" if p.dof in ("M2", "M3", "T") else "length"
-        self.plot.set_data(series, f"Plastic deformation ({unit}{' / SF' if p.deformation_sf else ''})",
-                           f"Force{' / SF' if p.force_sf else ''}", marks)
+        f_w, d_w = self._words()
+        self.plot.set_data(series, f"Plastic {d_w.lower()}{' / SF' if p.deformation_sf else ''}",
+                           f"{f_w}{' / SF' if p.force_sf else ''}", marks)
 
     # ---- generated (yield force from the member)
     def show_generated(self):
@@ -1159,40 +1393,227 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         super().accept()
 
 
+# (23 Dec 2026) ETABS's hinge types (the DOF list of Hinge Property Data, Codex's screen 03-dof-list) -> ours;
+# None: listed, not done yet (said in the tooltip)
+HINGE_TYPES = (("Axial P", "P"), ("Shear V2", "V2"), ("Shear V3", "V3"), ("Torsion T", "T"), ("Moment M2", "M2"),
+               ("Moment M3", "M3"), ("Interacting M2-M3", None), ("Interacting P-M2", None), ("Interacting P-M3", None),
+               ("Interacting P-M2-M3", None), ("Parametric Concrete P-M2-M3", None), ("Parametric Steel P-M2-M3", None),
+               ("Fiber P-M3", None), ("Fiber P-M2-M3", "PMM"))
+HINGE_TYPE_PENDING = {
+    "Interacting M2-M3": "Not done yet (next step: curves at several axial forces and angles, interaction surface)",
+    "Interacting P-M2": "Not done yet (next step); for a concrete column use M2 with P-M: My follows P",
+    "Interacting P-M3": "Not done yet (next step); for a concrete column use M3 with P-M: My follows P",
+    "Interacting P-M2-M3": "Not done yet (next step: curves at several axial forces and angles, interaction surface)",
+    "Parametric Concrete P-M2-M3": "Pending Reference: its sub-windows and definition are not in the ETABS screens "
+                                   "or manuals at hand",
+    "Parametric Steel P-M2-M3": "Pending Reference: its sub-windows and definition are not in the ETABS screens "
+                                "or manuals at hand",
+    "Fiber P-M3": "Not done yet as a hinge property (walls: Assign > Shell > Wall Hinge, Fiber P-M3)"}
+
+
+def hinge_type_text(p: HingeProperty) -> str:
+    for txt, code in HINGE_TYPES:
+        if code == p.dof:
+            return txt
+    return "Fiber P-M2-M3" if p.is_pmm else p.dof
+
+
+def default_hinge(name: str, kind: str) -> HingeProperty:
+    """(23 Dec 2026) A new property's starting values by the defaults picked (ETABS's Default For Added Hinges
+    workflow; the values from the standards verified here, not ETABS's FEMA 273 / ATC-40 ones, which are not at
+    hand):
+
+    * "steel": M3, Use Yield Moment (Z Fye) and Use Yield Rotation (theta_y, ASCE 41-13 Eq. 9-1), Fye = 1.10 fy
+      (ASCE 41-13 Table 9-3, a material not listed); ASCE 41-13 Table 9-6 beams row a. (compact): a 9, b 11
+      theta_y, c 0.6, IO 1, LS 9, CP 11 theta_y; B-C flat; Kinematic (CSI's default for metals);
+    * "concrete": M3 from DPT 1303-57's table (a conforming beam in flexure) with the yield moment of each
+      member's section and bars; Takeda;
+    * "user": ETABS's own starting curve (B 1/0, C 1.1/0.015, D 0.2/0.015, E 0.2/0.025, IO / LS / CP 0.003 /
+      0.012 / 0.015), Isotropic, Use Yield Moment."""
+    if kind == "steel":
+        return HingeProperty(name, "M3", [(0.0, 1.0), (9.0, 1.0), (9.0, 0.6), (11.0, 0.6)], force_sf=0.0,
+                             deformation_sf=1.0, acceptance=(1.0, 9.0, 11.0), hysteresis="Kinematic",
+                             yield_from_member=True, use_yield_deformation=True, yield_factor=1.10,
+                             source_info={"defaults": "steel: ASCE 41-13 Table 9-6 beams a. (compact) - check the "
+                                                      "member's bf/2tf and h/tw (Auto Hinges does it per member)"})
+    if kind == "concrete":
+        tb = dict(HD.TABLE_DEFAULTS)
+        vals, _row = HD.table_values(tb)
+        return HingeProperty(name, "M3", HD.table_points(vals), force_sf=1.0, deformation_sf=1.0,
+                             acceptance=tuple(vals[3:6]), hysteresis="Takeda", table=tb, yield_from_member=True)
+    return HingeProperty(name, "M3", [(0.0, 1.0), (0.015, 1.1), (0.015, 0.2), (0.025, 0.2)], force_sf=0.0,
+                         deformation_sf=1.0, acceptance=(0.003, 0.012, 0.015), hysteresis="Isotropic",
+                         yield_from_member=True)
+
+
+class HingeDefaultsDialog(QtWidgets.QDialog):
+    """(23 Dec 2026, ETABS's Default For Added Hinges) what a new hinge property starts from: Steel, Concrete or
+    User Defined (default_hinge says the values)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("New Hinge Property")
+        v = QtWidgets.QVBoxLayout(self)
+        g = QtWidgets.QGroupBox("Start from")
+        gl = QtWidgets.QVBoxLayout(g)
+        self.steel = QtWidgets.QRadioButton("Steel (ASCE 41-13, from each member)")
+        self.concrete = QtWidgets.QRadioButton("Concrete (DPT 1303-57 table, from each member's bars)")
+        self.user = QtWidgets.QRadioButton("User Defined")
+        self.user.setChecked(True)
+        for w, tip in ((self.steel, "M3: Use Yield Moment and Rotation, Fye 1.10 fy, Table 9-6 beams a. (compact)"),
+                       (self.concrete, "M3 from the table (conforming beam in flexure), My of each member's bars"),
+                       (self.user, "A curve to type")):
+            w.setToolTip(tip)
+            gl.addWidget(w)
+        v.addWidget(g)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def choice(self) -> str:
+        return "steel" if self.steel.isChecked() else ("concrete" if self.concrete.isChecked() else "user")
+
+
+class HingeTypeDialog(QtWidgets.QDialog):
+    """(23 Dec 2026, ETABS's small Hinge Property Data - Codex's screen 17b) Add New: the name, Force Controlled
+    (Brittle) or Deformation Controlled (Ductile) and the type; Modify/Show Hinge Property... opens its data."""
+
+    def __init__(self, list_dlg, name: str, parent=None):
+        super().__init__(parent or list_dlg)
+        self.ld, self.prop_name = list_dlg, name
+        self.setWindowTitle("Hinge Property Data")
+        v = QtWidgets.QVBoxLayout(self)
+        g1 = QtWidgets.QGroupBox("Hinge Property Name")
+        l1 = QtWidgets.QVBoxLayout(g1)
+        self.name = QtWidgets.QLineEdit(name)
+        l1.addWidget(self.name)
+        v.addWidget(g1)
+        g2 = QtWidgets.QGroupBox("Hinge Type")
+        l2 = QtWidgets.QVBoxLayout(g2)
+        self.brittle = QtWidgets.QRadioButton("Force Controlled  (Brittle)")
+        self.ductile = QtWidgets.QRadioButton("Deformation Controlled  (Ductile)")
+        self.ductile.setChecked(True)
+        self.kind = QtWidgets.QComboBox()
+        for txt, code in HINGE_TYPES:
+            self.kind.addItem(txt, code)
+            if code is None:
+                it = self.kind.model().item(self.kind.count() - 1)
+                it.setEnabled(False)
+                it.setToolTip(HINGE_TYPE_PENDING.get(txt, "Not done yet"))
+        self.kind.setCurrentIndex(self.kind.findText("Moment M3"))
+        self.modify_btn = QtWidgets.QPushButton("Modify/Show Hinge Property...")
+        self.modify_btn.setAutoDefault(False)
+        self.modify_btn.clicked.connect(self.modify)
+        for w in (self.brittle, self.ductile, self.kind, self.modify_btn):
+            l2.addWidget(w)
+        v.addWidget(g2)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.kind.currentIndexChanged.connect(self._sync)
+        self.brittle.toggled.connect(self._sync)
+        self._sync()
+
+    def _sync(self, *_):
+        """The property follows the type picked (a new user property: ETABS's defaults)."""
+        p = self.ld.props[self.prop_name]
+        code = self.kind.currentData()
+        self.brittle.setEnabled(code != "PMM")
+        if code == "PMM":
+            self.ductile.setChecked(True)
+        if code == "PMM":
+            p.dof = "PMM"
+            p.fiber_from_member = True
+            p.table, p.yield_from_member = {}, False
+            return
+        p.dof = code
+        p.behavior = "brittle" if self.brittle.isChecked() else "ductile"
+        if p.table and code not in ("M2", "M3"):
+            p.table, p.yield_from_member = {}, False
+
+    def modify(self):
+        self._rename()
+        HingePropertiesDialog(self.ld.doc, self, edit=self.prop_name, props=self.ld.props).exec()
+
+    def _rename(self) -> bool:
+        new = self.name.text().strip()
+        if not new or new == self.prop_name:
+            return bool(new)
+        if new in self.ld.props:
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), f"{new} is already a hinge property.")
+            return False
+        p = self.ld.props.pop(self.prop_name)
+        p.name = new
+        self.ld.props[new] = p
+        self.prop_name = new
+        return True
+
+    def accept(self):
+        if not self._rename():
+            return
+        super().accept()
+
+
 class HingeListDialog(QtWidgets.QDialog):
-    """(22 Dec 2026, owner: compact as ETABS) Define > Nonlinear Hinges > Frame Hinges: the list of hinge
-    properties with Add New / Add Copy / Modify/Show / Delete (ETABS 21's Define Frame/Wall Hinge
-    Properties, seen 22 Dec 2026); each property opens in its own window (HingePropertiesDialog with
-    ``edit``).  OK puts the list in the model; Cancel leaves the model as it was."""
+    """Define > Nonlinear Hinges > Frame Hinges (23 Dec 2026, as ETABS 21's Define Frame/Wall Hinge Properties,
+    Codex's screens 04 and 17a): Defined Hinge Props (All Hinge Props with Show Generated Props) with Name, and
+    with Show Hinge Details its Type, Behavior, Generated and From; Click to: Add New Property... (the small
+    Hinge Property Data first), Add Copy of Property..., Modify/Show Property..., Delete Property; Convert Auto
+    To User Prop for a generated one.  OK puts the list in the model; Cancel leaves the model as it was."""
 
     def __init__(self, doc, parent=None, selected: Sequence[str] = ()):
         super().__init__(parent)
         self.doc, self.selected = doc, list(selected)
-        self.setWindowTitle("Frame Hinges")
-        self.resize(520, 380)
+        self.setWindowTitle("Define Frame/Wall Hinge Properties")
+        self.resize(820, 420)
         self.props: Dict[str, HingeProperty] = copy.deepcopy(dict(doc.model.hinge_properties))
+        self._gen: List[dict] = []
         lay = QtWidgets.QHBoxLayout(self)
-        self.table = QtWidgets.QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Name", "DOF", "Kind"])
+        self.listgroup = QtWidgets.QGroupBox("Defined Hinge Props")
+        gl = QtWidgets.QVBoxLayout(self.listgroup)
+        self.table = QtWidgets.QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Name", "Type", "Behavior", "Generated", "From"])
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(20)
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
         self.table.cellDoubleClicked.connect(lambda *_: self.modify())
-        lay.addWidget(self.table, 1)
+        self.table.itemSelectionChanged.connect(self._enable)
+        gl.addWidget(self.table)
+        lay.addWidget(self.listgroup, 1)
         col = QtWidgets.QVBoxLayout()
+        clk = QtWidgets.QGroupBox("Click to:")
+        cl = QtWidgets.QVBoxLayout(clk)
         self.buttons = {}
-        for key, text, slot in (("add", "Add New...", self.add), ("copy", "Add Copy...", self.copy),
-                                ("modify", "Modify/Show...", self.modify), ("delete", "Delete", self.delete),
-                                ("generated", "Generated...", self.show_generated)):
+        for key, text, slot in (("add", "Add New Property...", self.add), ("copy", "Add Copy of Property...", self.copy),
+                                ("modify", "Modify/Show Property...", self.modify),
+                                ("delete", "Delete Property", self.delete)):
             b = QtWidgets.QPushButton(text)
             b.setAutoDefault(False)
             b.clicked.connect(slot)
-            col.addWidget(b)
+            cl.addWidget(b)
             self.buttons[key] = b
-        self.buttons["generated"].setToolTip("The hinges whose yield force comes from their member: each one's My")
+        col.addWidget(clk)
+        self.show_details = QtWidgets.QCheckBox("Show Hinge Details")
+        self.show_generated_box = QtWidgets.QCheckBox("Show Generated Props")
+        self.show_generated_box.setToolTip("The hinges the analysis builds from the properties on each frame (named "
+                                           "frame + H + number), read only")
+        col.addWidget(self.show_details)
+        col.addWidget(self.show_generated_box)
+        self.convert_btn = QtWidgets.QPushButton("Convert Auto To User Prop")
+        self.convert_btn.setAutoDefault(False)
+        self.convert_btn.setToolTip("A user hinge property with the values the generated hinge picked is built with; "
+                                    "its frame uses it after OK")
+        self.convert_btn.clicked.connect(self._convert_picked)
+        col.addWidget(self.convert_btn)
+        # (kept: the generated hinges in their own window, with the curve each is built with)
+        self.buttons["generated"] = QtWidgets.QPushButton("Generated Details...")
+        self.buttons["generated"].setAutoDefault(False)
+        self.buttons["generated"].clicked.connect(self.show_generated)
+        col.addWidget(self.buttons["generated"])
         col.addStretch(1)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel,
                                         QtCore.Qt.Vertical)
@@ -1203,30 +1624,90 @@ class HingeListDialog(QtWidgets.QDialog):
             b.setDefault(False)
         col.addWidget(bb)
         lay.addLayout(col)
+        self.show_details.toggled.connect(lambda *_: self._fill(self.current()))
+        self.show_generated_box.toggled.connect(self._generated_toggled)
         self._fill()
+
+    def _generated_toggled(self, on):
+        self._gen = self._generated_rows() if on else []
+        self.listgroup.setTitle("All Hinge Props" if on else "Defined Hinge Props")
+        self._fill(self.current())
+
+    def _generated_rows(self) -> List[dict]:
+        m = copy.deepcopy(self.doc.model)
+        m.hinge_properties = copy.deepcopy(self.props)
+        g = GeneratedHingesDialog.__new__(GeneratedHingesDialog)
+        g.model, g.doc = m, self.doc
+        rows = GeneratedHingesDialog._rows(g)
+        moved = getattr(self, "_reassign", {})
+        return [r for r in rows if (r["frame"], r["index"]) not in moved]
+
+    def _row_values(self, p: HingeProperty):
+        beh = "Force Controlled" if getattr(p, "behavior", "ductile") == "brittle" else "Deformation Controlled"
+        frm = "Auto" if p.generated else (f"{p.table.get('standard', '')} table" if p.table else "User")
+        return [hinge_type_text(p), beh, "No", frm]
 
     def _fill(self, keep: Optional[str] = None):
         names = sorted(self.props)
         t = self.table
-        t.setRowCount(len(names))
-        for i, n in enumerate(names):
-            p = self.props[n]
-            kind = HingePropertiesDialog._kind_text(p).split(" · ", 1)[-1]
-            for k, v in enumerate((n, p.dof, kind)):
+        details = self.show_details.isChecked()
+        rows = [(n, self._row_values(self.props[n]), None) for n in names]
+        for r in self._gen:
+            hp = self.props.get(r["property"])
+            vals = self._row_values(hp) if hp is not None else ["?", "?", "", ""]
+            vals[2], vals[3] = "Yes", r["property"]
+            rows.append((r["name"], vals, r))
+        t.setRowCount(len(rows))
+        grey = QtGui.QColor(215, 215, 215)
+        self._rowinfo = []
+        for i, (n, vals, gen) in enumerate(rows):
+            for k, v in enumerate([n] + vals):
                 it = QtWidgets.QTableWidgetItem(v)
                 it.setData(QtCore.Qt.UserRole, n)
+                if gen is not None:
+                    it.setBackground(grey)
                 t.setItem(i, k, it)
+            self._rowinfo.append(gen)
+        for c in range(1, 5):
+            t.setColumnHidden(c, not details)
         t.resizeColumnsToContents()
-        t.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
-        if names:
-            t.selectRow(names.index(keep) if keep in names else 0)
-        for k in ("copy", "modify", "delete"):
-            self.buttons[k].setEnabled(bool(names))
+        t.horizontalHeader().setStretchLastSection(True)
+        keys = [r[0] for r in rows]
+        if keys:
+            t.selectRow(keys.index(keep) if keep in keys else 0)
+        self._enable()
+
+    def _picked_generated(self) -> Optional[dict]:
+        r = self.table.currentRow()
+        info = getattr(self, "_rowinfo", [])
+        return info[r] if 0 <= r < len(info) else None
+
+    def _enable(self, *_):
+        gen = self._picked_generated() is not None
+        has = self.table.rowCount() > 0 and self.table.currentRow() >= 0
+        self.buttons["add"].setEnabled(not gen)
+        self.buttons["copy"].setEnabled(has and not gen)
+        self.buttons["modify"].setEnabled(has)
+        self.buttons["delete"].setEnabled(has and not gen)
+        self.convert_btn.setVisible(self.show_generated_box.isChecked())
+        self.convert_btn.setEnabled(gen)
+
+    def _convert_picked(self):
+        row = self._picked_generated()
+        if row is None:
+            return None
+        name = self.convert(row)
+        if name and self.show_generated_box.isChecked():
+            self._gen = self._generated_rows()
+            self._fill(name)
+        return name
 
     def current(self) -> Optional[str]:
         r = self.table.currentRow()
         it = self.table.item(r, 0) if r >= 0 else None
-        return it.data(QtCore.Qt.UserRole) if it is not None else None
+        if it is None or self._picked_generated() is not None:
+            return None
+        return it.data(QtCore.Qt.UserRole)
 
     def _edit(self, name) -> bool:
         before = copy.deepcopy(self.props.get(name))
@@ -1244,15 +1725,22 @@ class HingeListDialog(QtWidgets.QDialog):
         return f"{base}{i}"
 
     def add(self):
-        n = self._new_name()
-        tb = dict(HD.TABLE_DEFAULTS)
-        vals, _row = HD.table_values(tb)
-        self.props[n] = HingeProperty(n, "M3", HD.table_points(vals), force_sf=1.0, deformation_sf=1.0,
-                                      acceptance=tuple(vals[3:6]), hysteresis="Takeda", table=tb,
-                                      yield_from_member=True)
-        if not self._edit(n):
+        """Add New Property (ETABS's workflow): first the defaults - Steel, Concrete or User Defined
+        (HingeDefaultsDialog) - then the name, behaviour and type (HingeTypeDialog), then its data
+        (Modify/Show Hinge Property...)."""
+        dd = HingeDefaultsDialog(self)
+        if dd.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        n = self._new_name("FH")
+        self.props[n] = default_hinge(n, dd.choice())
+        before = copy.deepcopy(self.props)
+        d = HingeTypeDialog(self, n)
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            self.props = before
             del self.props[n]
-            n = None
+            self._fill()
+            return None
+        n = d.prop_name
         self._fill(n)
         return n
 
@@ -1271,6 +1759,10 @@ class HingeListDialog(QtWidgets.QDialog):
         return n
 
     def modify(self):
+        gen = self._picked_generated()
+        if gen is not None:  # (a generated hinge: read only, in its own window)
+            self.show_generated(select=gen["name"])
+            return
         cur = self.current()
         if cur is not None:
             self._edit(cur)
@@ -1289,13 +1781,18 @@ class HingeListDialog(QtWidgets.QDialog):
         del self.props[cur]
         self._fill()
 
-    def show_generated(self):
+    def show_generated(self, select: Optional[str] = None):
         m = copy.deepcopy(self.doc.model)
         m.hinge_properties = copy.deepcopy(self.props)
         for (fr, k), n in getattr(self, "_reassign", {}).items():  # (converted earlier in this window)
             if fr in m.frames and k < len(m.frames[fr].hinges):
                 m.frames[fr].hinges[k].property = n
-        GeneratedHingesDialog(m, self, doc=self.doc, on_convert=self.convert).exec()
+        g = GeneratedHingesDialog(m, self, doc=self.doc, on_convert=self.convert)
+        if select is not None:
+            for i, r in enumerate(g.rows):
+                if r["name"] == select:
+                    g.table.selectRow(i)
+        g.exec()
 
     def convert(self, row) -> Optional[str]:
         """(22 Dec 2026, ETABS's Convert Auto To User Prop) the generated hinge ``row`` (hinge_place.generated)

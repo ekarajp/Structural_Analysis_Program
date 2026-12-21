@@ -239,7 +239,10 @@ def test_define_window_brittle_extra_points_after_e_and_generated(app, monkeypat
     d.extra_bc.setChecked(True)
     q = d.props["H2"]
     assert q.point_labels == ["B", "BC", "C", "D", "E"] and len(q.points) == 5
-    assert d.tab_pos[1].rowCount() == 5 and d.tab_pos[1].verticalHeaderItem(1).text() == "BC"
+    # (changed on purpose 23 Dec 2026, owner: as ETABS's Hinge Property Data - one table of both sides, E- ... A
+    # ... E, the point names in its first column)
+    assert d.tab_pos[1].rowCount() == 11 and d.tab_pos[1].item(7, 0).text() == "BC"
+    assert d.tab_pos[1].item(3, 0).text() == "BC-" and d.tab_pos[1].item(5, 0).text() == "A"
     d.after_extra.setChecked(True)
     assert q.drop_after_e is False
     d.unsym.setChecked(True)
