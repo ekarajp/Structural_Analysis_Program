@@ -328,7 +328,9 @@ class StaticAnalysis:
         try:
             inc = lambda frac, alg: self._disp_increment(c, du_target * frac, alg)
             if self.arc_length:
-                n = self._with_subdivision(inc, max_sub=3, algorithms=("Newton", "AcceleratedNewton"))
+                # (22 Dec 2026) interacting hinges with faceted yield surfaces: Newton alone goes round between the faces
+                first = "NewtonLineSearch" if getattr(self.dom, "faceted", False) else "Newton"
+                n = self._with_subdivision(inc, max_sub=3, algorithms=(first, "AcceleratedNewton"))
             else:
                 n = self._with_subdivision(inc)
             self._last_du = self.dom.u - u_before
@@ -498,6 +500,17 @@ class StaticAnalysis:
                 x = np.concatenate([u, [lam]])
                 step = acc.step(x, np.concatenate([du, [dl]]))
                 du, dl = step[:-1], float(step[-1])
+            if algorithm == "NewtonLineSearch" and it > 0:
+                # (22 Dec 2026) the correction halved until the unbalance falls (the control stays met: c . du = 0);
+                # before, the name alone: the same iterations as Newton's, going round between the faces of the hinges'
+                # yield surfaces
+                e0, eta = _norm(r), 1.0
+                for _ in range(7):
+                    self._set_lambda(lam + eta * dl)
+                    if _norm(self._F - dom.resisting(u + eta * du, tangent=False)[0]) < (1.0 - 0.1 * eta) * e0:
+                        break
+                    eta *= 0.5
+                du, dl = eta * du, eta * dl
             u = u + du
             watch.move(u - u0)
             lam += dl

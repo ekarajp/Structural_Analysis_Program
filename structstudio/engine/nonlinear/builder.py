@@ -769,7 +769,7 @@ class NonlinearBuilder:
         kh = [prop.rigid_factor * kmap[c] for c in dims]
         h = PH.CoupledHinge(dims, end, surf, curves, kh, name=name, axial_hardening=bool(prop.pm_axial_hardening)
                             and own is None, residual=float(prop.residual or 0.0), fixed_angle=fixed, label=prop.dof,
-                            drop_after_e=bool(prop.drop_after_e), by_rotation=own is not None)
+                            drop_after_e=bool(prop.drop_after_e), by_rotation=own is not None or (prop.par or {}).get("measure") == "rotation")
         if own is not None:
             h.own, h.gravity_P = own, own_P
         return h

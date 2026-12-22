@@ -192,6 +192,63 @@ def interp_curve(curves: Sequence[dict], P: float, theta: float):
     return lerp(by_angle(Ps[k]), by_angle(Ps[k + 1]), t)
 
 
+def closest_point(N, d, x, planes=()):
+    """(x', active planes, their multipliers): the point of {N x <= d} (unit rows) closest to ``x``, by Goldfarb and
+    Idnani's dual method; ``planes``: those of the last answer, tried first.  None when there is none or it did not
+    settle."""
+    tol = 1e-13 * max(float(np.abs(x).max()), float(np.abs(d).max()))
+    act: List[int] = []
+    u = np.zeros(0)
+    if planes and float(np.max(N @ x - d)) > tol:
+        # (the planes of the last answer, tried first: accepted only when they are this one's too)
+        B = N[planes].T
+        lam = np.linalg.solve(B.T @ B, B.T @ x - d[planes])
+        if lam.min() >= 0.0:
+            y = x - B @ lam
+            v = N @ y - d
+            v[planes] = -math.inf
+            if float(v.max()) <= tol:
+                x, act, u = y, list(planes), lam
+    done = bool(act)
+    for _ in range(0 if done else 1000):
+        v = N @ x - d
+        v[act] = -math.inf
+        j = int(np.argmax(v))
+        if v[j] <= tol:
+            done = True
+            break
+        n, up = N[j], 0.0
+        while True:
+            if act:
+                B = N[act].T  # (3 x planes, independent)
+                r = np.linalg.solve(B.T @ B, B.T @ n)
+                z = n - B @ r
+            else:
+                r, z = np.zeros(0), n
+            zz = float(z @ n)
+            t2 = float(n @ x - d[j]) / zz if zz > 1e-12 else math.inf
+            pos = np.nonzero(r > 1e-14)[0]
+            t1, k = math.inf, -1
+            if len(pos):
+                q_ = u[pos] / r[pos]
+                k = int(pos[int(np.argmin(q_))])
+                t1 = max(float(q_.min()), 0.0)
+            t = min(t1, t2)
+            if not math.isfinite(t):  # (no such surface: it is closed about the origin)
+                return None
+            if math.isfinite(t2):
+                x = x - t * z
+            u = u - t * r
+            up += t
+            if t2 <= t1:
+                act.append(j)
+                u = np.append(u, up)
+                break
+            act.pop(k)
+            u = np.delete(u, k)
+    return (x, act, u) if done else None
+
+
 class CoupledHinge:
     """An interacting hinge in an ElasticHingeFrame: components ``dims`` (subset of P, M2, M3) at ``end``.
 
@@ -305,58 +362,10 @@ class CoupledHinge:
         ln[ln < 1e-300] = 1.0
         N, d = N / ln[:, None], b / ln  # (unit normals in x = q / sqrt K: the distances are Euclidean)
         x = np.asarray(qtr, float) / Q
-        tol = 1e-13 * max(float(np.abs(x).max()), float(np.abs(d).max()))
-        act: List[int] = []
-        u = np.zeros(0)
-        if self._planes and float(np.max(N @ x - d)) > tol:
-            # (the planes of the last answer, tried first: accepted only when they are this one's too)
-            B = N[self._planes].T
-            lam = np.linalg.solve(B.T @ B, B.T @ x - d[self._planes])
-            if lam.min() >= 0.0:
-                y = x - B @ lam
-                v = N @ y - d
-                v[self._planes] = -math.inf
-                if float(v.max()) <= tol:
-                    x, act, u = y, list(self._planes), lam
-        done = bool(act)
-        for _ in range(0 if done else 1000):
-            v = N @ x - d
-            v[act] = -math.inf
-            j = int(np.argmax(v))
-            if v[j] <= tol:
-                done = True
-                break
-            n, up = N[j], 0.0
-            while True:
-                if act:
-                    B = N[act].T  # (3 x planes, independent)
-                    r = np.linalg.solve(B.T @ B, B.T @ n)
-                    z = n - B @ r
-                else:
-                    r, z = np.zeros(0), n
-                zz = float(z @ n)
-                t2 = float(n @ x - d[j]) / zz if zz > 1e-12 else math.inf
-                pos = np.nonzero(r > 1e-14)[0]
-                t1, k = math.inf, -1
-                if len(pos):
-                    q_ = u[pos] / r[pos]
-                    k = int(pos[int(np.argmin(q_))])
-                    t1 = max(float(q_.min()), 0.0)
-                t = min(t1, t2)
-                if not math.isfinite(t):  # (no such surface: it is closed about the origin)
-                    raise ElementNonConvergence(f"hinge {self.name}: no closest point on the interaction surface")
-                if math.isfinite(t2):
-                    x = x - t * z
-                u = u - t * r
-                up += t
-                if t2 <= t1:
-                    act.append(j)
-                    u = np.append(u, up)
-                    break
-                act.pop(k)
-                u = np.delete(u, k)
-        if not done:
+        got = closest_point(N, d, x, self._planes)
+        if got is None:
             raise ElementNonConvergence(f"hinge {self.name}: the closest point on the interaction surface did not settle")
+        x, act, _u = got
         if act:
             self._planes = list(act)
         if not act:
@@ -369,6 +378,23 @@ class CoupledHinge:
         """The hinge's elastic stiffness per component (large multiples of the member's)."""
         return self.kh
 
+    def _start(self):
+        """The forces the work of a step starts from: where the path met the surface - the committed ones carried out to
+        it when inside."""
+        C = self.C
+        G0, b0 = self._G(C["s"])
+        g0 = float(np.max(G0 @ C["q"] / b0))
+        return C["q"] / g0 if 0.0 < g0 < 1.0 else C["q"]
+
+    def _size(self, y, q0, q, dep):
+        """(size of the surface, its measure) after the plastic deformations ``dep`` at the forces ``q``."""
+        C = self.C
+        if self.by_rotation:
+            r = max(C["W"], float(np.linalg.norm((C["ep"] + dep)[self._rot])))
+            return self._s_of_r(y, r), r
+        W = C["W"] + float(np.dot(0.5 * (q + q0), dep))
+        return self._s_of_W(y, max(W, 0.0)), W
+
     def _return(self, qtr, kh):
         """The return from the trial forces ``qtr`` in the metric kh^-1: (q, plastic deformation increment, state
         changes, tangent dq / d(kh^-1 qtr))."""
@@ -380,19 +406,11 @@ class CoupledHinge:
             return q, np.zeros(self.n), {}, Kt
         if y is None:
             y = self._first_yield(q)
-        # the work from where the path met the surface: the committed forces carried out to it when inside
-        G0, b0 = self._G(C["s"])
-        g0 = float(np.max(G0 @ C["q"] / b0))
-        q0 = C["q"] / g0 if 0.0 < g0 < 1.0 else C["q"]
+        q0 = self._start()
 
         def step(sz):
             qq, KK, _pl = self._project(qtr, sz, kh)
-            dep = (qtr - qq) / kh
-            if self.by_rotation:
-                r = max(C["W"], float(np.linalg.norm((C["ep"] + dep)[self._rot])))
-                return self._s_of_r(y, r), r, qq, KK
-            Wn = C["W"] + float(np.dot(0.5 * (qq + q0), dep))
-            return self._s_of_W(y, max(Wn, 0.0)), Wn, qq, KK
+            return (*self._size(y, q0, qq, (qtr - qq) / kh), qq, KK)
         tol = 1e-12
         for _ in range(30):
             s_new, W, q, Kt = step(s)

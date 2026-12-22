@@ -938,6 +938,12 @@ class ElasticHingeFrame(NLFrame):
         the residual falls.  None when not converged (never an unconverged state)."""
         K, Bh = self.kel, self.Bh
         BKB = Bh @ K @ Bh.T
+        if self.ms == 0 and len(self.chinges) > 1:
+            h = self._solve_together(v)
+            if h is not None:
+                g, f, kh, qel = self._residual(v, h)
+                if np.abs(g).max() <= 1e-6 * (np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0):
+                    return h, f, kh
         h = h0.copy()
 
         def size(f, qel):
@@ -978,6 +984,80 @@ class ElasticHingeFrame(NLFrame):
                 break
         g, f, kh, qel = self._residual(v, h)
         return (h, f, kh) if np.abs(g).max() <= 1e-8 * size(f, qel) else None
+
+    def _solve_together(self, v):
+        """(22 Dec 2026) The deformations of a member's interacting hinges found at once: the end forces closest to the
+        elastic ones, in the metric of the member and its hinges in series, on all their yield surfaces (one closest-point
+        problem; its multipliers are the plastic deformations).  One hinge after the other needed thousands of sweeps when
+        both ends flow axially: they share one axial force.  The sizes of the surfaces are followed to a state that gives
+        them back; None when they do not settle, or for hinges of another kind."""
+        from .pmm_hinge import CoupledHinge, closest_point
+        chs = self.chinges
+        if any(type(c) is not CoupledHinge for c in chs):
+            return None
+        K, B = self.kel, self.Bh
+        kh = np.concatenate([c.kh for c in chs])
+        ep = np.concatenate([c.C["ep"] for c in chs])
+        sg, ch = self.csgn, self.ch
+        BD = B.T / kh[None, :]
+        Ai = np.linalg.inv(np.eye(K.shape[0]) + K @ BD @ B)
+        qtr = Ai @ (self.q0 + K @ (v - B.T @ (sg * ep) - BD @ ch))
+        Kc = Ai @ K
+        w, V = np.linalg.eigh(0.5 * (Kc + Kc.T))
+        ok = w > 1e-14 * w.max()
+        R = V[:, ok] * np.sqrt(w[ok])[None, :]
+        sizes = [c.C["s"] for c in chs]
+        ys = [c.C["yield"] for c in chs]
+        q0s = [c._start() for c in chs]
+        ptr = sg * (B @ qtr + ch)
+        BR = sg[:, None] * (B @ R)
+        for it in range(60):
+            Ns, ds, Gs = [], [], []
+            for c, sl, s in zip(chs, self._cslices, sizes):
+                G, b = c._G(s)
+                Ns.append(G @ BR[sl])
+                ds.append(b - G @ ptr[sl])
+                Gs.append(G)
+            N, d = np.vstack(Ns), np.concatenate(ds)
+            ln = np.sqrt((N * N).sum(axis=1))
+            free = ln < 1e-12 * ln.max()
+            if np.any(free & (d < -1e-9)):
+                return None
+            rows = np.nonzero(~free)[0]
+            Nu, du = N[rows] / ln[rows, None], d[rows] / ln[rows]
+            x0 = np.zeros(R.shape[1])
+            try:
+                last = [k for k in getattr(self, "_joint", ()) if k < len(rows)]
+                got = closest_point(Nu, du, x0, last)
+            except np.linalg.LinAlgError:
+                try:
+                    got = closest_point(Nu, du, x0)
+                except np.linalg.LinAlgError:
+                    return None
+            if got is None:
+                return None
+            x, act, u = got
+            self._joint = list(act)
+            act = [int(rows[j]) for j in act]
+            p = ptr + BR @ x
+            dep, new, start = np.zeros(len(p)), [], 0
+            for k, (c, sl, G) in enumerate(zip(chs, self._cslices, Gs)):
+                for j, lam in zip(act, u):
+                    if start <= j < start + len(G):
+                        dep[sl] += lam / ln[j] * G[j - start]
+                start += len(G)
+                if not np.any(dep[sl]):
+                    new.append(c.C["s"])
+                    continue
+                if ys[k] is None:
+                    ys[k] = c._first_yield(p[sl])
+                new.append(c._size(ys[k], q0s[k], p[sl], dep[sl])[0])
+            if all(abs(a - b) <= 1e-12 * max(1.0, b) for a, b in zip(new, sizes)):
+                return sg * (ep + dep + p / kh)
+            if it > 12:  # (two hinges giving way in turn: what has gone does not come back within the step)
+                new = [min(a, b) for a, b in zip(new, sizes)]
+            sizes = new
+        return None
 
     def _scalar_root(self, v, h, k):
         """Solve g_k(h_k) = 0 with the other hinge deformations fixed (Illinois method

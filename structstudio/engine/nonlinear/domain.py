@@ -48,6 +48,9 @@ class NonlinearDomain:
         # element of the same id
         self.walls = list(walls)
         self.elements = list(self.nl_frames.values()) + self.links + self.walls
+        # (22 Dec 2026) interacting hinges on polyhedral yield surfaces (pmm_hinge.CoupledHinge itself)
+        self.faceted = any(type(c).__name__ == "CoupledHinge" for e in self.nl_frames.values()
+                           for c in getattr(e, "chinges", ()) or ())
         self.geometry = geometry.lower().replace("-", "")
         d = self.dofs
         T = d.T.tocsc()
