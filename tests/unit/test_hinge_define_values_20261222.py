@@ -170,7 +170,7 @@ def test_the_windows_keep_what_is_typed(app):
         d = make()
         s, two = d.shape, name.endswith("Beam")
         fill(s, two)
-        w = s.rows["V" if kind == "beam" else "P"]
+        w = next(x for x in s.boxes[kind].findChildren(HG._Input) if x.key == ("V" if kind == "beam" else "P"))  # (the one seen)
         w.how.setCurrentIndex(w.how.findData("case:Dead"))
         d.accept()
         q = P[name]
@@ -214,3 +214,30 @@ def test_assign_shows_what_the_property_gives(app):
     w.how.setCurrentIndex(w.how.findData("auto"))
     assert d.curve.inputs == {"P": "auto"} and d.curve.data["P"] != pytest.approx(300e3)
     d.deleteLater()
+
+
+def test_every_table_input_seen_is_kept(app):
+    """(23 Dec 2026) Whatever is typed in the box shown is what the property keeps - P of concrete columns was lost."""
+    from structstudio.app import hinge_dialogs as HG
+    from structstudio.app.document import Document
+    for (mat, use), kind in ((("concrete", "Beam"), "beam"), (("concrete", "Column"), "column"), (("steel", "Beam"), "steel"),
+                             (("steel", "Column"), "steel")):
+        q = _make(mat, use)
+        P = {q.name: q}
+        doc = Document(_mixed())
+        d = HG.HingePropertiesDialog(doc, None, edit=q.name, props=P) if q.dof == "M3" else HG.InteractingHingeDialog(
+            doc, None, q.name, P) if q.dof != "PARS" else HG.ParametricHingeDialog(doc, None, q.name, P)
+        want = {}
+        seen = [w for w in d.shape.boxes[kind].findChildren(HG._Input) if not w.isHidden()]
+        assert len(seen) >= 2
+        for w in seen:
+            assert w.edit is None or not w.edit.isEnabled(), w.key  # (each member's: nothing to type)
+            w.how.setCurrentIndex(1)
+            if w.edit is not None:
+                w.edit.setText("0.25")
+                w.edit.editingFinished.emit()
+            want[w.key] = 0.25 if w.edit is not None else w.how.itemData(1)
+        d.accept()
+        t = P[q.name].par if P[q.name].dof == "PARS" else P[q.name].table
+        assert t["inputs"] == want, (mat, use)
+        d.deleteLater()

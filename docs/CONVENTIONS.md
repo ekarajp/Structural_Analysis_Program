@@ -903,6 +903,11 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   stirrups, condition of beams; NUD, VyE / VCol0E, rho_t, s / d, hoops, development of columns; K, Lb of steel; LC), never in
   the property; every reader takes the property through `hinge_limits.assigned`. Edit as User-defined there: a new property
   with that curve as typed points, My still the member's.
+- Hinge windows (22 Dec 2026, Codex P2): larger than the screen, the content scrolls and the buttons stay in sight
+  (`app/fit.py`: FitsScreen); a fiber hinge shows the fibers and the hinge length on an example member. Values: an input
+  that leaves the curve as it was says "no change ... not what governs". Edit as User-defined and Convert keep the
+  member's strengths, buckling and lateral-torsional buckling in them. Tests start with the program's own style and number
+  format (`main.start_look`), whatever the machine's.
 - Interacting hinges with typed curves (22 Dec 2026): Moment - Rotation or Moment - Curvature (x the hinge length); Use
   Yield Rotation, steel: Z Fye L / (6 E I) about each axis, between the axes as an ellipse (ours), the shape
   interpolated between the angles typed and scaled at the hinge's own angle; the strength follows the plastic work along

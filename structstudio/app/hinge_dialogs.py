@@ -291,7 +291,8 @@ def _list_cases(rows, model):
     from ..design.hinge_limits import INPUT_FORCES, force_cases
     names = force_cases(model)
     for k in INPUT_FORCES:
-        rows[k].cases(names)
+        if k in rows:
+            rows[k].cases(names)
 
 
 def hinge_uses(p: HingeProperty, model) -> List[str]:
@@ -438,7 +439,9 @@ class RuleValues(QtWidgets.QWidget):
                     w.hide()
         h.setColumnStretch(3, 1)
         v.addWidget(gs)
-        self.boxes, self.rows = {}, {}
+        # (22 Dec 2026: gravity P is a row of concrete columns and of steel - each its own box; before, the one of columns
+        # was shown but not read)
+        self.boxes, self._in = {}, {"concrete": {}, "steel": {}}
         for use, title in (("beam", "Table inputs, beams"), ("column", "Table inputs, columns"), ("steel", "Table inputs")):
             b = self.boxes[use] = QtWidgets.QGroupBox(title)
             bg = QtWidgets.QGridLayout(b)
@@ -452,13 +455,14 @@ class RuleValues(QtWidgets.QWidget):
                     w._auto = w._first = "Each member's"
                     w.how.setItemText(0, w._auto)
                 w.changed.connect(self._edited)
-                self.rows[key] = w
+                self._in["steel" if use == "steel" else "concrete"][key] = w
                 bg.addWidget(QtWidgets.QLabel(lab.format(f=(_du() or units).label("force"))), n // 2, 2 * (n % 2))
                 bg.addWidget(w, n // 2, 2 * (n % 2) + 1)
             bg.setColumnStretch(1, 1)
             bg.setColumnStretch(3, 1)
             v.addWidget(b)
-        _list_cases(self.rows, model)
+        for rows in self._in.values():
+            _list_cases(rows, model)
         v.addStretch(1)
         self.tab.itemChanged.connect(self._edited)
         self.sym.toggled.connect(self._edited)
@@ -466,6 +470,11 @@ class RuleValues(QtWidgets.QWidget):
     @staticmethod
     def _inputs(use):  # (LC / L and Lb / L: fields of the property's own windows)
         return [x for x in MEMBER_INPUTS if use in x[4] and x[0] not in ("LC", "Lb")]
+
+    @property
+    def rows(self) -> Dict[str, _Input]:
+        """The table inputs of the material shown."""
+        return self._in["steel" if self._what[1] == "steel" else "concrete"]
 
     def _k(self, key) -> float:
         """(display units) / (model units)."""
@@ -482,8 +491,9 @@ class RuleValues(QtWidgets.QWidget):
             for k in ("my", "rot"):
                 self.f[(k, ("pos", "neg")[side])].setValue(float(d.get(k, 1.0) or 1.0))
         self.sym.setChecked(neg is None)
-        for key, w in self.rows.items():
-            w.set((inputs or {}).get(key), None, self._k(key))
+        for rows in self._in.values():
+            for key, w in rows.items():
+                w.set((inputs or {}).get(key), None, self._k(key))
         self._loading = False
         self._show()
 
