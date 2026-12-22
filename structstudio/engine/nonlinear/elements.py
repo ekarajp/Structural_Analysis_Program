@@ -461,6 +461,10 @@ class ForceBeamColumn(NLFrame):
                         "performance": perf, "max_deformation": max(h["max"], st["deformation"]), "min_deformation": 0.0,
                         "P": st["P"], "M2": st["M2"], "M3": st["M3"], "R2": st["R2"], "R3": st["R3"],
                         "lp": h["lp"]})
+        pcl = getattr(self, "pcl", None)
+        if pcl:  # (22 Dec 2026) ASCE 41-13 9.4.2.4.3 - the axial force at the hinge's section
+            for row in out:
+                row.update(member_axial=float(row["P"]), pcl=float(pcl), pcl_k=float(getattr(self, "pcl_k", 1.0)))
         return out
 
     def revert(self):
@@ -1095,6 +1099,11 @@ class ElasticHingeFrame(NLFrame):
                         "R3": float(rot.get("M3", 0.0)), "U1": float(rot.get("P", 0.0)),
                         "U1p": float(T["ep"][ch_.dims.index("P")]) if "P" in ch_.dims else 0.0,
                         "angle": ch_._angle(T), "size": float(T["s"]), "interacting": True})
+        pcl = getattr(self, "pcl", None)
+        if pcl:  # (22 Dec 2026) the member's axial force (tension +) against PCL - ASCE 41-13 9.4.2.4.3
+            for row in out:
+                row.update(member_axial=float(self.q[0]) if self.q is not None else 0.0, pcl=float(pcl),
+                           pcl_k=float(getattr(self, "pcl_k", 1.0)))
         return out
 
     def response(self):

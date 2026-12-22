@@ -150,7 +150,33 @@ class NonlinearBuilder:
                                                          coupled=[self.coupled_hinge(p, fe, e, fr) for p, e in inter])
                         except ValueError as exc:
                             raise ModelError("HINGE_INTERACTING", f"Frame {name}: {exc}") from None
+                    pcl = self._column_pcl(name, fr, fe, [p for p, _e in items])
+                    if pcl is not None:
+                        out[eid].pcl, out[eid].pcl_k = pcl
         return out
+
+    def _column_pcl(self, name, fr, fe, props):
+        """(22 Dec 2026) (PCL N, K) of a steel column with flexural hinges, or None: ASCE 41-13 9.4.2.4.3 item 2 -
+        columns with an axial load of 50 % of PCL or more at the target displacement are force controlled (also
+        Table 9-6 note b); PCL by 9.4.2.3.2 item 2: AISC 360 with phi 1 and the lower-bound yield strength (fy)
+        - hinges_steel41.pcl_360_10 (E3, E7), K the largest buckling_k of the frame's hinges over its length."""
+        if not fr.is_column or not any(p.dof.upper() not in ("P", "V2", "V3", "T") for p in props):
+            return None
+        sec = self.model.frame_sections.get(fr.section)
+        mat = self.model.materials.get(sec.material) if sec is not None else None
+        if mat is None or (getattr(mat, "type", "") or "").lower() != "steel" or not mat.fy:
+            return None
+        cache = self.__dict__.setdefault("_pcl_cache", {})
+        if name not in cache:
+            from types import SimpleNamespace
+            K = max(float(getattr(p, "buckling_k", 1.0) or 1.0) for p in props)
+            try:
+                cache[name] = (self._steel_buckling(SimpleNamespace(name=props[0].name, buckling_k=K), sec, mat,
+                                                    mat.fy * self.U.factor("stress"), fr, fe), K)
+            except ModelError as exc:
+                self._warn_once(f"Frame {name}: P/PCL (ASCE 41-13 9.4.2.4.3) not checked - {exc}")
+                cache[name] = None
+        return cache[name]
 
     def _pmm_element(self, fe, pmm, frame_obj) -> NLFrame:
         """Force-based member with fiber P-M2-M3 hinges at the assigned ends."""

@@ -4701,6 +4701,9 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if pmcols:  # (P-M hinges) the axial force and My(P) / My of the curve
             pu = du.label("force") if du else self.doc.model.units.label("force")
             cols += [f"P ({pu}, tension +)", "My/My curve"]
+        pclcols = any("P/PCL" in r for r in rows)
+        if pclcols:  # (22 Dec 2026) steel columns: P/PCL, force controlled at 0.5 or more (ASCE 41-13 9.4.2.4.3)
+            cols += ["P/PCL", "ASCE 41"]
         t = self.table
         t.clear()
         t.setColumnCount(len(cols))
@@ -4722,6 +4725,13 @@ class HingeResultsDialog(QtWidgets.QDialog):
                              _num(r["MyRatio"]) + (" (axial limit)" if r.get("AxialLimit") else "")]
                 else:
                     vals += ["", ""]
+            ifc = -1
+            if pclcols:
+                if "P/PCL" in r:
+                    ifc = len(vals) + 1
+                    vals += [_num(r["P/PCL"]), "Force-controlled" if r["ForceControlled"] else ""]
+                else:
+                    vals += ["", ""]
             yielded = not HC.elastic(r["State"])
             for k, x in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(str(x))
@@ -4731,6 +4741,10 @@ class HingeResultsDialog(QtWidgets.QDialog):
                 elif k == ist + 1:  # Status: coloured once yielded (elastic: grey)
                     it.setForeground(PERF_COLOURS.get(r["Performance"] or "", ELASTIC_COLOUR) if yielded
                                      else ELASTIC_COLOUR)
+                elif k == ifc and x:
+                    it.setForeground(QtGui.QColor(200, 0, 0))
+                    it.setToolTip("P >= 0.5 PCL: force controlled, ASCE 41-13 9.4.2.4.3 item 2 (Table 9-6 note b) - "
+                                  "the plastic rotation limits do not apply; check by Eq. 9-12")
                 t.setItem(i, k, it)
         t.resizeColumnsToContents()
         self.summary.setText(self._summary(here) + self._where_text())
@@ -4777,6 +4791,9 @@ class HingeResultsDialog(QtWidgets.QDialog):
             parts.append(f"yielded by state: {ys}")
         if yp:
             parts.append(f"yielded by status: {yp}")
+        fc = sum(1 for r in rows if r.get("ForceControlled"))
+        if fc:  # (22 Dec 2026) ASCE 41-13 9.4.2.4.3 item 2
+            parts.append(f"force-controlled (P >= 0.5 PCL) {fc}")
         return " \u00b7 ".join(parts)
 
     def _key(self, i):

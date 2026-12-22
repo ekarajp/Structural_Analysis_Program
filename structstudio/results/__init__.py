@@ -910,6 +910,12 @@ class Results:
             place = {} if t is None else {"Name": t["name"], "RelDist": t["rd"],
                                           "Distance": t["x"] / self.U.factor("length"),
                                           "Location": t["location"]}
+            if x.get("pcl") and x["dof"] not in ("P", "V2", "V3", "T"):
+                # (22 Dec 2026) a steel column's flexural hinge: P/PCL (compression +) - ASCE 41-13 9.4.2.4.3
+                # item 2: 50 % of PCL or more at the target displacement, force controlled (Table 9-6 note b)
+                r = max(0.0, -float(x.get("member_axial", 0.0))) / x["pcl"]
+                extra.update({"PCL": x["pcl"] / self.U.factor("force"), "P/PCL": r, "PCL_K": x.get("pcl_k", 1.0),
+                              "ForceControlled": r >= 0.5})
             out.append({"Frame": el.object, "Element": x["element"], "Hinge": x["name"], "DOF": x["dof"],
                         "End": x["end"], **place, "Deformation": x["deformation"] / dq,
                         "PlasticDeformation": x["plastic_deformation"] / dq,
