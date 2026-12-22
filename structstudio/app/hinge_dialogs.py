@@ -4380,9 +4380,10 @@ def converted_property(model, row, src: Optional[HingeProperty], name: str) -> H
         F = U.factor("force")
         p.pm_curves = [dict(c, P=float(c["P"]) / F, points=[tuple(map(float, x)) for x in c["points"]],
                             acceptance=None if c.get("acceptance") is None else tuple(map(float, c["acceptance"])))
-                       for c in row["curves"]]
+                       for c in row.get("shapes") or row["curves"]]
         p.points, p.acceptance = p.pm_curves[0]["points"], p.pm_curves[0]["acceptance"]
-        p.deformation_sf, p.use_yield_deformation, p.curve_kind = 1.0, False, ""
+        p.deformation_sf, p.curve_kind = 1.0, ""
+        p.use_yield_deformation = bool(row.get("shapes"))  # (the member's yield rotation at each angle: kept so)
         if row.get("own"):
             p.par = dict(p.par or {}, measure="rotation")
             if dof == "M2-M3":

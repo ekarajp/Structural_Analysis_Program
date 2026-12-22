@@ -279,6 +279,11 @@ class CoupledHinge:
         self.name = name
         self.surface = surface
         self.curves = list(curves)
+        # (22 Dec 2026, Codex P0-03) Use Yield Rotation: the curves as typed (rotation / yield rotation) and the yield
+        # rotations about axes 2, 3 - the shape interpolated between the curves' angles, x the yield rotation at the
+        # hinge's own angle; ``curves`` are then the shapes at their angles, scaled (to be shown)
+        self.shapes: List[dict] = []
+        self.yield_rot = None
         self.kh = np.asarray(kh, float)
         self.axial_hardening = axial_hardening
         self.residual = residual
@@ -295,6 +300,13 @@ class CoupledHinge:
         self.T = dict(self.C)
         self.max_def = self.min_def = 0.0
 
+    def yield_rotation(self, theta: float) -> float:
+        """The yield rotation at the moment angle ``theta`` (deg) with ``yield_rot`` about axes 2 and 3: the ellipse
+        through them, 1 / sqrt((cos / th2)^2 + (sin / th3)^2)."""
+        t = math.radians(theta)
+        a, b = self.yield_rot
+        return 1.0 / math.hypot(math.cos(t) / a, math.sin(t) / b)
+
     # ---- the curve after first yield
     def _first_yield(self, q):
         P = float(q[self.dims.index("P")]) if "P" in self.dims else self.P
@@ -302,7 +314,10 @@ class CoupledHinge:
         m3 = float(q[self.dims.index("M3")]) if "M3" in self.dims else 0.0
         th = self.fixed_angle if self.fixed_angle is not None else math.degrees(math.atan2(m3, m2)) % 360.0
         fold = min(th % 180.0, 180.0 - th % 180.0) if self.symmetric else th
-        pts, acc = interp_curve(self.curves, P, fold)
+        pts, acc = interp_curve(self.shapes or self.curves, P, fold)
+        if self.shapes:
+            k = self.yield_rotation(th)
+            pts, acc = pts * np.array([k, 1.0]), None if acc is None else acc * k
         c, s_ = math.cos(math.radians(th)), math.sin(math.radians(th))
         My = abs(m2 * c + m3 * s_)
         if My <= 1e-9 * float(np.max(np.abs(self.ref))):

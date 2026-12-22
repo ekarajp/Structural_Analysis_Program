@@ -320,6 +320,8 @@ def generated(model, am, asm) -> List[dict]:
                         row["own_P"] = ch.gravity_P
                     if not hasattr(ch, "par"):
                         row["curves"] = [dict(c) for c in ch.curves]
+                        if ch.shapes:  # (Use Yield Rotation)
+                            row["shapes"], row["yield_rot"] = [dict(c) for c in ch.shapes], ch.yield_rot
                     if hasattr(ch, "par"):
                         row["hinge"] = {"kind": ch.kind, "par": dict(ch.par), "sf": dict(ch.sf), "dsf": dict(ch.dsf)}
                     if hasattr(ch, "par"):

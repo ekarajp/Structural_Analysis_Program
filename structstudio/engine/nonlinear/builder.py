@@ -805,11 +805,13 @@ class NonlinearBuilder:
                        "points": [(float(r) * dsf, float(f)) for r, f in prop.points],
                        "acceptance": None if prop.acceptance is None else tuple(float(a) * dsf
                                                                                for a in prop.acceptance)}]
+        shapes, yield_rot = [], None
         if own is None and not curved and getattr(prop, "use_yield_deformation", False):
-            curves = self._yield_rotations(prop, frame_obj, curves, dims)
+            shapes = curves
+            curves, yield_rot = self._yield_rotations(prop, frame_obj, curves, dims)
         no_drop = frame_obj is not None and getattr(frame_obj, "hinge_no_drop", False)
         if no_drop:
-            curves = [dict(c, points=held_up(c["points"])) for c in curves]
+            curves, shapes = ([dict(c, points=held_up(c["points"])) for c in cs] for cs in (curves, shapes))
         Lf = fe.kin.Lf
         kmap = {"P": el.E * el.A / fe.kin.L, "M2": 6.0 * el.E * el.I22 / Lf, "M3": 6.0 * el.E * el.I33 / Lf}
         kh = [prop.rigid_factor * kmap[c] for c in dims]
@@ -820,6 +822,7 @@ class NonlinearBuilder:
                             names=(prop.point_labels if own is None else None) or ("B", "C", "D", "E"),
                             P=0.0 if "P" in dims else -own_P if own is not None else
                             float(par.get("P_fixed", 0.0) or 0.0) * F)
+        h.shapes, h.yield_rot = shapes, yield_rot
         if h.P:
             try:
                 h._G(1.0)
@@ -830,9 +833,10 @@ class NonlinearBuilder:
         return h
 
     def _yield_rotations(self, prop, frame_obj, curves, dims):
-        """(22 Dec 2026) The curves of an interacting hinge with its rotations x the yield rotation of a steel member in
-        double curvature, Z Fye L / (6 E I) (FEMA 356 Eq. 5-1): about each axis its own, between them as an ellipse; one
-        curve for all angles is given out at the axes."""
+        """(22 Dec 2026) (the curves of an interacting hinge at their angles with the rotations x the yield rotation of a
+        steel member in double curvature, Z Fye L / (6 E I) (FEMA 356 Eq. 5-1; one curve for all angles: at the axes),
+        the yield rotations about axes 2 and 3).  Between the axes the ellipse (CoupledHinge.yield_rotation): the two
+        axes' ratios added as squares - no standard gives a yield rotation there."""
         L = None
         if frame_obj is not None:
             a, b = self.model.points[frame_obj.point_i], self.model.points[frame_obj.point_j]
@@ -856,7 +860,7 @@ class NonlinearBuilder:
             k = 1.0 / math.hypot(math.cos(t) / th["M2"], math.sin(t) / th["M3"])
             out.append(dict(c, points=[(r * k, f) for r, f in c["points"]],
                             acceptance=None if c["acceptance"] is None else tuple(v * k for v in c["acceptance"])))
-        return out
+        return out, (th["M2"], th["M3"])
 
     @staticmethod
     def _wide_flange(sec) -> bool:
