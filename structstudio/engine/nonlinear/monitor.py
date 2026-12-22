@@ -75,7 +75,10 @@ def stressed_hinges(dom, limit: int = 8) -> List[dict]:
         pr = None
         if ch is not None and hasattr(ch, "axial_ratio"):
             pr = ch.axial_ratio()
-        if st in rank or (pr is not None and pr >= 0.999):
+        full = x.get("loses") and x.get("share", 0.0) >= 0.999 and st == "A to B"
+        if full:  # (force controlled, about to lose its force)
+            st = "at strength"
+        if st in rank or full or (pr is not None and pr >= 0.999):
             out.append({"frame": dom.am.frames[x["element"]].object, "hinge": x["name"], "dof": x["dof"],
                         "end": x["end"], "state": st, "axial_ratio": pr, "performance": x.get("performance", "")})
     out.sort(key=lambda h: (-(h["axial_ratio"] or 0.0) if (h["axial_ratio"] or 0.0) >= 0.999 else 0.0,
@@ -117,7 +120,12 @@ def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optio
         t = ", ".join(f"{h['hinge']} ({h['frame']} {h['end']})" for h in lst[:4])
         return t + (f" +{len(lst) - 4} more" if len(lst) > 4 else "")
     failed = [h for h in lost if h["state"] == ">E"]
-    if failed:
+    brittle = [h for h in hs if h["state"] == "at strength"]
+    if brittle and not failed:
+        cause, text = "hinge failed", f"{names(brittle)} at the strength, force controlled"
+        advice = ["The structure cannot carry its load without these hinges: a collapse at this step",
+                  "Strengthen these members"]
+    elif failed:
         cause, text = "hinge failed", f"{names(failed)} past point E"
         advice = ["The structure cannot carry its load without these hinges: a collapse at this step",
                   "Check points C, D, E of the hinge"]

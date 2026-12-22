@@ -1902,6 +1902,10 @@ class Model:
         for pname, prop in self.frame_nonlinear.items():
             if prop.section not in self.fiber_sections:
                 err("UNKNOWN_FIBER_SECTION", f"Nonlinear property {pname!r}: unknown fiber section {prop.section!r}")
+        for hname, hp in self.hinge_properties.items():
+            for mat in sorted({str(f[3]) for f in hp.fibers} if hp.is_pmm and not hp.fiber_from_member else ()):
+                if mat not in self.materials and mat not in self.nonlinear_materials:
+                    err("UNKNOWN_MATERIAL", f"Hinge {hname!r}: unknown material {mat!r} of its fibers")
         for sname, sec in self.fiber_sections.items():
             for mat in (sec.core_material, sec.cover_material, sec.steel_material):
                 if mat and mat not in self.nonlinear_materials:
@@ -2393,6 +2397,7 @@ class Model:
             return []
         used = {n for fs in self.fiber_sections.values()
                 for n in (fs.core_material, fs.cover_material, fs.steel_material) if n}
+        used |= {f[3] for h in self.hinge_properties.values() for f in h.fibers}
         out = []
         linked = set()
         for name, mat in self.materials.items():

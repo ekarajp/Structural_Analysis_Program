@@ -1060,7 +1060,7 @@ class ElasticHingeFrame(NLFrame):
         them back; None when they do not settle, or for hinges of another kind."""
         from .pmm_hinge import CoupledHinge, closest_point
         chs = self.chinges
-        if any(type(c) is not CoupledHinge for c in chs):
+        if any(type(c) is not CoupledHinge or c.brittle is not None for c in chs):
             return None
         K, B = self.kel, self.Bh
         kh = np.concatenate([c.kh for c in chs])
@@ -1246,6 +1246,9 @@ class ElasticHingeFrame(NLFrame):
                    "force": F, "plastic_deformation": max(0.0, abs(d) - hg.yield_of(d)) * np.sign(d),
                    "state": hg.state_label(d), "performance": perf,
                    "max_deformation": hg.max_def, "min_deformation": hg.min_def}
+            if hg.brittle is not None:  # (force controlled: the share of the strength used)
+                top = hg.brittle["fmax_neg"] if F < 0 and hg.brittle.get("fmax_neg") else hg.brittle["fmax"]
+                row["share"], row["loses"] = 1.0 if row["state"] == ">E" else abs(F) / top, bool(hg.brittle.get("lose"))
             if hg.pm is not None:
                 Pc, r = hg.pm_state
                 row.update(force=F * r, pm_axial=-Pc, pm_ratio=r, pm_beyond=bool(hg.pm_beyond(Pc)))
@@ -1264,6 +1267,9 @@ class ElasticHingeFrame(NLFrame):
                         "R3": float(rot.get("M3", 0.0)), "U1": float(rot.get("P", 0.0)),
                         "U1p": float(T["ep"][ch_.dims.index("P")]) if "P" in ch_.dims else 0.0,
                         "angle": ch_._angle(T), "size": float(T["s"]), "interacting": True})
+            if getattr(ch_, "brittle", None):  # (force controlled: the share of the strength used)
+                out[-1]["share"] = ch_.share(T["q"]) if T["yield"] is None else 1.0
+                out[-1]["loses"] = ch_.brittle["lose"]
             if getattr(ch_, "fell_through", False):
                 out[-1]["fell"] = True
             pl = getattr(self, "pl", None)

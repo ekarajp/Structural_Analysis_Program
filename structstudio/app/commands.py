@@ -366,6 +366,8 @@ def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], p
     # elastic sections
     for h in list(out["hinge_properties"].values()):
         take("fiber_sections", getattr(h, "fiber_section", None))
+        for mat in {f[3] for f in getattr(h, "fibers", None) or []}:
+            take("materials" if mat in model.materials else "nonlinear_materials", mat)
     for nl in list(out["frame_nonlinear"].values()):
         take("fiber_sections", getattr(nl, "section", None))
     for fs in list(out["fiber_sections"].values()):
@@ -463,6 +465,9 @@ def _missing_definitions(model: Model, clip: Clipboard) -> Tuple[Dict[str, List[
                     need("frame_sections", section, "frame section")
     for n in add["hinge_properties"]:
         need("fiber_sections", getattr(defs["hinge_properties"][n], "fiber_section", None), "fiber section")
+        for mat in sorted({f[3] for f in getattr(defs["hinge_properties"][n], "fibers", None) or []}):
+            own = mat in defs.get("materials", {}) or mat not in defs.get("nonlinear_materials", {})
+            need("materials" if own else "nonlinear_materials", mat, "material" if own else "nonlinear material")
     for n in add["frame_nonlinear"]:
         need("fiber_sections", getattr(defs["frame_nonlinear"][n], "section", None), "fiber section")
     for n in add["fiber_sections"]:
@@ -582,6 +587,8 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
     for h in out.definitions.get("hinge_properties", {}).values():
         if getattr(h, "fiber_section", None):
             h.fiber_section = ren("fiber_sections", h.fiber_section)
+        for row in getattr(h, "fibers", None) or []:
+            row[3] = ren("materials", ren("nonlinear_materials", row[3]))
     for nl in out.definitions.get("frame_nonlinear", {}).values():
         nl.section = ren("fiber_sections", nl.section)
     for fs in out.definitions.get("fiber_sections", {}).values():

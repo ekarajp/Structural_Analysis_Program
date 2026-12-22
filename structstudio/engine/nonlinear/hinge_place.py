@@ -50,6 +50,9 @@ def start_values(prop, units) -> List[str]:
     if dof in ("P", "V2", "V3") and not prop.use_yield_deformation and \
             abs(prop.deformation_sf * L - 1e-3) < 1e-12:
         out.append("deformation SF (1 mm)")
+    if dof in ("P", "V2", "V3", "T") and not prop.yield_from_member and abs(
+            prop.force_sf * units.factor("moment" if dof == "T" else "force") - 1e3) < 1e-6:
+        out.append(f"force SF (1 {'kN m' if dof == 'T' else 'kN'})")  # (23 Dec 2026)
     return out
 
 
@@ -195,6 +198,11 @@ def _describe(prop, ch) -> List[Tuple[str, str, float, str]]:
         src = "User" if s.name == "User" else ("the member" if prop.yield_from_member or "ACI" in s.name else "typed")
         out = [("Surface", "", s.name, ""), ("Reference P", "force", s.ref[0], src),
                ("Reference M2", "moment", s.ref[1], src), ("Reference M3", "moment", s.ref[2], src)]
+        if getattr(ch, "brittle", None):
+            b, a = ch.brittle, ch.brittle["acceptance"] or ()
+            out += [("Force controlled", "", "loses all its force" if b["lose"] else "elastic", ""),
+                    ("Capacity factor", "", float(prop.max_force_ratio), "typed")]
+            out += [(f"{n}, demand / capacity", "", x, "typed") for n, x in zip(("IO", "LS", "CP"), a)]
         if getattr(ch, "own", None):  # (22 Dec 2026) each member's own rotations
             out.append(("Gravity P (compression +)", "force", ch.gravity_P, "QD + 0.25 QL + QS (ASCE 41-17 Eq. 7-3)"))
             for ax, v in ch.own.items():
@@ -315,10 +323,11 @@ def generated(model, am, asm) -> List[dict]:
                 try:
                     ch = b.coupled_hinge(prop, asm.frames[t["element"]], t["end"], fr)
                     row["param"] = _describe(prop, ch)
+                    row["brittle"] = getattr(ch, "brittle", None)
                     if getattr(ch, "own", None):
                         row["own"] = {ax: (v.C, v.io, v.ls, v.cp) for ax, v in ch.own.items()}
                         row["own_P"] = ch.gravity_P
-                    if not hasattr(ch, "par"):
+                    if not hasattr(ch, "par") and not row["brittle"]:
                         row["curves"] = [dict(c) for c in ch.curves]
                         if ch.shapes:  # (Use Yield Rotation)
                             row["shapes"], row["yield_rot"] = [dict(c) for c in ch.shapes], ch.yield_rot

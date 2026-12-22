@@ -265,6 +265,10 @@ class HingeProperty:
     # (21 Dec 2026) the fiber section from the member it is assigned to (a concrete column: its
     # section and bars) instead of a fiber section defined apart
     fiber_from_member: bool = False
+    # (23 Dec 2026) the fibers typed one by one, in the property itself: [coordinate 2, coordinate 3 (of the section's
+    # local axes, from the member's axis), area, material] - a material of the project (its nonlinear curve, else as a
+    # fiber hinge from the member takes it) or a nonlinear material
+    fibers: List[list] = field(default_factory=list)
     # (22 Dec 2026) the hinge length by a rule from the member's bars (fiber_from_member only):
     # "" - hinge_length as typed (0: half the depth); "PP1992" - Paulay & Priestley 1992 Eq. 3.60;
     # "PCK2007" - Priestley, Calvi & Kowalsky 2007 Eq. 4.30, 4.31. LC (critical section to the point
@@ -299,6 +303,10 @@ class HingeProperty:
     max_force: float = 0.0
     max_force_neg: float = 0.0
     lose_at_max: bool = False
+    # (23 Dec 2026) force controlled, the strength from the member: the lower bound a standard gives such an action
+    # (ASCE 41-17 7.5.1.3, AISC 342-22 C2.3b, C3.3b: nominal strengths of the specified fy and f'c, not Fye) - for
+    # interacting hinges ``max_force_ratio`` is the capacity factor on the whole surface
+    lower_bound: bool = False
     # (21 Dec 2026) an M2 / M3 hinge of a concrete column: its yield moment follows the axial force
     # while the structure is pushed (P-M interaction, isotropic - as ETABS's P-M hinges): the curve
     # times Mn(P) / Mn(P_ref), Mn from the member's section and bars; P_ref the axial force the curve
@@ -344,7 +352,9 @@ class HingeProperty:
     # (23 Dec 2026) interacting P-M hinges (dof "P-M2", "P-M3", "M2-M3", "IPMM" - ETABS's Interacting P-M2,
     # P-M3, M2-M3, P-M2-M3; CSI Analysis Reference Manual, Isotropic P-M2-M3 Hinge): the interaction surface
     # ``pm_surface`` - "AISC H1" (H1-1a/b, phi 1), "ASCE 41-13 Eq 9-4" (one P-M plane), "AISC 342-22" (Eq.
-    # C3-4), "Section plastic" (the steel section's fully plastic surface), "ACI 318 phi 1" (the
+    # C3-4), "ASCE 41-17 Eq 9-7" (about each axis, straight between them: Eq. 9-10, 9-11 with m 1), "By material"
+    # (ACI 318 on a concrete member, AISC 342-22 on a steel one, its own strengths), "Section plastic" (the steel
+    # section's fully plastic surface), "ACI 318 phi 1" (the
     # member's section and bars) or "User" (``pm_user_surface``: curves of (P, M2, M3), tension +); the
     # strengths from each member (``yield_from_member``: steel A Fye, Z Fye) or typed ``pm_strengths`` (Pc,
     # Pt, M2, M3 - all positive); ``pm_curves``: [{"P" (tension +), "angle" (deg, 0 = +M2, 90 = +M3),
@@ -386,7 +396,9 @@ class HingeProperty:
             if d.get("inputs"):
                 out = dataclasses.replace(out, **{name: dict(d, inputs={
                     k: _conv(v, "force", src, dst) if k in ("P", "V", "NUD") and not isinstance(v, str) else v for k, v in d["inputs"].items()})})
+        k = src.factor("length") / dst.factor("length")
         return dataclasses.replace(out, hinge_length=_conv(self.hinge_length, "length", src, dst),
+                                   fibers=[[y * k, z * k, a * k * k, m] for y, z, a, m in self.fibers],
                                    pm_p_ref=_conv(self.pm_p_ref, "force", src, dst),
                                    curve_length_abs=_conv(self.curve_length_abs, "length", src, dst))
 

@@ -326,6 +326,7 @@ class CoupledHinge:
              ("M2", "I"): (3, 1.0), ("M2", "J"): (4, -1.0)}
     FLOOR = 0.02
     _planes: List[int] = []  # (_project: the planes of the last closest point)
+    brittle: Optional[dict] = None  # force controlled: {"lose": bool, "acceptance": (IO, LS, CP) as shares of the strength}
     eq_tol = 1e-6  # (the relative accuracy the hinge's forces are known to: the case's equilibrium tolerance)
 
     def __init__(self, dims: Sequence[str], end: str, surface: Surface, curves: Sequence[dict], kh: Sequence[float],
@@ -362,6 +363,11 @@ class CoupledHinge:
                   "s": 1.0}
         self.T = dict(self.C)
         self.max_def = self.min_def = 0.0
+
+    def share(self, q) -> float:
+        """The forces' share of the surface at its first size (1: on it), all of them grown together."""
+        G, b = self._G(1.0)
+        return float(np.max(G @ np.asarray(q, float) / b))
 
     def yield_rotation(self, theta: float) -> float:
         """The yield rotation at the moment angle ``theta`` (deg) with ``yield_rot`` about axes 2 and 3: the ellipse
@@ -526,6 +532,8 @@ class CoupledHinge:
         C = self.C
         y = C["yield"]
         s = C["s"]
+        if self.brittle is not None and not self.brittle["lose"]:  # (force controlled, elastic: judged only)
+            return np.array(qtr, float), np.zeros(self.n), {}, np.diag(kh)
         q, Kt, plastic = self._project(qtr, s, kh)
         if not plastic:
             return q, np.zeros(self.n), {}, Kt
@@ -640,6 +648,13 @@ class CoupledHinge:
         T = self.T
         R, Rp, M = self.rotation(T)
         y = T["yield"]
+        if self.brittle is not None:
+            if y is not None:
+                return ">E", ">CP"
+            acc = self.brittle["acceptance"]
+            r = self.share(T["q"])
+            return "A to B", "" if not acc else next((p for a, p in zip(acc, ("<IO", "IO to LS", "LS to CP"))
+                                                      if r <= a * (1.0 + 1e-9)), ">CP")
         if y is None:
             return "A to B", ""
         pts = y["pts"]

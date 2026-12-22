@@ -26,6 +26,41 @@ def held_up(points):
     return out
 
 
+def grid_fibers(polys, n: int):
+    """(y, z, area) of about n x n fibers of an outline (loops: the outside counterclockwise, holes clockwise; m)."""
+    P = np.vstack([np.asarray(p, float) for p in polys])
+    y0, y1, z0, z1 = P[:, 0].min(), P[:, 0].max(), P[:, 1].min(), P[:, 1].max()
+    dy, dz = (y1 - y0) / n, (z1 - z0) / n
+    ys, zs = np.meshgrid(y0 + dy * (np.arange(n) + 0.5), z0 + dz * (np.arange(n) + 0.5), indexing="ij")
+    ys, zs = ys.ravel(), zs.ravel()
+    inside = np.zeros(len(ys), int)
+    for p in polys:
+        inside += _inside(np.asarray(p, float), ys, zs).astype(int)
+    ok = inside % 2 == 1
+    return ys[ok], zs[ok], np.full(int(ok.sum()), dy * dz)
+
+
+def member_fibers(model, frame_obj, n: int = 24):
+    """(concrete, bar material, (y, z, area) of the concrete less the bars, the bars [y, z, area]) (m) of a concrete column
+    from its section and bars - what a fiber hinge from the member is made of; ValueError when it cannot."""
+    from ...design.interaction import NotSupported, column_section
+    try:
+        cs = column_section(model, frame_obj.name)
+    except NotSupported as exc:
+        raise ValueError(str(exc)) from None
+    sec = model.frame_sections.get(frame_obj.section)
+    r = getattr(frame_obj, "rebar", None) or getattr(frame_obj, "reinforcement", None)
+    if isinstance(r, str):
+        r = model.design.column_reinforcement.get(r)
+    cmat = model.materials.get(sec.material) if sec is not None else None
+    smat = model.materials.get(getattr(r, "long_material", "") or "")
+    ys, zs, a = grid_fibers([cs.outline], n)
+    bars = np.asarray(cs.bars, float).reshape(-1, 3)
+    if len(a) and len(bars):  # (the concrete less the bars)
+        a = a * max(1.0 - bars[:, 2].sum() / a.sum(), 0.0)
+    return cmat, smat, (ys, zs, a), bars
+
+
 class NonlinearBuilder:
     def __init__(self, model, am, asm):
         self.model, self.am, self.asm = model, am, asm
@@ -200,8 +235,10 @@ class NonlinearBuilder:
         for prop, end in pmm:
             if not prop.fiber_section and getattr(prop, "fiber_from_member", False):
                 sec[end] = self.member_fiber_section(frame_obj, fe)
+            elif not prop.fiber_section and getattr(prop, "fibers", None):
+                sec[end] = self.typed_fiber_section(prop, fe)
             elif not prop.fiber_section:
-                raise ModelError("PMM_HINGE", f"Hinge {prop.name}: a P-M2-M3 hinge needs a fiber section")
+                raise ModelError("PMM_HINGE", f"Hinge {prop.name}: a fiber hinge needs its fibers")
             else:
                 sec[end] = self.fiber_section(prop.fiber_section, fe)
             if prop.dof.upper() == "FPM3":  # (CSI Fiber P-M3: P and M3 from the fibers, M2 elastic)
@@ -266,71 +303,80 @@ class NonlinearBuilder:
             raise ModelError("PMM_HINGE", f"Hinge {name} (frame {frame_obj.name}): {exc}") from None
         return lp, why + f"; LC = {prop.lc_ratio:g} x {Lf:.3g} m"
 
+    def _fiber_law(self, mat, who: str):
+        """The stress - strain law of a project's material in a fiber hinge of ``who``: its nonlinear curve when it has one;
+        otherwise (said) unconfined concrete (Kent-Park, f'c at 2 f'c / E, 0.2 f'c at 0.005 - the program's "unconfined"
+        curve), Menegotto-Pinto steel (b = 0.01) for bars and structural steel (its Fye when given)."""
+        from ...model.nonlinear import NonlinearMaterial
+        m, U = self.model, self.U
+        name = getattr(mat, "nonlinear", None) if mat is not None else None
+        nm = m.nonlinear_materials.get(name) if name else None
+        if nm is None:
+            t = (getattr(mat, "type", "") or "").lower()
+            if t == "concrete" and mat.fc:
+                Ec = mat.E or 4700e6 * math.sqrt(mat.fc * U.factor("stress") / 1e6) / U.factor("stress")
+                nm = NonlinearMaterial.unconfined_concrete(f"{mat.name} (fiber hinge)", mat.fc,
+                                                           min(max(2.0 * mat.fc / Ec, 1e-4), 0.01), 0.005)
+                nm.notes = (f"{mat.name}: unconfined concrete for the fibers (no curve given; the core's confinement not "
+                            "counted)")
+            elif mat is not None and mat.fy:
+                fy = (getattr(mat, "fye", None) or mat.fy) if t == "steel" else mat.fy
+                nm = NonlinearMaterial.rebar(f"{mat.name} (fiber hinge)", fy, mat.E or 200e9 / U.factor("stress"), 0.01)
+                nm.notes = f"{mat.name}: Menegotto-Pinto steel, b = 0.01 (no curve given)"
+            else:
+                raise ModelError("PMM_HINGE", f"Fiber hinge of {who}: material {getattr(mat, 'name', '?')} has no f'c, fy or "
+                                              "nonlinear curve")
+            if nm.name not in self._member_fiber_notes:
+                self._member_fiber_notes.add(nm.name)
+                self.warnings.append(f"Fiber hinge of {who}: {nm.notes}")
+        return make_material(nm.type, nm.si_params(U))
+
+    def typed_fiber_section(self, prop, fe) -> S.FiberSection3D:
+        """(23 Dec 2026) The section of the fibers typed in a hinge property."""
+        L = self.U.factor("length")
+        sets: Dict[str, List[List[float]]] = {}
+        for y, z, a, mat in prop.fibers:
+            if not float(a) > 0:
+                raise ModelError("PMM_HINGE", f"Hinge {prop.name}: a fiber's area must be over 0")
+            row = sets.setdefault(str(mat), [[], [], []])
+            for r, v in zip(row, (float(y) * L, float(z) * L, float(a) * L * L)):
+                r.append(v)
+        out = []
+        for name, (y, z, a) in sets.items():
+            if name in self.model.nonlinear_materials and name not in self.model.materials:
+                law = self.material(name)
+            elif name in self.model.materials:
+                law = self._fiber_law(self.model.materials[name], prop.name)
+            else:
+                raise ModelError("PMM_HINGE", f"Hinge {prop.name}: the material {name!r} of its fibers is not defined")
+            out.append(S.FiberSet(law, np.array(y), np.array(z), np.array(a)))
+        ys, zs, As = (np.concatenate([getattr(s_, k) for s_ in out]) for k in ("y", "z", "A"))
+        A = float(As.sum())
+        if min(float(As @ ys ** 2 - (As @ ys) ** 2 / A), float(As @ zs ** 2 - (As @ zs) ** 2 / A)) <= 1e-12 * A * A and \
+                not (prop.dof.upper() == "FPM3" and np.ptp(ys) > 0):
+            raise ModelError("PMM_HINGE", f"Hinge {prop.name}: its fibers are on one line - no bending strength about the "
+                                          "other axis")
+        el = fe.el
+        if abs(A / el.A - 1.0) > 0.10 and el.A > 0:  # (fibers of another section than the member's: said)
+            self._warn_once(f"Hinge {prop.name}: its fibers' area is {A / el.A:.2f} of the member's")
+        return S.FiberSection3D(out, el.G * el.J, f"{prop.name} (typed fibers)")
+
     def member_fiber_section(self, frame_obj, fe, n: int = 24) -> S.FiberSection3D:
         """(21 Dec 2026) the fiber section of a concrete column from its own section and bars:
         the concrete outline cut into about n x n fibers (less the bars' area), a fiber at each bar.
         Materials: the concrete's and the bars' nonlinear curves when they have one; otherwise
         unconfined concrete (Kent-Park, f'c at 2 f'c / E, 0.2 f'c at 0.005 - the program's
         "unconfined" curve) and Menegotto-Pinto steel (b = 0.01) - no confinement of the core."""
-        from ...design.interaction import NotSupported, column_section
-        from ...model.nonlinear import NonlinearMaterial
         if frame_obj is None:
             raise ModelError("PMM_HINGE", "a fiber hinge from the member needs its frame")
         try:
-            cs = column_section(self.model, frame_obj.name)
-        except NotSupported as exc:
+            cmat, smat, (ys, zs, a_c), bars = member_fibers(self.model, frame_obj, n)
+        except ValueError as exc:
             raise ModelError("PMM_HINGE", f"Frame {frame_obj.name}: fiber hinge from the member: {exc}") from None
-        m = self.model
-        U = self.U
-        sec = m.frame_sections.get(frame_obj.section)
-        cmat = m.materials.get(sec.material) if sec is not None else None
-        r = getattr(frame_obj, "rebar", None) or getattr(frame_obj, "reinforcement", None)
-        if isinstance(r, str):
-            r = m.design.column_reinforcement.get(r)
-        smat = m.materials.get(getattr(r, "long_material", "") or "")
-
-        def law(mat, make):
-            name = getattr(mat, "nonlinear", None) if mat is not None else None
-            nm = m.nonlinear_materials.get(name) if name else None
-            if nm is None:
-                nm = make()
-                if nm.name not in self._member_fiber_notes:
-                    self._member_fiber_notes.add(nm.name)
-                    self.warnings.append(f"Fiber hinge of {frame_obj.name}: {nm.notes}")
-            return make_material(nm.type, nm.si_params(U))
-        S_ = U.factor("stress")
-        fc_m = cs.fc / S_
-        Ec_m = (cmat.E if cmat is not None and cmat.E else 4700e6 * math.sqrt(cs.fc / 1e6) / S_)
-        e0 = min(max(2.0 * fc_m / Ec_m, 1e-4), 0.01)
-
-        def conc():
-            nm = NonlinearMaterial.unconfined_concrete(f"{getattr(cmat, 'name', 'concrete')} (fiber hinge)", fc_m, e0,
-                                                       0.005)
-            nm.notes = (f"{getattr(cmat, 'name', 'concrete')}: unconfined concrete for the fibers (no curve given; "
-                        "the core's confinement not counted)")
-            return nm
-
-        def steel():
-            fy_m = cs.fy / S_
-            nm = NonlinearMaterial.rebar(f"{getattr(smat, 'name', 'rebar')} (fiber hinge)", fy_m, cs.Es / S_, 0.01)
-            nm.notes = f"{getattr(smat, 'name', 'rebar')}: Menegotto-Pinto steel, b = 0.01, for the bars (no curve given)"
-            return nm
-        mc, ms = law(cmat, conc), law(smat, steel)
-        poly = np.asarray(cs.outline, float)
-        y0, y1 = poly[:, 0].min(), poly[:, 0].max()
-        z0, z1 = poly[:, 1].min(), poly[:, 1].max()
-        dy, dz = (y1 - y0) / n, (z1 - z0) / n
-        ys, zs = np.meshgrid(y0 + dy * (np.arange(n) + 0.5), z0 + dz * (np.arange(n) + 0.5), indexing="ij")
-        ys, zs = ys.ravel(), zs.ravel()
-        inside = _inside(poly, ys, zs)
-        ys, zs = ys[inside], zs[inside]
-        bars = np.asarray(cs.bars, float).reshape(-1, 3)
-        a_c = np.full(len(ys), dy * dz)
-        if len(a_c) and len(bars):  # (the concrete less the bars)
-            a_c *= max(1.0 - bars[:, 2].sum() / a_c.sum(), 0.0)
+        mc = self._fiber_law(cmat, frame_obj.name)
         sets = [S.FiberSet(mc, ys, zs, a_c)]
         if len(bars):
-            sets.append(S.FiberSet(ms, bars[:, 0], bars[:, 1], bars[:, 2]))
+            sets.append(S.FiberSet(self._fiber_law(smat, frame_obj.name), bars[:, 0], bars[:, 1], bars[:, 2]))
         if not len(bars) or not bars[:, 2].sum() > 0:  # (22 Dec 2026: their size not in the project)
             self._warn_once(f"Fiber hinge of {frame_obj.name}: the member has no bars (or no bar size) - plain concrete")
         return S.FiberSection3D(sets, fe.el.G * fe.el.J, f"{frame_obj.name} (member)")
@@ -433,8 +479,8 @@ class NonlinearBuilder:
             pts_n, acc_n = None, None
         else:
             kind = getattr(prop, "curve_kind", "") or ""
-            if kind == "curvature" and dof not in ("M2", "M3"):
-                raise ModelError("HINGE_TYPE", f"Hinge {prop.name}: Moment-Curvature is for M2 / M3 hinges")
+            if kind == "curvature" and dof not in ("M2", "M3", "T"):  # (T: twist per length)
+                raise ModelError("HINGE_TYPE", f"Hinge {prop.name}: Moment-Curvature is for M2, M3 and T hinges")
             if kind == "strain" and dof not in ("P", "V2", "V3"):
                 raise ModelError("HINGE_TYPE", f"Hinge {prop.name}: Stress-Strain is for P / V2 / V3 hinges")
             if kind == "strain":  # the curve in stress: forces of the section's area
@@ -627,10 +673,13 @@ class NonlinearBuilder:
             hp.setdefault("d_sf_pos", sf_d)
             hp.setdefault("d_sf_neg", sf_dn)
         try:
-            mat = HingeMaterial(pos, neg, prop.hysteresis, drop=False, vertical=vertical, hparams=hp)
+            # (23 Dec 2026: a force-controlled hinge is rigid until it fails - no loops; with the Isotropic or Takeda rules
+            # it lost its force in the first step)
+            mat = HingeMaterial(pos, neg, prop.hysteresis if brittle is None else "Kinematic", drop=False, vertical=vertical,
+                                hparams=hp if brittle is None else {})
         except ValueError as exc:
             raise ModelError("HINGE_HYSTERESIS", f"Hinge {prop.name}: {exc}") from None
-        if neg is not None and prop.hysteresis.lower() in ("kinematic", "brb hardening", "degrading") \
+        if neg is not None and brittle is None and prop.hysteresis.lower() in ("kinematic", "brb hardening", "degrading") \
                 and not getattr(mat, "iwan_paired", True):
             self.warnings.append(f"Hinge {prop.name}: the {prop.hysteresis} hysteresis pairs the points of the two "
                                  "sides - the sides have another number of hardening segments, so it is built on the "
@@ -701,16 +750,26 @@ class NonlinearBuilder:
         kind = (prop.pm_surface or "AISC H1").upper()
         F, M = U.factor("force"), U.factor("moment")
         name = prop.name
+        by_material = kind.startswith("BY MATERIAL")
+        if by_material:
+            # (23 Dec 2026) the surface of the member's material, its own strengths: concrete by ACI 318, steel by AISC 342-22
+            sec = self.model.frame_sections.get(frame_obj.section) if frame_obj is not None else None
+            mat = self.model.materials.get(sec.material) if sec is not None else None
+            t = (getattr(mat, "type", "") or "").lower()
+            if t not in ("steel", "concrete"):
+                raise ModelError("HINGE_INTERACTING", f"Hinge {name}: the surface by material is for steel and concrete "
+                                                      "members - choose a surface")
+            kind = "AISC 342-22" if t == "steel" else "ACI 318 PHI 1"
 
         def strengths():
-            if getattr(prop, "yield_from_member", False):
+            if getattr(prop, "yield_from_member", False) or by_material:
                 sec = self.model.frame_sections.get(frame_obj.section) if frame_obj is not None else None
                 mat = self.model.materials.get(sec.material) if sec is not None else None
                 if mat is None or (getattr(mat, "type", "") or "").lower() != "steel" or not mat.fy:
                     raise ModelError("HINGE_YIELD", f"Hinge {name}: the strengths from the member are for steel "
                                                     "members (a concrete member: the ACI surface) - type them")
-                fye = (mat.fye if getattr(mat, "fye", None) else mat.fy * float(prop.yield_factor or 1.0)) \
-                    * U.factor("stress")
+                fye = (mat.fy if self._lower(prop) else mat.fye if getattr(mat, "fye", None) else
+                       mat.fy * float(prop.yield_factor or 1.0)) * U.factor("stress")
                 from ...model.section_shapes import section_properties
                 sp = section_properties(sec, torsion=False)
                 if sp is None or not sp.Z33 or not sp.Z22:
@@ -758,6 +817,10 @@ class NonlinearBuilder:
         elif kind.startswith("AISC"):
             Pc, Pt, M2p, M3p = strengths()
             surf = PH.Surface(PH.aisc_h1(Pc, Pt, M2p, M3p), (Pc, M2p, M3p), PH.COMP, "AISC H1 (phi 1)")
+        elif kind.startswith("ASCE 41-17"):
+            # (23 Dec 2026) Eq. 9-7 about each axis; between the axes a straight line at each P (Eq. 9-10, 9-11 with m 1)
+            Pc, _Pt, M2p, M3p = strengths()
+            surf = PH.Surface(PH.aisc342_c34(Pc, M2p, M3p, False), (Pc, M2p, M3p), PH.COMP, "ASCE 41-17 Eq. 9-7")
         elif kind.startswith("ASCE"):
             if dof not in ("P-M2", "P-M3"):
                 raise ModelError("HINGE_INTERACTING", f"Hinge {name}: ASCE 41-13 Eq. 9-4 is a P-M curve of one "
@@ -789,6 +852,8 @@ class NonlinearBuilder:
                                      "pushed out to the convex surface")
         else:
             raise ModelError("HINGE_INTERACTING", f"Hinge {name}: unknown interaction surface {prop.pm_surface!r}")
+        if getattr(prop, "behavior", "ductile") == "brittle":
+            return self._brittle_coupled(prop, PH, surf, dims, fixed, fe, end)
         dsf = float(prop.deformation_sf or 1.0)
         par = prop.par or {}
         # (22 Dec 2026, owner: no fewer choices than ETABS's form) Moment - Curvature: x the hinge length
@@ -855,6 +920,30 @@ class NonlinearBuilder:
                 raise ModelError("HINGE_INTERACTING", f"Frame {frame_obj.name if frame_obj is not None else '?'}: {exc}") from None
         if own is not None:
             h.own, h.gravity_P = own, own_P
+        return h
+
+    def _brittle_coupled(self, prop, PH, surf, dims, fixed, fe, end):
+        """(23 Dec 2026) A force-controlled interacting hinge: rigid up to the surface x the capacity factor; there it loses
+        all its force (``lose_at_max``: every component), else it stays elastic - judged only."""
+        phi = float(prop.max_force_ratio or 0.0)
+        if phi <= 0.0:
+            raise ModelError("HINGE_INTERACTING", f"Hinge {prop.name}: the capacity factor must be over 0")
+        surf.ref = surf.ref * phi
+        el, Lf = fe.el, fe.kin.Lf
+        kmap = {"P": el.E * el.A / fe.kin.L, "M2": 6.0 * el.E * el.I22 / Lf, "M3": 6.0 * el.E * el.I33 / Lf}
+        P = 0.0 if "P" in dims else float((prop.par or {}).get("P_fixed", 0.0) or 0.0) * self.U.factor("force")
+        h = PH.CoupledHinge(dims, end, surf, [{"P": 0.0, "angle": 0.0, "points": [(0.0, 1.0), (0.0, 0.0)],
+                                               "acceptance": None}],
+                            [prop.rigid_factor * kmap[c] for c in dims], name=prop.name, axial_hardening=True,
+                            residual=0.0, fixed_angle=fixed, label=prop.dof, names=("B", "E"), P=P)
+        h.FLOOR = 0.001  # (all but a thousandth of its strength lost)
+        h.brittle = {"lose": bool(prop.lose_at_max),
+                     "acceptance": None if prop.acceptance is None else tuple(float(a) for a in prop.acceptance)}
+        if P:
+            try:
+                h._G(1.0)
+            except ValueError as exc:
+                raise ModelError("HINGE_INTERACTING", str(exc)) from None
         return h
 
     def _yield_rotations(self, prop, frame_obj, curves, dims):
@@ -1182,7 +1271,8 @@ class NonlinearBuilder:
             raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the steel of frame {frame_obj.name} has no fy")
         S = self.U.factor("stress")
         fye_mat = getattr(mat, "fye", None)
-        fy = fye_mat * S if fye_mat else mat.fy * S * float(getattr(prop, "yield_factor", 1.0) or 1.0)
+        fy = mat.fy * S if self._lower(prop) else \
+            fye_mat * S if fye_mat else mat.fy * S * float(getattr(prop, "yield_factor", 1.0) or 1.0)
         dof = prop.dof.upper()
         if dof == "P":
             py = sec.A * self.U.factor("area") * fy
@@ -1211,6 +1301,11 @@ class NonlinearBuilder:
         if dof == "T":
             return self._steel_torsion(prop, sec, mat, fy, frame_obj, fe), fy
         raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Force is not done for a {dof} hinge")
+
+    @staticmethod
+    def _lower(prop) -> bool:
+        """The strength of a force-controlled hinge at the standards' lower bound: the specified fy, not Fye."""
+        return bool(getattr(prop, "lower_bound", False)) and getattr(prop, "behavior", "ductile") == "brittle"
 
     def _steel_torsion(self, prop, sec, mat, fy, frame_obj, fe) -> float:
         """(24 Dec 2026) The yield torque (N m) of a steel member, AISC 360-16 H3 with Fye: rectangular HSS / box
@@ -1309,11 +1404,19 @@ class NonlinearBuilder:
             if not cs.bars:
                 raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: the yield force from "
                                                 "the member needs its bars")
-            return cs.fy * cs.Ast, 0.85 * cs.fc * (cs.Ag - cs.Ast) + cs.fy * cs.Ast
+            Po = 0.85 * cs.fc * (cs.Ag - cs.Ast) + cs.fy * cs.Ast
+            if self._lower(prop):  # (ACI 318-19 Table 22.4.2.1: Pn,max 0.80 Po with ties, 0.85 Po with spirals)
+                Po *= 0.85 if cs.spiral else 0.80
+            return cs.fy * cs.Ast, Po
         if prop.dof.upper() in ("V2", "V3") and not prop.table:
             # (23 Dec 2026) ETABS's Use Yield Force of a concrete shear hinge: Vc + Vs of the member's ties
-            from ...design.performance import concrete_shear_yield
+            from ...design.performance import concrete_shear_lower, concrete_shear_yield
             try:
+                if self._lower(prop):
+                    from ...design.hinge_limits import gravity_P
+                    N = gravity_P(self.model, self.am, frame_obj.name)[0] if frame_obj.type == "Column" else 0.0
+                    v = concrete_shear_lower(self.model, frame_obj.name, "I" if rd <= 0.5 else "J", prop.dof, N)[0]
+                    return v, v
                 v = concrete_shear_yield(self.model, frame_obj.name, "I" if rd <= 0.5 else "J", prop.dof)[0]
             except ValueError as exc:
                 raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: {exc}") from None

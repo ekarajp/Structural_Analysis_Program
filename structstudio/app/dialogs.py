@@ -484,6 +484,7 @@ class DefineDialog(QtWidgets.QDialog):
             linked.add(name)
         used = {m for fs in getattr(model, "fiber_sections", {}).values()
                 for m in (fs.core_material, fs.cover_material, fs.steel_material) if m}
+        used |= {f[3] for h in getattr(model, "hinge_properties", {}).values() for f in h.fibers}
         for name in list(self.nl_table):
             if name in self._nl_owned and name not in linked and name not in used:
                 del self.nl_table[name]

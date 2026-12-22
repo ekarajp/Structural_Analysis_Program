@@ -477,6 +477,34 @@ def concrete_shear_yield(model, frame, end, dof) -> Tuple[float, str]:
                      f"(b {b * 1e3:.0f}, d {d * 1e3:.0f} mm)")
 
 
+def concrete_shear_lower(model, frame, end, dof, N: float = 0.0) -> Tuple[float, str]:
+    """(23 Dec 2026) The lower-bound shear strength of a concrete member (N, how) for a force-controlled V2 / V3 hinge, the
+    specified f'c and fy: columns ASCE 41-17 Eq. 10-3 with k_nl at its lowest, 0.7 (any ductility), ``N`` the gravity axial
+    force (compression +); beams Vc + Vs as ACI 318 with the ties' share by 10.3.4 (spacing over d/2: x 2 (1 - s/d), none
+    over d)."""
+    from .hinges_asce41 import vcol0_17
+    from .slenderness import auto_lu
+    dof = dof.upper()
+    v, how = concrete_shear_yield(model, frame, end, dof)
+    th, kind = (0.0, "M3") if dof == "V2" else (math.pi / 2, "M2")
+    if getattr(model.frames[frame], "type", "") == "Column":
+        cs, a_leg, legs, sh, fyw = _column_parts(model, frame, kind, (1.0, 1.0))
+        d = 0.8 * _section_dims(cs, th)[0]
+        lu = max(auto_lu(model, frame), 0.1)
+        return (0.7 * vcol0_17(legs * a_leg, fyw, d, sh, cs.fc, lu / (2 * d), N, cs.Ag),
+                f"ASCE 41-17 Eq. 10-3, k_nl 0.7, N {N / 1e3:.1f} kN")
+    from . import hinges_en1998_3 as EN
+    from ..model.beam_lines import beam_lines
+    from .interaction import ColumnSection
+    g = EN.beam_geometry(model, frame, beam_lines(model, [frame]), (1.0, 1.0))
+    bars, tie, _s, _r = g["ends"]["I" if end == "I" else "J"]
+    _h, b, d, _dc, _As = _section_dims(ColumnSection(g["outline"], bars, g["fc"], g["fy"], g["Es"]), th)
+    vc = 0.17 * math.sqrt(g["fc"] / 1e6) * b * d * 1e6
+    sh = tie[2] if tie is not None else 0.0
+    e = min(max(2.0 * (1.0 - sh / d), 0.0), 1.0) if sh > 0 else 0.0
+    return vc + e * (v - vc), how + f"; ties x {e:.2f} (ASCE 41-17 10.3.4)"
+
+
 def shear_steel(model, frame, dof, info, V) -> ShearCheck:
     """(22 Dec 2026) a steel member end's shear against its expected strength (hinges_steel41.shear_strength:
     ASCE 41-13 Eq. 9-7 / ASCE 41-17 by AISC 360-16 Chapter G, Fye for Fy)."""

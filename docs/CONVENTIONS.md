@@ -908,6 +908,24 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   that leaves the curve as it was says "no change ... not what governs". Edit as User-defined and Convert keep the
   member's strengths, buckling and lateral-torsional buckling in them. Tests start with the program's own style and number
   format (`main.start_look`), whatever the machine's.
+- What a standard gives (23 Dec 2026, owner; `hinge_dialogs.standard_types`): New Hinge Property lists under a standard only
+  the types it has values for here; torsion, fiber and the rest are User Defined (before: a typed starting curve under the
+  standard's name). P, V2, V3 under ASCE 41-17 / AISC 342-22: force controlled (ASCE 41-17 Table C7-1) at the lower-bound
+  strength (`HingeProperty.lower_bound`: the specified f'c and fy, never Fye), all lost there, limits 1.0. Steel: AISC 342-22
+  C2.3b.2, C3.3b (AISC 360 G2.1, E3 with K, D2). Concrete: P As fy in tension, Pn,max (0.80 / 0.85 Po) in compression; V of
+  columns ASCE 41-17 Eq. 10-3 with k_nl 0.7 and the gravity N; of beams Vc + Vs with the ties' share of 10.3.4 (low ductility
+  demand: with a plastic hinge at the same place Vc may be less - ACI 318 Chapter 18 - to be checked by hand).
+- Force-controlled hinges have no loops: rigid until the strength whatever the hysteresis stored (23 Dec 2026; before, with
+  Isotropic or Takeda they lost their force in the first step). Interacting ones: the surface x the capacity factor;
+  Demand / capacity: the share of it with all components grown together; lost: every component (a thousandth stays).
+- Surfaces "ASCE 41-17 Eq 9-7" (about each axis; straight between the axes at each P, Eq. 9-10 and 9-11 with m 1) and "By
+  material" (concrete ACI 318 phi 1, steel AISC 342-22 C3-4, each member's own strengths).
+- Typed fibers (`HingeProperty.fibers`: coordinate 2, coordinate 3, area, material; from the member's axis): the materials'
+  nonlinear curves, else as a fiber hinge from the member. `engine/nonlinear/fiber_fill.py` cuts any outline by a grid, each
+  fiber its exact area at its centroid.
+- The type can be changed in every hinge window (`edit_property`, `retyped`): by the same standard when it has that type, else
+  User Defined with the curve and limits where the two share them. Typed P values and angles are set on leaving the field and
+  on OK.
 - Interacting hinges with typed curves (22 Dec 2026): Moment - Rotation or Moment - Curvature (x the hinge length); Use
   Yield Rotation, steel: Z Fye L / (6 E I) about each axis, between the axes as an ellipse (ours), the shape
   interpolated between the angles typed and scaled at the hinge's own angle; the strength follows the plastic work along

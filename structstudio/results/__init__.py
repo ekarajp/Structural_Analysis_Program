@@ -909,6 +909,8 @@ class Results:
             elif "pm_ratio" in x:  # (21 Dec 2026) a P-M hinge: the axial force (tension +) and My(P)/My_ref
                 extra = {"P": x["pm_axial"] / self.U.factor("force"), "MyRatio": x["pm_ratio"],
                          "AxialLimit": x.get("pm_beyond", False)}
+            if "share" in x:  # (23 Dec 2026) force controlled: the share of its strength
+                extra["Demand/Capacity"] = x["share"]
             # (22 Dec 2026) the generated name (frame + H + number, as ETABS) and the place along the member
             key = (x["element"], x["end"], x["name"])
             k = used.get(key, 0)

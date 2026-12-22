@@ -42,6 +42,13 @@ def _windows(doc):
             lambda n=n: HG.HingePropertiesDialog(doc, None, edit=n, props=P))
     yield "list", lambda: HG.HingeListDialog(doc)
     yield "new", lambda: HG.HingeDefaultsDialog(None, doc.model)
+    yield "fibers", lambda: HG.FibersDialog(doc, None, [[0.1, 0.1, 0.01, "C28"]], "F")  # (23 Dec 2026)
+
+    def brittle():
+        d = HG.InteractingHingeDialog(doc, None, next(n for n in P if P[n].dof == "M2-M3"), P)
+        d.b_brittle.setChecked(True)
+        return d
+    yield "force controlled", brittle
     yield "assign", lambda: HG.AssignHingesDialog(doc, ["C0", "C6"])
     yield "values", lambda: HG.HingeValuesDialog(None, doc, P["Concrete Beam"], ["B0"], {})
 
