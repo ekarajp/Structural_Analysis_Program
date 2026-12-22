@@ -838,14 +838,19 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   digits (never -0.00000), the graph titled Frame / Hinge / DOF / End with Moment-Rotation (or
   the DOF's own words); the plot's title and legend in a strip above it, the mark's text kept
   inside.
-- Bending rotations of a hinge, two ways (22 Dec 2026, `design/hinge_limits.py`): a parametric P-M2-M3 hinge takes C, E,
-  D / B and IO, LS, CP typed, from a table or from the member's own section; Generated Hinges > Compare lists every
+- Bending rotations of a hinge, two ways (22 Dec 2026, `design/hinge_limits.py`): a parametric P-M2-M3 hinge, a
+  single M2 / M3 hinge and an interacting hinge take C, E, D / B and IO, LS, CP typed, from a table or from the member's
+  own section. New properties start from the table (owner, 22 Dec 2026); a file without the choice is typed, as before; Generated Hinges > Compare lists every
   bending hinge's values as used, by the table and by the section. Both at the gravity axial force: QD + 0.25 QL + QS
   (ASCE 41-17 Eq. 7-3) of a linear analysis, the end with more compression, or typed.
   Table - steel AISC 342-22 Table C3.6 (columns, braces) and C2.2 (beams with |P| under 0.1 Pye), slenderness limits of
-  AISC 341-22 Table D1.1b, Lv the joint-to-joint length, eta 0, beams taken as braced (Eq. C2-4 not applied); concrete
+  AISC 341-22 Table D1.1b, Lv the joint-to-joint length, eta 0, MCE (lateral-torsional buckling at Lb, F2 of AISC 360-22 without the bound Mp;
+  local buckling F3, F6) and psi of Eq. C2-4; psi 0: no hinge, said. Lb / L 1 for new properties, 0 = braced. Under
+  gravity tension a column gets no more than at P = 0; concrete
   ASCE 41-17 by the Auto Hinges routine with the materials' own strengths. The moment drops at C (D / C = 1) to c x the
-  moment at the same P; the axial strength is kept (D / B axial 1) until E. A parametric hinge has one set of values for
+  moment at the same P; the axial strength is kept (D / B axial 1) until E: steel AISC 342-22 Table C3.3 in tension (7 dT),
+  C3.4 in compression (given for braces), concrete ASCE 41-17 Table 10-17 (total strain 0.03 / 0.01, given for chords of
+  infilled frames) - the nearest documents, not rules for columns. A parametric hinge has one set of values for
   both directions and one IO, LS, CP for both axes: the smaller, through the axis 2 / axis 3 ratio.
   Section - moment - curvature by Priestley, Calvi and Kowalsky (2007) 4.2, 4.3 (`design/section_capacity.py`): bars with
   strain hardening (eps_sh 0.008, eps_su 0.09 - the book's typical values, not the material's), Mander core (Ke 0.75
@@ -854,5 +859,19 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   0.6 eps_su in a bar; steel sections elastic - plastic at Fye to 0.02 in compression. theta_p = (phi_u - phi_y) Lp, Lp
   of Eq. 4.30 / 4.31 (steel: k LC). CP = theta_p, LS = 0.75 CP, IO = 0.67 LS and not over the serviceability limit: the
   factors of ASCE 41-17 7.6.3, which gives them for test curves with peer review - used here by analogy, not a claim of
-  compliance. Flexure only: no shear failure, lap splice, bar buckling (warned of when the ties are over 4.2.5(c)'s
-  spacing) or loss in cycles; nothing said beyond C, so E and D / B stay the typed ones.
+  compliance. Bars also stop at
+  0.05 in tension and 0.02 in compression (ASCE 41-17 10.3.3.1), and the extreme fibre at 0.005 when the ties are wider
+  than 4.2.5(c) allows. Shear ends it earlier when M / LC with bars at 1.3 fy meets the modified UCSD strength (4.7.3,
+  assessment values, gamma falling with curvature ductility); met at yield: no plastic rotation. Then held to the table
+  (`cap_table`): C, IO, LS, CP not over the table's, E and the residual the table's; no table row: all strength lost at C,
+  with a warning. Lap splices and loss in cycles are not in it.
+- Recommended hinges (22 Dec 2026, owner: usable without knowing hinges; `hinge_limits.recommended`): the first choice of
+  Auto Hinges, the button of Assign Hinges and the first of New Property. Beams M3; concrete columns M3 and M2 with My
+  following P; steel columns parametric P-M2-M3 on AISC 342-22 Eq. C3-4; braces ASCE 41-17 (Auto Hinges only). Values by
+  the table, on the safe side of what is not known: Lb = L; a free end bends in one curvature (LC = L, Cb 1). Gravity
+  case QD + 0.25 QL + QS. Strengths are the materials' own (steel without Fye: 1.10 fy). Check Model, before each run:
+  HINGE_VALUES (error: what a member lacks) and NO_HINGE (warning: members left elastic in the push).
+- An interacting hinge with each member's own rotations follows its curve by the largest plastic rotation reached; the
+  others by plastic work as before (the axial force's work brings C and E forward there).
+- Performance Check, Member column: steel AISC 342-22 C3-9 to C3-11 with m = 1. Shear of ASCE 41-17 concrete columns:
+  Eq. 10-3 with alpha_Col and k_nl (1.0; 0.7 once yielded - its lowest); before 22 Dec 2026 DPT 1303-57's Eq. 7.3-1.
