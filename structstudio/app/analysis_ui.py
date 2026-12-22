@@ -62,7 +62,7 @@ class AnalysisProgressDialog(QtWidgets.QDialog):
         self.issues_btn.setVisible(False)
         self.issues_btn.clicked.connect(self.show_issues.emit)
         self.cancel_btn = QtWidgets.QPushButton("Cancel")
-        self.cancel_btn.setToolTip("Stop the analysis (at the next step); the model stays as it is")
+        self.cancel_btn.setToolTip("Stop the analysis (within an iteration of a nonlinear case); the model stays as it is")
         self.cancel_btn.clicked.connect(self._cancel)
         # one button in one place: "Cancel" while it runs, "Finish" when it has ended
         self.close_btn = QtWidgets.QPushButton("Finish")
@@ -120,6 +120,10 @@ class AnalysisProgressDialog(QtWidgets.QDialog):
     def set_progress(self, pct: float, message: str):
         self.bar.setValue(int(round(pct * 10)))
         self.percent.setText(f"{pct:.0f} %")
+        if message.startswith("\u200b"):  # (the solver's present step: shown, not logged)
+            if self.cancel_btn.isEnabled():
+                self.step.setText(message[1:])
+            return
         if message and message != self._last_msg:
             self._last_msg = message
             self.step.setText(message)

@@ -889,6 +889,8 @@ class ElasticHingeFrame(NLFrame):
            Gauss-Seidel over the hinges of the member.  Each equation is monotone
            in its own deformation because the hinge drops are regularised to at
            most half the member stiffness, so the bracket always exists."""
+        if self.chinges:
+            return self._solve_coupled(v, h0)
         K, Bh = self.kel, self.Bh
         BKB = Bh @ K @ Bh.T
         h = h0.copy()
@@ -907,40 +909,6 @@ class ElasticHingeFrame(NLFrame):
             h_old = h.copy()
             for k in range(self.ms):
                 h[k] = self._scalar_root(v, h, k)
-            for sl in self._cslices:  # (interacting hinges: Newton on their block, the others fixed)
-                for _ in range(30):
-                    g, f, kh, qel = self._residual(v, h)
-                    gc = g[sl]
-                    if np.abs(gc).max() <= 1e-12 * (np.abs(f).max() + 1.0):
-                        break
-                    Jc = self._kmat(kh)[sl, sl] + BKB[sl, sl]
-                    try:
-                        dh = np.linalg.solve(Jc, gc)
-                    except np.linalg.LinAlgError:
-                        break
-                    # (a line search: the block's equations are the gradient of a convex energy (Kmat + BKB is its
-                    # Hessian on each piece); a surface of many facets - a sampled one - makes the plain step jump
-                    # between vertices around an edge, so the step length is where the slope along dh vanishes)
-                    def slope(t):
-                        hh = h.copy()
-                        hh[sl] = h[sl] - t * dh
-                        return float(self._residual(v, hh)[0][sl] @ dh)
-                    t = 1.0
-                    if slope(1.0) < 0.0:
-                        lo, hi, flo, fhi = 0.0, 1.0, float(gc @ dh), slope(1.0)
-                        for _ls in range(40):
-                            t = lo + flo * (hi - lo) / (flo - fhi) if flo != fhi else 0.5 * (lo + hi)
-                            t = min(max(t, lo + 0.05 * (hi - lo)), hi - 0.05 * (hi - lo))
-                            ft = slope(t)
-                            if abs(ft) <= 1e-12 * abs(float(gc @ dh)):
-                                break
-                            if ft > 0.0:
-                                lo, flo = t, ft
-                            else:
-                                hi, fhi = t, ft
-                            if hi - lo <= 1e-12:
-                                break
-                    h[sl] = h[sl] - t * dh
             g, f, kh, qel = self._residual(v, h)
             scale = np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0
             if np.abs(g).max() <= 1e-10 * scale:
@@ -961,6 +929,55 @@ class ElasticHingeFrame(NLFrame):
         if np.abs(g).max() <= 1e-8 * scale:
             return h, f, kh
         return None
+
+    def _solve_coupled(self, v, h0):
+        """(22 Dec 2026, Codex P0-2) The hinge deformations of a member with interacting hinges.  Each interacting
+        hinge is solved exactly in series with the member (CoupledHinge.solve_block: one return in the metric of
+        the hinge and the member in series), the others held - Gauss-Seidel over the hinges; a member with one
+        interacting hinge is done in one pass.  Between sweeps Newton on all the hinges together, kept only while
+        the residual falls.  None when not converged (never an unconverged state)."""
+        K, Bh = self.kel, self.Bh
+        BKB = Bh @ K @ Bh.T
+        h = h0.copy()
+
+        def size(f, qel):
+            return np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0
+        for sweep in range(100):
+            h_old = h.copy()
+            for k in range(self.ms):
+                h[k] = self._scalar_root(v, h, k)
+            for ch_, sl in zip(self.chinges, self._cslices):
+                sg = self.csgn[sl]
+                hh = h.copy()
+                hh[sl] = 0.0
+                F0 = (Bh @ (K @ (v - Bh.T @ hh) + self.q0) + self.ch)[sl]
+                h[sl] = sg * ch_.solve_block(np.diag(BKB)[sl], sg * F0)
+            g, f, kh, qel = self._residual(v, h)
+            e = float(np.abs(g).max())
+            if e <= 1e-11 * size(f, qel):
+                return h, f, kh
+            best = (e, h, g, f, kh, qel)
+            for _ in range(12):
+                try:
+                    hn = best[1] - np.linalg.solve(self._kmat(best[4]) + BKB, best[2])
+                except np.linalg.LinAlgError:
+                    break
+                gn, fn, khn, qn = self._residual(v, hn)
+                en = float(np.abs(gn).max())
+                if not en < best[0]:
+                    break
+                best = (en, hn, gn, fn, khn, qn)
+                if en <= 1e-11 * size(fn, qn):
+                    break
+            e, hn, g, f, kh, qel = best
+            if e <= 1e-10 * size(f, qel):
+                self._residual(v, hn)  # (the hinges' trial states at hn)
+                return hn, f, kh
+            h = hn.copy()
+            if np.abs(h - h_old).max() <= 1e-15 * (np.abs(h).max() + 1e-12):
+                break
+        g, f, kh, qel = self._residual(v, h)
+        return (h, f, kh) if np.abs(g).max() <= 1e-8 * size(f, qel) else None
 
     def _scalar_root(self, v, h, k):
         """Solve g_k(h_k) = 0 with the other hinge deformations fixed (Illinois method
@@ -1099,6 +1116,13 @@ class ElasticHingeFrame(NLFrame):
                         "R3": float(rot.get("M3", 0.0)), "U1": float(rot.get("P", 0.0)),
                         "U1p": float(T["ep"][ch_.dims.index("P")]) if "P" in ch_.dims else 0.0,
                         "angle": ch_._angle(T), "size": float(T["s"]), "interacting": True})
+            pl = getattr(self, "pl", None)
+            if pl is not None and len(pl) >= 12:  # (22 Dec 2026, Codex P1-5) the member's shears at the hinge
+                # (as the section forces: + at end I is the negative of the end force)
+                o, sg = (0, -1.0) if ch_.end == "I" else (6, 1.0)
+                out[-1].update(V2=float(sg * pl[o + 1]), V3=float(sg * pl[o + 2]))
+            if hasattr(ch_, "demand"):  # (parametric: what the level is judged by)
+                out[-1]["demand"] = ch_.demand()
         pcl = getattr(self, "pcl", None)
         if pcl:  # (22 Dec 2026) the member's axial force (tension +) against PCL - ASCE 41-13 9.4.2.4.3
             for row in out:

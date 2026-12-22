@@ -121,6 +121,38 @@ class _Factor:
         return x
 
 
+class _Watch:
+    """(22 Dec 2026, Codex P0-2) Stops an algorithm that is getting nowhere, so that a structure that cannot carry
+    the load is told in seconds: the corrections leave the model (more than 1000 x its size: a mechanism - no
+    equilibrium there), or the unbalance has not fallen by 1 % in ``patience`` iterations.  The convergence test
+    itself is not touched: a step is accepted only by it."""
+
+    def __init__(self, dom, algorithm: str, patience: int = 40):
+        self.dom, self.patience = dom, patience
+        self.best, self.since = math.inf, 0
+        self.lim = 1e3 * dom.extent() if hasattr(dom, "extent") else math.inf
+        self.mon = m = getattr(dom, "monitor", None)
+        if m is not None:
+            m.algorithm, m.iteration, m.residual = algorithm, 0, None
+
+    def residual(self, it: int, r: np.ndarray, ref: float):
+        e = _norm(r) / max(ref, 1e-300)
+        m = self.mon
+        if m is not None:
+            m.iteration, m.residual = it, e
+            m._r = r
+        if e < 0.99 * self.best:
+            self.best, self.since = e, 0
+        else:
+            self.since += 1
+            if self.since >= self.patience:
+                raise StepFailed(f"no progress in {self.patience} iterations (unbalance {self.best:.1e})")
+
+    def move(self, u: np.ndarray):
+        if u.size and float(np.max(np.abs(u))) > self.lim:
+            raise StepFailed("the displacements grow without limit (a mechanism)")
+
+
 ALGORITHMS = ("Newton", "AcceleratedNewton", "NewtonLineSearch", "ModifiedNewton", "InitialNewton")
 
 
@@ -251,6 +283,7 @@ class StaticAnalysis:
         du = None
         acc = _Anderson() if algorithm == "AcceleratedNewton" else None
         ref_f = _load_scale(self._F, dom.load_norm)
+        watch = _Watch(dom, algorithm)
         for it in range(self._max_iter(algorithm) + 1):
             need_k = algorithm in ("Newton", "NewtonLineSearch") or fac0 is None
             R, K, _ = dom.resisting(u, tangent=need_k)
@@ -261,6 +294,7 @@ class StaticAnalysis:
                     dom.u = u
                     self.lam = lam
                     return it
+            watch.residual(it, r, ref_f + _norm(R))
             if need_k:
                 fac = _Factor(self._tangent(K, algorithm))
                 fac0 = fac0 or fac
@@ -272,6 +306,7 @@ class StaticAnalysis:
             elif acc is not None:
                 du = acc.step(u, du)
             u = u + du
+            watch.move(u - u0)
         raise StepFailed(f"load step did not converge with {algorithm}")
 
     def _line_search(self, u, du, r0, ratio: float = 0.8, max_iter: int = 10):
@@ -381,6 +416,7 @@ class StaticAnalysis:
         self._set_lambda(lam)
         fac0 = fac
         acc = _Anderson() if algorithm == "AcceleratedNewton" else None
+        watch = _Watch(dom, algorithm)
         for it in range(1, self._max_iter(algorithm) + 1):
             u = u0 + Du
             need_k = algorithm == "Newton"
@@ -391,6 +427,7 @@ class StaticAnalysis:
                 dom.u = u
                 self.lam = lam
                 return it, Du
+            watch.residual(it, r, ref_f)
             fac = _Factor(K) if need_k else fac0
             ur = fac.solve(r)
             uh = fac.solve(P)
@@ -425,6 +462,7 @@ class StaticAnalysis:
         fac0 = None
         du = None
         acc = _Anderson() if algorithm == "AcceleratedNewton" else None
+        watch = _Watch(dom, algorithm)
         for it in range(self._max_iter(algorithm) + 1):
             need_k = algorithm in ("Newton", "NewtonLineSearch") or fac0 is None
             R, K, _ = dom.resisting(u, tangent=need_k)
@@ -436,6 +474,7 @@ class StaticAnalysis:
                     dom.u = u
                     self.lam = lam
                     return it
+            watch.residual(it, r, _load_scale(self._F, dom.load_norm, R))
             if need_k:
                 fac = _Factor(self._tangent(K, algorithm))
                 fac0 = fac0 or fac
@@ -460,6 +499,7 @@ class StaticAnalysis:
                 step = acc.step(x, np.concatenate([du, [dl]]))
                 du, dl = step[:-1], float(step[-1])
             u = u + du
+            watch.move(u - u0)
             lam += dl
             self._set_lambda(lam)
         raise StepFailed(f"displacement step did not converge with {algorithm}")
@@ -475,8 +515,11 @@ class StaticAnalysis:
         n_iter = 0
         level = 0
         frac = 1.0
+        mon = getattr(dom, "monitor", None)
         while frac_left > 1e-12:
             frac = min(frac, frac_left)
+            if mon is not None:
+                mon.level, mon.left = level, frac_left
             ok = False
             for alg in algorithms:
                 lam0 = self.lam
@@ -503,6 +546,8 @@ class StaticAnalysis:
                     raise ModelError("NONCONVERGENCE", "Nonlinear static step did not converge after "
                                                        f"{max_sub} subdivisions: " + "".join(self.log[-4:]))
                 frac = frac / 2.0
+        if mon is not None:
+            mon.level, mon.left = 0, 1.0
         self.iterations.append(n_iter)
         return n_iter
 

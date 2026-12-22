@@ -27,6 +27,16 @@ def _scale_load(ld: ElementLoad, sf: float) -> ElementLoad:
 
 
 class NonlinearDomain:
+    monitor = None  # (monitor.Monitor of the running case)
+    _extent = None
+
+    def extent(self) -> float:
+        """The largest dimension of the model (m), at least 1."""
+        if self._extent is None:
+            xyz = np.asarray(self.am.coords(), float)
+            self._extent = max(float(np.max(np.ptp(xyz, axis=0))) if len(xyz) else 1.0, 1.0)
+        return self._extent
+
     def __init__(self, asm: Assembler, nl_frames: Dict[int, NLFrame], links: Sequence[Link] = (),
                  geometry: str = "None", patterns: Iterable[str] = (), walls: Sequence = ()):
         self.asm = asm
@@ -286,6 +296,8 @@ class NonlinearDomain:
     def resisting(self, u: np.ndarray, v: Optional[np.ndarray] = None, tangent: bool = True):
         """Internal force R(u) (free) and tangent K (sparse, free).  Also returns the
         element damping tangent (rate dependent links) or None."""
+        if self.monitor is not None:
+            self.monitor.beat()  # (progress; raises when the run is cancelled)
         R = self.K_lin @ u
         data = self._K_lin_data.copy() if tangent else None
         cdata = None

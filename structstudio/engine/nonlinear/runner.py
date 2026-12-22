@@ -14,6 +14,7 @@ from scipy import sparse
 from ...model.base import ModelError
 from ..results import CaseResult
 from ..solvers import _scale_load
+from . import monitor as MON
 from .analysis import (ConvergenceTest, Damping, GroundMotion, StaticAnalysis, StepFailed, TimeLoad, TransientAnalysis,
                        rayleigh_period_pair)
 from .elements import ElementNonConvergence
@@ -69,6 +70,8 @@ class NonlinearRunner:
         self.am = engine.am
         self.asm = engine.asm
         self.states: Dict[str, NLState] = {}
+        self.failures: Dict[str, str] = {}  # (22 Dec 2026) cases that stopped before their end: why
+        self.live = None  # (progress inside a case: callback(fraction, text); raises to cancel)
         self.builder = NonlinearBuilder(self.model, self.am, self.asm)
 
     # ---------------------------------------------------------------- domain
@@ -100,8 +103,17 @@ class NonlinearRunner:
                 self.am.warnings.append(w)
         return dom
 
+    def _check_initial(self, case) -> None:
+        """(22 Dec 2026, Codex P0-2) A case does not continue from a case that stopped before its end: its loads
+        are not all on the structure (a pushover on 55 % of the gravity load read as a result)."""
+        why = self.failures.get(case.initial_case or "")
+        if why:
+            raise ModelError("INITIAL_CASE_STOPPED", f"Case {case.name} not run: its starting case {case.initial_case} "
+                                                     f"stopped before its end ({why})")
+
     def _start(self, case, geometry: str) -> Tuple[NonlinearDomain, Dict[str, float], Optional[np.ndarray]]:
         if case.initial_case:
+            self._check_initial(case)
             if case.initial_case not in self.states:
                 raise ModelError("CASE_ORDER", f"Case {case.name!r}: initial case {case.initial_case!r} has not been "
                                                "run or is not a nonlinear case")
@@ -114,6 +126,12 @@ class NonlinearRunner:
             dom = self._new_domain(geometry)
             const, ref0 = {}, None
         dom.set_geometry(geometry)
+        # (22 Dec 2026) the interacting hinges' forces are known to the case's equilibrium tolerance (their
+        # comparison with the forces of a two-column table at one force: pmm_hinge.table_share)
+        tol = float(getattr(case, "tolerance", 0.0) or 1e-6)
+        for e in dom.nl_frames.values():
+            for ch in getattr(e, "chinges", ()):
+                ch.eq_tol = min(max(tol, 1e-9), 1e-3)
         return dom, const, ref0
 
     # ------------------------------------------------------------ recording
@@ -260,7 +278,9 @@ class NonlinearRunner:
                 raise ModelError("UNKNOWN_POINT", f"Case {case.name!r}: monitored point {case.monitored_point!r}")
             ctrl_c = dom.free_row(nid, _DOF[case.monitored_dof.upper()])
         failed = None
+        failure = None
         n = max(int(case.n_steps), 1)
+        mon = dom.monitor = MON.Monitor(case.name, n, self.live)
 
         held = [0]
 
@@ -336,31 +356,53 @@ class NonlinearRunner:
                 start = float(ctrl_c @ dom.u)
                 du = (target - start) / n
                 sa.on_substep = record  # arc-length steps through strength drops are recorded too
-                for _ in range(n):
+                for k_step in range(n):
+                    mon.step = k_step + 1
                     before = len(steps)
                     sa.disp_step(ctrl_c, du)
                     if len(steps) == before or abs(float(ctrl_c @ dom.u) - steps[-1]["control"]) > 1e-12:
                         record()
                     release_drops(True)
             else:
-                for _ in range(n):
+                for k_step in range(n):
+                    mon.step = k_step + 1
                     sa.load_step(1.0 / n)
                     record()
                     release_drops(False)
         except ModelError as exc:
-            if case.stop_on_failure or not steps:
-                raise
-            failed = exc.message
+            if exc.code != "NONCONVERGENCE":
+                if case.stop_on_failure or not steps:
+                    raise
+                failed = exc.message
+            else:
+                mon.callback = None
+                dom.revert()
+                disp = case.control.lower().startswith("disp")
+                fl = U.factor("length") if case.monitored_dof.upper().startswith("U") else 1.0
+                last = steps[-1]["lambda"] if steps else 0.0
+                if abs(sa.lam - last) > 1e-9 * max(1.0, abs(last)) and not disp:
+                    record()  # (the part of the step that converged: how far the load came)
+                failure = MON.failure(dom, mon, load_control=not disp, lam=sa.lam,
+                                      control=float(ctrl_c @ dom.u) / fl if ctrl_c is not None else None,
+                                      target=case.target_displacement if disp else 1.0,
+                                      iterations=int(sum(sa.iterations)), tolerance=case.tolerance,
+                                      P=sa.ref_load(), reason=exc.message)
+                failed = MON.message(failure, U.length if case.monitored_dof.upper().startswith("U") else "rad")
+                if case.stop_on_failure or not steps:
+                    raise ModelError("NONCONVERGENCE", f"Case {case.name}: stopped at {failed} [{exc.message}]") from exc
+        finally:
+            dom.monitor = None
         history = {"kind": "NonlinearStatic", "steps": steps, "control_dof": case.monitored_dof,
                    "push_pattern": push_pattern,
-                   "monitored_point": case.monitored_point, "failed": failed, "log": sa.log[-20:],
+                   "monitored_point": case.monitored_point, "failed": failed, "failure": failure, "log": sa.log[-20:],
                    "iterations": sa.iterations, "hinge_unloading": "Redistribute" if redistribute else "Regularised",
                    "drop_substeps": n_released[0]}
         if disps:
             history["displacements"] = np.array(disps)
         res = self._final_result(case, "NonlinearStatic", dom, history)
         if failed:
-            res.warnings.append(f"Case {case.name}: stopped before the end ({failed})")
+            res.warnings.append(f"Case {case.name}: stopped before the end - {failed}")
+            self.failures[case.name] = failed
         cap = _capacity_points(steps)
         history["capacity_points"] = cap
         if cap.get("peak") and (cap.get("strength_loss_20") or cap.get("first_branch_hold")):
@@ -596,13 +638,19 @@ class NonlinearRunner:
                 AG.append([ta.ground_accel(ta.t).get(d, 0.0) for d in ("UX", "UY", "UZ")])
 
         record(0)
-        for k in range(1, int(case.n_steps) + 1):
-            try:
-                ta.step(dt, k * dt)
-            except ModelError as exc:
-                failed = exc.message
-                break
-            record(k)
+        watch = dom.monitor = MON.Monitor(case.name, int(case.n_steps), self.live)
+        try:
+            for k in range(1, int(case.n_steps) + 1):
+                watch.step = k
+                try:
+                    ta.step(dt, k * dt)
+                except ModelError as exc:
+                    failed = exc.message
+                    self.failures[case.name] = f"t = {ta.t:.4g} s"
+                    break
+                record(k)
+        finally:
+            dom.monitor = None
         hist = {"kind": "TimeHistory", "time": np.array(times), "monitor_nodes": mon.tolist(),
                 "displacements": np.array(D), "velocities": np.array(V), "accelerations": np.array(A),
                 "ground_acceleration": np.array(AG), "base_reaction": np.array(BR),
@@ -747,6 +795,7 @@ class NonlinearRunner:
         b = NonlinearBuilder(self.model, self.am, self.asm)
         links = b.links()
         if case.initial_case:
+            self._check_initial(case)
             dom = self.states[case.initial_case].dom.snapshot()
         else:
             dom = NonlinearDomain(self.asm, {}, links, geometry="None")

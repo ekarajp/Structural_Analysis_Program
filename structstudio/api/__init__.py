@@ -105,7 +105,9 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
         def case_progress(k, n, name):
             if name:
                 report(42 + 55 * k / max(n, 1), f"Solving load case {name} ({k + 1}/{n})")
-        case_results = engine.run(names, progress=case_progress)
+        def live(x, n, text):  # (inside a nonlinear case: a line that replaces the last one)
+            report(42 + 55 * x / max(n, 1), text)
+        case_results = engine.run(names, progress=case_progress, live=live if progress is not None else None)
     except MemoryError as exc:
         raise _out_of_memory(model, am, exc) from exc
     except (ModelError, ValueError, ArithmeticError) as exc:
@@ -118,6 +120,7 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     extra = dg.from_warnings(model, am.warnings)
     for name, r in case_results.items():
         extra += [dg.Issue("warning", f"{name}: {w}") for w in getattr(r, "warnings", [])]
+    extra += [dg.Issue("error", t) for t in getattr(engine, "not_run", {}).values()]
     extra += [dg.Issue("info", t) for t in getattr(am, "info", [])]
     from ..engine import kernel as _k
     solver = f"Equation solver: {_k.describe(engine.kernel)}"

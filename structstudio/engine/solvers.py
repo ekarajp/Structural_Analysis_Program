@@ -305,10 +305,16 @@ class Engine:
             self.am.warnings.append(msg)
 
     # ------------------------------------------------------------------ run
-    def run(self, cases: Optional[List[str]] = None, progress=None) -> Dict[str, CaseResult]:
-        """Run the cases; ``progress(done, total, case name)`` is called before each."""
+    def run(self, cases: Optional[List[str]] = None, progress=None, live=None) -> Dict[str, CaseResult]:
+        """Run the cases; ``progress(done, total, case name)`` is called before each, ``live(done + fraction,
+        total, text)`` during a nonlinear one (it may raise to stop the run).
+
+        A case whose starting case stopped before its end is not run (``not_run``: {case: why}); when that leaves
+        none of the cases asked for, the error is raised."""
         names = cases or list(self.model.load_cases)
         ordered = self._order_cases(names)
+        self.not_run: Dict[str, str] = {}
+        self._live = live
         from ..model.loads import stiffness_set_of
         try:
             self._run_ordered(ordered, progress, stiffness_set_of)
@@ -316,6 +322,8 @@ class Engine:
             self.use_stiffness_set("gravity")  # results read the gravity set's matrices (frames: the same)
             for lst in (self.am.warnings, self.am.info):
                 lst[:] = list(dict.fromkeys(lst))  # (a message of both sets once)
+        if self.not_run and all(n in self.not_run for n in names):
+            raise ModelError("INITIAL_CASE_STOPPED", " ".join(dict.fromkeys(self.not_run.values())))
         return self.results
 
     def _run_ordered(self, ordered, progress, stiffness_set_of):
@@ -338,10 +346,19 @@ class Engine:
                 self.results[name] = self.response_spectrum(case)
             elif isinstance(case, PDeltaCase):
                 self.results[name] = self.pdelta(case)
-            elif isinstance(case, NonlinearStaticCase):
-                self.results[name] = self.nonlinear.nonlinear_static(case)
-            elif isinstance(case, TimeHistoryCase):
-                self.results[name] = self.nonlinear.time_history(case)
+            elif isinstance(case, (NonlinearStaticCase, TimeHistoryCase)):
+                if case.initial_case in self.not_run:
+                    self.not_run[name] = f"Case {name} not run: its starting case {case.initial_case} was not run"
+                    continue
+                self.nonlinear.live = None if self._live is None else \
+                    (lambda f, text, k=k: self._live(k + f, len(ordered), text))
+                try:
+                    self.results[name] = self.nonlinear.nonlinear_static(case) \
+                        if isinstance(case, NonlinearStaticCase) else self.nonlinear.time_history(case)
+                except ModelError as exc:
+                    if exc.code != "INITIAL_CASE_STOPPED":
+                        raise
+                    self.not_run[name] = exc.message
             else:
                 raise ModelError("UNSUPPORTED_CASE", f"Load case type {type(case).__name__} is not supported yet")
         if progress is not None:
