@@ -717,6 +717,15 @@ class NonlinearBuilder:
               "M2": float(par.get("sf_M2", 0.0)) * M, "M3": float(par.get("sf_M3", 0.0)) * M}
         dsf = {"Pt": float(par.get("dsf_Pt", 0.0)) * L1, "Pc": float(par.get("dsf_Pc", 0.0)) * L1,
                "M2": float(par.get("dsf_M2", 0.0)), "M3": float(par.get("dsf_M3", 0.0))}
+        lp = None
+        if getattr(prop, "curve_kind", "") == "curvature":
+            # (22 Dec 2026, Codex P2-9: Moment - Curvature) the bending deformation SFs are curvatures: x the hinge
+            # length, the plastic rotation of a uniform plastic curvature over it
+            lp = (prop.curve_length_rel * Lm if prop.curve_length_relative else prop.curve_length_abs * L1)
+            if not lp > 0:
+                raise ModelError("HINGE_PARAMETRIC", f"Hinge {name}: the hinge length must be over 0")
+            dsf["M2"] *= lp / L1
+            dsf["M3"] *= lp / L1
         if getattr(prop, "yield_from_member", False):
             if frame_obj is None:
                 raise ModelError("HINGE_YIELD", f"Hinge {name}: the yield forces from the member need the frame")
@@ -775,7 +784,9 @@ class NonlinearBuilder:
         Lf = fe.kin.Lf
         kh = [prop.rigid_factor * k for k in (el.E * el.A / fe.kin.L, 6.0 * el.E * el.I22 / Lf,
                                               6.0 * el.E * el.I33 / Lf)]
-        return PH.ParametricHinge(end, par, sf, dsf, kh, kind=kind, name=name, label=prop.dof.upper())
+        h = PH.ParametricHinge(end, par, sf, dsf, kh, kind=kind, name=name, label=prop.dof.upper())
+        h.length = lp
+        return h
 
     def _curve_length(self, prop, frame_obj, fe) -> float:
         """(23 Dec 2026) The hinge length (SI) of a Moment-Curvature / Stress-Strain curve."""

@@ -41,8 +41,12 @@ def _walk(h, path):
 
 
 def _on(h, z):
-    """f of the formula's surface at the normalised point z (0 on it)."""
-    return h.fz(np.array(z, float))[0]
+    """f of the formula's surface at the normalised point z (0 on it): P / Pt or P / Pc (concrete: P / Pc both
+    ways), M2 / M2 SF, M3 / M3 SF.  (Changed on purpose 22 Dec 2026, second round: the hinge's surface function is
+    f(forces) now - the exact formula; fz, its version with |x| rounded at 0, was removed.)"""
+    z = np.array(z, float)
+    Pr = h.sf["Pc"] if (h.kind == "concrete" or z[0] < 0) else h.sf["Pt"]
+    return h.f(z * np.array([Pr, h.sf["M2"], h.sf["M3"]]))
 
 
 def test_steel_surface_equations():
@@ -52,20 +56,20 @@ def test_steel_surface_equations():
     # P-M plane: (P/PY0)^2 + (M/MY0)^1.1 = 1; M2-M3: (M2/M2Y)^1.4 + (M3/M3Y)^1.4 = 1 (Help's defaults)
     p = 0.5
     m = (1 - p ** 2.0) ** (1 / 1.1)
-    assert _on(h, [p, 0.0, m]) == pytest.approx(0.0, abs=1e-5)
-    assert _on(h, [-p, m, 0.0]) == pytest.approx(0.0, abs=1e-5)
+    assert _on(h, [p, 0.0, m]) == pytest.approx(0.0, abs=1e-12)
+    assert _on(h, [-p, m, 0.0]) == pytest.approx(0.0, abs=1e-12)
     a = 0.5 ** (1 / 1.4)
-    assert _on(h, [0.0, a, a]) == pytest.approx(0.0, abs=1e-5)
+    assert _on(h, [0.0, a, a]) == pytest.approx(0.0, abs=1e-12)
 
 
 def test_concrete_surface_about_the_balance_point():
     # (changed on purpose 22 Dec 2026: fz in place of the removed gauge, as above)
     h = ParametricHinge("I", {"pb": 0.4}, SF, DSF, kh=(1e9, 1e8, 1e8), kind="concrete")
     # (|P - PB| / (PY0 - PB))^2 + (M / MY0)^1.1 = 1, PB = -0.4 Pc: full M at PB, none at Pt and -Pc
-    assert _on(h, [-0.4, 0.0, 1.0]) == pytest.approx(0.0, abs=1e-5)
+    assert _on(h, [-0.4, 0.0, 1.0]) == pytest.approx(0.0, abs=1e-12)
     w = (0.2 + 0.4) / (1.0 + 0.4)
-    assert _on(h, [0.2, 0.0, (1 - w ** 2) ** (1 / 1.1)]) == pytest.approx(0.0, abs=1e-5)
-    assert h.fz(np.array([1.001, 0.0, 0.0])) is None  # (past PY0 in tension: outside the surface)
+    assert _on(h, [0.2, 0.0, (1 - w ** 2) ** (1 / 1.1)]) == pytest.approx(0.0, abs=1e-12)
+    assert _on(h, [1.001, 0.0, 0.0]) == np.inf  # (past PY0 in tension: outside the surface)
 
 
 def test_concrete_surface_when_tension_and_compression_differ():
@@ -79,7 +83,7 @@ def test_concrete_surface_when_tension_and_compression_differ():
         m = (1 - w ** 2) ** (1 / 1.1)
         z0 = P / sf["Pc"]  # (concrete: normalised by Pc both ways)
         # (|x| is rounded within eps^2 / 2 = 5e-7 at the balance point: f within 1e-4 here)
-        assert _on(h, [z0, 0.0, m]) == pytest.approx(0.0, abs=1e-4), P
+        assert _on(h, [z0, 0.0, m]) == pytest.approx(0.0, abs=1e-9), P
 
 
 def test_trilinear_mroz_hardening_and_reversal():
@@ -142,9 +146,9 @@ def test_steel_parametric_on_a_column_uses_the_member():
     r2 = _push(m2, top2, 0.08, n=40)
     x = r2.hinge_results("PUSH")[0]
     Py, Mp = A * FY, Z33 * FY
-    # (the analysis uses the formula's surface as a polytope of 41 axial levels x 48 angles: within 0.3 % of
-    # its radius, so the formula holds to about 5e-3 here)
-    assert (-x["P"] / Py) ** 2 + (abs(x["M3"]) / Mp) ** 1.1 == pytest.approx(1.0, abs=5e-3)
+    # (tightened 22 Dec 2026: the closest point is on the formula's surface exactly - it was a polytope within
+    # 0.3 % where the refinement failed)
+    assert (-x["P"] / Py) ** 2 + (abs(x["M3"]) / Mp) ** 1.1 == pytest.approx(1.0, abs=1e-6)
 
 
 def test_concrete_parametric_scale_factors_from_the_bars():
@@ -185,7 +189,7 @@ def test_parametric_window_stores(app):
     d.w["curve"].setCurrentIndex(d.w["curve"].findData("trilinear"))
     d.w["u"].setValue(1.15)
     d.w["gamma"].setValue(1.6)
-    d.cyc[1][1].setValue(0.7)
+    d.cyc[1][2].setValue(0.7)  # (2: the energy factor, after bending 2 and 3)
     d.accept()
     q = props["P1"]
     assert q.par["curve"] == "trilinear" and q.par["u"] == pytest.approx(1.15) and q.par["gamma"] == pytest.approx(1.6)

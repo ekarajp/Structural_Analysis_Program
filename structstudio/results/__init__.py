@@ -898,6 +898,14 @@ class Results:
                          "M3": x["M3"] / self.U.factor("moment"), "R2": x["R2"], "R3": x["R3"],
                          "U1": x["U1"] / self.U.factor("length"), "U1Plastic": x["U1p"] / self.U.factor("length"),
                          "Angle": x["angle"], "SizeFactor": x["size"]}
+                if "V2" in x:  # (22 Dec 2026) the member's shears at the hinge and |V|, their resultant
+                    v2, v3 = x["V2"] / self.U.factor("force"), x["V3"] / self.U.factor("force")
+                    extra.update({"V2": v2, "V3": v3, "V": float(np.hypot(v2, v3))})
+                if x.get("demand"):  # (parametric) what the performance level is judged by at this step
+                    d = x["demand"]
+                    extra.update({"PlasticNorm": d["norm"], "IO": d["caps"][0], "LS": d["caps"][1], "CP": d["caps"][2],
+                                  "ShareP": d["share_p"], "ZoneP": d["zone_p"], "ShareV": d["share_v"],
+                                  "ZoneV": d["zone_v"]})
             elif "pm_ratio" in x:  # (21 Dec 2026) a P-M hinge: the axial force (tension +) and My(P)/My_ref
                 extra = {"P": x["pm_axial"] / self.U.factor("force"), "MyRatio": x["pm_ratio"],
                          "AxialLimit": x.get("pm_beyond", False)}
@@ -915,7 +923,7 @@ class Results:
                 # item 2: 50 % of PCL or more at the target displacement, force controlled (Table 9-6 note b)
                 r = max(0.0, -float(x.get("member_axial", 0.0))) / x["pcl"]
                 extra.update({"PCL": x["pcl"] / self.U.factor("force"), "P/PCL": r, "PCL_K": x.get("pcl_k", 1.0),
-                              "ForceControlled": r >= 0.5})
+                              "ForceControlled": r >= 0.5 * (1.0 - 1e-6)})  # (P to the equilibrium tolerance)
             out.append({"Frame": el.object, "Element": x["element"], "Hinge": x["name"], "DOF": x["dof"],
                         "End": x["end"], **place, "Deformation": x["deformation"] / dq,
                         "PlasticDeformation": x["plastic_deformation"] / dq,

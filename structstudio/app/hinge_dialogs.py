@@ -185,7 +185,8 @@ class XYPlot(QtWidgets.QWidget):
         p.save()
         p.translate(14, T + h / 2)
         p.rotate(-90)
-        p.drawText(QtCore.QRectF(-h / 2, -10, h, 20), QtCore.Qt.AlignCenter, self.ylabel)
+        half = max(min(T + h / 2, self.height() - T - h / 2), h / 2)  # (as long as the widget lets it: not cut)
+        p.drawText(QtCore.QRectF(-half, -10, 2 * half, 20), QtCore.Qt.AlignCenter, self.ylabel)
         p.restore()
         yl = 14 + fm.ascent()
         if self.title:
@@ -222,6 +223,41 @@ def _narrow(*spins, width: int = 96):
     """(22 Dec 2026) spin boxes no wider than their numbers need (a wide range made them wide)."""
     for s in spins:
         s.setMaximumWidth(width)
+
+
+class _ValueSpin(QtWidgets.QDoubleSpinBox):
+    """(22 Dec 2026, Codex P1-6) A number that the program can work out instead: while it does the field reads
+    "from member" and not 0 (a disabled 0 looked like a value in use); the number typed is kept, and still is what
+    value() gives and setValue() changes."""
+
+    _own = False
+    _kept = 0.0
+    _special = ""
+
+    def value(self):
+        return self._kept if self._own else super().value()
+
+    def setValue(self, v):  # noqa: N802 (Qt)
+        if not self._own:
+            super().setValue(v)
+        elif v != self._kept:
+            self._kept = min(max(float(v), self.minimum()), self.maximum())
+            self.valueChanged.emit(self._kept)
+
+    def computed(self, on: bool, text: str = "from member"):
+        was = self.blockSignals(True)
+        if on:
+            if not self._own:
+                self._kept, self._special = super().value(), self.specialValueText()
+                self._own = True
+            self.setSpecialValueText(text)
+            super().setValue(self.minimum())
+        elif self._own:
+            self._own = False
+            self.setSpecialValueText(self._special)
+            super().setValue(self._kept)
+        self.blockSignals(was)
+        self.setEnabled(not on)
 
 
 class _OneLineLabel(QtWidgets.QLabel):
@@ -334,7 +370,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         right.addLayout(top)
 
         def spin(lo, hi, dec, tip=""):
-            s = QtWidgets.QDoubleSpinBox()
+            s = _ValueSpin()
             s.setRange(lo, hi)
             s.setDecimals(dec)
             s.setToolTip(tip)
@@ -363,7 +399,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.plot = XYPlot(min_size=(240, 170))
         dl.addWidget(self.plot, 0, 1)
         self.sym = QtWidgets.QCheckBox("Same curve both sides (symmetric)")
-        self.unsym = QtWidgets.QCheckBox("Negative side its own")  # (kept: the model's flag; hidden, in step)
+        self.unsym = QtWidgets.QCheckBox("Negative side its own", self)  # (kept: the model's flag; hidden, in step)
         self.unsym.setVisible(False)
         self.sym.setChecked(True)
         self.sym.toggled.connect(lambda v: self.unsym.setChecked(not v))
@@ -426,13 +462,27 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.p_buck = QtWidgets.QCheckBox("Compression: Pcr")
         self.p_buck.setToolTip("Use Yield Force in compression: the expected buckling strength (AISC E3, phi 1, "
                                "Fye, K x the frame's length); deformation SF Pcr / (E A / L)")
-        sl.addWidget(self.p_buck, 3, 2, 1, 2)
         self.p_buck.toggled.connect(self._table_changed)
         # (22 Dec 2026, Codex E1) its effective length factor
         self.p_k = _dspin(0.1, 10.0, 3, "Effective length factor K of Pcr (both axes); a cantilever: 2.0 in "
                           "theory", width=60)
         self.p_k.setValue(1.0)
-        sl.addWidget(self.p_k, 3, 4)
+        # (22 Dec 2026, Codex P1-6) named, next to its tick - as the parametric form
+        self.p_k_label = QtWidgets.QLabel("K")
+        self.p_k_label.setToolTip(self.p_k.toolTip())
+        self.p_k_label.setBuddy(self.p_k)
+        self.p_row = QtWidgets.QWidget()
+        pr = QtWidgets.QHBoxLayout(self.p_row)
+        pr.setContentsMargins(0, 0, 0, 0)
+        pr.addWidget(self.p_buck)
+        pr.addWidget(self.p_k_label)
+        pr.addWidget(self.p_k)
+        pr.addStretch(1)
+        sl.addWidget(self.p_row, 3, 2, 1, 3)
+        # (what 0 stands for, read in the field itself)
+        self.force_sf.setSpecialValueText("1 (none)")
+        self.force_sf_neg.setSpecialValueText("as +")
+        self.def_sf_neg.setSpecialValueText("as +")
         self.p_k.valueChanged.connect(self._changed)
         cleft.addWidget(sg)
         # ---- Acceptance Criteria (Plastic Rotation/SF), both sides
@@ -955,17 +1005,19 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.use_yd.setText(f"Use Yield {d_w}\n(Steel Objects Only)")
         self.use_yd.setEnabled(not on and not brittle and not alt
                                and self.dof.currentText() in ("M2", "M3", "P", "V2", "V3", "T"))
-        self.p_buck.setVisible(self.dof.currentText() == "P")
+        self.p_row.setVisible(self.dof.currentText() == "P")
         self.p_buck.setEnabled(from_member and not brittle and not alt)
-        self.p_k.setVisible(self.dof.currentText() == "P")
         self.p_k.setEnabled(from_member and not brittle and not alt and self.p_buck.isChecked())
+        self.p_k_label.setEnabled(self.p_k.isEnabled())
         if not self.use_yd.isEnabled() and self.use_yd.isChecked():
             self.use_yd.setChecked(False)
         yd = self.use_yd.isChecked()
-        self.def_sf.setEnabled(not on and not brittle and not yd)
-        self.def_sf_neg.setEnabled(not on and not brittle and not sym and not yd)
-        self.force_sf_neg.setEnabled(not on and not sym and not from_member)
-        self.force_sf.setEnabled(not from_member)
+        for w_, own, ok in ((self.def_sf, yd, not on and not brittle),
+                            (self.def_sf_neg, yd and not sym, not on and not brittle and not sym),
+                            (self.force_sf_neg, from_member and not sym, not on and not sym),
+                            (self.force_sf, from_member, True)):
+            w_.computed(own)
+            w_.setEnabled(ok and not own)
         self.sym.setEnabled(not on)
         self.unsym.setEnabled(not on)
         self.extra_bc.setEnabled(not on)
@@ -1526,7 +1578,7 @@ ATC40_CONCRETE_M = dict(points=[(0.0, 1.0), (0.02, 1.1), (0.02, 0.2), (0.035, 0.
                         acceptance=(0.005, 0.01125, 0.02),
                         src="ATC-40 Table 9-6 beams in flexure, conforming rows averaged (a 0.02, b 0.035, c 0.2); "
                             "limits Table 11-3 (IO 0.005, LS 0.01125, SS 0.02); C 1.1")
-USER_START = dict(points=[(0.0, 1.0), (0.015, 1.1), (0.015, 0.2), (0.025, 0.2)], acceptance=(0.003, 0.012, 0.015))
+from ..engine.nonlinear.hinge_place import USER_START  # noqa: E402 (Check Model reads it too)
 
 
 def _si_scale(units, q: str, si: float) -> float:
@@ -1652,7 +1704,7 @@ def _default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
 
 
 def _dspin(lo, hi, dec, tip="", width=96):
-    s = QtWidgets.QDoubleSpinBox()
+    s = _ValueSpin()
     s.setRange(lo, hi)
     s.setDecimals(dec)
     s.setToolTip(tip)
@@ -1807,7 +1859,7 @@ class InteractingHingeDialog(QtWidgets.QDialog):
         self.from_member.setEnabled(need)
         self.typed.setEnabled(need)
         for w in self.st:
-            w.setEnabled(need and self.typed.isChecked())
+            w.computed(not (need and self.typed.isChecked()), "from member" if need else "not used")
         dof = self.p.dof.upper()
         self.a_edit.setEnabled(dof in ("M2-M3", "IPMM"))
         self.p_edit.setEnabled(dof != "M2-M3")
@@ -1964,6 +2016,7 @@ class ParametricHingeDialog(QtWidgets.QDialog):
     def __init__(self, doc, parent, name: str, props: Dict[str, HingeProperty]):
         super().__init__(parent)
         from ..engine.nonlinear.pmm_hinge import PARAM_DEFAULTS
+        self.doc = doc
         self.p = props[name]
         self.steel = self.p.dof.upper() == "PARS"
         par = dict(PARAM_DEFAULTS)
@@ -1982,17 +2035,53 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         v.addWidget(tabs)
         self.w: Dict[str, QtWidgets.QWidget] = {}
 
-        def page(title):
+        def page(title, plot=None):
+            """A tab: its form; ``plot`` = [(label, data)] a graph beside it with a list of what it shows."""
             wdg = QtWidgets.QWidget()
-            f = QtWidgets.QFormLayout(wdg)
+            f = QtWidgets.QFormLayout()
+            if plot is None:
+                wdg.setLayout(f)
+                tabs.addTab(wdg, title)
+                return f
+            left = QtWidgets.QWidget()
+            left.setLayout(f)
+            sc = QtWidgets.QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+            sc.setWidget(left)
+            sc.setMinimumWidth(320)
+            sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            sc.viewport().setAutoFillBackground(False)
+            left.setAutoFillBackground(False)
+            h = QtWidgets.QHBoxLayout(wdg)
+            h.addWidget(sc)
+            r = QtWidgets.QVBoxLayout()
+            top = QtWidgets.QHBoxLayout()
+            pick = QtWidgets.QComboBox()
+            for t, k in plot:
+                pick.addItem(t, k)
+            real = QtWidgets.QCheckBox("Scaled data")
+            real.setToolTip("The graph in forces and deformations (x the scale factors) - for typed scale factors")
+            top.addWidget(pick)
+            top.addWidget(real)
+            top.addStretch(1)
+            r.addLayout(top)
+            g = XYPlot(min_size=(300, 240))
+            r.addWidget(g, 1)
+            h.addLayout(r, 1)
+            pick.currentIndexChanged.connect(self._draw)
+            real.toggled.connect(self._draw)
+            self.plots.append((title, pick, real, g))
             tabs.addTab(wdg, title)
             return f
+        self.plots = []
 
         def num(form, key, label, lo=0.0, hi=1e12, dec=4, tip=""):
             s = _dspin(lo, hi, dec, tip, width=110)
             s.setValue(float(par.get(key, 0.0) or 0.0))
             form.addRow(label, s)
             self.w[key] = s
+            s.valueChanged.connect(self._draw)
             return s
 
         def combo(form, key, label, items):
@@ -2002,6 +2091,7 @@ class ParametricHingeDialog(QtWidgets.QDialog):
             c.setCurrentIndex(max(c.findData(par.get(key)), 0))
             form.addRow(label, c)
             self.w[key] = c
+            c.currentIndexChanged.connect(self._draw)
             return c
         # ---- scale factors
         f = page("Scale factors")
@@ -2032,8 +2122,25 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         for k, lab, un in (("dsf_Pt", "Tension", lu), ("dsf_Pc", "Compression", lu), ("dsf_M2", "Bending, axis 2", "rad"),
                            ("dsf_M3", "Bending, axis 3", "rad")):
             num(f, k, f"{lab} [{un}]", dec=6)
+        # (22 Dec 2026, Codex P2-9: Moment - Curvature) the bending deformation SFs as curvatures x a hinge length
+        self.spec = QtWidgets.QComboBox()
+        self.spec.addItem("Moment - Rotation", "")
+        self.spec.addItem("Moment - Curvature", "curvature")
+        self.spec.setToolTip("Curvature: the bending deformation SFs are curvatures; rotation = curvature x hinge length")
+        self.spec.setCurrentIndex(1 if getattr(self.p, "curve_kind", "") == "curvature" else 0)
+        f.addRow("Type", self.spec)
+        row = QtWidgets.QHBoxLayout()
+        self.lp = _dspin(0.0, 1e6, 4, "The plastic hinge length", width=90)
+        self.lp_rel = QtWidgets.QCheckBox("x member length")
+        self.lp_rel.setChecked(bool(self.p.curve_length_relative))
+        self.lp.setValue(self.p.curve_length_rel if self.p.curve_length_relative else self.p.curve_length_abs)
+        row.addWidget(self.lp)
+        row.addWidget(self.lp_rel)
+        row.addStretch(1)
+        f.addRow(f"Hinge length [{lu}]", row)
+        self._sf_form, self._lu = f, lu
         # ---- yield surface
-        f = page("Yield surface")
+        f = page("Yield surface", (("P-M3", "P-M3"), ("P-M2", "P-M2"), ("M2-M3", "M2-M3")))
         for k, lab in (("aT2", "Alpha T2 (tension, P-M2)"), ("aC2", "Alpha C2 (compression, P-M2)"),
                        ("aT3", "Alpha T3 (tension, P-M3)"), ("aC3", "Alpha C3 (compression, P-M3)"),
                        ("beta", "Beta (M exponent, P-M)"), ("gamma", "Gamma (M exponent, M2-M3)")):
@@ -2042,7 +2149,8 @@ class ParametricHingeDialog(QtWidgets.QDialog):
             num(f, "pb", "Balance point P / Comp SF", 0.0, 0.999, 3,
                 "0 to under 1; with Use Yield Forces: the section's balanced point")
         # ---- force - deformation
-        f = page("Force - deformation")
+        f = page("Force - deformation", (("M3", "M3"), ("M2", "M2"), ("P", "P")) if not self.steel else
+                 (("M3", "M3"), ("M2", "M2"), ("P", "P"), ("M3 at PL", "M3L"), ("M2 at PL", "M2L")))
         combo(f, "curve", "Curve shape", (("Elastic perfectly plastic", "epp"), ("Trilinear", "trilinear")))
         loss = (("None", "none"), ("Independent of P", "independent")) + \
             ((("Dependent on P", "dependent"),) if self.steel else ())
@@ -2064,17 +2172,26 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         f = page("Cyclic degradation")
         combo(f, "cyclic", "Option", (("None", "none"), ("Based on B, U, C, D, E", "bucde"), ("User defined", "user")))
         self.cyc = []
-        defs, fac = list(par.get("cyc_defs", [0, 0, 0, 0, 0])), list(par.get("cyc_f", [1, 1, 1, 1, 1]))
+        old = [0.0] + [float(x) for x in list(par.get("cyc_defs", [0, 2, 4, 8, 20]))[1:4]] + [float(par["e3"])]
+        d2 = list(par.get("cyc_defs2") or []) or old
+        d3 = list(par.get("cyc_defs3") or []) or old
+        fac = list(par.get("cyc_f", [1, 1, 1, 1, 1]))
+        grid = QtWidgets.QGridLayout()
+        for c, h in enumerate(("Point", "Bending 2 (/SF)", "Bending 3 (/SF)", "Energy factor")):
+            grid.addWidget(QtWidgets.QLabel(h), 0, c)
         for k, lab in enumerate(("B", "1", "2", "3", "E")):
-            d = _dspin(0.0, 1e6, 4, "bending deformation / SF", width=90)
-            e = _dspin(0.0, 1.0, 3, "energy degradation factor", width=70)
-            d.setValue(float(defs[k]) if k < len(defs) else 0.0)
+            a2, a3 = (_dspin(0.0, 1e6, 4, "plastic rotation / SF, not decreasing", width=90) for _ in range(2))
+            e = _dspin(0.0, 1.0, 3, "1: full loops; 0: none (the energy of a cycle / the elastic - plastic one)", width=70)
+            a2.setValue(float(d2[k]) if k < len(d2) else 0.0)
+            a3.setValue(float(d3[k]) if k < len(d3) else 0.0)
             e.setValue(float(fac[k]) if k < len(fac) else 1.0)
-            row = QtWidgets.QHBoxLayout()
-            row.addWidget(d)
-            row.addWidget(e)
-            f.addRow(f"Point {lab}: deformation / SF, factor", row)
-            self.cyc.append((d, e))
+            grid.addWidget(QtWidgets.QLabel(lab), k + 1, 0)
+            for c, w_ in enumerate((a2, a3, e)):
+                grid.addWidget(w_, k + 1, c + 1)
+            self.cyc.append((a2, a3, e))
+        grid.setColumnStretch(4, 1)
+        f.addRow(grid)
+        self.w["cyclic"].currentIndexChanged.connect(self._shown)
         # ---- capacities
         f = page("Capacities")
         combo(f, "cap", "Option", (("Independent of P" + ("" if self.steel else " and V"), "independent"),
@@ -2102,50 +2219,169 @@ class ParametricHingeDialog(QtWidgets.QDialog):
                 grid.addWidget(sp, r + 1, c + 1)
                 col.append(sp)
             self.capd.append(col)
+        grid.setColumnStretch(len(heads) + 1, 1)
         f.addRow(grid)
         self.w["cap"].currentIndexChanged.connect(self._shown)
-        note = QtWidgets.QLabel("Interaction by the CSI technical note's surfaces; isotropic, Mroz trilinear.")
-        note.setWordWrap(True)
-        v.addWidget(note)
+        # (22 Dec 2026, Codex P2-8) the starting values that no document gives
+        self.start = QtWidgets.QLabel("")
+        self.start.setWordWrap(True)
+        self.start.setStyleSheet("color: #b26a00;")
+        v.addWidget(self.start)
+        self.checked = QtWidgets.QCheckBox("Values checked for this section")
+        self.checked.setToolTip("Mark once U, C, D, E, D / B and IO, LS, CP are set for the section (Check Model warns "
+                                "until then)")
+        self.checked.setChecked(bool(par.get("checked")))
+        v.addWidget(self.checked)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+        for k in ("curve", "loss"):
+            self.w[k].currentIndexChanged.connect(self._shown)
         self.use_f.toggled.connect(self._shown)
         self.use_d.toggled.connect(self._shown)
         if self.steel:
             self.pcr.toggled.connect(self._shown)
+        # (Tab: a page's fields, then its graph)
+        for (_t, pick, real, _g), last in zip(self.plots, ("pb" if not self.steel else "gamma",
+                                                           "dcL" if self.steel else "e3")):
+            QtWidgets.QWidget.setTabOrder(self.w[last], pick)
+            QtWidgets.QWidget.setTabOrder(pick, real)
+        self.spec.currentIndexChanged.connect(self._shown)
+        self.checked.toggled.connect(self._draw)
+        for w_ in [w_ for r in self.cyc for w_ in r]:
+            w_.valueChanged.connect(self._draw)
         self._shown()
-        self.resize(520, 560)
+        self.resize(760, 600)
 
     def _shown(self, *_):
         for k in ("sf_Pt", "sf_Pc", "sf_M2", "sf_M3"):
-            self.w[k].setEnabled(not self.use_f.isChecked())
+            self.w[k].computed(self.use_f.isChecked())
+        curv = self.spec.currentData() == "curvature"
+        if curv and self.use_d.isChecked():
+            self.use_d.setChecked(False)
+        self.use_d.setEnabled(self.steel and not curv)
         for k in ("dsf_Pt", "dsf_Pc", "dsf_M2", "dsf_M3"):
-            self.w[k].setEnabled(not self.use_d.isChecked())
-        dep = self.w["cap"].currentData() == "dependent" if "cap" in self.w else False
+            self.w[k].computed(self.use_d.isChecked())
+        for k, ax in (("dsf_M2", 2), ("dsf_M3", 3)):
+            self._sf_form.labelForField(self.w[k]).setText(
+                f"Bending, axis {ax} [{'1/' + self._lu if curv else 'rad'}]")
+        self.lp.setEnabled(curv)
+        self.lp_rel.setEnabled(curv)
+        dep = self.w["cap"].currentData() == "dependent"
         for k in ("capPU", "capPL", "capVU", "capVL"):
             if k in self.w:
                 self.w[k].setEnabled(dep)
         for k in ("io", "ls", "cp"):
-            if k in self.w:
-                self.w[k].setEnabled(not dep)
-        for col in getattr(self, "capd", []):
+            self.w[k].setEnabled(not dep)
+        for col in self.capd:
             for sp in col:
                 sp.setEnabled(dep)
+        user = self.w["cyclic"].currentData() == "user"
+        for r in self.cyc:
+            r[0].setEnabled(user)
+            r[1].setEnabled(user)
+            r[2].setEnabled(self.w["cyclic"].currentData() != "none")
+        tri, loss = self.w["curve"].currentData() == "trilinear", self.w["loss"].currentData()
+        for k in ("u", "uT", "uC", "u2", "u3"):  # (what the picked curve does not use is off)
+            self.w[k].setEnabled(tri)
+        for k in ("dB_axial", "dB_bend", "c2", "c3", "dc"):
+            self.w[k].setEnabled(loss != "none")
+        for k in ("PU", "PL", "dB_axial_L", "dB_bend_L", "c2L", "c3L", "dcL"):
+            if k in self.w:
+                self.w[k].setEnabled(loss == "dependent")
         if self.steel:
             self.pcr.setEnabled(self.use_f.isChecked())
             self.kbuck.setEnabled(self.use_f.isChecked() and self.pcr.isChecked())
         elif "pb" in self.w:
-            self.w["pb"].setEnabled(not self.use_f.isChecked())  # (from the section's balanced point)
+            # (from the section's balanced point)
+            self.w["pb"].computed(self.use_f.isChecked(), "balanced point")
+        self._draw()
 
-    def accept(self):
+    def values(self) -> dict:
+        """The parameters as the fields stand."""
         par = {}
         for k, w in self.w.items():
             par[k] = w.currentData() if isinstance(w, QtWidgets.QComboBox) else w.value()
-        par["cyc_defs"] = [d.value() for d, _e in self.cyc]
-        par["cyc_f"] = [e.value() for _d, e in self.cyc]
+        par["cyc_defs2"] = [r[0].value() for r in self.cyc]
+        par["cyc_defs3"] = [r[1].value() for r in self.cyc]
+        par["cyc_defs"] = list(par["cyc_defs3"])
+        par["cyc_f"] = [r[2].value() for r in self.cyc]
         par["cap_dep"] = [[sp.value() for sp in col] for col in self.capd]
+        par["checked"] = self.checked.isChecked()
+        return par
+
+    def _draw(self, *_):
+        if not getattr(self, "checked", None) or not hasattr(self, "capd"):
+            return  # (still being built)
+        from ..engine.nonlinear import pmm_hinge as PH
+        par = self.values()
+        L1 = self.doc.model.units.factor("length")
+        dsf = None if self.use_d.isChecked() else {k: par["dsf_" + k] * (L1 if k[0] == "P" else 1.0)
+                                                   for k in ("Pt", "Pc", "M2", "M3")}
+        left = PH.placeholders(par, dsf)
+        self.start.setText("Starting values, not from a standard - set for the section: " + "; ".join(left) if left else "")
+        self.start.setVisible(bool(left))
+        U = self.doc.model.units
+        fu, mu, lu = U.label("force"), U.label("moment"), self._lu
+        ru = f"1/{lu}" if self.spec.currentData() == "curvature" else "rad"
+        typed_f = not self.use_f.isChecked()
+        typed_d = not self.use_d.isChecked()
+        for title, pick, real, g in self.plots:
+            what = pick.currentData()
+            if title == "Yield surface":
+                ok = typed_f and all(par[k] > 0 for k in ("sf_Pt", "sf_Pc", "sf_M2", "sf_M3"))
+                real.setEnabled(ok)
+                sc = ok and real.isChecked()
+                kind = "steel" if self.steel else "concrete"
+                ratio = par["sf_Pt"] / par["sf_Pc"] if ok else (0.2 if kind == "concrete" else 1.0)
+                q = dict(par, pb=0.35) if kind == "concrete" and self.use_f.isChecked() else par
+                pts = PH.param_surface(q, kind, what, ratio)
+                if what == "M2-M3":
+                    kx, ky = (par["sf_M2"], par["sf_M3"]) if sc else (1.0, 1.0)
+                    xl, yl = (f"M2 ({mu})", f"M3 ({mu})") if sc else ("M2 / SF", "M3 / SF")
+                    xy = [(a * kx, b * ky) for a, b in pts]
+                else:
+                    kx = par["sf_M" + what[-1]] if sc else 1.0
+                    xy = [(m * kx, P * ((par["sf_Pt"] if P >= 0 and kind == "steel" else par["sf_Pc"]) if sc else 1.0))
+                          for m, P in pts]
+                    xl, yl = (f"M{what[-1]} ({mu})", f"P ({fu}, tension +)") if sc else \
+                        (f"M{what[-1]} / SF", "P / SF (tension +)")
+                g.set_data([([a for a, _b in xy], [b for _a, b in xy], QtGui.QColor(30, 90, 200), "")], xl, yl,
+                           title=what + (" (PB and Pt / Pc: each member's own)" if kind == "concrete" and not typed_f
+                                         else ""))
+                continue
+            lose = par["loss"] != "none"
+            at_pl = what.endswith("L")
+            comp = what[:2] if what != "P" else "P"
+            b = PH.param_backbone(par, comp, at_pl and par["loss"] == "dependent")
+            keys = ("Pt", "Pc") if comp == "P" else (comp, comp)
+            ok = typed_f and typed_d and all(par["sf_" + k] > 0 and par["dsf_" + k] > 0 for k in keys)
+            real.setEnabled(ok)
+            sc = ok and real.isChecked()
+            series, marks = [], []
+            for sgn, side, k in ((1.0, "+", keys[0]), (-1.0, "-", keys[1])):
+                kx, ky = (par["dsf_" + k], par["sf_" + k]) if sc else (1.0, 1.0)
+                xs = [sgn * x * kx for _l, x, _y in b[side]]
+                ys = [sgn * y * ky for _l, _x, y in b[side]]
+                series.append((xs, ys, QtGui.QColor(30, 90, 200), ""))
+                if sgn > 0 or comp == "P":
+                    marks += [(x, y, lab, QtGui.QColor(90, 90, 90)) for (lab, _x, _y), x, y in zip(b[side], xs, ys)
+                              if lab and lab != "A"]
+            if comp == "M3" and par["cap"] != "dependent":
+                kx = par["dsf_M3"] if sc else 1.0
+                ky = par["sf_M3"] if sc else 1.0
+                xs, ys = [x for _l, x, _y in b["+"]], [y for _l, _x, y in b["+"]]
+                marks += [(par[k] * kx, _interp(xs, ys, par[k]) * ky, k.upper(), QtGui.QColor(40, 150, 60))
+                          for k in ("io", "ls", "cp")]
+            un, fm = (lu, fu) if comp == "P" else (ru, mu)
+            g.set_data(series, f"Plastic deformation ({un})" if sc else "Plastic deformation / SF",
+                       f"{comp} ({fm})" if sc else f"{comp} / SF", marks,
+                       title=f"{comp}" + (" at PL" if at_pl else (" at PU" if lose and par["loss"] == "dependent" and
+                                                                  comp != "P" else "")))
+
+    def accept(self):
+        par = self.values()
         if par["cap"] == "dependent":
             for col in par["cap_dep"]:
                 if not col[0] <= col[1] <= col[2]:
@@ -2163,11 +2399,26 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         if not (self.use_d.isChecked() and self.steel):
             bad += [f"deformation SF, {names[k[4:]]}" for k in ("dsf_Pt", "dsf_Pc", "dsf_M2", "dsf_M3")
                     if par[k] <= 0]
+        curv = self.spec.currentData() == "curvature"
+        if curv and self.lp.value() <= 0:
+            bad.append("hinge length")
         if bad:
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), "Must be over 0:\n" + "\n".join(bad))
             return
+        if par["cyclic"] == "user":
+            for lab, k in (("2", "cyc_defs2"), ("3", "cyc_defs3")):
+                if any(y < x for x, y in zip(par[k], par[k][1:])):
+                    QtWidgets.QMessageBox.warning(self, self.windowTitle(),
+                                                  f"Cyclic degradation: bending {lab} deformations must not decrease.")
+                    return
         p = self.p
         p.par = par
+        p.curve_kind = "curvature" if curv else ""
+        p.curve_length_relative = self.lp_rel.isChecked()
+        if self.lp_rel.isChecked():
+            p.curve_length_rel = self.lp.value()
+        else:
+            p.curve_length_abs = self.lp.value()
         p.yield_from_member = self.use_f.isChecked()
         p.use_yield_deformation = self.use_d.isChecked() and self.steel
         if self.steel:
@@ -2760,12 +3011,23 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
         self.detail.setHorizontalHeaderLabels(["", "+", "-"])
         self.detail.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.detail.verticalHeader().setVisible(False)
+        self.detail.verticalHeader().setDefaultSectionSize(22)
         self.detail.setMinimumWidth(300)
-        lh.addWidget(self.detail)
+        lh.addWidget(self.detail, 1)
+        gv = QtWidgets.QVBoxLayout()
+        # (22 Dec 2026, Codex P1-5) a parametric hinge: its yield surface or a component's curve
+        self.graph = QtWidgets.QComboBox()
+        for t_, k_ in (("Surface P-M3", "P-M3"), ("Surface P-M2", "P-M2"), ("Surface M2-M3", "M2-M3"), ("Curve M3", "M3"),
+                       ("Curve M2", "M2"), ("Curve P", "P")):
+            self.graph.addItem(t_, k_)
+        self.graph.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
+        self.graph.currentIndexChanged.connect(self._param_plot)
+        gv.addWidget(self.graph)
         self.plot = XYPlot(min_size=(320, 190))
-        lh.addWidget(self.plot, 1)
+        gv.addWidget(self.plot, 1)
+        lh.addLayout(gv, 1)
         split.addWidget(low)
-        split.setSizes([260, 230])
+        split.setSizes([200, 290])
         v.addWidget(split, 1)
         self.note = _OneLineLabel("")
         v.addWidget(self.note)
@@ -2778,6 +3040,11 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
                                     "hinge uses it after the list's OK")
         self.convert_btn.setVisible(on_convert is not None)
         self.convert_btn.clicked.connect(self.convert)
+        self.export_btn = bb.addButton("Export...", QtWidgets.QDialogButtonBox.ActionRole)
+        self.export_btn.setAutoDefault(False)
+        self.export_btn.setToolTip("Every hinge's values, one per row, with where they come from")
+        self.export_btn.setEnabled(bool(self.rows))
+        self.export_btn.clicked.connect(self.export)
         bb.rejected.connect(self.reject)
         bb.accepted.connect(self.accept)
         v.addWidget(bb)
@@ -2825,9 +3092,124 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
         lf = self.model.units.factor("length")
         return self._lk / lf, self._lu, fk, fu
 
+    def _shown(self, q: str, x):
+        """(value in the display units, its unit) of an SI value of quantity ``q`` ("" a plain number or text)."""
+        if isinstance(x, str) or not q:
+            return x, ""
+        if q == "angle":
+            return x, "rad"
+        du = _du()
+        k = (du.factor(q) if du else 1.0) / self.model.units.factor(q)
+        return x * k, (du.label(q) if du else self.model.units.label(q))
+
+    def export_list(self) -> List[dict]:
+        out = []
+        for r in self.rows:
+            base = {"Name": r["name"], "Frame": r["frame"], "End": r["end"], "DOF": r["dof"], "Property": r["property"]}
+            if r.get("param"):
+                vals = [(n,) + self._shown(q, x) + (src,) for n, q, x, src in r["param"]]
+            elif r.get("used"):
+                vals = [(n + side, x * k, un, "") for n, un, xp, xn, k in self._lines(r)
+                        for side, x in ((" +", xp), (" -", xn)) if x is not None]
+            else:
+                vals = [("Note", r.get("error") or r.get("note") or "", "", "")]
+            out += [dict(base, Item=n, Value=x, Unit=u, Source=src) for n, x, u, src in vals]
+        return out
+
+    def export(self):
+        path, _f = QtWidgets.QFileDialog.getSaveFileName(self, "Export hinges", "hinges.csv",
+                                                         "CSV (*.csv);;Excel (*.xlsx)")
+        return _export(self, path, self.export_list(), "Generated Hinges") if path else None
+
+    def _param_show(self, r):
+        """A parametric or interacting hinge: each value and where it comes from."""
+        t = self.detail
+        t.setHorizontalHeaderLabels(["", "Value", "From"])
+        t.setRowCount(len(r["param"]))
+        for k, (n, q, x, src) in enumerate(r["param"]):
+            x, un = self._shown(q, x)
+            for c, txt in enumerate((f"{n} ({un})" if un else n, x if isinstance(x, str) else _num(x, ".7g"), src)):
+                it = QtWidgets.QTableWidgetItem(txt)
+                it.setToolTip(txt)
+                if src.startswith("starting value"):
+                    it.setForeground(QtGui.QColor(178, 106, 0))
+                t.setItem(k, c, it)
+        t.resizeColumnsToContents()
+        par = "hinge" in r
+        self.graph.setVisible(par)
+        if par:
+            self._param_plot()
+        else:
+            self.plot.set_data([], message=r["note"])
+        self.note.setText(f"{r['name']}: {r['frame']} end {r['end']}, {r['dof']}, from {r['property']} - read only; "
+                          "P tension +, unless written compression +")
+
+    def _param_plot(self, *_):
+        i = self.table.currentRow()
+        r = self.rows[i] if 0 <= i < len(self.rows) else {}
+        if "hinge" not in r:
+            return
+        from ..engine.nonlinear import pmm_hinge as PH
+        h, what = r["hinge"], self.graph.currentData()
+        (sP, fu), (sM, mu) = self._shown("force", 1.0), self._shown("moment", 1.0)
+        sf, dsf, par = h["sf"], h["dsf"], h["par"]
+        blue = QtGui.QColor(30, 90, 200)
+        title = f"{r['name']} = {r['property']} at {r['frame']} {r['end']}"
+        if "-" in what:
+            pts = PH.param_surface(par, h["kind"], what, sf["Pt"] / sf["Pc"])
+            if what == "M2-M3":
+                xs, ys = [x * sf["M2"] * sM for x, _y in pts], [y * sf["M3"] * sM for _x, y in pts]
+                xl, yl = f"M2 ({mu})", f"M3 ({mu})"
+            else:
+                m = "M" + what[-1]
+                xs = [x * sf[m] * sM for x, _y in pts]
+                ys = [y * sP * (sf["Pt"] if y >= 0 and h["kind"] == "steel" else sf["Pc"]) for _x, y in pts]
+                xl, yl = f"{m} ({mu})", f"P ({fu}, tension +)"
+            self.plot.set_data([(xs, ys, blue, "")], xl, yl, title=title)
+            return
+        b = PH.param_backbone(par, what)
+        sL, lu = self._shown("length", 1.0)
+        series = []
+        for sg, side, k in ((1.0, "+", "Pt" if what == "P" else what), (-1.0, "-", "Pc" if what == "P" else what)):
+            kx, ky = (dsf[k] * sL, sf[k] * sP) if what == "P" else (dsf[k], sf[k] * sM)
+            series.append(([sg * x * kx for _l, x, _y in b[side]], [sg * y * ky for _l, _x, y in b[side]], blue, ""))
+        marks = []
+        if what == "M3" and par.get("cap") != "dependent":
+            xs, ys = series[0][0], series[0][1]
+            marks = [(par[k] * dsf["M3"], _interp(xs, ys, par[k] * dsf["M3"]), k.upper(), QtGui.QColor(40, 150, 60))
+                     for k in ("io", "ls", "cp")]
+        self.plot.set_data(series, f"Plastic deformation ({lu if what == 'P' else 'rad'})",
+                           f"{what} ({fu if what == 'P' else mu})", marks,
+                           title=title + (" (at PU)" if par.get("loss") == "dependent" and what != "P" else ""))
+
+    def _lines(self, r) -> List[tuple]:
+        """[(name, unit, + value, - value, factor to the unit)] of a curve hinge."""
+        dk, du_, fk, fu = self._units(r["dof"])
+        u = r["used"]
+        pos = u["points"]
+        neg = u["points_neg"] or pos
+        acc, acc_n = u["acceptance"], u["acceptance_neg"] or u["acceptance"]
+        sfd = u.get("def_sf") or None
+        sfd_n = u.get("def_sf_neg") or sfd
+        lines = [("Force SF", fu, u.get("force_sf"), u.get("force_sf_neg"), fk),
+                 ("Deformation SF", du_, sfd, sfd_n, dk),
+                 ("Yield force B", fu, pos[0][1] if pos else None, neg[0][1] if neg else None, fk)]
+        names = ("DL", "SD", "NC") if is_en_hinge(self.model, r["property"]) else ("IO", "LS", "CP")
+        for k, lab in enumerate(names):
+            a = acc[k] if acc else None
+            b = acc_n[k] if acc_n else None
+            if u.get("brittle"):
+                lines.append((f"{lab} (force / max)", "", a, b, 1.0))
+                continue
+            lines.append((f"{lab} plastic", du_, a, b, dk))
+            if sfd and a is not None:
+                lines.append((f"{lab} / SF", "", a / sfd, (b / sfd_n) if (b is not None and sfd_n) else None, 1.0))
+        return lines
+
     def _show(self):
         i = self.table.currentRow()
         t = self.detail
+        self.graph.setVisible(False)
         if i < 0 or i >= len(self.rows):
             t.setRowCount(0)
             self.plot.set_data([], message="Pick a hinge")
@@ -2836,6 +3218,10 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
         r = self.rows[i]
         u = r.get("used")
         self.convert_btn.setEnabled(u is not None)
+        if r.get("param"):
+            self._param_show(r)
+            return
+        t.setHorizontalHeaderLabels(["", "+", "-"])
         if u is None:
             t.setRowCount(0)
             msg = r.get("error") or r.get("note") or "no curve"
@@ -2845,27 +3231,14 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
         dk, du_, fk, fu = self._units(r["dof"])
         pos = u["points"]
         neg = u["points_neg"] or pos
-        acc, acc_n = u["acceptance"], u["acceptance_neg"] or u["acceptance"]
-        sfd = u.get("def_sf") or None
-        sfd_n = u.get("def_sf_neg") or sfd
+        acc = u["acceptance"]
         brittle = bool(u.get("brittle"))
-        lines = [(f"Force SF ({fu})", u.get("force_sf"), u.get("force_sf_neg"), fk),
-                 (f"Deformation SF ({du_})", sfd, sfd_n, dk),
-                 (f"Yield force B ({fu})", pos[0][1] if pos else None, neg[0][1] if neg else None, fk)]
         names = ("DL", "SD", "NC") if is_en_hinge(self.model, r["property"]) else ("IO", "LS", "CP")
-        for k, lab in enumerate(names):
-            a = acc[k] if acc else None
-            b = acc_n[k] if acc_n else None
-            if brittle:
-                lines.append((f"{lab} (force / max)", a, b, 1.0))
-                continue
-            lines.append((f"{lab} plastic ({du_})", a, b, dk))
-            if sfd and a is not None:
-                lines.append((f"{lab} / SF", a / sfd, (b / sfd_n) if (b is not None and sfd_n) else None, 1.0))
+        lines = self._lines(r)
         t.setRowCount(len(lines))
-        for k, (lab, a, b, scale) in enumerate(lines):
+        for k, (lab, un, a, b, scale) in enumerate(lines):
             for c, x in enumerate((lab, a, b)):
-                txt = lab if c == 0 else ("" if x is None else _num(x * scale))
+                txt = (f"{lab} ({un})" if un else lab) if c == 0 else ("" if x is None else _num(x * scale, ".7g"))
                 t.setItem(k, c, QtWidgets.QTableWidgetItem(txt))
         t.resizeColumnsToContents()
         xs = [0.0] + [p[0] * dk for p in pos]
@@ -4497,21 +4870,40 @@ class HingeResultsDialog(QtWidgets.QDialog):
         # (20 Dec 2026, as ETABS's hinge plot) the selected hinge's force against its deformation,
         # step by step, the step shown marked
         self.plot = XYPlot(min_size=(360, 200))
-        split.addWidget(self.plot)
-        split.setSizes([300, 240])
+        # (22 Dec 2026, Codex P1-5) what the picked hinge has at the step shown: its forces, the limits used
+        self.detail = QtWidgets.QTableWidget(0, 2)
+        self.detail.horizontalHeader().setVisible(False)
+        self.detail.horizontalHeader().setStretchLastSection(True)
+        self.detail.verticalHeader().setVisible(False)
+        self.detail.verticalHeader().setDefaultSectionSize(20)
+        self.detail.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        low = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        low.addWidget(self.plot)
+        low.addWidget(self.detail)
+        low.setSizes([660, 300])
+        split.addWidget(low)
+        split.setCollapsible(2, False)
+        split.setSizes([300, 0, 260])  # (the walls between: hidden)
         v.addWidget(split, 1)
         self.rows: List[dict] = []
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         self.check_btn = bb.addButton("Performance Check...", QtWidgets.QDialogButtonBox.ActionRole)
         self.check_btn.setAutoDefault(False)
         self.check_btn.clicked.connect(self.performance_check)
+        self.export_btn = bb.addButton("Export...", QtWidgets.QDialogButtonBox.ActionRole)
+        self.export_btn.setAutoDefault(False)
+        self.export_btn.setToolTip("The rows listed, with the forces and limits of each step")
+        self.export_btn.clicked.connect(self.export)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+        self.cur = None  # the hinge followed: (element, property, DOF, end)
+        self._hist: Dict[tuple, list] = {}
+        self._hist_of = None
         chain = [self.case, self.step, self.scope, self.frame_f, self.hinge_f, self.only, self.colours, self.same,
-                 self.table, self.check_btn, bb.button(QtWidgets.QDialogButtonBox.Close)]
+                 self.table, self.detail, self.check_btn, self.export_btn, bb.button(QtWidgets.QDialogButtonBox.Close)]
         for a, b in zip(chain, chain[1:]):
             QtWidgets.QWidget.setTabOrder(a, b)
-        self.table.itemSelectionChanged.connect(self._plot)
+        self.table.itemSelectionChanged.connect(self._picked)
         self.case.currentTextChanged.connect(self._case)
         self.step.valueChanged.connect(self._step_changed)
         self.scope.currentIndexChanged.connect(self._show)
@@ -4587,11 +4979,59 @@ class HingeResultsDialog(QtWidgets.QDialog):
         self._show()
 
     def _step_changed(self, *_):
-        if self.scope.currentData() == "all":  # (all steps listed: the step only moves the mark)
+        if self.scope.currentData() == "all" and self.rows:
+            # (all steps listed: the rows stay; the counts, the row, the graph and the walls go to the step.
+            # 22 Dec 2026, Codex P1-4: the counts stayed at the step the list was made at)
+            self._show_walls(self.case.currentText())
+            self._head()
+            self._select()
             self._plot()
         else:
             self._show()
         self._to_view()
+
+    def _head(self, here=None):
+        """The counts of the hinges filtered, at the step shown."""
+        if here is None:
+            here = self._filtered(self.doc.results.hinge_results(self.case.currentText(), self.step_index()))
+        self.summary.setText(self._summary(here) + self._where_text())
+
+    def _row_of(self, key, step=None) -> int:
+        """The row of a hinge (at ``step`` in a list of all steps); -1 not listed."""
+        if key is None:
+            return -1
+        return next((i for i, r in enumerate(self.rows)
+                     if (r["Element"], r["Hinge"], r["DOF"], r["End"]) == key and r.get("Step", step) == step), -1)
+
+    def _select(self):
+        """The row of the hinge followed at the step shown (none when it is filtered out there)."""
+        i = self._row_of(self.cur, self.step.value())
+        t = self.table
+        was = t.blockSignals(True)
+        if i >= 0:
+            t.selectRow(i)
+            t.scrollToItem(t.item(i, 0))
+        else:
+            t.clearSelection()
+            t.setCurrentCell(-1, -1)
+        t.blockSignals(was)
+
+    def _picked(self):
+        """A row picked: its hinge followed and, in a list of all steps, its step shown everywhere."""
+        i = self.table.currentRow()
+        key = self._key(i)
+        if key is None:
+            return
+        self.cur = key[:4]
+        st = self.rows[i].get("Step")
+        if st is not None and st != self.step.value():
+            self.step.blockSignals(True)
+            self.step.setValue(st)
+            self.step.blockSignals(False)
+            self._show_walls(self.case.currentText())
+            self._head()
+            self._to_view()
+        self._plot()
 
     def _colours_changed(self, *_):
         self._show()
@@ -4662,7 +5102,6 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if not name:
             return
         self._show_walls(name)
-        keep = self._key(self.table.currentRow())
         res = self.doc.results
         here = self._filtered(res.hinge_results(name, self.step_index()))
         if self.scope.currentData() == "all" and self.step.isEnabled():
@@ -4705,6 +5144,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if pclcols:  # (22 Dec 2026) steel columns: P/PCL, force controlled at 0.5 or more (ASCE 41-13 9.4.2.4.3)
             cols += ["P/PCL", "ASCE 41"]
         t = self.table
+        was = t.blockSignals(True)
         t.clear()
         t.setColumnCount(len(cols))
         t.setRowCount(len(rows))
@@ -4747,15 +5187,16 @@ class HingeResultsDialog(QtWidgets.QDialog):
                                   "the plastic rotation limits do not apply; check by Eq. 9-12")
                 t.setItem(i, k, it)
         t.resizeColumnsToContents()
-        self.summary.setText(self._summary(here) + self._where_text())
-        again = next((i for i in range(len(rows)) if self._key(i) == keep), -1)
-        if again < 0 and rows:
-            # (all steps: the row of the step shown)
-            again = next((i for i in range(len(rows)) if rows[i].get("Step", self.step.value()) == self.step.value()),
-                         0)
-        if again >= 0:
-            t.selectRow(again)
-            t.scrollToItem(t.item(again, 0))
+        t.blockSignals(was)
+        self._head(here)
+        if rows and self._row_of(self.cur, self.step.value()) < 0 and \
+                self.cur not in {(r["Element"], r["Hinge"], r["DOF"], r["End"]) for r in rows}:
+            # (nothing followed yet, or filtered out: the first hinge listed - at the step shown if it is there)
+            r = next((r for r in rows if r.get("Step", self.step.value()) == self.step.value()), rows[0])
+            self.cur = (r["Element"], r["Hinge"], r["DOF"], r["End"])
+        elif not rows:
+            self.cur = None
+        self._select()
         self._plot()
 
     def _where_text(self) -> str:
@@ -4783,7 +5224,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         pf = HC.counts("performance", rows)
         n_el = st.get("A to B", 0)
         places = len({(r.get("Element"), r.get("End")) for r in rows})
-        parts = [f"{len(rows)} hinges" + (f" at {places} places" if places != len(rows) else ""),
+        parts = [f"{len(rows)} hinge" + ("s" if len(rows) != 1 else "") + (f" at {places} places" if places != len(rows) else ""),
                  f"elastic (A to B) {n_el}"]
         ys = ", ".join(f"{k} {st[k]}" for k in HC.order("state") if st.get(k))
         yp = ", ".join(f"{k} {pf[k]}" for k in HC.order("performance") if pf.get(k))
@@ -4791,9 +5232,9 @@ class HingeResultsDialog(QtWidgets.QDialog):
             parts.append(f"yielded by state: {ys}")
         if yp:
             parts.append(f"yielded by status: {yp}")
-        fc = sum(1 for r in rows if r.get("ForceControlled"))
+        fc = [r.get("Name") or r["Frame"] for r in rows if r.get("ForceControlled")]
         if fc:  # (22 Dec 2026) ASCE 41-13 9.4.2.4.3 item 2
-            parts.append(f"force-controlled (P >= 0.5 PCL) {fc}")
+            parts.append(f"force-controlled (P >= 0.5 PCL) {len(fc)}: {', '.join(fc[:4])}" + (" ..." if len(fc) > 4 else ""))
         return " \u00b7 ".join(parts)
 
     def _key(self, i):
@@ -4808,6 +5249,10 @@ class HingeResultsDialog(QtWidgets.QDialog):
         key = tuple(key[:4])
         name = self.case.currentText()
         res = self.doc.results
+        if self._hist_of is not res:
+            self._hist, self._hist_of = {}, res
+        if (name, key) in self._hist:  # (read once: the graph is drawn again at every step moved)
+            return self._hist[(name, key)]
         n = self.n_steps()
         out = [(0.0, 0.0)]
         for s in range(n):
@@ -4815,11 +5260,13 @@ class HingeResultsDialog(QtWidgets.QDialog):
                 if (r["Element"], r["Hinge"], r["DOF"], r["End"]) == key:
                     out.append((r["Deformation"], r["Force"]))
                     break
+        self._hist[(name, key)] = out
         return out
 
     def _plot(self):
-        key = self._key(self.table.currentRow())
+        key = self.cur
         if key is None:
+            self.detail.setRowCount(0)
             self.plot.set_data([], message="Pick a hinge in the table")
             return
         dof = key[2]
@@ -4832,7 +5279,12 @@ class HingeResultsDialog(QtWidgets.QDialog):
         # the colour and the words of the mark: of the step marked, in the colours picked
         name = self.case.currentText()
         at = next((x for x in self.doc.results.hinge_results(name, self.step_index())
-                   if (x["Element"], x["Hinge"], x["DOF"], x["End"]) == key[:4]), self.rows[self.table.currentRow()])
+                   if (x["Element"], x["Hinge"], x["DOF"], x["End"]) == key), None)
+        if at is None:
+            self.detail.setRowCount(0)
+            self.plot.set_data([], message="No results of this hinge at the step")
+            return
+        self._details(at)
         scheme = self.colours.currentData()
         if HC.elastic(at["State"]):
             col = ELASTIC_COLOUR
@@ -4841,12 +5293,115 @@ class HingeResultsDialog(QtWidgets.QDialog):
         else:
             col = PERF_COLOURS.get(at["Performance"] or "", ELASTIC_COLOUR)
         marks = [(xs[k], ys[k], f"step {k}", col)]
-        r = self.rows[self.table.currentRow()]
+        r = at
         status = range_label(self.doc.model, at["Hinge"], at["Performance"] or "") or "-"
         title = (f"{r['Frame']} / {key[1]} / {dof} / {key[3]} \u00b7 {r.get('Name', '')} \u00b7 {name} step {k}: "
                  f"State {at['State'] or 'A to B'}, Status {status}")
         self.plot.set_data([(xs, ys, QtGui.QColor(30, 90, 200), "")], f"{dw} ({d_u})", f"{fw} ({f_u})", marks,
                            title=title)
+
+
+    # ---- the step's values
+    @staticmethod
+    def _place(share, zone, a: str) -> str:
+        """Where P (or V) is in the table of dependent capacities, in words."""
+        hi, lo = a + "U", a + "L"
+        if zone == "above":
+            return f"{hi} column (at {hi} or beyond: held)"
+        if zone == "below":
+            return f"{lo} column (at {lo} or beyond: held)"
+        if share in (0.0, 1.0):
+            return f"at {hi if share else lo}: {hi if share else lo} column"
+        return f"between {lo} and {hi}: {100 * share:.1f} % {hi}" if zone else ""
+
+    def _values(self, r) -> List[tuple]:
+        """[(name, unit, value)] of a hinge's row in the display units: the forces, the deformations, the limits
+        used and where they come from."""
+        du = _du()
+        U = self.doc.model.units
+        fu, mu = (du.label(q) if du else U.label(q) for q in ("force", "moment"))
+        ff, mf = (du.factor(q) if du else 1.0 for q in ("force", "moment"))
+        d_u, f_u, fk = self._units(r["DOF"])
+        L, lk = (du.label("length"), du.factor("length")) if du else (U.length, 1.0)
+        out = []
+        if "M2" in r:
+            out += [("P (tension +)", fu, r["P"] * ff)]
+            if "V2" in r:
+                out += [("V2", fu, r["V2"] * ff), ("V3", fu, r["V3"] * ff), ("|V|", fu, r["V"] * ff)]
+            out += [("M2", mu, r["M2"] * mf), ("M3", mu, r["M3"] * mf)]
+            if "U1Plastic" in r:
+                out += [("U1 plastic", L, r["U1Plastic"] * lk)]
+            out += [("R2", "rad", r["R2"]), ("R3", "rad", r["R3"])]
+        else:
+            fw, dw = _DOF_WORDS.get(r["DOF"], ("Force", "Deformation"))
+            out += [(fw, f_u, r["Force"] * fk), (dw, d_u, r["Deformation"])]
+            if "P" in r:
+                out += [("P (tension +)", fu, r["P"] * ff)]
+        out += [("Plastic", d_u, r["PlasticDeformation"])]
+        if "PlasticNorm" in r:
+            out += [("Plastic / SF", "", r["PlasticNorm"])] + [(f"{k} used / SF", "", r[k]) for k in ("IO", "LS", "CP")]
+            if r.get("ZoneP"):
+                out += [("Limits by P", "", self._place(r["ShareP"], r["ZoneP"], "P"))]
+            if r.get("ZoneV"):
+                out += [("Limits by |V|", "", self._place(r["ShareV"], r["ZoneV"], "V"))]
+        if "P/PCL" in r:
+            out += [("PCL", fu, r["PCL"] * ff), ("P/PCL", "", r["P/PCL"])]
+            if r["ForceControlled"]:
+                out += [("Force-controlled by", "", "ASCE 41-13 9.4.2.4.3 (2), Table 9-6 note b")]
+        return out
+
+    def _details(self, r):
+        rows = [(f"{n} ({u})" if u else n, x) for n, u, x in self._values(r)]
+        rows += [("State", r["State"] or "A to B"),
+                 ("Status", range_label(self.doc.model, r["Hinge"], r["Performance"] or "") or "-")]
+        t = self.detail
+        t.setRowCount(len(rows))
+        for i, (n, x) in enumerate(rows):
+            for k, txt in enumerate((n, x if isinstance(x, str) else _num(x, ".7g"))):
+                it = QtWidgets.QTableWidgetItem(txt)
+                it.setToolTip(txt)
+                t.setItem(i, k, it)
+        t.resizeColumnToContents(0)
+
+    def export_list(self) -> List[dict]:
+        """The rows listed, each with all its values (display units in the names; numbers in full)."""
+        out, names = [], []
+        for r in self.rows:
+            d = {"Case": self.case.currentText(), "Step": r.get("Step", self.step.value() if self.step.isEnabled()
+                                                                else "end"),
+                 "Frame": r["Frame"], "Name": r.get("Name", ""), "Property": r["Hinge"], "DOF": r["DOF"],
+                 "End": r["End"]}
+            for n, u, x in self._values(r):
+                d[f"{n} ({u})" if u else n] = x
+            d["State"] = r["State"] or "A to B"
+            d["Status"] = range_label(self.doc.model, r["Hinge"], r["Performance"] or "") or "-"
+            if "ForceControlled" in r:
+                d["ASCE 41"] = "Force-controlled" if r["ForceControlled"] else ""
+            names += [k for k in d if k not in names]
+            out.append(d)
+        return [{k: d.get(k, "") for k in names} for d in out]
+
+    def export(self):
+        if not self.rows:
+            return None
+        path, _f = QtWidgets.QFileDialog.getSaveFileName(self, "Export hinge results", "hinge_results.csv",
+                                                         "CSV (*.csv);;Excel (*.xlsx)")
+        if not path:
+            return None
+        return _export(self, path, self.export_list(), "Hinge Results")
+
+
+def _export(parent, path: str, rows: List[dict], title: str):
+    from . import file_guard
+    from .panels import export_rows
+    if file_guard.refuse(parent, path, title):  # (never over the open project)
+        return None
+    try:
+        export_rows(rows, path)
+    except OSError as exc:
+        QtWidgets.QMessageBox.warning(parent, title, str(exc))
+        return None
+    return path
 
 
 class PerformanceCheckDialog(QtWidgets.QDialog):

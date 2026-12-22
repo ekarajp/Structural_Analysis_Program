@@ -3278,6 +3278,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             issues.append(dg.Issue(g.severity, f"{g.code}: {g.message}", attr, names[0] if names else None,
                                    hint="double-click selects it" if names else ""))
         del seen
+        # (22 Dec 2026, Codex P2-8) hinge values no document gives, still as they start
+        from ..engine.nonlinear.hinge_place import start_value_issues
+        for _pn, msg, frames in start_value_issues(m):
+            issues.append(dg.Issue("warning", f"HINGE_START_VALUES: {msg}", "frames", frames[0],
+                                   hint="Set them in Define > Frame Hinges"))
         return _located(m, issues)
 
     def validate_model(self, quiet_if_clean: bool = False):

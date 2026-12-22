@@ -392,7 +392,10 @@ class HingeProperty:
                 pm_user_surface=[[(_conv(a, "force", src, dst), _conv(b, "moment", src, dst),
                                    _conv(c, "moment", src, dst)) for a, b, c in cv] for cv in self.pm_user_surface],
                 pm_curves=[dict(c, P=_conv(c.get("P", 0.0), "force", src, dst)) for c in self.pm_curves],
-                par={k: (_conv(v, _PAR_QUANTITY[k], src, dst) if k in _PAR_QUANTITY else v)
+                # (22 Dec 2026) curvature scale factors: 1 / length
+                par={k: (_conv(v, _PAR_QUANTITY[k], src, dst) if k in _PAR_QUANTITY else
+                         _conv(v, "inverse_length", src, dst) if k in ("dsf_M2", "dsf_M3") and self.curve_kind == "curvature"
+                         else v)
                      for k, v in self.par.items()})
         fq, dq = self._quantities()
         normalized = bool(self.force_sf)

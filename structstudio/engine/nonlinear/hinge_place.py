@@ -18,6 +18,54 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+# the starting curve of a hinge with no source of its own (points (plastic rotation, M / My) B to E; IO, LS, CP):
+# to be set by the user, not a standard's
+USER_START = dict(points=[(0.0, 1.0), (0.015, 1.1), (0.015, 0.2), (0.025, 0.2)], acceptance=(0.003, 0.012, 0.015))
+
+
+def start_values(prop, units) -> List[str]:
+    """(22 Dec 2026, Codex P2-8) What of a hinge property still is a starting value no document gives - [] when
+    nothing is, or for a parametric hinge once marked checked."""
+    dof = (prop.dof or "").upper()
+    L = units.factor("length")
+    if dof in ("PARS", "PARC"):
+        from .pmm_hinge import PARAM_DEFAULTS, placeholders
+        par = dict(PARAM_DEFAULTS)
+        par.update(prop.par or {})
+        dsf = None if prop.use_yield_deformation else {
+            k: float(par.get("dsf_" + k, 0.0) or 0.0) * (L if k[0] == "P" else 1.0) for k in ("Pt", "Pc", "M2", "M3")}
+        return placeholders(par, dsf)
+    if prop.is_pmm or prop.table or getattr(prop, "behavior", "") == "brittle":
+        return []
+    out = []
+
+    def same(a, b):
+        return len(a or ()) == len(b) and all(abs(x - y) < 1e-12 for p, q in zip(a, b) for x, y in zip(p, q))
+    curves = [c["points"] for c in prop.pm_curves] if prop.is_interacting and prop.pm_curves else [prop.points]
+    if any(same(c, USER_START["points"]) for c in curves):
+        out.append("the curve and IO, LS, CP")
+    if dof in ("P", "V2", "V3") and not prop.use_yield_deformation and \
+            abs(prop.deformation_sf * L - 1e-3) < 1e-12:
+        out.append("deformation SF (1 mm)")
+    return out
+
+
+def start_value_issues(model) -> List[Tuple[str, str, List[str]]]:
+    """[(property, message, its frames)] of the hinge properties assigned that still have starting values."""
+    used: Dict[str, List[str]] = {}
+    for name, fr in model.frames.items():
+        for a in fr.hinges or ():
+            fs = used.setdefault(a.property, [])
+            if name not in fs:
+                fs.append(name)
+    out = []
+    for pn, frames in used.items():
+        prop = model.hinge_properties.get(pn)
+        left = start_values(prop, model.units) if prop is not None else []
+        if left:
+            out.append((pn, f"Hinge {pn}: starting values, not from a standard: {'; '.join(left)}", frames))
+    return out
+
 
 def generated_name(frame: str, index: int) -> str:
     return f"{frame}H{index + 1}"
@@ -132,6 +180,81 @@ def location_text(asg_or_target, length_unit: str = "", factor: float = 1.0) -> 
     return f"{d * factor:.4g} {length_unit} from {'I' if loc == 'from_i' else 'J'}".replace("  ", " ")
 
 
+def _describe(prop, ch) -> List[Tuple[str, str, float, str]]:
+    """(22 Dec 2026, Codex P1-5) What an interacting hinge is built with: [(name, quantity, SI value or text, where
+    it comes from)]; quantity "" - a plain number or text."""
+    if not hasattr(ch, "par"):
+        s = ch.surface
+        src = "User" if s.name == "User" else ("the member" if prop.yield_from_member or "ACI" in s.name else "typed")
+        return [("Surface", "", s.name, ""), ("Reference P", "force", s.ref[0], src),
+                ("Reference M2", "moment", s.ref[1], src), ("Reference M3", "moment", s.ref[2], src)]
+    p, steel = ch.par, ch.kind == "steel"
+    left = " ".join(start_values_of(ch, prop))
+    own = bool(prop.yield_from_member)
+    pcr = steel and own and getattr(prop, "compression_yield", "") == "buckling"
+    fs = {"Pt": "A Fye", "Pc": "A Fye", "M2": "Z22 Fye", "M3": "Z33 Fye"} if steel else \
+        {"Pt": "As fy", "Pc": "0.85 f'c (Ag - As) + fy As", "M2": "Mn2 at PB", "M3": "Mn3 at PB"}
+    if pcr:
+        fs["Pc"] = f"Pcr, AISC E3, K = {getattr(prop, 'buckling_k', 1.0):g}"
+    ds = {"Pt": "Pt L / (E A)", "Pc": "Pc L / (E A)", "M2": "M2 L / (6 E I22)", "M3": "M3 L / (6 E I33)"}
+    lab = {"Pt": "Tension, Pt", "Pc": "Compression, Pc", "M2": "Bending 2, M2", "M3": "Bending 3, M3"}
+    out = [(f"{lab[k]} SF", "force" if k[0] == "P" else "moment", ch.sf[k], fs[k] if own else "typed") for k in lab]
+    if not steel:
+        out += [("Balanced point, PB", "force", p["pb"] * ch.sf["Pc"], "the section" if own else "typed"),
+                ("PB / Pc", "", p["pb"], "the section" if own else "typed")]
+    for k in lab:
+        src = ds[k] if prop.use_yield_deformation else ("typed" + (" x hinge length" if ch.length and k[0] == "M" else ""))
+        if not prop.use_yield_deformation and ("1 mm" if k[0] == "P" else "1 rad") in left:
+            src = "starting value"
+        out.append((f"{lab[k]} deformation SF", "length" if k[0] == "P" else "angle", ch.dsf[k], src))
+    if ch.length:
+        out.append(("Hinge length", "length", ch.length, "typed"))
+    for k, n in (("aT2", "Alpha T2"), ("aC2", "Alpha C2"), ("aT3", "Alpha T3"), ("aC3", "Alpha C3"), ("beta", "Beta"),
+                 ("gamma", "Gamma")):
+        out.append((n, "", p[k], "typed"))
+    words = {"epp": "Elastic perfectly plastic", "trilinear": "Trilinear", "none": "None",
+             "independent": "Independent of P", "dependent": "Dependent on P"}
+    out += [("Curve", "", words.get(p["curve"], p["curve"]), ""), ("Strength loss", "", words.get(p["loss"], p["loss"]), "")]
+    dsrc = "starting value" if "deformations" in left else "typed"
+    if p["curve"] == "trilinear":
+        out += [("U / B", "", p["u"], "typed")] + [(f"U {n} / SF", "", p[k], dsrc) for k, n in (
+            ("uT", "tension"), ("uC", "compression"), ("u2", "bending 2"), ("u3", "bending 3"))]
+    if p["loss"] != "none":
+        db = "starting value" if "D / B" in left else "typed"
+        out += [("C bending 2 / SF", "", p["c2"], dsrc), ("C bending 3 / SF", "", p["c3"], dsrc),
+                ("D / C", "", p["dc"], dsrc), ("D / B axial", "", p["dB_axial"], db), ("D / B bending", "", p["dB_bend"], db)]
+        if p["loss"] == "dependent":
+            out += [("P upper / Pc", "", p["PU"], "typed"), ("P lower / Pc", "", p["PL"], "typed")]
+    out += [(f"E {n} / SF", "", p[k], dsrc) for k, n in (("eT", "tension"), ("eC", "compression"), ("e2", "bending 2"),
+                                                        ("e3", "bending 3"))]
+    dep = p.get("cap") == "dependent" and bool(p.get("cap_dep"))
+    out.append(("Capacities", "", ("Dependent on P" + ("" if steel else " and V")) if dep else "Independent", ""))
+    lv = ("IO", "LS", "CP")
+    if dep:
+        out += [("PU (compression +)", "force", p["PUf"], "typed"), ("PL (compression +)", "force", p["PLf"], "typed")]
+        heads = ["PU", "PL"]
+        if not steel:
+            out += [("VU", "force", p["VUf"], "typed"), ("VL", "force", p["VLf"], "typed")]
+            heads = ["PU, VU", "PU, VL", "PL, VU", "PL, VL"]
+        cols = list(zip(heads, p["cap_dep"]))
+        src = "typed"
+    else:
+        cols = [("", (p["io"], p["ls"], p["cp"]))]
+        src = "starting value" if "IO" in left else "typed"
+    for h, c in cols:
+        for n, x in zip(lv, c):
+            out.append((f"{n}{' at ' + h if h else ''} / SF", "", x, src))
+            out.append((f"{n}{' at ' + h if h else ''}, bending 3", "angle", x * ch.dsf["M3"], src + " x SF"))
+    out.append(("Axis 2 / axis 3 capacity", "", p["ratio2"], "typed"))
+    return out
+
+
+def start_values_of(ch, prop) -> List[str]:
+    from .pmm_hinge import placeholders
+    dsf = None if prop.use_yield_deformation or ch.length else ch.dsf
+    return placeholders(ch.par, dsf)
+
+
 def generated(model, am, asm) -> List[dict]:
     """The hinges the analysis builds, one per frame and assignment (ETABS's generated hinge
     properties): the place (targets) and what it is built with - ``used`` {points, points_neg:
@@ -155,6 +278,9 @@ def generated(model, am, asm) -> List[dict]:
             elif getattr(prop, "is_interacting", False):
                 try:
                     ch = b.coupled_hinge(prop, asm.frames[t["element"]], t["end"], fr)
+                    row["param"] = _describe(prop, ch)
+                    if hasattr(ch, "par"):
+                        row["hinge"] = {"kind": ch.kind, "par": dict(ch.par), "sf": dict(ch.sf), "dsf": dict(ch.dsf)}
                     if hasattr(ch, "par"):
                         row["note"] = (f"parametric {ch.kind}: Pt {ch.sf['Pt']:.6g}, Pc {ch.sf['Pc']:.6g} N, M2 "
                                        f"{ch.sf['M2']:.6g}, M3 {ch.sf['M3']:.6g} N m"
