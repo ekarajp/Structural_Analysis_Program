@@ -251,7 +251,10 @@ def test_inputs_of_steel_reach_the_analysis(app, use, frame, inputs):
     else:
         q = dataclasses.replace(p, table=dict(p.table, lb_ratio=0.0))
         b = _built(_mixed(), frame, q, P=10.0)
-        assert a["used"]["points"] == pytest.approx(b["used"]["points"])
+        # (22 Dec 2026: point by point - nested lists are not for approx in every pytest; the same values and tolerance)
+        assert len(a["used"]["points"]) == len(b["used"]["points"])
+        for u, v in zip(a["used"]["points"], b["used"]["points"]):
+            assert tuple(u) == pytest.approx(tuple(v))
 
 
 @pytest.mark.parametrize("material,use,frame", [("concrete", "Beam", "B0"), ("steel", "Beam", "SB"),

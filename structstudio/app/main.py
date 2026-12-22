@@ -150,6 +150,16 @@ def version_line() -> str:
     return f"Structural Studio {build_text()} - {root}"
 
 
+def start_look() -> None:
+    """Before the first window: 0-9 digits and '.' decimals whatever the Windows region (e.g. Thai), and the Fusion style -
+    what every window of the program is laid out for (the tests start with it too)."""
+    from PySide6 import QtWidgets
+
+    from .mainwindow import use_english_numbers
+    use_english_numbers()
+    QtWidgets.QApplication.setStyle("Fusion")
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv if argv is None else argv)
     if "--version" in argv[1:]:  # (no window: what a launcher or a check asks first)
@@ -166,14 +176,12 @@ def main(argv=None) -> int:
     from .mainwindow import MainWindow
 
     argv = list(sys.argv if argv is None else argv)
-    from .mainwindow import use_english_numbers
-    use_english_numbers()  # 0-9 digits and '.' decimals whatever the Windows region (e.g. Thai)
+    start_look()
     # the VTK views are native windows; keep their neighbours (window headers, combos)
     # ordinary Qt widgets, so their drop-down lists open where they are
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_DontCreateNativeWidgetSiblings, True)
     app = QtWidgets.QApplication(argv)
     app.setApplicationName("Structural Studio")
-    app.setStyle("Fusion")
     from . import enter_guard
     enter_guard.install(app)  # (Enter finishes a field; it never presses a window's OK)
     _log(f"start {' '.join(argv)}")

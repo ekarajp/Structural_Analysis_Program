@@ -145,3 +145,64 @@ class FitToScreen(QtCore.QObject):
 
 def install(dialog: QtWidgets.QWidget, grow: bool = True) -> FitToScreen:
     return FitToScreen(dialog, grow)
+
+
+# ------------------------------------------------------------------ windows made to their content
+class FitsScreen:
+    """A dialog (first base class, before QDialog) that opens as large as it needs where the screen has the room and,
+    where it has not, scrolls inside with its buttons (its last QDialogButtonBox) kept in sight (22 Dec 2026, Codex
+    P2-01: 1366 x 768 at 150 % leaves 910 x 480)."""
+
+    _scroll_area = None
+
+    def setVisible(self, on):  # noqa: N802 (Qt; exec() and show() come here)
+        if on and not self.isVisible():
+            fit_content(self, self.width(), self.height())
+        super().setVisible(on)
+
+
+def fit_content(dialog: QtWidgets.QDialog, w: int, h: int) -> None:
+    """``dialog`` ``w`` x ``h``, no less than its content and no more than the screen's free area - its content in a scroll
+    area once it does not fit."""
+    if dialog.layout() is not None:
+        dialog.layout().activate()
+    avail = available_rect(dialog)
+    area = getattr(dialog, "_scroll_area", None)
+    if area is None:
+        need = dialog.minimumSizeHint()
+        if need.width() <= avail.width() and need.height() <= avail.height():
+            dialog.resize(min(max(w, need.width()), avail.width()), min(max(h, need.height()), avail.height()))
+            return
+        area = _wrap(dialog)
+        if area is None:
+            dialog.resize(min(w, avail.width()), min(h, avail.height()))
+            return
+    need = area.widget().minimumSizeHint()  # (as without the scroll area, and the bar it needs)
+    bar = area.style().pixelMetric(QtWidgets.QStyle.PM_ScrollBarExtent, None, area)
+    foot = dialog.layout().sizeHint().height() - area.sizeHint().height()
+    wide, tall = need.width() > avail.width(), need.height() + foot > avail.height()
+    dialog.resize(min(max(w, need.width() + (bar if tall else 0)), avail.width()),
+                  min(max(h, need.height() + foot + (bar if wide else 0)), avail.height()))
+
+
+def _wrap(dialog: QtWidgets.QDialog) -> Optional[QtWidgets.QScrollArea]:
+    """The dialog's whole layout moved into a scroll area, its button box under it."""
+    old = dialog.layout()
+    if old is None:
+        return None
+    boxes = [b for b in dialog.findChildren(QtWidgets.QDialogButtonBox) if b.window() is dialog]
+    body = QtWidgets.QWidget()
+    body.setLayout(old)  # (Qt moves the layout with all it holds)
+    outer = QtWidgets.QVBoxLayout(dialog)
+    m = old.contentsMargins()
+    outer.setContentsMargins(0, 0, 0, m.bottom())
+    area = scroll_page(body)
+    outer.addWidget(area, 1)
+    if boxes:
+        foot = QtWidgets.QHBoxLayout()
+        foot.setContentsMargins(m.left(), 0, m.right(), 0)
+        foot.addWidget(boxes[-1])
+        outer.addLayout(foot)
+    dialog.setMinimumSize(0, 0)
+    dialog._scroll_area = area
+    return area

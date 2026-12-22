@@ -14,6 +14,19 @@ if sys.platform == "win32" and not os.environ.get("QT_QPA_PLATFORM"):
 import pytest  # noqa: E402
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _start_as_the_program():
+    """(22 Dec 2026, Codex on a Thai Windows) The windows are tested as the program shows them: its number format and its
+    style, set before the first window (without them spin boxes had Thai digits and Windows' own wider controls)."""
+    try:
+        from structstudio.app.main import start_look
+    except ImportError:  # (no Qt here)
+        yield
+        return
+    start_look()
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _delete_closed_windows():
     """A window test closes its window with ``deleteLater()``; ``processEvents()`` does

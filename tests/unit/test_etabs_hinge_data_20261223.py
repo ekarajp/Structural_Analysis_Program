@@ -186,6 +186,13 @@ def _curve(res):
     return [(p["Displacement"], p["BaseForce"]) for p in res.pushover_curve("PUSH")]
 
 
+def _same(a, b):
+    """Two curves point by point (22 Dec 2026: nested lists are not for approx in every pytest; the same tolerances)."""
+    assert len(a) == len(b) > 0
+    for p, q in zip(a, b):
+        assert tuple(p) == pytest.approx(tuple(q), rel=1e-9, abs=1e-12)
+
+
 def test_moment_curvature_is_rotation_of_curvature_times_the_hinge_length():
     """Curvature points with a hinge length 0.1 L (relative) push as rotation points times 0.3 m."""
     curv = HingeProperty("HK", "M3", points=[(0.0, 1.0), (0.05, 1.2), (0.05, 0.3), (0.08, 0.3)], force_sf=60.0,
@@ -193,10 +200,10 @@ def test_moment_curvature_is_rotation_of_curvature_times_the_hinge_length():
     rot = HingeProperty("HR", "M3", points=[(d * 0.3, f) for d, f in curv.points], force_sf=60.0, deformation_sf=1.0)
     a = _curve(_push(*_cant(curv), 0.05))
     b = _curve(_push(*_cant(rot), 0.05))
-    assert a == pytest.approx(b, rel=1e-9, abs=1e-12)
+    _same(a, b)
     absl = HingeProperty("HA", "M3", points=curv.points, force_sf=60.0, deformation_sf=1.0, curve_kind="curvature",
                          curve_length_abs=0.3, curve_length_relative=False)
-    assert _curve(_push(*_cant(absl), 0.05)) == pytest.approx(b, rel=1e-9, abs=1e-12)
+    _same(_curve(_push(*_cant(absl), 0.05)), b)
 
 
 def test_stress_strain_is_force_of_the_area_and_displacement_of_the_length():
@@ -207,7 +214,7 @@ def test_stress_strain_is_force_of_the_area_and_displacement_of_the_length():
                        drop_after_e=False)
     a = _curve(_push(*_cant(st, force=(0, 0, -1.0)), -0.004, dof="UZ"))
     b = _curve(_push(*_cant(fd, force=(0, 0, -1.0)), -0.004, dof="UZ"))
-    assert a == pytest.approx(b, rel=1e-9, abs=1e-12)
+    _same(a, b)
     assert abs(a[-1][1]) == pytest.approx(2500.0, rel=1e-6)
 
 
