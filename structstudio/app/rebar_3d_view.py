@@ -222,9 +222,9 @@ class Rebar3DWindow(QtWidgets.QDialog):
                        ("MouseWheelBackwardEvent", lambda o, e: self._wheel(-1)),
                        ("CharEvent", lambda o, e: None), ("KeyPressEvent", lambda o, e: None)):
             self.style.AddObserver(ev, fn)
-        self.iren.AddObserver("KeyPressEvent", lambda o, e: self._key(), 1.0)
+        self._key_tag = self.iren.AddObserver("KeyPressEvent", lambda o, e: self._key(), 1.0)
         self._build()
-        doc.on_change(self._doc_changed)
+        doc.on_change(self._doc_changed, weak=True)
         self.opacity.valueChanged.connect(self._style)
         for cb in (self.show_long, self.show_tie, self.show_beams, self.show_cols):
             cb.toggled.connect(self._rebuild)
@@ -693,6 +693,10 @@ class Rebar3DWindow(QtWidgets.QDialog):
 
     def closeEvent(self, ev):
         try:
+            # (22 Dec 2026: the observers' functions kept this window and its bars after it closed)
+            self.style.RemoveAllObservers()
+            self.iren.RemoveObserver(self._key_tag)
+            self.ren.RemoveAllViewProps()
             self.vtk.GetRenderWindow().Finalize()
         except Exception:
             pass

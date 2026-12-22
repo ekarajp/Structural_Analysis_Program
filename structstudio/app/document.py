@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import pickle
+import weakref
 from typing import Callable, Dict, List, Optional, Tuple
 
 from ..model import Model
@@ -353,7 +354,21 @@ class Document:
         return Model.from_json(snap)  # older snapshots (JSON text)
 
     # ------------------------------------------------------------- events
-    def on_change(self, callback: Callable[[str], None]):
+    def on_change(self, callback: Callable[[str], None], weak: bool = False):
+        """``callback(what)`` at every change.  ``weak``: a method of a window that comes and goes - it does not
+        keep the window (22 Dec 2026: each one opened stayed in memory, with its picture, as long as the program)."""
+        if weak:
+            ref = weakref.WeakMethod(callback)
+
+            def call(what):
+                cb = ref()
+                if cb is None:
+                    if call in self._listeners:
+                        self._listeners.remove(call)
+                else:
+                    cb(what)
+            self._listeners.append(call)
+            return
         self._listeners.append(callback)
 
     def _emit(self, what: str):

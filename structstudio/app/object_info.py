@@ -269,7 +269,7 @@ class ObjectInfoDialog(QtWidgets.QDialog):
         # ... and to this object, not to whatever has its name later (deleted, then another one
         # made with the name: nothing typed here goes into that one - 2026-12-12)
         self._uid = self._identity()
-        doc.on_change(self._doc_changed)
+        doc.on_change(self._doc_changed, weak=True)
         self.reload()
 
     def _identity(self):
