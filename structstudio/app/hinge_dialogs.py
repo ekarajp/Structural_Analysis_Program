@@ -2055,7 +2055,7 @@ class ParametricHingeDialog(QtWidgets.QDialog):
             sc.setWidgetResizable(True)
             sc.setFrameShape(QtWidgets.QFrame.NoFrame)
             sc.setWidget(left)
-            sc.setMinimumWidth(320)
+            sc.setMinimumWidth(350)
             sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
             sc.viewport().setAutoFillBackground(False)
             left.setAutoFillBackground(False)
@@ -2127,8 +2127,9 @@ class ParametricHingeDialog(QtWidgets.QDialog):
                                                               "41-17 Table 10-5"))
         f.addRow(self.use_d)
         if not self.steel:
-            num(f, "stiff_P", f"Gravity P for EI [{fu}]", 0.0, 1e12, 3,
-                "Compression +. EI = 0.3 EcIg up to 0.1 Ag f'c, 0.7 EcIg from 0.5 (ASCE 41-17 Table 10-5)")
+            num(f, "stiff_P", f"Gravity P, typed [{fu}]", 0.0, 1e12, 3,
+                "Compression +, for EI and the rotations of a table or the section. EI = 0.3 EcIg up to 0.1 Ag f'c, "
+                "0.7 EcIg from 0.5 (ASCE 41-17 Table 10-5)")
         for k, lab, un in (("dsf_Pt", "Tension", lu), ("dsf_Pc", "Compression", lu), ("dsf_M2", "Bending, axis 2", "rad"),
                            ("dsf_M3", "Bending, axis 3", "rad")):
             num(f, k, f"{lab} [{un}]", dec=6)
@@ -2161,6 +2162,22 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         # ---- force - deformation
         f = page("Force - deformation", (("M3", "M3"), ("M2", "M2"), ("P", "P")) if not self.steel else
                  (("M3", "M3"), ("M2", "M2"), ("P", "P"), ("M3 at PL", "M3L"), ("M2 at PL", "M2L")))
+        # (22 Dec 2026) C, E, D / B and IO, LS, CP in bending: typed, a standard's table or the member's own section
+        combo(f, "limits", "Bending rotations", (("Typed", "typed"), (
+            "Table, " + ("AISC 342-22" if self.steel else "ASCE 41-17"), "table"), ("Section analysis", "section")))
+        self.w["limits"].setToolTip(
+            "Table: " + ("AISC 342-22 Table C3.6 (columns, braces), C2.2 (beams)" if self.steel else
+                         "ASCE 41-17 Table 10-8, 10-9 (columns)")
+            + "\nSection analysis: moment - curvature of the member's own section" + ("" if self.steel else " and bars")
+            + " (Priestley et al. 2007); flexure only\nBoth side by side: Generated Hinges > Compare...")
+        combo(f, "pg", "Gravity P", (("Each member's own", "auto"), ("Typed", "typed")))
+        self.w["pg"].setToolTip("QD + 0.25 QL + QS, a linear analysis of the model (ASCE 41-17 Eq. 7-3)")
+        if self.steel:
+            num(f, "stiff_P", f"Gravity P, typed [{fu}]", -1e12, 1e12, 3, "Compression +")
+        self.lc = _dspin(0.05, 1.0, 3, "Critical section to the point of contraflexure / member length: 0.5 double "
+                                       "curvature, 1.0 a cantilever", width=110)
+        self.lc.setValue(float(getattr(self.p, "lc_ratio", 0.5) or 0.5))
+        f.addRow("LC / L", self.lc)
         combo(f, "curve", "Curve shape", (("Elastic perfectly plastic", "epp"), ("Trilinear", "trilinear")))
         loss = (("None", "none"), ("Independent of P", "independent")) + \
             ((("Dependent on P", "dependent"),) if self.steel else ())
@@ -2246,7 +2263,7 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
-        for k in ("curve", "loss"):
+        for k in ("curve", "loss", "limits", "pg"):
             self.w[k].currentIndexChanged.connect(self._shown)
         self.use_f.toggled.connect(self._shown)
         self.use_d.toggled.connect(self._shown)
@@ -2271,8 +2288,12 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         if curv and self.use_d.isChecked():
             self.use_d.setChecked(False)
         self.use_d.setEnabled(not curv)
-        if "stiff_P" in self.w:
-            self.w["stiff_P"].setEnabled(self.use_d.isChecked())
+        how = self.w["limits"].currentData()
+        given = how != "typed"
+        typed_p = self.w["pg"].currentData() == "typed"
+        self.w["pg"].setEnabled(given)
+        self.w["stiff_P"].setEnabled(typed_p if given else not self.steel and self.use_d.isChecked())
+        self.lc.setEnabled(how == "section")
         for k in ("dsf_Pt", "dsf_Pc", "dsf_M2", "dsf_M3"):
             self.w[k].computed(self.use_d.isChecked())
         for k, ax in (("dsf_M2", 2), ("dsf_M3", 3)):
@@ -2280,12 +2301,18 @@ class ParametricHingeDialog(QtWidgets.QDialog):
                 f"Bending, axis {ax} [{'1/' + self._lu if curv else 'rad'}]")
         self.lp.setEnabled(curv)
         self.lp_rel.setEnabled(curv)
+        if given and self.w["cap"].currentData() == "dependent":
+            self.w["cap"].setCurrentIndex(self.w["cap"].findData("independent"))
+        self.w["cap"].setEnabled(not given)
         dep = self.w["cap"].currentData() == "dependent"
         for k in ("capPU", "capPL", "capVU", "capVL"):
             if k in self.w:
                 self.w[k].setEnabled(dep)
         for k in ("io", "ls", "cp"):
-            self.w[k].setEnabled(not dep)
+            self.w[k].computed(given, "from table" if how == "table" else "from section")
+            if not given:
+                self.w[k].setEnabled(not dep)
+        self.w["ratio2"].computed(given, "from table" if how == "table" else "from section")
         for col in self.capd:
             for sp in col:
                 sp.setEnabled(dep)
@@ -2301,7 +2328,19 @@ class ParametricHingeDialog(QtWidgets.QDialog):
             self.w[k].setEnabled(loss != "none")
         for k in ("PU", "PL", "dB_axial_L", "dB_bend_L", "c2L", "c3L", "dcL"):
             if k in self.w:
-                self.w[k].setEnabled(loss == "dependent")
+                self.w[k].setEnabled(loss == "dependent" and not given)
+        if how == "table" and loss != "independent":  # (the table's own: the drop at C)
+            self.w["loss"].setCurrentIndex(self.w["loss"].findData("independent"))
+            loss = "independent"
+        self.w["loss"].setEnabled(how != "table")
+        self.w["dB_axial"].setEnabled(loss != "none")
+        word = "from table" if how == "table" else "from section"
+        for k, on in (("u", given), ("u2", given), ("u3", given), ("c2", given), ("c3", given), ("dc", given),
+                      ("e2", how == "table"), ("e3", how == "table"), ("dB_axial", how == "table"), ("dB_bend", how == "table")):
+            was = self.w[k].isEnabled() if k not in ("e2", "e3") else True
+            self.w[k].computed(on, word)
+            if not on:
+                self.w[k].setEnabled(was)
         if self.steel:
             self.pcr.setEnabled(self.use_f.isChecked())
             self.kbuck.setEnabled(self.use_f.isChecked() and self.pcr.isChecked())
@@ -2362,6 +2401,10 @@ class ParametricHingeDialog(QtWidgets.QDialog):
                 g.set_data([([a for a, _b in xy], [b for _a, b in xy], QtGui.QColor(30, 90, 200), "")], xl, yl,
                            title=what + (" (PB and Pt / Pc: each member's own)" if kind == "concrete" and not typed_f
                                          else ""))
+                continue
+            if par["limits"] != "typed" and what != "P":
+                real.setEnabled(False)
+                g.set_data([], message="Each member's own - see Generated Hinges")
                 continue
             lose = par["loss"] != "none"
             at_pl = what.endswith("L")
@@ -2425,6 +2468,7 @@ class ParametricHingeDialog(QtWidgets.QDialog):
                     return
         p = self.p
         p.par = par
+        p.lc_ratio = self.lc.value()
         p.curve_kind = "curvature" if curv else ""
         p.curve_length_relative = self.lp_rel.isChecked()
         if self.lp_rel.isChecked():
@@ -3057,6 +3101,13 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
         self.export_btn.setToolTip("Every hinge's values, one per row, with where they come from")
         self.export_btn.setEnabled(bool(self.rows))
         self.export_btn.clicked.connect(self.export)
+        # (22 Dec 2026, owner: worked out besides the tables)
+        self.compare_btn = bb.addButton("Compare...", QtWidgets.QDialogButtonBox.ActionRole)
+        self.compare_btn.setAutoDefault(False)
+        self.compare_btn.setToolTip("Bending rotations as used, by a standard's table and by the section's analysis")
+        self.compare_btn.setEnabled(any(set(("M2", "M3")) & {r["dof"]} or r["dof"] in ("PARS", "PARC", "PMM") or
+                                        "M" in str(r["dof"]) for r in self.rows))
+        self.compare_btn.clicked.connect(self.compare)
         bb.rejected.connect(self.reject)
         bb.accepted.connect(self.accept)
         v.addWidget(bb)
@@ -3075,21 +3126,35 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
             self.note.setText(f"{self.rows[i]['name']} -> user property {name} (on OK of the list)")
         return name
 
+    def compare(self):
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            from ..engine.nonlinear.hinge_place import compare
+            rows, why = compare(self.model, *self._meshed()), ""
+        except Exception as exc:  # noqa: BLE001 (said in the window)
+            rows, why = [], str(exc)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        d = HingeCompareDialog(self.model, rows, self, why)
+        d.exec()
+        d.deleteLater()
+
+    def _meshed(self):
+        doc = self.doc
+        res = getattr(doc, "results", None) if doc is not None else None
+        if res is not None and getattr(res, "engine", None) is not None:
+            return res.am, res.engine.asm
+        am = doc.analysis_mesh() if doc is not None else None
+        if am is None:
+            from ..mesh.mesher import build_analysis_model
+            am = build_analysis_model(self.model)
+        from ..engine.solvers import Engine
+        return am, Engine(self.model, am).asm
+
     def _rows(self) -> List[dict]:
         from ..engine.nonlinear.hinge_place import generated
-        doc = self.doc
         try:
-            res = getattr(doc, "results", None) if doc is not None else None
-            if res is not None and getattr(res, "engine", None) is not None:
-                am, asm = res.am, res.engine.asm
-            else:
-                am = doc.analysis_mesh() if doc is not None else None
-                if am is None:
-                    from ..mesh.mesher import build_analysis_model
-                    am = build_analysis_model(self.model)
-                from ..engine.solvers import Engine
-                asm = Engine(self.model, am).asm
-            return generated(self.model, am, asm)
+            return generated(self.model, *self._meshed())
         except Exception:  # (an incomplete model: no list)
             return []
 
@@ -3268,6 +3333,81 @@ class GeneratedHingesDialog(QtWidgets.QDialog):
                            title=f"{r['name']} = {r['property']} at {r['frame']} {r['end']} ({r['dof']})")
         self.note.setText(f"{r['name']}: {r['frame']} end {r['end']}, {r['dof']}, from {r['property']} - read only"
                           + (" · brittle: IO/LS/CP as force / maximum force" if brittle else ""))
+
+
+class HingeCompareDialog(QtWidgets.QDialog):
+    """(22 Dec 2026, owner: besides the tables' values, worked out ones too) every bending hinge's plastic rotations
+    as the analysis uses them, by a standard's table and by its own section's moment - curvature (hinge_place.compare)."""
+
+    SETS = (("used", "Used"), ("table", "Table"), ("section", "Section"))
+    HEAD = ("C", "IO", "LS", "CP")
+
+    def __init__(self, model, rows: List[dict], parent=None, why: str = ""):
+        super().__init__(parent)
+        self.model, self.rows = model, rows
+        self.setWindowTitle("Compare Bending Rotations")
+        self.resize(980, 460)
+        v = QtWidgets.QVBoxLayout(self)
+        du = _du()
+        self._k = (du.factor("force") if du else 1.0) / model.units.factor("force")
+        self._fu = du.label("force") if du else model.units.label("force")
+        top = QtWidgets.QLabel("Plastic rotation, rad. Table: from tests. Section: flexure only - no shear failure, lap "
+                               "splice or loss in cycles.")
+        top.setWordWrap(True)
+        v.addWidget(top)
+        heads = ["Name", "Axis", "Side", f"Gravity P ({self._fu})"] + [f"{t} {h}" for _k, t in self.SETS
+                                                                      for h in self.HEAD] + ["Section / Table, CP"]
+        t = self.table = QtWidgets.QTableWidget(len(rows), len(heads))
+        t.setHorizontalHeaderLabels(heads)
+        t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        t.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        t.verticalHeader().setVisible(False)
+        for i, r in enumerate(rows):
+            for c, x in enumerate(self._cells(r)):
+                it = QtWidgets.QTableWidgetItem("-" if x is None else x if isinstance(x, str) else _num(x, ".4g"))
+                t.setItem(i, c, it)
+        t.resizeColumnsToContents()
+        v.addWidget(t, 1)
+        self.note = QtWidgets.QLabel(why or ("" if rows else "No bending hinges"))
+        self.note.setWordWrap(True)
+        self.note.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.note.setMinimumHeight(4 * self.fontMetrics().height())
+        self.note.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+        v.addWidget(self.note)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        b = self.export_btn = bb.addButton("Export...", QtWidgets.QDialogButtonBox.ActionRole)
+        b.setAutoDefault(False)
+        b.setEnabled(bool(rows))
+        b.clicked.connect(self.export)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        t.itemSelectionChanged.connect(self._show)
+        if rows:
+            t.selectRow(0)
+
+    def _cells(self, r) -> list:
+        out = [r["name"], r["dof"], {"+-": "both"}.get(r["side"], r["side"]), None if r["P"] is None else r["P"] * self._k]
+        for k, _t in self.SETS:
+            out += list(r[k]) if r[k] else [None] * 4
+        a, b = r["section"], r["table"]
+        return out + [a[3] / b[3] if a and b and b[3] > 0 else None]
+
+    def _show(self):
+        i = self.table.currentRow()
+        if 0 <= i < len(self.rows):
+            r = self.rows[i]
+            self.note.setText(f"Table: {r['table_why']}\nSection: {r['section_why']}")
+
+    def export_list(self) -> List[dict]:
+        heads = [self.table.horizontalHeaderItem(c).text() for c in range(self.table.columnCount())]
+        return [dict(zip(heads, ("" if x is None else x for x in self._cells(r))), **{
+            "Table from": r["table_why"], "Section from": r["section_why"]}) for r in self.rows]
+
+    def export(self):
+        path, _f = QtWidgets.QFileDialog.getSaveFileName(self, "Export comparison", "hinge_rotations.csv",
+                                                         "CSV (*.csv);;Excel (*.xlsx)")
+        return _export(self, path, self.export_list(), self.windowTitle()) if path else None
 
 
 def _interp(xs, ys, x):

@@ -503,6 +503,10 @@ PARAM_DEFAULTS = {
     # (22 Dec 2026) concrete, Use Yield Deformations: the gravity compression for the effective stiffness of ASCE
     # 41-17 Table 10-5 (model units, compression +; 0: 0.3 Ec Ig)
     "stiff_P": 0.0,
+    # (22 Dec 2026) where C, E, D / B and IO, LS, CP in bending come from: "typed"; "table" (steel AISC 342-22, concrete
+    # ASCE 41-17); "section" (moment - curvature of the member's own section, Priestley et al. 2007) - and the gravity
+    # axial force they are at: "auto" (each member's own) or "typed" (stiff_P)
+    "limits": "typed", "pg": "auto",
 }
 
 
@@ -532,8 +536,14 @@ def placeholders(par: dict, dsf: Optional[dict] = None) -> List[str]:
             continue
         elif name.startswith("IO") and p["cap"] == "dependent":
             continue
+        # (22 Dec 2026) those a table or the section gives are not starting values
+        given = {"table": ("u", "u2", "u3", "c2", "c3", "dc", "e2", "e3", "dB_axial", "dB_bend", "io", "ls",
+                           "cp"),
+                 "section": ("u", "u2", "u3", "c2", "c3", "dc", "io", "ls", "cp")}.get(p.get("limits"), ())
+        use = [k for k in use if k not in given]
         if use and all(p[k] == PARAM_DEFAULTS[k] for k in use):
-            out.append(name)
+            out.append(name if not given or name[0] == "D" else
+                       "deformations at E" if "e2" in use else "deformations at E, axial")
     for keys, si, name in ((("Pt", "Pc"), 1e-3, "axial deformation SF (1 mm)"),
                            (("M2", "M3"), 1.0, "bending deformation SF (1 rad)")):
         if dsf and any(abs(float(dsf[k]) - si) <= 1e-9 * si for k in keys):
@@ -724,6 +734,67 @@ class ParametricHinge(CoupledHinge):
         mg = (r2 - a2) / (c2 * a2 ** (g - 1.0)) if a2 >= a3 else (r3 - a3) / (c3 * a3 ** (g - 1.0))
         return a2 * m2, a3 * m3, mg
 
+    _near = None  # (project: the last closest point (w, angle), where the next search starts)
+
+    def _joint(self, t2, t3, wt, hi, k0, k2, k3, M2, M3, a2, a3, R):
+        """(22 Dec 2026) project's two stationarity conditions, in the axial force w and the angle of the M2-M3 section,
+        together by Newton from the last closest point: (w, x, y, mu gamma, m2, m3) as project's ``at``, or None - then
+        the nested, bracketed search.  The surface is convex: a point that satisfies both is the closest one, whichever
+        way it was found."""
+        if t2 <= 1e-14 * M2 or t3 <= 1e-14 * M3:
+            return None
+        g, ib = self.par["gamma"], 1.0 / self.par["beta"]
+        e, e1, g1 = 2.0 / g, 2.0 * (g - 1.0) / g, g - 1.0
+        kr, half = k0 / (R * R), 0.5 * math.pi
+        cos, sin = math.cos, math.sin
+
+        def eqs(w, ph):
+            B2, B3 = 1.0 - w ** a2, 1.0 - w ** a3
+            m2, m3 = M2 * B2 ** ib, M3 * B3 ** ib
+            r2, r3 = t2 / m2, t3 / m3
+            co, si = cos(ph), sin(ph)
+            x, y = co ** e, si ** e
+            c2, c3 = k2 / (m2 * m2), k3 / (m3 * m3)
+            u, v = (r2 - x) * c3 * si ** e1, (r3 - y) * c2 * co ** e1
+            mg = (r2 - x) / (c2 * x ** g1) if x >= y else (r3 - y) / (c3 * y ** g1)
+            s = mg * ib * (co * co * a2 * w ** (a2 - 1.0) / B2 + si * si * a3 * w ** (a3 - 1.0) / B3)
+            return (u - v) / (r2 * c3 + r3 * c2), (w - wt) + s * kr, mg
+
+        for near in ((self._near,) if self._near else ()) + ((0.5 * hi, math.atan2(t3 / M3, t2 / M2)),):
+            w, ph = min(near[0], hi * (1.0 - 1e-6)), near[1]
+            last = math.inf
+            for _ in range(20):
+                if not (1e-9 < w < 1.0 - 1e-9 and 1e-4 < ph < half - 1e-4):
+                    break
+                f1, f2, mg = eqs(w, ph)
+                d = 1e-7
+                p1, p2, _m = eqs(w + (d if w < 0.5 else -d), ph)
+                q1, q2, _m = eqs(w, ph + d)
+                dw = d if w < 0.5 else -d
+                a, b, c, dd = (p1 - f1) / dw, (q1 - f1) / d, (p2 - f2) / dw, (q2 - f2) / d
+                det = a * dd - b * c
+                if det == 0.0 or det != det:
+                    break
+                sw, sp = (f1 * dd - f2 * b) / det, (a * f2 - c * f1) / det
+                step = max(abs(sw) / w, abs(sp))
+                if step <= 1e-13 or (step <= 1e-11 and step >= 0.5 * last):  # (down to the rounding)
+                    w, ph = w - sw, ph - sp
+                    if mg > 0.0 and 0.0 < w <= hi:
+                        self._near = (w, ph)
+                        m2, m3 = M2 * (1.0 - w ** a2) ** ib, M3 * (1.0 - w ** a3) ** ib
+                        x, y = cos(ph) ** e, sin(ph) ** e
+                        mg = (t2 / m2 - x) * m2 * m2 / (k2 * x ** g1) if x >= y else \
+                            (t3 / m3 - y) * m3 * m3 / (k3 * y ** g1)
+                        return w, x * m2, y * m3, mg, m2, m3
+                    break
+                last = step
+                r = 1.0
+                while r > 1e-3 and not (0.0 < w - r * sw < hi and 0.0 < ph - r * sp < half):
+                    r *= 0.5
+                w, ph = w - r * sw, ph - r * sp
+        self._near = None
+        return None
+
     length = None  # (m: the hinge length of curvature scale factors)
     A_FLOOR = 1e-3  # (tangent only: the curvature gamma (gamma - 1) A^(gamma - 2) is infinite at M = 0 for gamma < 2)
 
@@ -762,12 +833,15 @@ class ParametricHinge(CoupledHinge):
             return (w - wt) + s * k0 / (R * R), x, y, mg, m2, m3
         wmax = 1.0 - 2.0 ** -52
         hi = min(wt, wmax)
-        if at(hi)[0] <= 0.0 and wt >= wmax:
+        if wt >= wmax and at(hi)[0] <= 0.0:
             # at the axial capacity: no moment left (to the last digit) and no stiffness - an axial mechanism
             q = np.array([c + side * R, 0.0, 0.0])
             return q, np.zeros((3, 3)), True
-        w = brentq(lambda v: at(v)[0], 0.0, hi, xtol=1e-300, rtol=8.9e-16, maxiter=300) if wt > 0.0 else 0.0
-        _r, x, y, mg, m2, m3 = at(w)
+        got = self._joint(t2, t3, wt, hi, k0, k2, k3, M2, M3, a2, a3, R) if wt > 1e-9 else None
+        if got is None:
+            w = brentq(lambda v: at(v)[0], 0.0, hi, xtol=1e-300, rtol=8.9e-16, maxiter=300) if wt > 0.0 else 0.0
+            got = (w,) + at(w)[1:]
+        w, x, y, mg, m2, m3 = got
         if mg <= 0.0:  # (inside to the last digit)
             return t.copy(), np.diag(kd), False
         s2, s3 = math.copysign(1.0, t[1]), math.copysign(1.0, t[2])

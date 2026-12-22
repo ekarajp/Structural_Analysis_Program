@@ -819,9 +819,15 @@ class NonlinearBuilder:
                 PB = min(max(balanced_point(cs, 0.0)[0], 0.0), 0.999 * Po)
                 par["pb"] = PB / Po
                 sf = {"Pt": cs.fy * cs.Ast, "Pc": Po, "M2": mn_at(cs, PB, math.pi / 2), "M3": mn_at(cs, PB, 0.0)}
+        # (22 Dec 2026) the gravity axial force (compression +): typed, or - for rotations from a table or the section
+        # - this member's own
+        how = par.get("limits") or "typed"
+        Pg, Pg_from = float(par.get("stiff_P", 0.0) or 0.0) * F, "typed"
+        if how != "typed" and par.get("pg", "auto") != "typed":
+            Pg, Pg_from = self.gravity_P(prop, frame_obj)
         if getattr(prop, "use_yield_deformation", False):
             if kind != "steel":
-                dsf = self._concrete_yield_deformations(prop, frame_obj, sf, Lm, float(par.get("stiff_P", 0.0) or 0.0) * F)
+                dsf = self._concrete_yield_deformations(prop, frame_obj, sf, Lm, Pg)
             else:
                 dsf = {"Pt": sf["Pt"] * Lm / (el.E * el.A), "Pc": sf["Pc"] * Lm / (el.E * el.A),
                        "M2": sf["M2"] * Lm / (6.0 * el.E * el.I22), "M3": sf["M3"] * Lm / (6.0 * el.E * el.I33)}
@@ -836,12 +842,74 @@ class NonlinearBuilder:
                 un = U.label("length") if k[0] == "P" else "rad"
                 raise ModelError("HINGE_PARAMETRIC", f"Hinge {name} ({where}): the deformation scale factor, {lab} "
                                                      f"[{un}], must be over 0")
+        texts = {}
+        if how != "typed":
+            texts = self._computed_rotations(prop, how, kind, par, dsf, frame_obj, Pg, Lm)
+            texts["P"] = Pg_from
         Lf = fe.kin.Lf
         kh = [prop.rigid_factor * k for k in (el.E * el.A / fe.kin.L, 6.0 * el.E * el.I22 / Lf,
                                               6.0 * el.E * el.I33 / Lf)]
         h = PH.ParametricHinge(end, par, sf, dsf, kh, kind=kind, name=name, label=prop.dof.upper())
         h.length = lp
+        h.limits_from, h.gravity_P = texts, Pg
         return h
+
+    def gravity_P(self, prop, frame_obj):
+        """(22 Dec 2026) the member's axial force under gravity (N, compression +) and where it is from."""
+        from ...design.hinge_limits import gravity_P
+        if frame_obj is None:
+            raise ModelError("HINGE_LIMITS", f"Hinge {prop.name}: the rotations from the member need the frame")
+        try:
+            P, src = gravity_P(self.model, self.am, frame_obj.name)
+        except Exception as exc:  # noqa: BLE001 (the linear analysis stopped: its own message)
+            raise ModelError("HINGE_LIMITS", f"Hinge {prop.name}: no gravity axial force for frame {frame_obj.name} "
+                                             f"({exc}) - type it") from None
+        if src.startswith("no "):
+            self._warn_once(f"Hinge {prop.name}: {src} - the gravity axial force taken as 0; type it if there is one")
+        return P, src
+
+    def _computed_rotations(self, prop, how, kind, par, dsf, frame_obj, Pg, Lm) -> dict:
+        """(22 Dec 2026, owner: worked out besides the table) C, D, E, D / B and IO, LS, CP of a parametric hinge put
+        into ``par`` (multiples of the deformation scale factors) from a standard's table or from the member's own
+        section (design.hinge_limits), and {axis: where from}.  The section's analysis says nothing beyond C: E stays
+        the typed one (not before C), D / B the typed one."""
+        from ...design import hinge_limits as HL
+        name = prop.name
+        if frame_obj is None:
+            raise ModelError("HINGE_LIMITS", f"Hinge {name}: the rotations from the member need the frame")
+        f = frame_obj.name
+        got, texts = {}, {}
+        for ax in ("M2", "M3"):
+            try:
+                Fye = HL.expected_yield(self.model, f, prop.yield_factor) if kind == "steel" else 0.0
+                if how == "table":
+                    r = HL.by_table(self.model, f, ax, Pg, Lm, Fye, float(getattr(prop, "buckling_k", 1.0) or 1.0))
+                else:
+                    r = HL.by_section(self.model, f, ax, Pg, float(prop.lc_ratio) * Lm, Fye)
+            except ValueError as exc:
+                raise ModelError("HINGE_LIMITS", f"Frame {f}: hinge {name}, {ax}: {exc} - type the rotations or remove "
+                                                 "the hinge") from None
+            got[ax] = min(r, key=lambda v: v.cp)  # (one set for both directions: the smaller)
+            texts[ax] = got[ax].text
+            if got[ax].warn:
+                self._warn_once(f"Hinge {name} (frame {f}): rotations from the section - {got[ax].warn}")
+        for ax, n in (("M2", "2"), ("M3", "3")):
+            g, sf = got[ax], dsf[ax]
+            par["c" + n] = par["u" + n] = g.C / sf
+            par["e" + n] = g.E / sf if g.E is not None else max(par["e" + n], g.C / sf)
+        a, b = got["M2"], got["M3"]
+        par["dc"] = 1.0  # (the drop at C)
+        if how == "table":
+            par["loss"] = "independent"
+            par["dB_bend"] = min(a.c, b.c)
+            par["dB_axial"] = 1.0  # (c is of the moment at the member's P; the axial load is carried up to b)
+        elif par["loss"] == "dependent":
+            par["loss"] = "independent"
+        par["u"] = 1.0 + min(a.hard, b.hard)
+        par["cap"], par["cap_dep"] = "independent", []
+        par["io"], par["ls"], par["cp"] = (x / dsf["M3"] for x in (b.io, b.ls, b.cp))
+        par["ratio2"] = min((x / dsf["M2"]) / (y / dsf["M3"]) for x, y in ((a.io, b.io), (a.ls, b.ls), (a.cp, b.cp)))
+        return texts
 
     def _concrete_yield_deformations(self, prop, frame_obj, sf, Lm, Pg) -> dict:
         """(22 Dec 2026) The yield deformations of a concrete column from its force scale factors: the effective

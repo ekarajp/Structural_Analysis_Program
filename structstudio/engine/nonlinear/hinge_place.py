@@ -217,18 +217,27 @@ def _describe(prop, ch) -> List[Tuple[str, str, float, str]]:
         out.append((n, "", p[k], "typed"))
     words = {"epp": "Elastic perfectly plastic", "trilinear": "Trilinear", "none": "None",
              "independent": "Independent of P", "dependent": "Dependent on P"}
+    # (22 Dec 2026) rotations from a table or the member's own section, at the gravity axial force
+    how = p.get("limits") if getattr(ch, "limits_from", None) else "typed"
+    given = {"table": "AISC 342-22" if steel else "ASCE 41-17", "section": "section analysis"}.get(how, "")
+    if given:
+        out += [("Gravity P (compression +)", "force", ch.gravity_P, ch.limits_from["P"]),
+                ("Rotations, bending 2", "", given, ch.limits_from["M2"]),
+                ("Rotations, bending 3", "", given, ch.limits_from["M3"])]
     out += [("Curve", "", words.get(p["curve"], p["curve"]), ""), ("Strength loss", "", words.get(p["loss"], p["loss"]), "")]
     dsrc = "starting value" if "deformations" in left else "typed"
     if p["curve"] == "trilinear":
-        out += [("U / B", "", p["u"], "typed")] + [(f"U {n} / SF", "", p[k], dsrc) for k, n in (
+        out += [("U / B", "", p["u"], given or "typed")] + [(f"U {n} / SF", "", p[k], given if given and k[1] in "23" else dsrc)
+                                                            for k, n in (
             ("uT", "tension"), ("uC", "compression"), ("u2", "bending 2"), ("u3", "bending 3"))]
     if p["loss"] != "none":
         db = "starting value" if "D / B" in left else "typed"
-        out += [("C bending 2 / SF", "", p["c2"], dsrc), ("C bending 3 / SF", "", p["c3"], dsrc),
-                ("D / C", "", p["dc"], dsrc), ("D / B axial", "", p["dB_axial"], db), ("D / B bending", "", p["dB_bend"], db)]
+        out += [("C bending 2 / SF", "", p["c2"], given or dsrc), ("C bending 3 / SF", "", p["c3"], given or dsrc),
+                ("D / C", "", p["dc"], given or dsrc), ("D / B axial", "", p["dB_axial"], given if how == "table" else db),
+                ("D / B bending", "", p["dB_bend"], given if how == "table" else db)]
         if p["loss"] == "dependent":
             out += [("P upper / Pc", "", p["PU"], "typed"), ("P lower / Pc", "", p["PL"], "typed")]
-    out += [(f"E {n} / SF", "", p[k], dsrc) for k, n in (("eT", "tension"), ("eC", "compression"), ("e2", "bending 2"),
+    out += [(f"E {n} / SF", "", p[k], given if how == "table" and k[1] in "23" else dsrc) for k, n in (("eT", "tension"), ("eC", "compression"), ("e2", "bending 2"),
                                                         ("e3", "bending 3"))]
     dep = p.get("cap") == "dependent" and bool(p.get("cap_dep"))
     out.append(("Capacities", "", ("Dependent on P" + ("" if steel else " and V")) if dep else "Independent", ""))
@@ -243,12 +252,12 @@ def _describe(prop, ch) -> List[Tuple[str, str, float, str]]:
         src = "typed"
     else:
         cols = [("", (p["io"], p["ls"], p["cp"]))]
-        src = "starting value" if "IO" in left else "typed"
+        src = given or ("starting value" if "IO" in left else "typed")
     for h, c in cols:
         for n, x in zip(lv, c):
             out.append((f"{n}{' at ' + h if h else ''} / SF", "", x, src))
             out.append((f"{n}{' at ' + h if h else ''}, bending 3", "angle", x * ch.dsf["M3"], src + " x SF"))
-    out.append(("Axis 2 / axis 3 capacity", "", p["ratio2"], "typed"))
+    out.append(("Axis 2 / axis 3 capacity", "", p["ratio2"], given or "typed"))
     return out
 
 
@@ -303,3 +312,87 @@ def generated(model, am, asm) -> List[dict]:
                     row["error"] = str(exc)
             out.append(row)
     return out
+
+
+def compare(model, am, asm) -> List[dict]:
+    """(22 Dec 2026, owner: worked out besides the tables) Every bending hinge's plastic rotations (rad) three ways: as
+    the analysis uses them, by a standard's table and by the moment - curvature analysis of the member's own section
+    (design.hinge_limits), both at the member's gravity axial force.  Rows {name, frame, end, dof, side ("+-" / "+" /
+    "-"), P (N, compression +), used / table / section: (C, IO, LS, CP) or None, table_why, section_why}."""
+    import math
+    from ...design import hinge_limits as HL
+    from .builder import NonlinearBuilder
+    b = NonlinearBuilder(model, am, asm)
+    U = model.units
+    out, done = [], {}
+    for row in generated(model, am, asm):
+        prop = model.hinge_properties.get(row["property"])
+        dof = str(row["dof"]).upper()
+        axes = [dof] if dof in ("M2", "M3") else [x for x in ("M2", "M3") if x in dof] or \
+            (["M2", "M3"] if dof in ("PARS", "PARC", "PMM") else [])
+        if prop is None or not axes:
+            continue
+        f = row["frame"]
+        fr = model.frames[f]
+        lc = float(getattr(prop, "lc_ratio", 0.5) or 0.5)
+        factor = float(getattr(prop, "yield_factor", 1.0) or 1.0)
+        pi, pj = model.points[fr.point_i], model.points[fr.point_j]
+        L = math.dist((pi.x, pi.y, pi.z), (pj.x, pj.y, pj.z)) * U.factor("length")
+        P, why = None, ""
+        par = prop.par or {}
+        if par.get("pg") == "typed":
+            P = float(par.get("stiff_P", 0.0) or 0.0) * U.factor("force")
+        else:
+            try:
+                P = b.gravity_P(prop, fr)[0]
+            except Exception as exc:  # noqa: BLE001 (said in the row)
+                why = str(exc)
+        for ax in axes:
+            key = (f, ax, P, lc, factor)
+            if key not in done:
+                got = {}
+                for how in ("table", "section"):
+                    if P is None:
+                        got[how] = (None, why)
+                        continue
+                    try:
+                        fye = HL.expected_yield(model, f, factor) if HL.is_steel(model, f) else 0.0
+                        got[how] = (HL.by_table(model, f, ax, P, L, fye, float(getattr(prop, "buckling_k", 1.0) or 1.0))
+                                    if how == "table" else HL.by_section(model, f, ax, P, lc * L, fye), "")
+                    except ValueError as exc:
+                        got[how] = (None, str(exc))
+                done[key] = got
+            got = done[key]
+            used = _used_rotations(row, ax)
+            both = [used] + [got[h][0] and tuple((v.C, v.io, v.ls, v.cp) for v in got[h][0]) for h in ("table", "section")]
+            one = all(v is None or v[0] == v[1] for v in both)
+            for k, side in enumerate(("+-",) if one else ("+", "-")):
+                u, t, s = (v and v[k] for v in both)
+                out.append({"name": row["name"], "frame": f, "end": row["end"], "dof": ax, "side": side, "P": P,
+                            "used": u, "table": t, "section": s,
+                            "table_why": got["table"][0][k].text if t else got["table"][1],
+                            "section_why": got["section"][0][k].text if s else got["section"][1]})
+    return out
+
+
+def _used_rotations(row, ax):
+    """((C, IO, LS, CP) positive, negative) plastic rotations of a generated hinge about ``ax``; None without them."""
+    h = row.get("hinge")
+    if h:
+        p, sf = h["par"], h["dsf"]
+        if p.get("cap") == "dependent":
+            return None
+        k = sf["M3"] if ax == "M3" else p["ratio2"] * sf["M2"]
+        c = (p["c" + ax[1]] if p["loss"] != "none" else p["e" + ax[1]]) * sf[ax]
+        v = (c, p["io"] * k, p["ls"] * k, p["cp"] * k)
+        return v, v
+    u = row.get("used")
+    if not u or not u.get("acceptance") or u.get("brittle"):
+        return None
+
+    def side(pts, acc):
+        top = max(abs(q[1]) for q in pts)
+        c = max(abs(q[0]) for q in pts if abs(q[1]) >= 0.999 * top)
+        return (c,) + tuple(abs(x) for x in acc)
+    a = side(u["points"], u["acceptance"])
+    return a, side(u["points_neg"] or u["points"], u["acceptance_neg"] or u["acceptance"])

@@ -838,3 +838,21 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   digits (never -0.00000), the graph titled Frame / Hinge / DOF / End with Moment-Rotation (or
   the DOF's own words); the plot's title and legend in a strip above it, the mark's text kept
   inside.
+- Bending rotations of a hinge, two ways (22 Dec 2026, `design/hinge_limits.py`): a parametric P-M2-M3 hinge takes C, E,
+  D / B and IO, LS, CP typed, from a table or from the member's own section; Generated Hinges > Compare lists every
+  bending hinge's values as used, by the table and by the section. Both at the gravity axial force: QD + 0.25 QL + QS
+  (ASCE 41-17 Eq. 7-3) of a linear analysis, the end with more compression, or typed.
+  Table - steel AISC 342-22 Table C3.6 (columns, braces) and C2.2 (beams with |P| under 0.1 Pye), slenderness limits of
+  AISC 341-22 Table D1.1b, Lv the joint-to-joint length, eta 0, beams taken as braced (Eq. C2-4 not applied); concrete
+  ASCE 41-17 by the Auto Hinges routine with the materials' own strengths. The moment drops at C (D / C = 1) to c x the
+  moment at the same P; the axial strength is kept (D / B axial 1) until E. A parametric hinge has one set of values for
+  both directions and one IO, LS, CP for both axes: the smaller, through the axis 2 / axis 3 ratio.
+  Section - moment - curvature by Priestley, Calvi and Kowalsky (2007) 4.2, 4.3 (`design/section_capacity.py`): bars with
+  strain hardening (eps_sh 0.008, eps_su 0.09 - the book's typical values, not the material's), Mander core (Ke 0.75
+  rectangular, 0.95 circular; the smaller of two confining stresses), cover to 0.004 then to 0 at 0.006 (0.006: the
+  program's choice), no tension in concrete; the limit strain 0.004 + 1.4 rho_v fyh eps_su / f'cc at the core's edge or
+  0.6 eps_su in a bar; steel sections elastic - plastic at Fye to 0.02 in compression. theta_p = (phi_u - phi_y) Lp, Lp
+  of Eq. 4.30 / 4.31 (steel: k LC). CP = theta_p, LS = 0.75 CP, IO = 0.67 LS and not over the serviceability limit: the
+  factors of ASCE 41-17 7.6.3, which gives them for test curves with peer review - used here by analogy, not a claim of
+  compliance. Flexure only: no shear failure, lap splice, bar buckling (warned of when the ties are over 4.2.5(c)'s
+  spacing) or loss in cycles; nothing said beyond C, so E and D / B stay the typed ones.
