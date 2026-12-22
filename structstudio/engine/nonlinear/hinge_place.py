@@ -197,6 +197,9 @@ def _describe(prop, ch) -> List[Tuple[str, str, float, str]]:
     if pcr:
         fs["Pc"] = f"Pcr, AISC E3, K = {getattr(prop, 'buckling_k', 1.0):g}"
     ds = {"Pt": "Pt L / (E A)", "Pc": "Pc L / (E A)", "M2": "M2 L / (6 E I22)", "M3": "M3 L / (6 E I33)"}
+    if not steel:  # (ASCE 41-17 Table 10-5)
+        ds = {"Pt": "Pt L / (Es As)", "Pc": "Pc L / (Ec Ag)", "M2": "M2 L / (6 EI22), ASCE 41-17 T10-5",
+              "M3": "M3 L / (6 EI33), ASCE 41-17 T10-5"}
     lab = {"Pt": "Tension, Pt", "Pc": "Compression, Pc", "M2": "Bending 2, M2", "M3": "Bending 3, M3"}
     out = [(f"{lab[k]} SF", "force" if k[0] == "P" else "moment", ch.sf[k], fs[k] if own else "typed") for k in lab]
     if not steel:

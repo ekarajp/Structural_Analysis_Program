@@ -642,14 +642,45 @@ class NonlinearBuilder:
                                                       "or take them from the member")
             return Pc * F, Pt * F, (M2 or M3) * M, (M3 or M2) * M
 
-        if kind.startswith("AISC"):
+        if kind.startswith("AISC 342"):
+            Pc, _Pt, M2p, M3p = strengths()
+            sec = self.model.frame_sections.get(frame_obj.section) if frame_obj is not None else None
+            wide = self._wide_flange(sec)
+            from ...model.section_shapes import section_properties
+            sp = section_properties(sec, torsion=False) if sec is not None else None
+            if sp is not None and (abs(sp.S33 * 0.5 * sp.depth - sp.I33) > 1e-6 * sp.I33 or
+                                   abs(sp.S22 * 0.5 * sp.width - sp.I22) > 1e-6 * sp.I22 or sp.I23):
+                self._warn_once(f"Hinge {name}: section {sec.name} is not symmetric about both axes - AISC 342-22 Eq. "
+                                "C3-4 gives one strength for both directions; Section plastic gives each its own")
+            surf = PH.Surface(PH.aisc342_c34(Pc, M2p, M3p, wide), (Pc, M2p, M3p), PH.COMP,
+                              "AISC 342-22 C3-4" + (" (wide flange)" if wide else ""))
+        elif kind.startswith("SECTION"):
+            # (22 Dec 2026) the section's own fully plastic surface: its outline and Fye, nothing fitted
+            if not getattr(prop, "yield_from_member", False):
+                raise ModelError("HINGE_INTERACTING", f"Hinge {name}: the Section plastic surface is the member's own - "
+                                                      "take the strengths from the member")
+            Pc, Pt, M2p, M3p = strengths()
+            sec = self.model.frame_sections[frame_obj.section]
+            L1 = U.factor("length")
+            pts = self._plastic_points(sec)
+            if pts is None:
+                raise ModelError("HINGE_INTERACTING", f"Hinge {name}: section {sec.name} has no outline for the Section "
+                                                      "plastic surface")
+            fye = Pc / (sec.A * U.factor("area"))
+            Ao = float(pts[0, 0]) * L1 ** 2
+            if abs(Ao * fye / Pc - 1.0) > 0.01:
+                self._warn_once(f"Hinge {name}: section {sec.name}'s area is {Pc / fye / Ao - 1.0:+.1%} off its "
+                                "outline's - the Section plastic surface is the outline's")
+            surf = PH.Surface(pts * np.array([L1 ** 2, L1 ** 3, L1 ** 3]) * fye, (Ao * fye, M2p, M3p), PH.COMP,
+                              "Section plastic")
+        elif kind.startswith("AISC"):
             Pc, Pt, M2p, M3p = strengths()
             surf = PH.Surface(PH.aisc_h1(Pc, Pt, M2p, M3p), (Pc, M2p, M3p), PH.COMP, "AISC H1 (phi 1)")
         elif kind.startswith("ASCE"):
             if dof not in ("P-M2", "P-M3"):
                 raise ModelError("HINGE_INTERACTING", f"Hinge {name}: ASCE 41-13 Eq. 9-4 is a P-M curve of one "
-                                                      "plane - for P-M2 or P-M3 hinges (P-M2-M3: pending the ETABS "
-                                                      "check of how it is combined)")
+                                                      "plane - for P-M2 or P-M3 hinges (P-M2-M3: AISC 342-22 "
+                                                      "or Section plastic)")
             Pc, _Pt, M2p, M3p = strengths()
             ax = "M2" if dof == "P-M2" else "M3"
             Mp = M2p if ax == "M2" else M3p
@@ -695,6 +726,29 @@ class NonlinearBuilder:
         return PH.CoupledHinge(dims, end, surf, curves, kh, name=name, axial_hardening=bool(prop.pm_axial_hardening),
                                residual=float(prop.residual or 0.0), fixed_angle=fixed, label=prop.dof,
                                drop_after_e=bool(prop.drop_after_e))
+
+    @staticmethod
+    def _wide_flange(sec) -> bool:
+        """An I section with equal flanges (AISC 342-22 C3-7, C3-8: wide-flange sections)."""
+        if sec is None or getattr(sec, "shape", "") != "I" or getattr(sec, "geometry", None):
+            return False
+        b2, tf2 = getattr(sec, "t2b", None), getattr(sec, "tfb", None)
+        return (not b2 or abs(b2 - sec.t2) < 1e-9 * sec.t2) and (not tf2 or abs(tf2 - sec.tf) < 1e-9 * sec.tf)
+
+    _plastic: Dict[str, object] = {}
+
+    def _plastic_points(self, sec):
+        """section_shapes.plastic_surface of a steel section (model length units; kept by its outline)."""
+        from ...model import section_shapes as SS
+        key = SS._key(sec)
+        if key not in self._plastic:
+            lo = SS.section_loops(sec)
+            if len(self._plastic) > 200:
+                self._plastic.clear()
+            self._plastic[key] = None if lo is None else SS.plastic_surface(
+                [P if SS.signed_area(P) > 0 else P[::-1] for P in lo[0]] +
+                [P if SS.signed_area(P) < 0 else P[::-1] for P in lo[1]])
+        return self._plastic[key]
 
     def _parametric_hinge(self, prop, fe, end, frame_obj):
         """(24 Dec 2026) A parametric P-M2-M3 hinge: its scale factors from the member (ETABS's Use Yield Forces -
@@ -767,9 +821,10 @@ class NonlinearBuilder:
                 sf = {"Pt": cs.fy * cs.Ast, "Pc": Po, "M2": mn_at(cs, PB, math.pi / 2), "M3": mn_at(cs, PB, 0.0)}
         if getattr(prop, "use_yield_deformation", False):
             if kind != "steel":
-                raise ModelError("HINGE_YIELD", f"Hinge {name}: Use Yield Deformations is for the steel hinge only")
-            dsf = {"Pt": sf["Pt"] * Lm / (el.E * el.A), "Pc": sf["Pc"] * Lm / (el.E * el.A),
-                   "M2": sf["M2"] * Lm / (6.0 * el.E * el.I22), "M3": sf["M3"] * Lm / (6.0 * el.E * el.I33)}
+                dsf = self._concrete_yield_deformations(prop, frame_obj, sf, Lm, float(par.get("stiff_P", 0.0) or 0.0) * F)
+            else:
+                dsf = {"Pt": sf["Pt"] * Lm / (el.E * el.A), "Pc": sf["Pc"] * Lm / (el.E * el.A),
+                       "M2": sf["M2"] * Lm / (6.0 * el.E * el.I22), "M3": sf["M3"] * Lm / (6.0 * el.E * el.I33)}
         for k in ("PU", "PL", "VU", "VL"):  # (22 Dec 2026) capacities dependent on P (and V): SI forces
             par[k + "f"] = float(par.get("cap" + k, 0.0) or 0.0) * F
         where = f"frame {frame_obj.name}" if frame_obj is not None else "a frame"
@@ -787,6 +842,38 @@ class NonlinearBuilder:
         h = PH.ParametricHinge(end, par, sf, dsf, kh, kind=kind, name=name, label=prop.dof.upper())
         h.length = lp
         return h
+
+    def _concrete_yield_deformations(self, prop, frame_obj, sf, Lm, Pg) -> dict:
+        """(22 Dec 2026) The yield deformations of a concrete column from its force scale factors: the effective
+        rigidities of ASCE 41-17 Table 10-5 (page image checked; Errata 1-4 change its wall row only) - Ec Ag in
+        compression, Es As in tension, in flexure 0.3 Ec Ig up to 0.1 Ag f'c of gravity compression and 0.7 from 0.5,
+        linear between - and the rotation at yield of a member in double curvature, M L / (6 E I) (as steel's, ASCE
+        41-13 Eq. 9-2).  Ag, Ig the gross section, without the property modifiers; f'c the material's."""
+        from ...design.interaction import NotSupported, column_section
+        from ...model.section_shapes import section_properties
+        U = self.U
+        name = prop.name
+        if frame_obj is None:
+            raise ModelError("HINGE_YIELD", f"Hinge {name}: the yield deformations from the member need the frame")
+        try:
+            cs = column_section(self.model, frame_obj.name)
+        except NotSupported as exc:
+            raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {name}: {exc}") from None
+        sec = self.model.frame_sections[frame_obj.section]
+        sp = section_properties(sec, torsion=False)
+        if not cs.bars or sp is None:
+            raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {name}: the yield deformations from the "
+                                            "member need its bars and outline")
+        Ec = self.model.materials[sec.material].E * U.factor("stress")
+        k = self.column_stiffness_factor(Pg / (cs.Ag * cs.fc))
+        L4 = U.factor("length") ** 4
+        return {"Pt": sf["Pt"] * Lm / (cs.Es * cs.Ast), "Pc": sf["Pc"] * Lm / (Ec * cs.Ag),
+                "M2": sf["M2"] * Lm / (6.0 * k * Ec * sp.I22 * L4), "M3": sf["M3"] * Lm / (6.0 * k * Ec * sp.I33 * L4)}
+
+    @staticmethod
+    def column_stiffness_factor(r: float) -> float:
+        """ASCE 41-17 Table 10-5, columns: EI / (Ec Ig) at the gravity compression ratio P / (Ag f'c)."""
+        return 0.3 + 0.4 * min(max((r - 0.1) / 0.4, 0.0), 1.0)
 
     def _curve_length(self, prop, frame_obj, fe) -> float:
         """(23 Dec 2026) The hinge length (SI) of a Moment-Curvature / Stress-Strain curve."""

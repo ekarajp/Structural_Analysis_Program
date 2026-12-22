@@ -1624,16 +1624,15 @@ def _default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
         # (24 Dec 2026) the scale factors from each member (deformations too for steel); the rest as
         # PARAM_DEFAULTS (shape exponents: ETABS's Help; others ours - Codex C5)
         return HingeProperty(name, dof, list(USER_START["points"]), force_sf=0.0, deformation_sf=1.0,
-                             hysteresis="Isotropic", yield_from_member=True, use_yield_deformation=dof == "PARS",
-                             source_info={"defaults": "parametric: Use Yield Forces" +
-                                          (" and Deformations" if dof == "PARS" else " (deformation SFs to type)"),
+                             hysteresis="Isotropic", yield_from_member=True, use_yield_deformation=True,
+                             source_info={"defaults": "parametric: Use Yield Forces and Deformations",
                                           "defaults_kind": kind})
     if dof in INTERACTING_DOFS:
-        # (23 Dec 2026) interacting hinges (ETABS's help: steel ASCE 41-13 Eq. 9-4 - one P-M plane here, AISC H1
-        # for M2-M3 / P-M2-M3 until the ETABS check; concrete ACI 318 with phi 1); the curve in radians:
+        # (23 Dec 2026) interacting hinges (ETABS's help: steel ASCE 41-13 Eq. 9-4 - one P-M plane; for
+        # M2-M3 / P-M2-M3 AISC 342-22 Eq. C3-4, 22 Dec 2026; concrete ACI 318 with phi 1); the curve in radians:
         # concrete ATC-40's, otherwise ETABS's user curve
         d = ATC40_CONCRETE_M if kind in ("concrete", "dpt") else USER_START
-        surf = {"steel": "ASCE 41-13 Eq 9-4" if dof in ("P-M2", "P-M3") else "AISC H1", "concrete": "ACI 318 phi 1",
+        surf = {"steel": "ASCE 41-13 Eq 9-4" if dof in ("P-M2", "P-M3") else "AISC 342-22", "concrete": "ACI 318 phi 1",
                 "dpt": "ACI 318 phi 1"}.get(kind, "AISC H1")
         return HingeProperty(name, dof, list(d["points"]), force_sf=0.0, deformation_sf=1.0,
                              acceptance=tuple(d["acceptance"]), hysteresis="Isotropic", pm_surface=surf,
@@ -1715,6 +1714,10 @@ def _dspin(lo, hi, dec, tip="", width=96):
 
 PM_SURFACES = (("AISC H1 (phi 1)", "AISC H1", "Steel: H1-1a / H1-1b with phi = 1"),
                ("ASCE 41-13 Eq 9-4", "ASCE 41-13 Eq 9-4", "Steel: M = 1.18 Mp (1 - P/Pye) <= Mp (P-M2, P-M3)"),
+               ("AISC 342-22 Eq C3-4", "AISC 342-22", "Steel: M3 / Mpce3(P) + M2 / Mpce2(P) = 1; wide flanges by C3-7, C3-8 "
+                "about axis 2"),
+               ("Section plastic", "Section plastic", "Steel: the member's section fully yielded, from its outline and "
+                "Fye; no local or lateral buckling"),
                ("ACI 318 (phi 1)", "ACI 318 phi 1", "Concrete: the member's section and bars, nominal"),
                ("User", "User", "Curves of P, M2, M3 points"))
 
@@ -1855,7 +1858,7 @@ class InteractingHingeDialog(QtWidgets.QDialog):
     def _shown(self, *_):
         code = self.surf.currentData()
         self.user_btn.setEnabled(code == "User")
-        need = code in ("AISC H1", "ASCE 41-13 Eq 9-4")
+        need = code in ("AISC H1", "ASCE 41-13 Eq 9-4", "AISC 342-22")
         self.from_member.setEnabled(need)
         self.typed.setEnabled(need)
         for w in self.st:
@@ -1865,7 +1868,9 @@ class InteractingHingeDialog(QtWidgets.QDialog):
         self.p_edit.setEnabled(dof != "M2-M3")
         msg = ""
         if code == "ASCE 41-13 Eq 9-4" and dof not in ("P-M2", "P-M3"):
-            msg = "ASCE 41-13 Eq 9-4 is for P-M2 / P-M3 hinges"
+            msg = "ASCE 41-13 Eq 9-4 is for P-M2 / P-M3 hinges - here: AISC 342-22 or Section plastic"
+        elif code == "Section plastic":
+            msg = "The surface of each member's steel section and Fye"
         elif code == "ACI 318 phi 1":
             msg = "The surface of each member's section and bars (concrete)"
         self.note.setText(msg)
@@ -1990,7 +1995,8 @@ class InteractingHingeDialog(QtWidgets.QDialog):
             return
         p = self.p
         p.pm_surface = self.surf.currentData()
-        p.yield_from_member = self.from_member.isChecked() and self.from_member.isEnabled()
+        p.yield_from_member = (self.from_member.isChecked() and self.from_member.isEnabled()) or \
+            self.surf.currentData() == "Section plastic"  # (the member's own section always)
         p.pm_strengths = tuple(w.value() for w in self.st)
         p.pm_user_surface = [list(cv) for cv in self.user_surface]
         p.pm_curves = [dict(c) for c in self.curves]
@@ -2115,10 +2121,14 @@ class ParametricHingeDialog(QtWidgets.QDialog):
             row.addWidget(self.kbuck)
             row.addStretch(1)
             f.addRow(row)
-        self.use_d = QtWidgets.QCheckBox("Use Yield Deformations (steel only)")
-        self.use_d.setChecked(bool(self.p.use_yield_deformation) and self.steel)
-        self.use_d.setEnabled(self.steel)
+        self.use_d = QtWidgets.QCheckBox("Use Yield Deformations (from each member)")
+        self.use_d.setChecked(bool(self.p.use_yield_deformation))
+        self.use_d.setToolTip("P L / (E A), M L / (6 E I)" + ("" if self.steel else "; EI, EA of a cracked column by ASCE "
+                                                              "41-17 Table 10-5"))
         f.addRow(self.use_d)
+        if not self.steel:
+            num(f, "stiff_P", f"Gravity P for EI [{fu}]", 0.0, 1e12, 3,
+                "Compression +. EI = 0.3 EcIg up to 0.1 Ag f'c, 0.7 EcIg from 0.5 (ASCE 41-17 Table 10-5)")
         for k, lab, un in (("dsf_Pt", "Tension", lu), ("dsf_Pc", "Compression", lu), ("dsf_M2", "Bending, axis 2", "rad"),
                            ("dsf_M3", "Bending, axis 3", "rad")):
             num(f, k, f"{lab} [{un}]", dec=6)
@@ -2260,7 +2270,9 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         curv = self.spec.currentData() == "curvature"
         if curv and self.use_d.isChecked():
             self.use_d.setChecked(False)
-        self.use_d.setEnabled(self.steel and not curv)
+        self.use_d.setEnabled(not curv)
+        if "stiff_P" in self.w:
+            self.w["stiff_P"].setEnabled(self.use_d.isChecked())
         for k in ("dsf_Pt", "dsf_Pc", "dsf_M2", "dsf_M3"):
             self.w[k].computed(self.use_d.isChecked())
         for k, ax in (("dsf_M2", 2), ("dsf_M3", 3)):
@@ -2396,7 +2408,7 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         bad = []
         if not self.use_f.isChecked():
             bad += [f"force SF, {names[k[3:]]}" for k in ("sf_Pt", "sf_Pc", "sf_M2", "sf_M3") if par[k] <= 0]
-        if not (self.use_d.isChecked() and self.steel):
+        if not self.use_d.isChecked():
             bad += [f"deformation SF, {names[k[4:]]}" for k in ("dsf_Pt", "dsf_Pc", "dsf_M2", "dsf_M3")
                     if par[k] <= 0]
         curv = self.spec.currentData() == "curvature"
@@ -2420,7 +2432,7 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         else:
             p.curve_length_abs = self.lp.value()
         p.yield_from_member = self.use_f.isChecked()
-        p.use_yield_deformation = self.use_d.isChecked() and self.steel
+        p.use_yield_deformation = self.use_d.isChecked()
         if self.steel:
             p.compression_yield = "buckling" if self.pcr.isChecked() else ""
             p.buckling_k = self.kbuck.value()

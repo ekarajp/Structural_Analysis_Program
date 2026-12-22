@@ -113,7 +113,8 @@ def test_interacting_window_curves_and_store(app):
     from structstudio.app import hinge_dialogs as HG
     from structstudio.app.document import Document
     p = HG.default_hinge("I1", "steel", "IPMM")
-    assert p.pm_surface == "AISC H1" and p.yield_from_member and p.hysteresis == "Isotropic"
+    # (changed on purpose 22 Dec 2026, owner: AISC 342-22 Eq. C3-4 in place of H1 for the two-axis steel hinges)
+    assert p.pm_surface == "AISC 342-22" and p.yield_from_member and p.hysteresis == "Isotropic"
     assert HG.default_hinge("I2", "steel", "P-M3").pm_surface == "ASCE 41-13 Eq 9-4"
     assert HG.default_hinge("I3", "concrete", "P-M2").pm_surface == "ACI 318 phi 1"
     m, _top = _cant(HingeProperty("X", "M3", points=[(0.0, 1.0), (1.0, 1.0)], force_sf=1.0), steel=True)

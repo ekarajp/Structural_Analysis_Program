@@ -705,7 +705,12 @@ def test_check_model_names_starting_values():
     for units in ("kN m", "N mm"):
         U = Model("u", units).units
         for kind in ("steel", "concrete", "user"):
-            assert any("1 rad" in s for s in start_values(HG.default_hinge("a", "concrete", "PARC", U), U))
+            # (changed on purpose 22 Dec 2026, owner: a new concrete parametric hinge takes its yield deformations from
+            # each member - 1 mm and 1 rad only once they are typed)
+            c = HG.default_hinge("a", "concrete", "PARC", U)
+            assert not any("1 rad" in s for s in start_values(c, U))
+            c.use_yield_deformation = False
+            assert any("1 rad" in s for s in start_values(c, U))
             assert start_values(HG.default_hinge("a", "steel", "M3", U), U) == []  # (FEMA 273)
             assert start_values(HG.default_hinge("a", "concrete", "M3", U), U) == []  # (ATC-40)
             p = start_values(HG.default_hinge("a", "concrete", "P", U), U)

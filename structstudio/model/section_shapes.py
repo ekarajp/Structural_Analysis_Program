@@ -209,6 +209,55 @@ def plastic_modulus(loops: Sequence[np.ndarray], axis: int) -> Tuple[float, floa
     return float((Sa - c * Aa) - ((S - Sa) - c * (A - Aa))), c
 
 
+def plastic_surface(loops: Sequence[np.ndarray], n_theta: int = 48,
+                    levels: Sequence[float] = tuple(k / 20.0 for k in range(-19, 20))) -> np.ndarray:
+    """(22 Dec 2026) Points of the fully plastic surface of the oriented loops (solids counter-clockwise, holes
+    clockwise; x = local 3, y = local 2), unit yield stress in tension and compression: rows (P tension +, M2 = int
+    sigma x dA, M3 = -int sigma y dA) about the centroid (the frame elements' signs).
+
+    Lower and upper bound theorems at once: with the strain rate e0 - y k3 + x k2 the section is at +fy on one side
+    of a straight neutral axis and -fy on the other, and every point of the surface is one such state.  ``n_theta``
+    directions of the axis (the two principal directions of the axes in them), each at the net axial forces
+    ``levels`` x A; the areas and first moments by clipping the polygons at the axis - no fibres.  The surface is
+    convex, so the hull of the points lies inside it (up to 0.6 % between them at 48 directions)."""
+    loops = [np.asarray(P, float) for P in loops if len(P) >= 3]
+    m = sum(loop_moments(P) for P in loops)
+    A, xc, yc = float(m[0]), m[1] / m[0], m[2] / m[0]
+    loops = [P - np.array([xc, yc]) for P in loops]
+    size = max(float(np.abs(P).max()) for P in loops)
+    out = [(A, 0.0, 0.0), (-A, 0.0, 0.0)]
+    for k in range(n_theta // 2):  # (the other half: the same states with every stress turned round)
+        th = 2.0 * math.pi * k / n_theta
+        c, s = round(math.cos(th), 15), round(math.sin(th), 15)
+        # (turned so that the tension side is x' >= the axis)
+        turned = [P @ np.array([[c, -s], [s, c]]) for P in loops]
+
+        def above(d):
+            a = np.zeros(3)
+            for P in turned:
+                Q = _clip_above(P, 0, d)
+                if len(Q):
+                    a += np.asarray(loop_moments(Q)[:3], float)
+            return a
+        # between two corners the area beyond the axis is a quadratic of its place: known from three values
+        d = np.unique(np.concatenate([P[:, 0] for P in turned]))
+        d = d[np.concatenate([[True], np.diff(d) > 1e-12 * size])]
+        a = np.array([above(v)[0] for v in d])
+        am = np.array([above(v)[0] for v in 0.5 * (d[1:] + d[:-1])])
+        for p in levels:
+            want = 0.5 * (1.0 + p) * A  # (tension area - compression area = p A)
+            j = min(max(int(np.searchsorted(-a, -want)) - 1, 0), len(d) - 2)
+            # a(t) = a0 + t (4 am - 3 a0 - a1) + 2 t^2 (a0 + a1 - 2 am), t 0 .. 1 over the interval
+            q2, q1, q0 = 2.0 * (a[j] + a[j + 1] - 2.0 * am[j]), 4.0 * am[j] - 3.0 * a[j] - a[j + 1], a[j] - want
+            D = math.sqrt(max(q1 * q1 - 4.0 * q2 * q0, 0.0))
+            t = 2.0 * q0 / (-q1 + D) if (-q1 + D) > 0.0 else 0.0
+            r = above(d[j] + min(max(t, 0.0), 1.0) * (d[j + 1] - d[j]))
+            u, v = 2.0 * r[1], 2.0 * r[2]  # (int sigma x' dA: twice the tension side's, the whole's is 0)
+            x, y = c * u - s * v, s * u + c * v
+            out += [(2.0 * r[0] - A, x, -y), (A - 2.0 * r[0], -x, y)]
+    return np.array(out)
+
+
 def region_properties(loops: Sequence[np.ndarray], strips: int = 1600) -> SectionProps:
     """Exact A, centroid, I33, I22, I23 of the oriented loops (solids
     counter-clockwise, holes clockwise; loops do not overlap), the moduli, and the

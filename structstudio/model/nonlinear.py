@@ -340,7 +340,8 @@ class HingeProperty:
     show_acceptance: bool = True
     # (23 Dec 2026) interacting P-M hinges (dof "P-M2", "P-M3", "M2-M3", "IPMM" - ETABS's Interacting P-M2,
     # P-M3, M2-M3, P-M2-M3; CSI Analysis Reference Manual, Isotropic P-M2-M3 Hinge): the interaction surface
-    # ``pm_surface`` - "AISC H1" (H1-1a/b, phi 1), "ASCE 41-13 Eq 9-4" (one P-M plane), "ACI 318 phi 1" (the
+    # ``pm_surface`` - "AISC H1" (H1-1a/b, phi 1), "ASCE 41-13 Eq 9-4" (one P-M plane), "AISC 342-22" (Eq.
+    # C3-4), "Section plastic" (the steel section's fully plastic surface), "ACI 318 phi 1" (the
     # member's section and bars) or "User" (``pm_user_surface``: curves of (P, M2, M3), tension +); the
     # strengths from each member (``yield_from_member``: steel A Fye, Z Fye) or typed ``pm_strengths`` (Pc,
     # Pt, M2, M3 - all positive); ``pm_curves``: [{"P" (tension +), "angle" (deg, 0 = +M2, 90 = +M3),
@@ -423,7 +424,7 @@ class HingeProperty:
 
 
 _PAR_QUANTITY = {"sf_Pt": "force", "sf_Pc": "force", "sf_M2": "moment", "sf_M3": "moment", "dsf_Pt": "length",
-                 "dsf_Pc": "length", "capPU": "force", "capPL": "force", "capVU": "force", "capVL": "force"}
+                 "dsf_Pc": "length", "stiff_P": "force", "capPU": "force", "capPL": "force", "capVU": "force", "capVL": "force"}
 _AUTO_QUANTITY = {"fy": "stress", "fc": "stress", "My": "moment", "Py": "force", "V": "force", "d": "length"}
 
 

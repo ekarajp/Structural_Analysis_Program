@@ -88,6 +88,25 @@ def asce41_eq94(Pye: float, Mp: float, axis: str) -> List[Tuple[float, float, fl
     return pts
 
 
+def aisc342_c34(Pye: float, M2p: float, M3p: float, wide_flange: bool) -> List[Tuple[float, float, float]]:
+    """ANSI/AISC 342-22 C3.4a.2.a.1 with m = 1, kappa = 1: M3 / Mpce3(P) + M2 / Mpce2(P) <= 1 (Eq. C3-4, the yield
+    surface of the section: Commentary C3.4a.2.a.1), about the major axis Mpce = Mpe (1 - P / 2 Pye) under 0.2 Pye and
+    9/8 Mpe (1 - P / Pye) from there on (C3-5, C3-6); about the minor axis the same, or for wide-flange sections
+    Mpe (1 - P / 4 Pye) under 0.4 Pye and 3/2 Mpe (1 - P / Pye) (C3-7, C3-8); tension as compression.  Its vertices.
+
+    The surface is the convex polytope through them - Commentary Fig. C-C3.4.  For a wide flange C3-4 itself (straight
+    lines between the axes at each P) is up to 6 % inside it between 0.2 and 0.4 Pye with both moments; plastic flow
+    needs the convex one, and it stays inside the section's fully plastic surface (tests).  With the major axis's
+    curve for both (not wide-flange) it is AISC 360 H1-1."""
+    out = [(-Pye, 0.0, 0.0), (Pye, 0.0, 0.0)]
+    for s in (-1.0, 1.0):
+        for p, m3 in ((0.0, 1.0), (0.2, 0.9)):
+            out += [(s * p * Pye, 0.0, k * m3 * M3p) for k in (-1.0, 1.0)]
+        for p, m2 in ((0.0, 1.0), (0.4, 0.9)) if wide_flange else ((0.0, 1.0), (0.2, 0.9)):
+            out += [(s * p * Pye, k * m2 * M2p, 0.0) for k in (-1.0, 1.0)]
+    return out
+
+
 def aci_points(model, frame: str, factors=(1.0, 1.0), n_theta: int = 36, n_c: int = 30):
     """(points (P tension +, M2, M3) in N, N m; reference) of the nominal interaction surface (phi 1) of a
     concrete member's section and bars (design.interaction: ACI 318's rectangular block, eps_cu 0.003),
@@ -187,6 +206,7 @@ class CoupledHinge:
     _ROWS = {("P", "I"): (0, 1.0), ("P", "J"): (0, 1.0), ("M3", "I"): (1, -1.0), ("M3", "J"): (2, 1.0),
              ("M2", "I"): (3, 1.0), ("M2", "J"): (4, -1.0)}
     FLOOR = 0.02
+    _planes: List[int] = []  # (_project: the planes of the last closest point)
     eq_tol = 1e-6  # (the relative accuracy the hinge's forces are known to: the case's equilibrium tolerance)
 
     def __init__(self, dims: Sequence[str], end: str, surface: Surface, curves: Sequence[dict], kh: Sequence[float],
@@ -260,43 +280,79 @@ class CoupledHinge:
         return A * (scale / self.ref)[None, :], self.surface.b
 
     def _project(self, qtr, s, Kh):
+        """The point of the surface's polytope (size s) closest to the trial forces in the metric Kh^-1: (q, tangent
+        dq / d(Kh^-1 qtr), plastic?).
+
+        Goldfarb and Idnani's dual method (Math. Programming 27, 1983): from the trial the most violated plane is
+        brought in, multipliers kept >= 0 by dropping planes on the way; the distance grows at every step, so it
+        ends after finitely many and at the closest point.  (22 Dec 2026: the active-set loop before went round the
+        same planes until its limit - minutes a step on a surface of many planes, and a point short of the closest.)"""
         G, b = self._G(s)
-        active: List[int] = []
-        q = qtr.copy()
-        lam = np.zeros(0)
-        for _ in range(4 * len(b) + 10):
-            viol = G @ q - b
-            j = int(np.argmax(viol))
-            tol = 1e-12 * max(1.0, float(np.abs(b).max()))
-            if viol[j] <= tol:
-                if lam.size and np.any(lam < 0):
-                    active.pop(int(np.argmin(lam)))
-                else:
-                    break
-            elif j not in active:
-                active.append(j)
-                if len(active) > self.n:
-                    active.pop(0)
-            else:
+        Q = np.sqrt(np.asarray(Kh, float))
+        N = G * Q[None, :]
+        ln = np.sqrt((N * N).sum(axis=1))
+        ln[ln < 1e-300] = 1.0
+        N, d = N / ln[:, None], b / ln  # (unit normals in x = q / sqrt K: the distances are Euclidean)
+        x = np.asarray(qtr, float) / Q
+        tol = 1e-13 * max(float(np.abs(x).max()), float(np.abs(d).max()))
+        act: List[int] = []
+        u = np.zeros(0)
+        if self._planes and float(np.max(N @ x - d)) > tol:
+            # (the planes of the last answer, tried first: accepted only when they are this one's too)
+            B = N[self._planes].T
+            lam = np.linalg.solve(B.T @ B, B.T @ x - d[self._planes])
+            if lam.min() >= 0.0:
+                y = x - B @ lam
+                v = N @ y - d
+                v[self._planes] = -math.inf
+                if float(v.max()) <= tol:
+                    x, act, u = y, list(self._planes), lam
+        done = bool(act)
+        for _ in range(0 if done else 1000):
+            v = N @ x - d
+            v[act] = -math.inf
+            j = int(np.argmax(v))
+            if v[j] <= tol:
+                done = True
                 break
-            Ga = G[active]
-            M = Ga @ (Kh[:, None] * Ga.T)
-            try:
-                lam = np.linalg.solve(M, Ga @ qtr - b[active])
-            except np.linalg.LinAlgError:
-                lam = np.linalg.lstsq(M, Ga @ qtr - b[active], rcond=None)[0]
-            q = qtr - Kh * (Ga.T @ lam)
-        Ga = G[active] if active else np.zeros((0, self.n))
-        if active:
-            M = Ga @ (Kh[:, None] * Ga.T)
-            KG = Kh[:, None] * Ga.T
-            try:
-                Kt = np.diag(Kh) - KG @ np.linalg.solve(M, KG.T)
-            except np.linalg.LinAlgError:
-                Kt = np.diag(Kh) * 1e-6
-        else:
-            Kt = np.diag(Kh)
-        return q, Kt, bool(active)
+            n, up = N[j], 0.0
+            while True:
+                if act:
+                    B = N[act].T  # (3 x planes, independent)
+                    r = np.linalg.solve(B.T @ B, B.T @ n)
+                    z = n - B @ r
+                else:
+                    r, z = np.zeros(0), n
+                zz = float(z @ n)
+                t2 = float(n @ x - d[j]) / zz if zz > 1e-12 else math.inf
+                pos = np.nonzero(r > 1e-14)[0]
+                t1, k = math.inf, -1
+                if len(pos):
+                    q_ = u[pos] / r[pos]
+                    k = int(pos[int(np.argmin(q_))])
+                    t1 = max(float(q_.min()), 0.0)
+                t = min(t1, t2)
+                if not math.isfinite(t):  # (no such surface: it is closed about the origin)
+                    raise ElementNonConvergence(f"hinge {self.name}: no closest point on the interaction surface")
+                if math.isfinite(t2):
+                    x = x - t * z
+                u = u - t * r
+                up += t
+                if t2 <= t1:
+                    act.append(j)
+                    u = np.append(u, up)
+                    break
+                act.pop(k)
+                u = np.delete(u, k)
+        if not done:
+            raise ElementNonConvergence(f"hinge {self.name}: the closest point on the interaction surface did not settle")
+        if act:
+            self._planes = list(act)
+        if not act:
+            return np.array(qtr, float), np.diag(Kh), False
+        B = N[act].T
+        PT = np.eye(self.n) - B @ np.linalg.solve(B.T @ B, B.T)
+        return Q * x, Q[:, None] * PT * Q[None, :], True
 
     def series_k(self):
         """The hinge's elastic stiffness per component (large multiples of the member's)."""
@@ -344,6 +400,12 @@ class CoupledHinge:
         x = np.asarray(x, float)
         q, dep, ch, Kt = self._return(self.kh * (x - C["ep"]), self.kh)
         self.T = dict(C, x=x, q=q, ep=C["ep"] + dep, **ch)
+        self.T["K"] = Kt if ch else None
+        if not ch and C.get("K") is not None and np.array_equal(x, C["x"]):
+            # (22 Dec 2026) at rest where it yielded last: the first guess of a step takes it to yield on - from the
+            # elastic one Newton jumped between the planes of a many-sided surface (70 iterations a step); an
+            # unloading hinge is elastic from the second iteration
+            self.T["K"] = Kt = C["K"]
         return q, Kt + 1e-6 * np.diag(self.kh)  # (a floor: the solvers keep a tiny stiffness at a mechanism)
 
     def solve_block(self, Kb, qv):
@@ -438,6 +500,9 @@ PARAM_DEFAULTS = {
     "capPU": 0.0, "capPL": 0.0, "capVU": 0.0, "capVL": 0.0, "cap_dep": [],
     # (22 Dec 2026) the engineer's word that the values above were set for the section (Check Model asks until then)
     "checked": False,
+    # (22 Dec 2026) concrete, Use Yield Deformations: the gravity compression for the effective stiffness of ASCE
+    # 41-17 Table 10-5 (model units, compression +; 0: 0.3 Ec Ig)
+    "stiff_P": 0.0,
 }
 
 
@@ -746,7 +811,8 @@ class ParametricHinge(CoupledHinge):
     def reset(self):
         self.C = {"ep": np.zeros(3), "W": 0.0, "yield": None, "x": np.zeros(3), "q": np.zeros(3), "s": 1.0,
                   "alpha": np.zeros(3), "S": (1.0, 1.0), "lost": False, "lamC": 1.0, "failed": False,
-                  "kd": np.array(self.kh, float), "dpmax": np.zeros(3), "dm": 0.0, "ell": 0.0}
+                  "kd": np.array(self.kh, float), "dpmax": np.zeros(3), "dm": 0.0, "ell": 0.0, "drop": 0.0,
+                  "dc": self.par["dc"]}
         self.T = dict(self.C)
         self.max_def = self.min_def = 0.0
 
@@ -759,10 +825,89 @@ class ParametricHinge(CoupledHinge):
         """The hinge's elastic stiffness per component (large multiples of the member's)."""
         return self.C["kd"]
 
+    # ---- strength loss
+    def _loss(self, share):
+        """(c2, c3, D/C, D/B axial, D/B bending) at the ``share`` of the PU column."""
+        p = self.par
+        if p["loss"] != "dependent":
+            return p["c2"], p["c3"], p["dc"], p["dB_axial"], p["dB_bend"]
+        return tuple(p[l_] + share * (p[k] - p[l_]) for k, l_ in (("c2", "c2L"), ("c3", "c3L"), ("dc", "dcL"),
+                                                                 ("dB_axial", "dB_axial_L"), ("dB_bend", "dB_bend_L")))
+
+    def _share(self, q):
+        return table_share(-float(q[0]) / self.sf["Pc"], self.par["PL"], self.par["PU"], self.eq_tol, 1e-9)[0]
+
+    def _ell(self, ep, c2, c3):
+        return math.hypot(ep[1] / (c2 * self.dsf["M2"]), ep[2] / (c3 * self.dsf["M3"]))
+
     def _return(self, qtr, kd, tangent=True):
-        """The return from the trial forces ``qtr`` in the metric kd^-1: (q, plastic deformation increment, state
-        changes, tangent dq / d(kd^-1 qtr))."""
+        """As _surface_return, with the strength loss at the plastic deformations of this very state (22 Dec 2026;
+        before, the loss worked out when a step was accepted acted from the next step on: the curve depended on the
+        step's size).  One number tells the loss: ``drop``, 0 at C to 1 at D, never falling; the state's own drop
+        is the first root of drop(ep(drop)) = drop, bracketed.  Loss dependent on P: at the axial force the step starts
+        from (at this state's own the loss and the force feed each other: more than one answer, or none)."""
         C = self.C
+        base = self._surface_return(qtr, kd)
+        if self.par["loss"] == "none" or C["failed"] or not base[2]:
+            return base
+        return self._lose(qtr, kd, base, self._share(C["q"] if np.any(C["q"]) else base[0]), tangent)
+
+    def _lose(self, qtr, kd, base, sh, tangent=False):
+        """The state of ``qtr`` with the strength loss at the share ``sh`` of the PU column; ``base``: the state
+        without more loss."""
+        C = self.C
+        q, dep, ch, Kt = base
+        ch = dict(ch)
+        c2, c3, dc, dbA, dbM = self._loss(sh)
+        ell = self._ell(C["ep"] + dep, c2, c3)
+        if not C["lost"] and ell < 1.0:
+            ch.update(ell=ell, dc=dc)
+            return q, dep, ch, Kt
+        lam = C["lamC"] if C["lost"] else max(self.gauge(q, C["S"]), 1.0)
+
+        def sizes(d):
+            return max(lam + (dbA - lam) * d, self.FLOOR), max(lam + (dbM - lam) * d, self.FLOOR)
+
+        def at(d):
+            r = self._surface_return(qtr, kd, sizes(d), True)
+            e = self._ell(C["ep"] + r[1], c2, c3)
+            return min(max((e - 1.0) / max(dc - 1.0, 1e-9), 0.0), 1.0) - d, r, e
+        d0 = d = C["drop"]
+        g0, r, e = at(d0)
+        if g0 > 0.0:
+            lo, hi, ghi = d0, 1.0, 0.0
+            for k in range(1, 9):  # (the first root: a loss steeper than the member would give more than one)
+                v = d0 + (1.0 - d0) * k / 8.0
+                gv = at(v)[0]
+                if gv <= 0.0:
+                    hi, ghi = v, gv
+                    break
+                lo = v
+            d = hi if ghi == 0.0 else brentq(lambda v: at(v)[0], lo, hi, xtol=1e-15, rtol=8.9e-16, maxiter=200)
+            _g, r, e = at(d)
+        q, dep, ch2, Kt = r
+        ch2 = dict({"alpha": np.zeros(3)}, **ch2)
+        ch2.update(lost=True, lamC=lam, S=sizes(d), drop=d, ell=e, dc=dc)
+        if "yield" in ch:
+            ch2["yield"] = ch["yield"]
+        if tangent and d0 < d < 1.0 and dc > 1.0:
+            # dq = Kt dx + v dd, dd = w . dep, dep = dx - dq / kd (kd: this metric)
+            h = 1e-6 * (1.0 if d < 0.5 else -1.0)
+            v = (self._surface_return(qtr, kd, sizes(d + h), True)[0] - q) / h
+            ep = C["ep"] + dep
+            w = np.array([0.0, ep[1] / (c2 * self.dsf["M2"]) ** 2, ep[2] / (c3 * self.dsf["M3"]) ** 2]) / (e * (dc - 1.0))
+            den = 1.0 + float(w @ (v / kd))
+            if abs(den) > 1e-6:
+                Kt = Kt + np.outer(v, w - Kt.T @ (w / kd)) / den
+        return q, dep, ch2, Kt
+
+    def _surface_return(self, qtr, kd, sizes=None, lost=False):
+        """The return from the trial forces ``qtr`` in the metric kd^-1: (q, plastic deformation increment, state
+        changes, tangent dq / d(kd^-1 qtr)); ``sizes``: the surface at these strength sizes (``lost``: elastic -
+        perfectly plastic about the origin)."""
+        C = self.C
+        if lost:
+            C = dict(C, S=sizes, lost=True, alpha=np.zeros(3))
         S = (self.FLOOR, self.FLOOR) if C["failed"] else C["S"]
         u = 1.0 if C["lost"] else self.u
         alpha = C["alpha"]
@@ -826,27 +971,6 @@ class ParametricHinge(CoupledHinge):
         dsf = self.dsf
         dep = np.abs(ep)
         T["dpmax"] = np.maximum(self.C["dpmax"], dep)
-        # strength loss (bending deformations only)
-        if p["loss"] != "none" and not T["failed"]:
-            c2, c3, dc, dbA, dbM = p["c2"], p["c3"], p["dc"], p["dB_axial"], p["dB_bend"]
-            if p["loss"] == "dependent":
-                Pc_ratio = -float(T["q"][0]) / self.sf["Pc"]
-                t = table_share(Pc_ratio, p["PL"], p["PU"], self.eq_tol, 1e-9)[0]
-                c2 = p["c2L"] + t * (p["c2"] - p["c2L"])
-                c3 = p["c3L"] + t * (p["c3"] - p["c3L"])
-                dc = p["dcL"] + t * (p["dc"] - p["dcL"])
-                dbA = p["dB_axial_L"] + t * (p["dB_axial"] - p["dB_axial_L"])
-                dbM = p["dB_bend_L"] + t * (p["dB_bend"] - p["dB_bend_L"])
-            ell = math.hypot(ep[1] / (c2 * dsf["M2"]), ep[2] / (c3 * dsf["M3"]))
-            T["ell"] = ell
-            if ell >= 1.0:
-                if not T["lost"]:
-                    T["lamC"] = max(self.gauge(T["q"], T["S"]), 1.0)
-                    T["lost"] = True
-                    T["alpha"] = np.zeros(3)
-                tt = min((ell - 1.0) / max(dc - 1.0, 1e-12), 1.0)
-                lam = T["lamC"]
-                T["S"] = (max(lam + (dbA - lam) * tt, self.FLOOR), max(lam + (dbM - lam) * tt, self.FLOOR))
         ellE = math.hypot(ep[1] / (p["e2"] * dsf["M2"]), ep[2] / (p["e3"] * dsf["M3"]))
         if ellE >= 1.0 or ep[0] >= p["eT"] * dsf["Pt"] or ep[0] <= -p["eC"] * dsf["Pc"]:
             T["failed"] = True
@@ -930,13 +1054,12 @@ class ParametricHinge(CoupledHinge):
 
     def state_and_performance(self):
         T = self.C
-        p = self.par
         if T["failed"]:
             state = ">E"
         elif not np.any(np.abs(T["ep"]) > 1e-15):
             state = "A to B"
         elif T["lost"]:
-            state = "C to D" if T["ell"] < p["dc"] else "D to E"
+            state = "C to D" if T["drop"] < 1.0 else "D to E"
         else:
             state = "B to C"
         d = self.demand(T)
