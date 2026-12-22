@@ -916,7 +916,8 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   columns ASCE 41-17 Eq. 10-3 with k_nl 0.7 and the gravity N; of beams Vc + Vs with the ties' share of 10.3.4 (low ductility
   demand: with a plastic hinge at the same place Vc may be less - ACI 318 Chapter 18 - to be checked by hand).
 - Force-controlled hinges have no loops: rigid until the strength whatever the hysteresis stored (23 Dec 2026; before, with
-  Isotropic or Takeda they lost their force in the first step). Interacting ones: the surface x the capacity factor;
+  Isotropic or Takeda they lost their force in the first step, with Pivot at half the strength; files before schema 2.16 with
+  such hinges say so when opened). Interacting ones: the surface x the capacity factor;
   Demand / capacity: the share of it with all components grown together; lost: every component (a thousandth stays).
 - Surfaces "ASCE 41-17 Eq 9-7" (about each axis; straight between the axes at each P, Eq. 9-10 and 9-11 with m 1) and "By
   material" (concrete ACI 318 phi 1, steel AISC 342-22 C3-4, each member's own strengths).

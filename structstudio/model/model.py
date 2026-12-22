@@ -37,7 +37,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.15"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.16"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -67,6 +67,8 @@ SCHEMA_VERSION = "2.15"  # 2.1: area loads are load panels made from the areas (
 # 2.15: a relative hinge length is of the clear length (HingeProperty.curve_length_of "clear"); files before: of the
 #   length joint to joint, kept so until changed in the property; Frame.hinge_negative_stiffness None (no limit but in
 #   time histories) - files before kept 0.1, which static cases did not use
+# 2.16: typed fibers and the lower-bound strength of a hinge (HingeProperty.fibers / lower_bound), force-controlled
+#   interacting hinges (an earlier program refuses such a file rather than read it without them)
 
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
@@ -2373,6 +2375,9 @@ class Model:
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 15):
             from .nonlinear import read_older_hinges
             m.older_hinges = read_older_hinges(m)
+        if _version_tuple(data.get("schema_version", "1.0")) < (2, 16):
+            from .nonlinear import read_older_force_hinges
+            m.older_hinges += read_older_force_hinges(m)
         m.migrated_rebar_sections = []
         if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
             from .reinforcement import migrate_beam_sections

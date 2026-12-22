@@ -152,11 +152,12 @@ def test_a_member_loses_its_shear_at_its_strength():
     assert row["State"] == ">E" and row["Performance"] == ">CP" and row["Demand/Capacity"] == 1.0
 
 
-@pytest.mark.parametrize("hysteresis", ["Isotropic", "Kinematic", "Takeda", "Pivot"])
+@pytest.mark.parametrize("hysteresis", ["Isotropic", "Kinematic", "Takeda", "Pivot", "Degrading", "Concrete",
+                                        "BRB Hardening", "Elastic"])
 @pytest.mark.parametrize("sign", [1.0, -1.0])
 @pytest.mark.parametrize("lose", [True, False])
 def test_a_force_controlled_hinge_holds_until_its_strength(hysteresis, sign, lose):
-    """Before: with the Isotropic (the starting one) or Takeda hysteresis it lost its force in the first step.  Its two sides
+    """Before: with the Isotropic (the starting one) or Takeda hysteresis it lost its force in the first step, with Pivot at half.  Its two sides
     apart: 40 kN one way, 60 kN the other; 3 E I / L^3 = 403.4 kN/m."""
     p = HingeProperty("H", "V2", [(0.0, 1.0)], force_sf=1.0, max_force=40.0, max_force_neg=60.0, behavior="brittle",
                       lose_at_max=lose, acceptance=(0.5, 0.8, 1.0), hysteresis=hysteresis)
@@ -172,6 +173,18 @@ def test_a_force_controlled_hinge_holds_until_its_strength(hysteresis, sign, los
                                                                          rel=0.02)
     assert max(F for _d, F in c) <= lim * (1 + 1e-6) and bool(c[-1][1] < 1e-3) is lose
     assert all(F < 1e-3 for d, F in over if d > over[0][0] + 1e-9)  # (where it fails: released there, in stages)
+
+
+def test_a_file_of_before_says_which_of_its_force_controlled_hinges_were_wrong():
+    m = _mixed()
+    for n, h, b in (("A", "Isotropic", "brittle"), ("B", "Kinematic", "brittle"), ("C", "Takeda", "ductile"),
+                    ("D", "Pivot", "brittle"), ("E", "Takeda", "brittle")):
+        m.hinge_properties[n] = HingeProperty(n, "V2", [(0.0, 1.0)], force_sf=1.0, max_force=40.0, behavior=b, hysteresis=h)
+    m.frames["B0"].hinges = [FrameHingeAssignment(n, 0.0) for n in "ABCD"]  # (E is on no frame)
+    d = m.to_dict()
+    assert d["schema_version"] == "2.16" and Model.from_dict(d).older_hinges == []
+    said = [t for t in Model.from_dict({**d, "schema_version": "2.15"}).older_hinges if "Force-controlled" in t]
+    assert said == ["Force-controlled hinges failed too early in earlier versions - run the analysis again: A, D"]
 
 
 def test_the_window_keeps_a_strength_from_the_member(app):

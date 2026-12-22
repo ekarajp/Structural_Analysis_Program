@@ -489,6 +489,19 @@ def read_older_hinges(model) -> List[str]:
     return out
 
 
+def read_older_force_hinges(model) -> List[str]:
+    """A file of before schema 2.16 (23 Dec 2026): its force-controlled hinges whose results were wrong, to be told when it
+    is opened - with Isotropic and Takeda they failed in the first step (Takeda, staying elastic: far over the strength),
+    with Pivot at half the strength."""
+    used = {h.property for f in model.frames.values() for h in f.hinges or ()}
+    bad = [p.name for p in model.hinge_properties.values() if p.name in used and p.behavior == "brittle" and not p.auto and
+           (p.hysteresis or "").lower() in ("isotropic", "takeda", "pivot")]
+    if not bad:
+        return []
+    return [f"Force-controlled hinges failed too early in earlier versions - run the analysis again: {', '.join(bad[:6])}"
+            + (" ..." if len(bad) > 6 else "")]
+
+
 @dataclass
 class FrameHingeAssignment:
     """A hinge on a frame (Assign > Frame > Hinges).  22 Dec 2026 (Codex's ETABS 21.1 check: ETABS
