@@ -493,7 +493,7 @@ def test_h07_headers_and_graph_name_the_quantities(app, pushed):
     cols = [d.table.horizontalHeaderItem(i).text() for i in range(d.table.columnCount())]
     # (22 Dec 2026) the generated name and the place (From I) before them; the title adds the name, the
     # case and step, and the State and Status there
-    assert cols[3] == "DOF" and cols[1:3] == ["Name", "Property"] and cols[6:9] == ["Rotation (rad)", "Plastic (rad)",
+    assert cols[3] == "Type" and cols[1:3] == ["Name", "Property"] and cols[6:9] == ["Rotation (rad)", "Plastic (rad)",
                                                                                     "Moment (kN-m)"]
     r = d.rows[d.table.currentRow()]
     assert d.plot.title.startswith(f"{r['Frame']} / {r['Hinge']} / {r['DOF']} / {r['End']} \u00b7 {r['Name']} \u00b7 ")

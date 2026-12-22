@@ -76,16 +76,17 @@ def test_define_window_hinge_length_rule(app):  # noqa: F811
     d = HG.HingePropertiesDialog(Document(m))
     assert not d.fgroup.isHidden()
     d.f_rule.setCurrentIndex(d.f_rule.findData("PCK2007"))
-    assert not d.f_lp.isEnabled() and d.f_fye.isEnabled()
+    # (22 Dec 2026, changed on purpose - owner: no clutter; what a rule does not use is not shown, was greyed)
+    assert d.f_lp.isHidden() and not d.f_fye.isHidden()
     d.f_lc.setValue(0.5)
     d.f_fye.setValue(1.1)
     d._store()
     p = d.props["F"]
     assert p.hinge_length_rule == "PCK2007" and p.lc_ratio == 0.5 and p.fye_ratio == 1.1
     d.f_rule.setCurrentIndex(d.f_rule.findData("PP1992"))
-    assert not d.f_fye.isEnabled() and d.f_lc.isEnabled()
+    assert d.f_fye.isHidden() and not d.f_lc.isHidden()
     d.f_rule.setCurrentIndex(d.f_rule.findData(""))
-    assert d.f_lp.isEnabled() and not d.f_lc.isEnabled()
+    assert not d.f_lp.isHidden() and d.f_lc.isHidden()
 
 
 def test_save_open_keeps_the_rule():

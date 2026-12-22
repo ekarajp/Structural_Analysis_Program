@@ -309,12 +309,13 @@ def generated_hinges(model) -> List[dict]:
     """The hinges whose yield force comes from their member, per frame and place (what the
     analysis will use): [{frame, property, place, dof, My+, My- (model units) or error}]."""
     from types import SimpleNamespace
+    from .hinge_limits import assigned
     out = []
     cache = SimpleNamespace()  # (the gravity analysis, once)
     fM = model.units.factor("moment")
     for fname, fr in model.frames.items():
         for k, asg in enumerate(fr.hinges):
-            hp = model.hinge_properties.get(asg.property)
+            hp = assigned(model, asg)
             if hp is None or not getattr(hp, "yield_from_member", False):
                 continue
             end = "I" if asg.relative_distance <= 0.5 else "J"
@@ -453,7 +454,7 @@ class AutoOptions:
     beam_v_value: float = 0.0  # (model units, as every force here)
     beam_rho: Optional[float] = None
     beam_conforming: str = "auto"
-    beam_condition: str = "auto"  # "auto" (i or ii) | "iii" | "iv"
+    beam_condition: str = "auto"  # "auto" (i or ii) | "i" .. "iv"
     # columns, concrete and steel: P (compression +) of the yield moments and, concrete 41-17, NUD with the lateral
     # forces ("same": P); the shear as V2 (for M3) and V3 (for M2), or the ratio VyE / VCol0E (41-17), Vp / Vo (41-13)
     col_p: str = "auto"
@@ -471,6 +472,7 @@ class AutoOptions:
     col_condition: str = "auto"  # 41-13: "auto" | "i" .. "iv"; 41-17: "iv" = development or splicing
     # which hinges a column gets: "M2+M3" (two, apart) | "M2" | "M3" | "P-M2" | "P-M3" | "M2-M3" | "P-M2-M3"
     col_dofs: str = "M2+M3"
+    steel_dofs: str = ""  # steel columns' own choice with ``steel_standard`` ("": col_dofs)
     # a steel column with P too large for the table (flexure force controlled): "none" | "elastic" | "drop"
     steel_force: str = "none"
     # all: where (``ends`` both / I / J, ``offset`` x the clear length from the face), after E ("drop" / "keep"), the
@@ -491,8 +493,9 @@ class AutoOptions:
         """The first choices (ASCE 41-17, AISC 342-22) with nothing of the tables changed: the hinges then follow the
         model (hinge_limits.recommended)."""
         own = {k for k in self.changed() if not k.startswith(("en_", "brace_", "brb"))}
-        return self.standard == "ASCE 41-17" and self.steel_standard == AISC_342 and not own - {
-            "standard", "steel_standard", "replace", "ends", "offset"}
+        return self.standard == "ASCE 41-17" and self.steel_standard == AISC_342 and self.col_dofs == "P-M2-M3" and \
+            self.steel_dofs == PARAMETRIC and not own - {"standard", "steel_standard", "replace", "ends", "offset", "col_dofs",
+                                                         "steel_dofs"}
 
     def changed(self) -> Dict[str, Any]:
         """The options that are not as they start (kept with the hinges, so the window opens on them again)."""
@@ -547,6 +550,7 @@ class AutoHinge:
     hardening: Optional[Tuple[float, float]] = None
     other: Optional["AutoHinge"] = None  # (22 Dec 2026) an interacting hinge: its M2 values (this: M3)
     p_cut: float = 0.0  # the axial force the strengths are for (N, compression +), whether My follows P or not
+    used: Dict[str, Any] = field(default_factory=dict, repr=False)  # what went into the table row (SI; hinge_limits.INPUTS)
 
 
 @dataclass
@@ -756,6 +760,10 @@ def _parametric(model, cols, opt: "AutoOptions", rep: "AutoReport") -> None:
         rep.given[f] = [name]
     if cols:
         rep.notes.append("parametric columns: concrete by ASCE 41-17, steel by AISC 342-22, each member's own values")
+        unused = [w for k, w in (("ultimate", "C / B"), ("after_e", "after E"), ("steel_force", "P too large")) if
+                  k in opt.changed()]
+        if unused:
+            rep.notes.append("not used by the parametric columns: " + ", ".join(unused))
 
 
 def places(opt) -> List[Tuple[str, float]]:
@@ -773,7 +781,14 @@ def _two_standards(model, frames, opt: "AutoOptions", grav) -> "AutoReport":
     for fs, std in (([f for f in fr if f not in steel], opt.standard), (steel, opt.steel_standard)):
         if not fs:
             continue
-        r = auto_hinges(model, fs, dataclasses.replace(opt, standard=std, steel_standard=""), grav)
+        dofs = opt.col_dofs
+        if fs is steel:
+            # (the parametric steel hinge takes AISC 342-22's values: with another standard the plain one)
+            dofs = opt.steel_dofs or dofs
+            dofs = "P-M2-M3" if dofs == PARAMETRIC and std != AISC_342 else dofs
+        elif dofs == PARAMETRIC and std != "ASCE 41-17":
+            dofs = "P-M2-M3"
+        r = auto_hinges(model, fs, dataclasses.replace(opt, standard=std, steel_standard="", col_dofs=dofs), grav)
         rep.hinges += r.hinges
         rep.skipped += r.skipped
         rep.partial += r.partial
@@ -1029,6 +1044,9 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
                 Vs, s_d = 0.0, math.inf
                 notes.append("no stirrups at this end")
             shear_ctrl = V > Vc + Vs
+            if opt.beam_condition in ("i", "ii") and shear_ctrl != (opt.beam_condition == "ii"):
+                notes.append(f"condition {opt.beam_condition} chosen (the program finds {'ii, shear' if shear_ctrl else 'i, flexure'})")
+                shear_ctrl = opt.beam_condition == "ii"
             conforming = tie is not None and s_d <= 1.0 / 3.0 + 1e-9 and Vs >= 0.75 * V
             if opt.beam_conforming in ("yes", "no") and conforming != (opt.beam_conforming == "yes"):
                 notes.append(f"stirrups taken as {'' if not conforming else 'not '}conforming, as chosen (the program "
@@ -1042,11 +1060,12 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
                     notes.append(str(exc))
                 if chosen and shear_ctrl:
                     notes.append("the program finds condition ii (shear) too: the smaller values are to be used (note b)")
-            out = []
+            out, rhos = [], []
             for sign, (As, Asp, dd) in (("+", (As_b, As_t, d_pos)), ("-", (As_t, As_b, d_neg))):
                 rr = (As - Asp) / (b * dd) / rb if rb > 0 and dd > 0 else 0.0
                 if opt.beam_rho is not None:
                     rr = opt.beam_rho
+                rhos.append(rr)
                 if chosen:
                     vals, row = chosen
                 elif asce:
@@ -1064,7 +1083,10 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
                                         out[0][1] + " | negative: " + out[1][1], notes,
                                         strength=(opt.fc_factor, opt.fy_factor), source=asce or SOURCE,
                                         info={"standard": asce or SOURCE, "member": "beam", "primary": opt.primary,
-                                              "factors": [opt.fc_factor, opt.fy_factor]}))
+                                              "factors": [opt.fc_factor, opt.fy_factor]},
+                                        used={"rho": tuple(rhos), "stirrups": "yes" if conforming else "no", "V": V,
+                                              "beam_condition": opt.beam_condition if chosen else
+                                              "ii" if shear_ctrl else "i"}))
     for f in cols:
         sec, mat = fs_of(f)
         try:
@@ -1144,7 +1166,7 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
             shear_ctrl = Vp > Vn
             hoops = sp > 0 and sp <= d / 3 + 1e-9 and Vs >= 0.75 * Vp
             p_ratio = P / (Ag * cs.fc) if cs.fc > 0 else 0.0
-            extra = []
+            extra, used = [], {}
             if asce == "ASCE 41-06":
                 Ast = sum(b_[2] for b_ in cs.bars)
                 po = A41.po_aci(cs.fc, Ag, Ast, cs.fy)
@@ -1160,6 +1182,8 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
                 v0 = A41.vcol0_17(av, fyt, d, s, cs.fc, lu / (2 * d), nud, Ag) if sp == s else \
                     A41.vcol0_17(av * sp / s if s > 0 else av, fyt, d, sp, cs.fc, lu / (2 * d), nud, Ag)
                 n_ud = nud / (Ag * cs.fc) if cs.fc > 0 else 0.0
+                used = {"P": P, "NUD": nud, "ratio": ratio if ratio is not None else Vp / v0 if v0 > 0 else None,
+                        "rho_t": rho_t, "s_d": sp / d if d > 0 else None}
                 try:
                     vals, row = A41.column_params_17(n_ud, rho_t, ratio if ratio is not None else Vp / v0 if v0 > 0
                                                      else math.inf, cs.fc, fyt, spiral, opt.asce_detail == "135")
@@ -1197,7 +1221,7 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
                                             strength=(opt.fc_factor, opt.fy_factor), source=asce or SOURCE,
                                             info={"standard": asce or SOURCE, "member": "column",
                                                   "primary": opt.primary,
-                                                  "factors": [opt.fc_factor, opt.fy_factor]}))
+                                                  "factors": [opt.fc_factor, opt.fy_factor]}, used=used))
     if asce:
         rep.notes.append(f"{asce} ({A41.TABLES[asce]}): expected strength = specified x the factors given "
                          f"(Table {'6-4' if asce.endswith('06') else '10-1'}: 1.50 f'c, 1.25 fy from lower-bound "

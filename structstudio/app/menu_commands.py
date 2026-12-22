@@ -121,6 +121,7 @@ class MenuCommandsMixin:
             "assign.frame_axes": lambda: self._assign_angle("frame"),
             "assign.output_stations": self.assign_output_stations,
             "assign.tc_limits": self.assign_tc_limits,
+            "assign.hinge_overwrites": self.assign_hinge_overwrites,
             "assign.frame_mass": lambda: self._assign_number("frame", "mass_per_length", "Frame Additional Mass",
                                                              "Mass per unit length"),
             "assign.frame_pier": lambda: self._assign_label("frame", "pier"),
@@ -2294,6 +2295,17 @@ class MenuCommandsMixin:
                              ("t", "Tension limit (blank = none)", f.tension_limit, {"optional": True, "item": "force"}),
                              ("c", "Compression limit (blank = none)", f.compression_limit,
                               {"optional": True, "item": "force"})])
+
+    def assign_hinge_overwrites(self):
+        """Assign > Frame > Hinge Overwrites (22 Dec 2026).  No subdivision: a hinge here is inside its element, anywhere
+        along it."""
+        self.assign_form("frame.hinge_overwrites", "Frame Hinge Overwrites", ("frame",),
+                         lambda names, v: C.assign(self.doc, "frame", names, hinge_no_drop=v["no_drop"],
+                                                   hinge_negative_stiffness=v["ratio"]),
+                         fields=lambda f: [
+                             ("no_drop", "Hinges never lose strength (not fiber hinges)", bool(f.hinge_no_drop)),
+                             ("ratio", "Steepest loss / member stiffness (0.1)", float(f.hinge_negative_stiffness),
+                              {"min": 0.001, "max": 1.0})])
 
     def assign_frame_mesh(self):
         from ..model.objects import MAX_FRAME_MESH_SEGMENTS

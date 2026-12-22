@@ -327,11 +327,14 @@ def test_the_single_hinge_window(app):
     d = HingePropertiesDialog(Document(m), None, edit="Q", props=m.hinge_properties)
     try:
         d.source.setCurrentIndex(d.source.findData(HD.MEMBER_SECTION))
+        # (22 Dec 2026, changed on purpose - owner: Lb / L is of steel members; the curve in place of a sentence)
+        d.material = ""
+        d._shown()
         assert not d.t_cap.isHidden() and not d.t_lb.isHidden() and d.t_member.isHidden() and d.t_expr.isHidden()
         d.t_lb.setValue(0.5)
         p = d.props["Q"]
         assert p.table["standard"] == HD.MEMBER_SECTION and p.table["lb_ratio"] == 0.5 and p.table["cap_table"]
-        assert p.yield_from_member and "gravity P" in d.t_row.text()
+        assert p.yield_from_member and not d.shape.isHidden() and d.shape.plot.series and d.t_row.text() == ""
         d.source.setCurrentIndex(d.source.findData(HD.MEMBER_TABLE))
         assert d.t_cap.isHidden() and d._kind_text(p).endswith(HD.MEMBER_TABLE)
         d.source.setCurrentIndex(d.source.findData("user"))
@@ -388,8 +391,10 @@ def test_recommended_hinges_by_material_and_use():
     m = _portal()
     props, given, none = HL.recommended(m, list(m.frames))
     assert none == {} and given["B0"] == ["Concrete Beam"]
-    assert given["C0"] == ["Concrete Column M3", "Concrete Column M2"]
-    assert all(p.pm_interaction for n, p in props.items() if "Column" in n)
+    # (22 Dec 2026, changed on purpose - owner: columns P-M2-M3; were M3 and M2 following P)
+    assert given["C0"] == ["Concrete Column"]
+    p = props["Concrete Column"]
+    assert p.dof == "IPMM" and p.pm_surface == "ACI 318 phi 1" and p.table["standard"] == HD.MEMBER_TABLE
     m2 = _steel_column(300.0)
     props, given, none = HL.recommended(m2, ["C"])
     # (a free end: one curvature; nothing said of bracing: held at the ends only, Cb 1)
@@ -450,7 +455,7 @@ def test_assign_auto_two_buttons(app, monkeypatch):
     assert d.result() == QtWidgets.QDialog.Accepted
     m = doc.model
     assert [h.property for h in m.frames["B0"].hinges] == ["Concrete Beam"] * 2
-    assert len(m.frames["C0"].hinges) == 4 and m.frames["C6"].hinges == [] and said[0][0] == "C6"
+    assert len(m.frames["C0"].hinges) == 2 and m.frames["C6"].hinges == [] and said[0][0] == "C6"
     assert not any(r["error"] for r in _generated(m))
     from structstudio.engine.nonlinear.hinge_place import member_value_issues, start_value_issues
     assert member_value_issues(m) == [] and start_value_issues(m) == []
@@ -460,9 +465,12 @@ def test_new_property_opens_on_a_ready_one(app):
     from structstudio.app.hinge_dialogs import HingeDefaultsDialog, default_hinge
     d = HingeDefaultsDialog()
     try:
-        assert d.concrete.isChecked() and d.choice() == "asce4117" and len(d.ready()) == 3
+        # (22 Dec 2026, changed on purpose - owner: one property, of the member and type picked)
+        assert d.concrete.isChecked() and d.choice() == "asce4117" and d.make().dof == "M3"
         d.steel.setChecked(True)
-        assert d.choice() == "aisc342" and {p.dof for p in d.ready().values()} == {"M3", "PARS"}
+        assert d.choice() == "aisc342" and d.make().dof == "M3"
+        d.member.setCurrentText("Column")
+        assert d.make().dof == "PARS"
         for kind, surface in (("aisc342", "AISC 342-22"), ("asce4117", "ACI 318 phi 1")):
             for dof in ("M3", "IPMM"):
                 p = default_hinge("N", kind, dof)
@@ -480,7 +488,7 @@ def test_forms_open_simple(app):
     w = ParametricHingeDialog(Document(m), None, "P", m.hinge_properties)
     a = AutoHingesDialog(Document(_portal()))
     try:
-        assert w.tabs.isHidden() and "Ready to use" in w.about.text() and w.w["limits"].currentData() == "table"
+        assert w.tabs.isHidden() and w.about.isHidden() and w.w["limits"].currentData() == "table"
         w.accept()
         assert m.hinge_properties["P"].par["limits"] == "table"
         w.w["limits"].setCurrentIndex(w.w["limits"].findData("typed"))
@@ -549,13 +557,13 @@ def test_auto_hinges_first_choice_does_concrete_steel_and_cases(app, monkeypatch
     m = doc.model
     got = {f: {h.property for h in fr.hinges} for f, fr in m.frames.items()}
     assert got["SB"] == {"Steel Beam"} and got["SC"] == {"Steel Column"}
-    assert got["B0"] == {"Concrete Beam"} and got["C0"] == {"Concrete Column M3", "Concrete Column M2"}
+    assert got["B0"] == {"Concrete Beam"} and got["C0"] == {"Concrete Column"}
     assert m.load_cases["NLGRAV"].loads == HD.gravity_case_loads(m, "ASCE 41-17") and "PUSH+X" in m.load_cases
     assert member_value_issues(m) == []
     assert seen[0].table.rowCount() == 2 * 1 + 2 * 1 + 4 + 2 * 4  # (SB, B0: M3; SC, C0, C6: M3 and M2; two ends)
     # (made again: the same, not twice)
     HG.AutoHingesDialog(doc).accept()
-    assert [len(doc.model.frames[f].hinges) for f in ("SB", "SC", "B0", "C0")] == [2, 2, 2, 4]
+    assert [len(doc.model.frames[f].hinges) for f in ("SB", "SC", "B0", "C0")] == [2, 2, 2, 2]
 
 
 def test_recommended_steel_beam_unbraced_is_not_taken_as_braced():

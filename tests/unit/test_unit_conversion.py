@@ -44,7 +44,7 @@ DIMENSIONLESS = {
     "DeckData": {"defl_total", "strand_gamma_p", "strand_fpi", "losses"},  # ratios, a percentage
     "SpanRebar": {"end_zone", "support_zone"},  # fractions of the span (a beam's own bars, 2026-12-09)
     "ComboItem": {"scale"},
-    "Frame": {"angle", "rigid_factor", "auto_end_offsets", "display_cardinal",
+    "Frame": {"hinge_negative_stiffness", "angle", "rigid_factor", "auto_end_offsets", "display_cardinal",
               "real_axis"},  # (joint names and flags only; its lengths are real_axis_offset_i / _j)
     "FrameHingeAssignment": {"relative_distance"},
     "FrameModifiers": {"A", "As2", "As3", "J", "I22", "I33", "mass", "weight"},

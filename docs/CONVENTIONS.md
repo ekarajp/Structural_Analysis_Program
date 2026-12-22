@@ -574,7 +574,7 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
     acceptance criteria; brittle: its maximum force); that frame's hinge uses it on the list's OK
     (one undo step). No longer from a table, the member or P-M (said in `source_info`); the
     pushover is unchanged (tested).
-- Assign > Frame > Auto Hinges (DPT 1303-57, EN 1998-3, ASCE 41) (the frames picked, or all) makes RC hinges from the
+- Assign > Frame > Auto Hinges (the frames picked, or all) makes RC hinges from the
   bars the members carry:
   - beams: M3 at both ends, Mn+ and Mn- of the section (phi 1, 7.2.2.2) at specified strength x the
     factors given (default 1.0); parameters a, b, c and IO / LS / CP from Table 7.3-1 by
@@ -866,17 +866,33 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   (`cap_table`): C, IO, LS, CP not over the table's, E and the residual the table's; no table row: all strength lost at C,
   with a warning. Lap splices and loss in cycles are not in it.
 - Hinges ready with the first choices (22 Dec 2026, owner: usable without knowing hinges; `hinge_limits.recommended`):
-  concrete ASCE 41-17, steel AISC 342-22. Beams M3; concrete columns M3 and M2 with My following P; steel columns
-  parametric P-M2-M3 on Eq. C3-4; braces ASCE 41-17 (Auto Hinges only). Values by the table, on the safe side of what is
+  concrete ASCE 41-17, steel AISC 342-22. Beams M3; concrete columns P-M2-M3 on the ACI 318 surface (phi 1); steel
+  columns parametric P-M2-M3 on Eq. C3-4; braces ASCE 41-17 (Auto Hinges only). Values by the table, on the safe side of what is
   not known: Lb = L; a free end bends in one curvature (LC = L, Cb 1). Gravity case QD + 0.25 QL + QS. Strengths are the
   materials' own (steel without Fye: 1.10 fy). Check Model, before each run: HINGE_VALUES (error: what a member lacks) and
   NO_HINGE (warning: members left elastic in the push).
 - Define makes properties, Assign puts them on members (owner). Define > Frame Hinges > Add New Property: the material,
-  its standard, beams and columns - OK and they are in the list, ready; Adjust the values, or Modify/Show later. DPT
+  its standard, the member, the type (beams M3, columns P-M2-M3 first), the name - OK and it is in the list, ready; Adjust
+  the values, or Modify/Show later. A material shows its own standards only. DPT
   1303-57, ATC-40 and FEMA 273 there are one row for every member, and the window says so. Assign > Frame > Hinges: a
   property, or Auto (Auto Hinges for the frames picked). Auto Hinges: a standard for concrete and one for steel. With the
   first of each and no input changed the hinges are shared properties that follow the model (`AutoOptions.is_plain`); else
   one for each member end. A property the user has changed is kept: the new one gets a number.
+- Define holds the rule, Assign what is of the member (owner, 22 Dec 2026). A property by a standard shows the shape of its
+  curve and its tables, no member's number. Assign > Frame > Hinges > Values: the curve on each frame picked
+  (`hinge_limits.member_curve`: the one the analysis builds, tested against it) and what goes into its table row, the
+  program's or typed for the frames picked - kept in `FrameHingeAssignment.inputs` (`hinge_limits.INPUTS`: P for all; V, rho,
+  stirrups, condition of beams; NUD, VyE / VCol0E, rho_t, s / d, hoops, development of columns; K, Lb of steel; LC), never in
+  the property; every reader takes the property through `hinge_limits.assigned`. Edit as User-defined there: a new property
+  with that curve as typed points, My still the member's.
+- Interacting hinges with typed curves (22 Dec 2026): Moment - Rotation or Moment - Curvature (x the hinge length); Use
+  Yield Rotation, steel: Z Fye L / (6 E I) about each axis, between the axes as an ellipse (ours); points BC, CD (not
+  states); doubly symmetric: curves of 0 to 90 deg for all quadrants. M2-M3: the surface cut at a typed P, with each
+  member's own values at its gravity P (before: at P = 0).
+- Hinge Overwrites (Assign > Frame, 22 Dec 2026; `Frame.hinge_no_drop`, `hinge_negative_stiffness`): the backbone held
+  up at what it reached, no drop after E (not fiber hinges); the steepest loss as a part of the member's stiffness (0.1)
+  where drops are spread (time history, Regularised). No subdivision at hinges: they are inside the elements. A fiber
+  hinge's length: typed, a part of the clear length, or by a rule. A property renamed in its window keeps its frames.
 - Auto Hinges > Advanced (22 Dec 2026, owner: no less detail than ETABS's Auto Hinge Assignment Data;
   `app/auto_hinge_options.py`, `hinges_dpt1303.AutoOptions`; each opens on the program's value and is kept with the hinges,
   so the window shows it again): place (ends, distance from the face), C / B, after E, V of beams and P, V of columns from
@@ -885,7 +901,7 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   Table 10-8 (41-13), development or splicing of 41-17 Table 10-8 (never over the other rows); hysteresis and its
   parameters; a steel column beyond the table's axial limit left out, or force controlled at its strength. The row chosen is
   used as it is; what the program finds itself is said in the notes.
-- Columns by Auto: M2 and M3 apart; P-M2-M3 (concrete: ACI 318 surface, phi 1; steel: AISC 342-22 Eq. C3-4) and M2-M3 (the
+- Columns by Auto, a type for concrete and one for steel (first: P-M2-M3, parametric P-M2-M3): M2 and M3 apart; P-M2-M3 (concrete: ACI 318 surface, phi 1; steel: AISC 342-22 Eq. C3-4) and M2-M3 (the
   strengths at the chosen P, held) follow each axis' curve by the plastic rotation; P-M2, P-M3; parametric.
 - A member's two interacting hinges are solved together (`elements._solve_together`): the closest point on both yield
   surfaces in the metric of member and hinges in series. Under displacement control such models start with Newton and a real

@@ -282,6 +282,7 @@ def generated(model, am, asm) -> List[dict]:
     properties): the place (targets) and what it is built with - ``used`` {points, points_neg:
     [(plastic deformation, force)] SI, acceptance(_neg) SI, force_sf / def_sf ...} - or
     ``error``; a fiber P-M2-M3 hinge: ``note`` (its curve comes from its fibers)."""
+    from ...design.hinge_limits import assigned
     from .builder import NonlinearBuilder
     b = NonlinearBuilder(model, am, asm)
     out: List[dict] = []
@@ -289,7 +290,7 @@ def generated(model, am, asm) -> List[dict]:
         if not fr.hinges:
             continue
         for t in targets(model, am, name):
-            prop = model.hinge_properties.get(t["property"])
+            prop = assigned(model, fr.hinges[t["index"]])
             row = dict(t, dof=getattr(prop, "dof", "?"), used=None, error=None, note="")
             if prop is None:
                 row["error"] = "the hinge property is not defined"
@@ -303,6 +304,9 @@ def generated(model, am, asm) -> List[dict]:
                     row["param"] = _describe(prop, ch)
                     if getattr(ch, "own", None):
                         row["own"] = {ax: (v.C, v.io, v.ls, v.cp) for ax, v in ch.own.items()}
+                        row["own_P"] = ch.gravity_P
+                    if not hasattr(ch, "par"):
+                        row["curves"] = [dict(c) for c in ch.curves]
                     if hasattr(ch, "par"):
                         row["hinge"] = {"kind": ch.kind, "par": dict(ch.par), "sf": dict(ch.sf), "dsf": dict(ch.dsf)}
                     if hasattr(ch, "par"):
@@ -323,6 +327,45 @@ def generated(model, am, asm) -> List[dict]:
                 except Exception as exc:  # (the analysis would stop with this message)
                     row["error"] = str(exc)
             out.append(row)
+    return out
+
+
+def surface_sections(model, prop, frame: str) -> dict:
+    """(22 Dec 2026) Sections of the interaction surface the analysis builds for ``prop`` on ``frame``: {"P-M3" / "P-M2":
+    [(M, P)], "M2-M3" (P = 0): [(M2, M3)]} (SI, P tension +), a closed curve each."""
+    import copy
+    import dataclasses
+    import math
+    from ...mesh.mesher import build_analysis_model
+    from ...model.nonlinear import FrameHingeAssignment
+    from ..solvers import Engine
+    from . import pmm_hinge as PH
+    from .builder import NonlinearBuilder
+    if not frame:
+        raise ValueError("Draw a member to see its surface")
+    m = copy.copy(model)
+    q = dataclasses.replace(prop, table={}, pm_curves=[], points=[(0.0, 1.0), (0.01, 1.0)], curve_kind="",
+                            use_yield_deformation=False, par={})
+    m.hinge_properties = dict(model.hinge_properties, **{q.name: q})
+    m.frames = dict(model.frames)
+    m.frames[frame] = fr = dataclasses.replace(model.frames[frame], hinges=[FrameHingeAssignment(q.name, 0.0)])
+    am = build_analysis_model(m)
+    asm = Engine(m, am).asm
+    t = targets(m, am, frame)[0]
+    s = NonlinearBuilder(m, am, asm).coupled_hinge(q, asm.frames[t["element"]], t["end"], fr).surface
+    out = {}
+    for what, a, b in (("P-M3", "M3", "P"), ("P-M2", "M2", "P"), ("M2-M3", "M2", "M3")):
+        if a not in s.dims or b not in s.dims:
+            continue
+        ia, ib = s.dims.index(a), s.dims.index(b)
+        ra, rb = float(s.ref[PH.COMP.index(a)]), float(s.ref[PH.COMP.index(b)])
+        pts = []
+        for k in range(181):
+            d = np.zeros(len(s.dims))
+            d[ia], d[ib] = math.cos(math.pi * k / 90.0), math.sin(math.pi * k / 90.0)
+            r = s.radius(d)
+            pts.append((r * d[ia] * ra, r * d[ib] * rb))
+        out[what] = pts
     return out
 
 
@@ -372,7 +415,7 @@ def compare(model, am, asm) -> List[dict]:
     U = model.units
     out, done = [], {}
     for row in generated(model, am, asm):
-        prop = model.hinge_properties.get(row["property"])
+        prop = HL.assigned(model, model.frames[row["frame"]].hinges[row["index"]])
         dof = str(row["dof"]).upper()
         axes = [dof] if dof in ("M2", "M3") else [x for x in ("M2", "M3") if x in dof] or \
             (["M2", "M3"] if dof in ("PARS", "PARC", "PMM", "IPMM") else [])
@@ -394,12 +437,18 @@ def compare(model, am, asm) -> List[dict]:
             except Exception as exc:  # noqa: BLE001 (said in the row)
                 why = str(exc)
         tb = getattr(prop, "table", None) or {}
+        x = {}  # (what the engineer gave for its table row)
+        K = float(getattr(prop, "buckling_k", 1.0) or 1.0)
         if tb.get("standard") in MEMBER_STANDARDS:
             lc = float(tb.get("lv_ratio", 0.5) or 0.5)
+            x = tb.get("inputs") or {}
+            K = float(x.get("K", K) or K)
+            if "P" in x and (HL.is_steel(model, f) or fr.type != "Beam"):
+                P = float(x["P"]) * U.factor("force")
         lb = float((par.get("lb") if dof in ("PARS", "PARC") else tb.get("lb_ratio")) or 0.0)
         Cb = HL.cb_linear(lc, lb)
         for ax in axes:
-            key = (f, ax, P, lc, factor, lb)
+            key = (f, ax, P, lc, factor, lb, K, str(sorted(x.items())))
             if key not in done:
                 got = {}
                 for how in ("table", "section"):
@@ -408,8 +457,7 @@ def compare(model, am, asm) -> List[dict]:
                         continue
                     try:
                         fye = HL.expected_yield(model, f, factor) if HL.is_steel(model, f) else 0.0
-                        got[how] = (HL.by_table(model, f, ax, P, L, fye, float(getattr(prop, "buckling_k", 1.0) or 1.0),
-                                                lb * L, Cb)
+                        got[how] = (HL.by_table(model, f, ax, P, L, fye, K, lb * L, Cb, x)
                                     if how == "table" else HL.by_section(model, f, ax, P, lc * L, fye), "")
                     except ValueError as exc:
                         got[how] = (None, str(exc))

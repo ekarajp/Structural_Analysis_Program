@@ -361,12 +361,14 @@ def test_a_standard_for_concrete_and_one_for_steel():
     """Each material by its own; nothing changed: the properties that follow the model; one option changed: each member's
     own hinges with the same values; the options come back from the hinges."""
     from structstudio.app.auto_hinge_options import shared_options
-    base = dict(standard="ASCE 41-17", steel_standard=HD.AISC_342)
+    # (22 Dec 2026, changed on purpose - owner: columns P-M2-M3 first, steel's parametric)
+    base = dict(standard="ASCE 41-17", steel_standard=HD.AISC_342, col_dofs="P-M2-M3", steel_dofs=HD.PARAMETRIC)
     m, o, r = _auto(_mixed(), **base)
     assert o.is_plain() and set(r.given) == set(m.frames) and r.hinges == []
     HD.apply(m, r, o)
     assert shared_options(m, list(m.frames)) == base
     plain = {h.name: h for h in r.shown}
+    base = dict(standard="ASCE 41-17", steel_standard=HD.AISC_342)  # (each axis its own hinge)
     m, o, r = _auto(_mixed(), ultimate=1.1, **base)
     assert not o.is_plain() and r.given == {} and {h.source for h in r.hinges} == {"ASCE 41-17", HD.AISC_342}
     for h in r.hinges:
@@ -423,33 +425,41 @@ def test_options_are_plain_data():
 
 # ------------------------------------------------------------------ Define: ready in a click, changed in detail
 def test_add_new_property_is_ready_with_ok(app, monkeypatch):
-    """Define makes properties only.  Add New Property, OK: beams and columns of the model's material are in the list,
-    ready; nothing is assigned; Assign finds them.  Again: more of them, numbered."""
+    """Define makes properties only.  Add New Property, OK: one property of the model's material is in the list, ready;
+    nothing is assigned; Assign finds it.  Again: another, numbered.  A column: P-M2-M3."""
+    # (22 Dec 2026, changed on purpose - owner: the material, standard, member and type in one window; columns P-M2-M3)
     from structstudio.app import hinge_dialogs as HG
     from structstudio.app.document import Document
-    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: QtWidgets.QDialog.Accepted)
+    use = ["Beam"]
+    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: self.member.setCurrentText(use[0]) or
+                        QtWidgets.QDialog.Accepted)
     doc = Document(_portal())
     d = HG.HingeListDialog(doc)
-    assert not any("ecommended" in b.text() for b in d.buttons.values())  # (one button)
+    assert not any("ecommended" in b.text() or "enerated" in b.text() for b in d.buttons.values())  # (one button)
     d.buttons["add"].click()
-    want = {"Concrete Beam", "Concrete Column M3", "Concrete Column M2"}
-    assert set(d.props) == want
     d.buttons["add"].click()
-    assert set(d.props) == want | {n + " 2" for n in want}
+    use[0] = "Column"
+    d.buttons["add"].click()
+    assert set(d.props) == {"Concrete Beam", "Concrete Beam 2", "Concrete Column"}
+    assert d.props["Concrete Beam"].dof == "M3" and d.props["Concrete Column"].dof == "IPMM"
     d.accept()
     m = doc.model
     assert not any(f.hinges for f in m.frames.values())
-    a = HG.AssignHingesDialog(doc, ["B0"])
-    a.prop.setCurrentText("Concrete Beam")
-    a.add_btn.click()
-    a.accept()
-    assert len(doc.model.frames["B0"].hinges) == 2
-    assert not any(x["error"] for x in _generated(doc.model) if x["frame"] == "B0")
+    for f, n in (("B0", "Concrete Beam"), ("C0", "Concrete Column")):
+        a = HG.AssignHingesDialog(doc, [f])
+        a.prop.setCurrentText(n)
+        a.add_btn.click()
+        a.accept()
+        assert len(doc.model.frames[f].hinges) == 2
+    rows = _generated(doc.model)
+    assert len(rows) == 4 and not any(x["error"] for x in rows)
 
 
 def test_every_standard_of_the_new_property_window_is_ready(app):
-    """Concrete: ASCE 41-17, DPT 1303-57, EN 1998-3, ATC-40; steel: AISC 342-22, FEMA 273 - OK is enough: the hinges
-    build on the members, nothing left as a starting value."""
+    """Concrete: ASCE 41-17, DPT 1303-57, EN 1998-3, ATC-40; steel: AISC 342-22, FEMA 273 - OK is enough: the hinge
+    builds on the member, nothing left as a starting value.  Each material shows its own standard only; beams M3, columns
+    P-M2-M3 (EN 1998-3, whose values are for one axis: M3)."""
+    # (22 Dec 2026, changed on purpose - owner: the material, standard, member and type in one window; columns P-M2-M3)
     from structstudio.app import hinge_dialogs as HG
     from structstudio.engine.nonlinear.hinge_place import start_value_issues
     from structstudio.model.nonlinear import FrameHingeAssignment
@@ -461,43 +471,68 @@ def test_every_standard_of_the_new_property_window_is_ready(app):
         assert [dd.standard.itemText(i) for i in range(dd.standard.count())] == names
         for std in names:
             dd.standard.setCurrentText(std)
-            m = _mixed()
-            beam, col = ("B0", "C0") if material == "concrete" else ("SB", "SC")
-            for n, p in dd.ready().items():
-                m.hinge_properties[n] = p
-                m.frames[col if "Column" in n else beam].hinges.append(FrameHingeAssignment(n, 0.0))
-            assert m.frames[beam].hinges and bool(m.frames[col].hinges) == (std not in ("ATC-40", "FEMA 273"))
-            rows = _generated(m)
-            assert rows and [x["error"] for x in rows if x["error"]] == [] and start_value_issues(m) == [], std
-            seen += 1
+            uses = [dd.member.itemText(i) for i in range(dd.member.count())]
+            assert uses == (["Beam"] if std in ("ATC-40", "FEMA 273") else ["Beam", "Column"])
+            for use in uses:
+                dd.member.setCurrentText(use)
+                want = "M3" if use == "Beam" or std == "EN 1998-3" else "PARS" if material == "steel" else "IPMM"
+                assert dd.kind.currentData() == want and dd.name.text() == f"{material.capitalize()} {use}"
+                m, p = _mixed(), dd.make()
+                m.hinge_properties[p.name] = p
+                f = {"concrete": "B0", "steel": "SB"}[material] if use == "Beam" else \
+                    {"concrete": "C0", "steel": "SC"}[material]
+                m.frames[f].hinges.append(FrameHingeAssignment(p.name, 0.0))
+                rows = _generated(m)
+                assert p.dof == want and rows and [x["error"] for x in rows if x["error"]] == [], (std, use)
+                assert start_value_issues(m) == [], (std, use)
+                seen += 1
         dd.deleteLater()
-    assert seen == 6
+    assert seen == 10
 
 
 def test_new_property_one_kind_adjusted_or_another_type(app, monkeypatch):
-    """Columns alone; Adjust the values opens their data; Other type goes on to the type, as before."""
+    """Adjust the values opens the property's data; another type keeps the standard; User Defined opens its data, and
+    Cancel there adds nothing; a name in use is refused."""
+    # (22 Dec 2026, changed on purpose - owner: the material, standard, member and type in one window; columns P-M2-M3)
     from structstudio.app import hinge_dialogs as HG
     from structstudio.app.document import Document
-    kind = ["Beams", False]
+    pick, result = {}, [QtWidgets.QDialog.Accepted]
 
-    def pick(self):
-        self.members.setCurrentText(kind[0])
-        self.adjust.setChecked(kind[1])
-        assert self.adjust.isEnabled() == (kind[0] != "Other type...")
+    def picked(self):
+        if pick.get("user"):
+            self.user.setChecked(True)
+        else:
+            self.member.setCurrentText(pick["member"])
+            self.adjust.setChecked(pick.get("adjust", False))
+        if "type" in pick:
+            self.kind.setCurrentIndex(self.kind.findData(pick["type"]))
         return QtWidgets.QDialog.Accepted
-    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", pick)
-    opened, typed = [], []
-    monkeypatch.setattr(HG.HingePropertiesDialog, "exec", lambda self: opened.append(self.current) or
-                        QtWidgets.QDialog.Accepted)
-    monkeypatch.setattr(HG.HingeTypeDialog, "exec", lambda self: typed.append(self.defaults) or QtWidgets.QDialog.Accepted)
+    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", picked)
+    opened = []
+    for c in (HG.HingePropertiesDialog, HG.InteractingHingeDialog, HG.ParametricHingeDialog):
+        monkeypatch.setattr(c, "exec", lambda self: opened.append(type(self).__name__) or result[0])
     d = HG.HingeListDialog(Document(_portal()))
+    pick.update(member="Beam")
     assert d.add() == "Concrete Beam" and d.add() == "Concrete Beam 2" and opened == []
-    kind[:] = ["Columns", True]
-    d.add()
-    assert opened == ["Concrete Column M3", "Concrete Column M2"] and typed == []
-    kind[:] = ["Other type...", False]
-    n = d.add()
-    assert typed == ["asce4117"] and d.props[n].table["standard"] == HD.MEMBER_TABLE
+    pick.update(member="Column", adjust=True)
+    assert d.add() == "Concrete Column" and opened == ["InteractingHingeDialog"]
+    pick.update(type="M2")
+    assert d.add() == "Concrete Column M2" and opened[1:] == ["HingePropertiesDialog"]
+    p = d.props["Concrete Column M2"]
+    assert p.table["standard"] == HD.MEMBER_TABLE and p.pm_interaction
+    pick.clear()
+    pick.update(user=True)
+    assert d.add() == "Hinge" and len(opened) == 3 and d.props["Hinge"].table == {}
+    result[0] = QtWidgets.QDialog.Rejected
+    n = len(d.props)
+    assert d.add() is None and len(d.props) == n and len(opened) == 4
+    said = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a: said.append(a[2]))
+    dd = HG.HingeDefaultsDialog(None, None, d.props)
+    assert dd.name.text() == "Concrete Beam 3"
+    dd.name.setText("Hinge")
+    dd.accept()
+    assert dd.result() != QtWidgets.QDialog.Accepted and "already" in said[0]
 
 
 def test_a_recommended_one_changed_by_the_user_is_kept(app):

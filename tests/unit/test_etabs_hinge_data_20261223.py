@@ -296,21 +296,14 @@ def test_new_property_starts_from_steel_concrete_or_user(app, monkeypatch):
 
     def defaults_exec(self):
         order.append("defaults")
-        # (22 Dec 2026, changed on purpose - owner: the material, then the standard; the type window is under Other type)
+        # (22 Dec 2026, changed on purpose - owner: material, standard, member and type in one window)
         self.steel.setChecked(True)
         self.standard.setCurrentText("FEMA 273")
-        self.members.setCurrentText("Other type...")
-        return QtWidgets.QDialog.Accepted
-
-    def type_exec(self):
-        order.append("type")
-        self.accept()
         return QtWidgets.QDialog.Accepted
     monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", defaults_exec)
-    monkeypatch.setattr(HG.HingeTypeDialog, "exec", type_exec)
     n = d.add()
     p = d.props[n]
-    assert order == ["defaults", "type"]
+    assert order == ["defaults"]
     assert p.dof == "M3" and p.yield_from_member and p.use_yield_deformation and p.yield_factor == pytest.approx(1.10)
     # (changed on purpose 23 Dec 2026: steel defaults from FEMA 273 Table 5-4 beams a. as ETABS - d 10, e 12,
     # c 0.6, IO 2 / LS 7 / CP 9 as total ratios, 3 % hardening; were ASCE 41-13 Table 9-6)

@@ -269,7 +269,10 @@ class CoupledHinge:
 
     def __init__(self, dims: Sequence[str], end: str, surface: Surface, curves: Sequence[dict], kh: Sequence[float],
                  name: str = "", axial_hardening: bool = True, residual: float = 0.0, fixed_angle: Optional[float] = None,
-                 label: str = "", drop_after_e: bool = True, by_rotation: bool = False):
+                 label: str = "", drop_after_e: bool = True, by_rotation: bool = False, symmetric: bool = False,
+                 names: Sequence[str] = ("B", "C", "D", "E"), P: float = 0.0):
+        """``symmetric``: the curves given from 0 to 90 degrees stand for all four quadrants; ``names`` of the curves'
+        points; ``P``: the axial force (tension +) an M2-M3 hinge's surface is cut at."""
         self.dims = tuple(dims)
         self.dof = label or "-".join(self.dims)
         self.end = end.upper()
@@ -281,6 +284,7 @@ class CoupledHinge:
         self.residual = residual
         self.drop_after_e = drop_after_e
         self.by_rotation = by_rotation
+        self.symmetric, self.names, self.P = symmetric, tuple(names), float(P)
         self._rot = [i for i, c in enumerate(self.dims) if c != "P"]
         self.fixed_angle = fixed_angle
         self.rows = [self._ROWS[(c, self.end)] for c in self.dims]
@@ -293,11 +297,12 @@ class CoupledHinge:
 
     # ---- the curve after first yield
     def _first_yield(self, q):
-        P = float(q[self.dims.index("P")]) if "P" in self.dims else 0.0
+        P = float(q[self.dims.index("P")]) if "P" in self.dims else self.P
         m2 = float(q[self.dims.index("M2")]) if "M2" in self.dims else 0.0
         m3 = float(q[self.dims.index("M3")]) if "M3" in self.dims else 0.0
         th = self.fixed_angle if self.fixed_angle is not None else math.degrees(math.atan2(m3, m2)) % 360.0
-        pts, acc = interp_curve(self.curves, P, th)
+        fold = min(th % 180.0, 180.0 - th % 180.0) if self.symmetric else th
+        pts, acc = interp_curve(self.curves, P, fold)
         c, s_ = math.cos(math.radians(th)), math.sin(math.radians(th))
         My = abs(m2 * c + m3 * s_)
         if My <= 1e-9 * float(np.max(np.abs(self.ref))):
@@ -345,7 +350,12 @@ class CoupledHinge:
             raise ValueError(f"hinge {self.name}: its interaction surface has no {', '.join(self.dims)} components")
         A = self.surface.A[:, [sd.index(c) for c in self.dims]]  # (a section of the surface: the others 0)
         scale = np.array([(1.0 / s if (c != "P" or self.axial_hardening) else 1.0) for c in self.dims])
-        return A * (scale / self.ref)[None, :], self.surface.b
+        b = self.surface.b
+        if self.P and "P" not in self.dims and "P" in sd:  # (an M2-M3 hinge: the surface cut at its axial force)
+            b = b - self.surface.A[:, sd.index("P")] * (self.P / float(self.surface.ref[COMP.index("P")]))
+            if float(b.min()) <= 0.0:
+                raise ValueError(f"hinge {self.name}: its axial force is beyond the interaction surface")
+        return A * (scale / self.ref)[None, :], b
 
     def _project(self, qtr, s, Kh):
         """The point of the surface's polytope (size s) closest to the trial forces in the metric Kh^-1: (q, tangent
@@ -502,11 +512,11 @@ class CoupledHinge:
             return "A to B", ""
         pts = y["pts"]
         r = abs(Rp)
-        names = ("B", "C", "D", "E")
+        names = [(n, float(x)) for n, x in zip(self.names, pts[:, 0] - pts[0, 0]) if n in ("B", "C", "D", "E")]
         state = ">E"
-        for k in range(1, min(len(pts), 4)):
-            if r <= pts[k, 0] - pts[0, 0]:
-                state = f"{names[k - 1]} to {names[k]}"
+        for (a, _x), (b, x) in zip(names, names[1:]):  # (BC, CD: of the curve only)
+            if r <= x:
+                state = f"{a} to {b}"
                 break
         perf = ""
         if y["acc"] is not None:

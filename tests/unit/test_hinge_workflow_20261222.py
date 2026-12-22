@@ -93,7 +93,7 @@ def test_one_assign_gives_four_hinges_named_and_placed(app):
     doc = _doc(m)
     a = _assign_two_rows(app, doc)
     # before OK: the check lists every hinge each frame gets, with its place and unit
-    assert a.check.rowCount() == 4 and "OK gives 2 frame(s) 4 hinge(s)" in a.count.text()
+    assert a.check.rowCount() == 4 and "After OK: 4 hinge(s) on 2 frame(s)" in a.count.text()
     heads = [a.check.horizontalHeaderItem(i).text() for i in range(a.check.columnCount())]
     assert heads[:4] == ["Frame", "Name", "Property", "Given"] and heads[5] == "From I (m)"
     got = [(a.check.item(i, 0).text(), a.check.item(i, 1).text(), a.check.item(i, 3).text(),
@@ -263,7 +263,7 @@ def test_generated_hinges_traced_and_read_only(app, pushed):
     assert names == ["B0H1", "B0H2", "B6H1", "B6H2"]
     heads = [g.table.horizontalHeaderItem(i).text() for i in range(g.table.columnCount())]
     row = {h: g.table.item(1, k).text() for k, h in enumerate(heads)}
-    assert (row["Frame"], row["End"], row["DOF"], row["Property"], row["Given"]) == ("B0", "J", "M3", "HB", "0 m from J")
+    assert (row["Frame"], row["End"], row["Type"], row["Property"], row["Given"]) == ("B0", "J", "M3", "HB", "0 m from J")
     assert float(row["From I (m)"]) == pytest.approx(L - OFF)
     assert not (g.table.editTriggers() or g.detail.editTriggers())
     g.table.selectRow(0)
@@ -271,7 +271,8 @@ def test_generated_hinges_traced_and_read_only(app, pushed):
     assert float(det["Force SF (kN-m)"]) == pytest.approx(MY)
     assert float(det["Yield force B (kN-m)"]) == pytest.approx(MY)
     assert float(det["IO plastic (rad)"]) == pytest.approx(IO) and float(det["CP / SF"]) == pytest.approx(CP)
-    assert "read only" in g.note.text()
+    # (22 Dec 2026, changed on purpose - owner: said once, in the title)
+    assert g.note.text() == ""
 
 
 # ---------------------------------------------------------------- keyboard

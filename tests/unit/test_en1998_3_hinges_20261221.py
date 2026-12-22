@@ -186,4 +186,4 @@ def test_auto_window_offers_the_standards(app):
     assert d.tabs.isHidden() and not d.tabs.isTabVisible(en_tab)
     d.advanced.setChecked(True)
     d.standard.setCurrentIndex(d.standard.findData("EN 1998-3"))
-    assert not d.tabs.isHidden() and d.tabs.isTabVisible(en_tab) and "EN 1998-3 Annex A" in d.info.text()
+    assert not d.tabs.isHidden() and d.tabs.isTabVisible(en_tab) and "EN 1998-3 Annex A" in d.standard.toolTip()

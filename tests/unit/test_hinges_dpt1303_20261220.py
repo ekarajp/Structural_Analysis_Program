@@ -185,6 +185,8 @@ def test_windows(app, monkeypatch):
     assert d.which.currentData() == "all"
     # (22 Dec 2026, changed on purpose - owner: the window opens on ASCE 41-17; DPT 1303-57 is under test here)
     d.standard.setCurrentIndex(d.standard.findData("DPT 1303-57"))
+    # (... and on P-M2-M3 columns; the two hinges of each axis are under test here)
+    d.tabs.dofs.setCurrentIndex(d.tabs.dofs.findData("M2+M3"))
     d.dirs["+Y"].setChecked(False)
     d.dirs["-Y"].setChecked(False)
     d.accept()
@@ -299,7 +301,7 @@ def test_define_window_table_source(app, tmp_path):
     assert p.points[1][0] == pytest.approx(0.0225) and p.acceptance == pytest.approx((0.0075, 0.015, 0.0225))
     assert d.t_rho_t.isHidden() and not d.t_rho.isHidden()
     d.t_member.setCurrentIndex(d.t_member.findData("column"))
-    assert not d.t_rho_t.isHidden() and d.t_rho.isHidden() and "Table 7.3-2" in d.t_row.text()
+    assert not d.t_rho_t.isHidden() and d.t_rho.isHidden() and "Table 7.3-2" in d.source.toolTip()
     # the backbone is the table's: not typed
     assert d.tab_pos[1].editTriggers() == QtWidgets.QAbstractItemView.NoEditTriggers
     # user-defined again: typed

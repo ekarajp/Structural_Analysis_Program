@@ -221,7 +221,8 @@ def test_define_window_brittle_extra_points_after_e_and_generated(app, monkeypat
     # (changed on purpose 23 Dec 2026: Fiber P-M3 added)
     assert [d.dof.itemText(i) for i in range(d.dof.count())] == ["M3", "M2", "P", "V2", "V3", "T", "PMM", "FPM3"]
     d.add()  # a table hinge, its yield force from the member
-    assert d.yield_member.isChecked() and not d.force_sf.isEnabled() and d.force_label.text().startswith("My: from")
+    assert d.yield_member.isChecked() and not d.force_sf.isEnabled() and d.force_label.text() == "My" and \
+        "member" in (d.force_sf.text() + d.force_sf.lineEdit().placeholderText())
     assert not d.b_brittle.isEnabled()
     # user-defined: brittle
     d.source.setCurrentIndex(d.source.findData("user"))

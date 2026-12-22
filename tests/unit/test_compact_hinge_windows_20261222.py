@@ -99,12 +99,10 @@ def test_add_new_cancelled_adds_nothing_and_ok_adds(app, doc, monkeypatch):
     d = HG.HingeListDialog(doc)
     n0 = len(d.props)
     # (changed on purpose 23 Dec 2026: Add New opens ETABS's small Hinge Property Data first)
-    # (22 Dec 2026, changed on purpose - owner: OK gives a ready one; the type window is under Other type)
-    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: self.members.setCurrentText("Other type...") or
-                        QtWidgets.QDialog.Accepted)
-    monkeypatch.setattr(HG.HingeTypeDialog, "exec", lambda self: QtWidgets.QDialog.Rejected)
+    # (22 Dec 2026, changed on purpose - owner: material, standard, member and type in one window)
+    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: QtWidgets.QDialog.Rejected)
     assert d.add() is None and len(d.props) == n0
-    monkeypatch.setattr(HG.HingeTypeDialog, "exec", lambda self: (self.accept(), QtWidgets.QDialog.Accepted)[1])
+    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: QtWidgets.QDialog.Accepted)
     monkeypatch.setattr(HG.HingePropertiesDialog, "exec",
                         lambda self: (self.accept(), QtWidgets.QDialog.Accepted)[1])
     n = d.add()
@@ -151,7 +149,9 @@ def test_assign_and_auto_windows_are_short(app, doc):
     u = AutoHingesDialog(doc)
     _settle(app, u)
     assert u.height() <= 360, u.size()
-    assert u.info.toolTip() == u.info.text()  # the long text whole in the tooltip
+    # (22 Dec 2026, changed on purpose - owner: no line of explanation; the tables are in the tooltips)
+    u.standard.setCurrentIndex(u.standard.findData("ASCE 41-17"))
+    assert "10-8" in u.standard.toolTip() and "C3.6" in u.steel_std.toolTip() and not hasattr(u, "info")
     u.close()
 
 
@@ -163,18 +163,22 @@ def test_add_new_type_window_and_generated_rows(app, doc, monkeypatch):
     seen = {}
 
     def fake(self):
+        # (22 Dec 2026, changed on purpose - owner: the types in the one window; brittle in the property's data)
+        self.user.setChecked(True)
         seen["types"] = [self.kind.itemText(i) for i in range(self.kind.count())]
         seen["disabled"] = [self.kind.itemText(i) for i in range(self.kind.count())
                             if not self.kind.model().item(i).isEnabled()]
         self.kind.setCurrentIndex(self.kind.findText("Axial P"))
-        self.brittle.setChecked(True)
         self.name.setText("MYP")
         self.accept()
         return QtWidgets.QDialog.Accepted
-    monkeypatch.setattr(HG.HingeTypeDialog, "exec", fake)
-    # (22 Dec 2026, changed on purpose - owner: OK gives a ready one; the type window is under Other type)
-    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: self.members.setCurrentText("Other type...") or
-                        QtWidgets.QDialog.Accepted)
+    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", fake)
+
+    def data(self):
+        self.b_brittle.setChecked(True)
+        self.accept()
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(HG.HingePropertiesDialog, "exec", data)
     n = d.add()
     assert n == "MYP" and d.props[n].dof == "P" and d.props[n].behavior == "brittle"
     assert seen["types"][:6] == ["Axial P", "Shear V2", "Shear V3", "Torsion T", "Moment M2", "Moment M3"]

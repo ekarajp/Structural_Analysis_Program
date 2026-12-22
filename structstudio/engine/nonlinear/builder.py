@@ -17,6 +17,15 @@ from .materials import (BoucWen, Elastic, ElasticPP, HingeMaterial, UniaxialMate
 _DOF_INDEX = {"U1": 0, "U2": 1, "U3": 2, "R1": 3, "R2": 4, "R3": 5}
 
 
+def held_up(points):
+    """A backbone whose force never falls below what it reached (Hinge Overwrites: no drop)."""
+    out, top = [], 0.0
+    for d, f in points:
+        top = max(top, abs(f))
+        out.append((d, math.copysign(top, f) if f else top))
+    return out
+
+
 class NonlinearBuilder:
     def __init__(self, model, am, asm):
         self.model, self.am, self.asm = model, am, asm
@@ -198,7 +207,9 @@ class NonlinearBuilder:
                 sec[end] = sec[end].pm3(el.E * el.I22)
             lpe = prop.hinge_length * L
             rule = getattr(prop, "hinge_length_rule", "") or ""
-            if rule:
+            if rule == "REL":  # (22 Dec 2026: Relative Length, of the clear length)
+                lpe, info_note = float(prop.curve_length_rel) * Lf, f"{prop.curve_length_rel:g} L"
+            elif rule:
                 lpe, why = self._rule_hinge_length(prop, rule, frame_obj, Lf)
                 info_note = why
             else:
@@ -350,13 +361,14 @@ class NonlinearBuilder:
     def _hinge_targets(self, name, fr, eids):
         """Element and end of every hinge assignment: {eid: [(property, "I" | "J")]} (22 Dec 2026:
         hinge_place - the place on the clear length, or from an end offset face)."""
+        from ...design.hinge_limits import assigned
         from .hinge_place import targets
         out = {}
         for asg in fr.hinges:
             if self.model.hinge_properties.get(asg.property) is None:
                 raise ModelError("UNKNOWN_HINGE", f"Frame {name}: hinge property {asg.property!r} is not defined")
         for t in targets(self.model, self.am, name):
-            prop = self.model.hinge_properties[t["property"]]
+            prop = assigned(self.model, fr.hinges[t["index"]])
             if t["problem"]:
                 self.warnings.append(f"Frame {name}: hinge {t['name']} ({prop.name}): {t['problem']} - put at "
                                      f"{'the I end' if t['rd'] <= 0.5 else 'the J end'} of its clear length")
@@ -519,12 +531,18 @@ class NonlinearBuilder:
                 pts = [(d, f * sp.My) for d, f in table_points(pp)]
                 pts_n = [(d, f * sn.My) for d, f in table_points(pn)]
                 acc, acc_n = tuple(pp[3:6]), tuple(pn[3:6])
+        no_drop = brittle is None and frame_obj is not None and getattr(frame_obj, "hinge_no_drop", False)
+        if no_drop:  # (Hinge Overwrites: the strength never falls)
+            pts, pts_n = (None if side is None else held_up(side) for side in (pts, pts_n))
         kh = prop.rigid_factor * k_el
         # member stiffness seen by the hinge (4EI/L or EA/L): a load drop steeper than half
         # of it would make the member snap back; CSI's vertical drops C-D and after E are
         # regularised to that slope (event-to-event solvers jump instead)
         k_mem = (4.0 / 6.0) * k_el if dof in ("M3", "M2") else k_el
         reg = getattr(prop, "drop_regularisation", None) or self.drop_regularisation
+        ratio = float(getattr(frame_obj, "hinge_negative_stiffness", 0.1) or 0.1) if frame_obj is not None else 0.1
+        if ratio != 0.1:  # (Hinge Overwrites)
+            reg = 1.0 / ratio
 
         def total(points, vertical=False):
             """Total-deformation backbone; ``vertical``: drops as vertical slivers,
@@ -549,7 +567,7 @@ class NonlinearBuilder:
                     d = last_d * (1 + 1e-9) + 1e-12
                 out.append((d, f))
                 last_d, last_f = d, f
-            if prop.drop_after_e and out and out[-1][1] > 0:
+            if prop.drop_after_e and not no_drop and out and out[-1][1] > 0:
                 fres = prop.residual * out[-1][1]
                 if vertical:
                     eps = 1e-9 * max(out[-1][0], 1e-12)
@@ -732,6 +750,11 @@ class NonlinearBuilder:
         else:
             raise ModelError("HINGE_INTERACTING", f"Hinge {name}: unknown interaction surface {prop.pm_surface!r}")
         dsf = float(prop.deformation_sf or 1.0)
+        par = prop.par or {}
+        # (22 Dec 2026, owner: no fewer choices than ETABS's form) Moment - Curvature: x the hinge length
+        curved = getattr(prop, "curve_kind", "") == "curvature" and not self._by_member(prop)
+        if curved:
+            dsf *= U.factor("inverse_length") * self._curve_length(prop, frame_obj, fe)
         own, own_P = None, 0.0
         if self._by_member(prop):
             # (22 Dec 2026) each member's own rotations (a table for its material, or its section's analysis)
@@ -764,15 +787,58 @@ class NonlinearBuilder:
                        "points": [(float(r) * dsf, float(f)) for r, f in prop.points],
                        "acceptance": None if prop.acceptance is None else tuple(float(a) * dsf
                                                                                for a in prop.acceptance)}]
+        if own is None and not curved and getattr(prop, "use_yield_deformation", False):
+            curves = self._yield_rotations(prop, frame_obj, curves, dims)
+        no_drop = frame_obj is not None and getattr(frame_obj, "hinge_no_drop", False)
+        if no_drop:
+            curves = [dict(c, points=held_up(c["points"])) for c in curves]
         Lf = fe.kin.Lf
         kmap = {"P": el.E * el.A / fe.kin.L, "M2": 6.0 * el.E * el.I22 / Lf, "M3": 6.0 * el.E * el.I33 / Lf}
         kh = [prop.rigid_factor * kmap[c] for c in dims]
         h = PH.CoupledHinge(dims, end, surf, curves, kh, name=name, axial_hardening=bool(prop.pm_axial_hardening)
                             and own is None, residual=float(prop.residual or 0.0), fixed_angle=fixed, label=prop.dof,
-                            drop_after_e=bool(prop.drop_after_e), by_rotation=own is not None or (prop.par or {}).get("measure") == "rotation")
+                            drop_after_e=bool(prop.drop_after_e) and not no_drop, by_rotation=own is not None or par.get("measure") == "rotation",
+                            symmetric=own is None and par.get("symmetry") == "double",
+                            names=(prop.point_labels if own is None else None) or ("B", "C", "D", "E"),
+                            P=0.0 if "P" in dims else -own_P if own is not None else
+                            float(par.get("P_fixed", 0.0) or 0.0) * F)
+        if h.P:
+            try:
+                h._G(1.0)
+            except ValueError as exc:
+                raise ModelError("HINGE_INTERACTING", f"Frame {frame_obj.name if frame_obj is not None else '?'}: {exc}") from None
         if own is not None:
             h.own, h.gravity_P = own, own_P
         return h
+
+    def _yield_rotations(self, prop, frame_obj, curves, dims):
+        """(22 Dec 2026) The curves of an interacting hinge with its rotations x the yield rotation of a steel member in
+        double curvature, Z Fye L / (6 E I) (FEMA 356 Eq. 5-1): about each axis its own, between them as an ellipse; one
+        curve for all angles is given out at the axes."""
+        L = None
+        if frame_obj is not None:
+            a, b = self.model.points[frame_obj.point_i], self.model.points[frame_obj.point_j]
+            L = math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * self.U.factor("length")
+        sec = self.model.frame_sections.get(frame_obj.section) if frame_obj is not None else None
+        mat = self.model.materials.get(sec.material) if sec is not None else None
+        if mat is None or (getattr(mat, "type", "") or "").lower() != "steel" or not mat.fy:
+            raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Rotation is for steel members")
+        from ...model.section_shapes import section_properties
+        sp = section_properties(sec, torsion=False)
+        if sp is None or not sp.Z33 or not sp.Z22:
+            raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: no plastic moduli for section {sec.name}")
+        fye = mat.fye if getattr(mat, "fye", None) else mat.fy * float(prop.yield_factor or 1.0)
+        L1 = self.U.factor("length")
+        th = {"M2": sp.Z22 / sp.I22 * fye / mat.E * L / L1 / 6.0, "M3": sp.Z33 / sp.I33 * fye / mat.E * L / L1 / 6.0}
+        if len({float(c["angle"]) % 360.0 for c in curves}) == 1 and "M2" in dims and "M3" in dims:
+            curves = [dict(c, angle=x) for c in curves for x in (0.0, 90.0, 180.0, 270.0)]
+        out = []
+        for c in curves:
+            t = math.radians(float(c["angle"]))
+            k = 1.0 / math.hypot(math.cos(t) / th["M2"], math.sin(t) / th["M3"])
+            out.append(dict(c, points=[(r * k, f) for r, f in c["points"]],
+                            acceptance=None if c["acceptance"] is None else tuple(v * k for v in c["acceptance"])))
+        return out
 
     @staticmethod
     def _wide_flange(sec) -> bool:
@@ -907,6 +973,8 @@ class NonlinearBuilder:
         Lf = fe.kin.Lf
         kh = [prop.rigid_factor * k for k in (el.E * el.A / fe.kin.L, 6.0 * el.E * el.I22 / Lf,
                                               6.0 * el.E * el.I33 / Lf)]
+        if frame_obj is not None and getattr(frame_obj, "hinge_no_drop", False):  # (Hinge Overwrites: no loss)
+            par.update(loss="none", **{k: 1e9 for k in ("eT", "eC", "e2", "e3")})
         h = PH.ParametricHinge(end, par, sf, dsf, kh, kind=kind, name=name, label=prop.dof.upper())
         h.length = lp
         h.limits_from, h.gravity_P = texts, Pg
@@ -945,10 +1013,10 @@ class NonlinearBuilder:
             ax = ""
             for ax in ("M2", "M3"):
                 if how == "table":
-                    r = HL.by_table(self.model, f, ax, Pg, Lm, Fye, K, lb * Lm, Cb)
+                    r = HL.by_table(self.model, f, ax, Pg, Lm, Fye, K, lb * Lm, Cb, par.get("inputs"))
                 else:
                     r = HL.by_section_held(self.model, f, ax, Pg, Lm, lc, Fye, K, bool(par.get("cap_table", True)),
-                                           lb * Lm, Cb)
+                                           lb * Lm, Cb, par.get("inputs"))
                 got[ax] = min(r, key=lambda v: v.cp)  # (one set for both directions: the smaller)
                 texts[ax] = got[ax].text
                 if got[ax].warn:

@@ -324,7 +324,8 @@ def test_forms_offer_and_keep_the_new_choices(app):
     d = HG.InteractingHingeDialog(Document(m), None, "H", props)
     assert d.surf.currentData() == "AISC 342-22" and d.typed.isEnabled()
     d.surf.setCurrentIndex(d.surf.findData("Section plastic"))
-    assert not d.typed.isEnabled() and "section" in d.note.text()
+    # (22 Dec 2026, changed on purpose - owner: no sentence for what the choice's name says)
+    assert not d.typed.isEnabled() and d.typed.isHidden() and d.note.isHidden()
     d.accept()
     assert props["H"].pm_surface == "Section plastic" and props["H"].yield_from_member
     m2 = Model.from_dict(dict(m.to_dict()))

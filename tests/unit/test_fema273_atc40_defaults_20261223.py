@@ -68,18 +68,12 @@ def test_type_window_follows_the_defaults_for_each_dof(app, monkeypatch):
     d = HG.HingeListDialog(Document(m))
 
     def defaults_exec(self):
-        # (22 Dec 2026, changed on purpose - owner: the material, then the standard; the type window is under Other type)
+        # (22 Dec 2026, changed on purpose - owner: material, standard, member and type in one window)
         self.steel.setChecked(True)
         self.standard.setCurrentText("FEMA 273")
-        self.members.setCurrentText("Other type...")
-        return QtWidgets.QDialog.Accepted
-
-    def type_exec(self):
         self.kind.setCurrentIndex(self.kind.findText("Axial P"))
-        self.accept()
         return QtWidgets.QDialog.Accepted
     monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", defaults_exec)
-    monkeypatch.setattr(HG.HingeTypeDialog, "exec", type_exec)
     p = d.props[d.add()]
     assert p.dof == "P" and p.points[1] == (11.0, 1.33) and p.compression_yield == "buckling"
     dd = HG.HingeDefaultsDialog()

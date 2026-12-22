@@ -25,7 +25,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from .base import q
+from .base import convert_tagged, q
 
 # ----------------------------------------------------------------------------
 MATERIAL_PARAM_QUANTITY: Dict[str, Dict[str, str]] = {
@@ -388,7 +388,9 @@ class HingeProperty:
         if self.is_interacting:
             Pc, Pt, M2, M3 = self.pm_strengths
             return dataclasses.replace(
-                self, pm_strengths=(_conv(Pc, "force", src, dst), _conv(Pt, "force", src, dst),
+                self, deformation_sf=_conv(self.deformation_sf, "inverse_length", src, dst)
+                if self.curve_kind == "curvature" and self.dof.upper() not in ("PARS", "PARC") else self.deformation_sf,
+                pm_strengths=(_conv(Pc, "force", src, dst), _conv(Pt, "force", src, dst),
                                     _conv(M2, "moment", src, dst), _conv(M3, "moment", src, dst)),
                 pm_user_surface=[[(_conv(a, "force", src, dst), _conv(b, "moment", src, dst),
                                    _conv(c, "moment", src, dst)) for a, b, c in cv] for cv in self.pm_user_surface],
@@ -423,7 +425,7 @@ class HingeProperty:
                                    auto_params=_conv_auto(self.auto_params, src, dst), **extra)
 
 
-_PAR_QUANTITY = {"sf_Pt": "force", "sf_Pc": "force", "sf_M2": "moment", "sf_M3": "moment", "dsf_Pt": "length",
+_PAR_QUANTITY = {"P_fixed": "force", "sf_Pt": "force", "sf_Pc": "force", "sf_M2": "moment", "sf_M3": "moment", "dsf_Pt": "length",
                  "dsf_Pc": "length", "stiff_P": "force", "capPU": "force", "capPL": "force", "capVU": "force", "capVL": "force"}
 _AUTO_QUANTITY = {"fy": "stress", "fc": "stress", "My": "moment", "Py": "force", "V": "force", "d": "length"}
 
@@ -448,6 +450,14 @@ class FrameHingeAssignment:
     relative_distance: float = 0.0
     location: str = "relative"
     distance: float = q("length", 0.0)
+    # (22 Dec 2026, owner: Define holds the rule, Assign what is of the member) typed for this frame in place of what the
+    # program works out for a property with each member's own values: design.hinge_limits.INPUTS
+    inputs: Dict[str, Any] = field(default_factory=dict)
+
+    def convert_units(self, src, dst) -> "FrameHingeAssignment":
+        out = convert_tagged(self, src, dst)
+        return dataclasses.replace(out, inputs={k: _conv(v, "force", src, dst) if k in ("P", "V", "NUD") else v
+                                                for k, v in (self.inputs or {}).items()})
 
 
 @dataclass

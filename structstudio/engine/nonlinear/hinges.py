@@ -119,7 +119,7 @@ def yield_and_ultimate(mc: Dict[str, np.ndarray]) -> Dict[str, float]:
     return {"My": My, "phi_y": My / K0 if K0 else 0.0, "Mu": Mu, "phi_u": ku, "EI_eff": K0}
 
 
-HINGE_LENGTH_RULES = {"": "Typed", "PP1992": "Paulay & Priestley 1992, Eq. 3.60",
+HINGE_LENGTH_RULES = {"": "Typed", "REL": "Part of the member's length", "PP1992": "Paulay & Priestley 1992, Eq. 3.60",
                       "PCK2007": "Priestley, Calvi & Kowalsky 2007, Eq. 4.30-4.31"}
 
 

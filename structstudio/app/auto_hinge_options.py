@@ -202,6 +202,7 @@ class AdvancedTabs(QtWidgets.QTabWidget):
         self.after_e = _combo([("Force drops", "drop"), ("Last segment extended", "keep")],
                               "Beyond point E of the curve")
         f.addRow("After point E", self.after_e)
+        f.addRow("Steel braces", own["braces"])
         # ---- Beams
         f = self.f_beams = page("Concrete beams")
         self.beam_v = _Source("Program: gravity + both ends yielding", cases, [("V", _spin(0, big, 2))],
@@ -218,11 +219,14 @@ class AdvancedTabs(QtWidgets.QTabWidget):
         f.addRow("Controlled by", self.beam_cond)
         # ---- Columns
         f = self.f_cols = page("Columns")
-        self.dofs = _combo([("M2 and M3, two hinges", "M2+M3"), ("P-M2-M3, one hinge", "P-M2-M3"),
-                            ("Parametric P-M2-M3", "Parametric P-M2-M3"), ("M2-M3, one hinge", "M2-M3"),
-                            ("P-M3", "P-M3"), ("P-M2", "P-M2"), ("M3", "M3"), ("M2", "M2")],
-                           "P-: the moment strength follows the axial force while pushed; M2-M3, M2, M3: it stays that at P")
-        f.addRow("Hinge", self.dofs)
+        kinds = (("P-M2-M3", "P-M2-M3"), ("M2 and M3, two hinges", "M2+M3"), ("M2-M3", "M2-M3"), ("P-M3", "P-M3"),
+                 ("P-M2", "P-M2"), ("M3", "M3"), ("M2", "M2"))
+        para = ("Parametric P-M2-M3", "Parametric P-M2-M3")
+        tip = "P-: the moment strength follows the axial force while pushed; M2-M3, M2, M3: it stays that at P"
+        self.dofs = _combo(kinds[:1] + (para,) + kinds[1:], tip)
+        self.sdofs = _combo((para,) + kinds, tip)
+        f.addRow("Type, concrete", self.dofs)
+        f.addRow("Type, steel", self.sdofs)
         f.addRow(own["pm"])
         self.col_p = _Source("Program: gravity", cases, [("P", _spin(-big, big, 2, tip="Compression +"))],
                              tip="Axial force of the yield moments and of the table (compression +)")
@@ -241,7 +245,8 @@ class AdvancedTabs(QtWidgets.QTabWidget):
         f.addRow("s / d", self.col_sd)
         self.col_cond = QtWidgets.QComboBox()
         f.addRow("Controlled by", self.col_cond)
-        f.addRow("Hoops", own["hoops"])
+        self.hoops = own["hoops"]
+        f.addRow("Hoops", self.hoops)
         # ---- Strength and hysteresis
         f = self.f_mat = page("Strength, hysteresis")
         f.addRow("Concrete, x fy", own["factors"])
@@ -252,8 +257,7 @@ class AdvancedTabs(QtWidgets.QTabWidget):
         self.steel_force = _combo([("No hinge (listed)", "none"), ("Hinge, elastic beyond", "elastic"),
                                    ("Hinge, force drops at the strength", "drop")],
                                   "P/PCL over 0.5 (41-13) or PG/Pye over 0.6 (41-17): the table gives no rotation")
-        f.addRow("Steel column, P too large", self.steel_force)
-        f.addRow(own["braces"])
+        self.f_cols.addRow("Steel, P too large", self.steel_force)
         # ---- EN 1998-3 and the cases
         f = self.f_en = page("EN 1998-3")
         for lab, w in own["en"]:
@@ -276,9 +280,19 @@ class AdvancedTabs(QtWidgets.QTabWidget):
         for w, on in ((self.col_nud, a17), (self.col_v, not en), (self.col_rho, not en), (self.col_sd, not en),
                       (self.col_cond, a13 or a17)):
             f.setRowVisible(w, on)
-        f.setRowVisible(f.rowCount() - 1, a13 or a17)
+        f.setRowVisible(self.hoops, a13 or a17)
         self.f_beams.setRowVisible(self.beam_cond, a13 or a17)
         self.col_v.what.model().item(self.col_v.what.findData("ratio")).setEnabled(a13 or a17)
+        for c, on in ((self.dofs, a17), (self.sdofs, steel.startswith("AISC"))):  # (the parametric ones: those tables)
+            k = c.findData("Parametric P-M2-M3")
+            c.model().item(k).setEnabled(on)
+            if not on and c.currentIndex() == k:
+                _pick(c, "P-M2-M3")
+                c.setProperty("back", True)
+            elif on and c.property("back"):  # (put aside only by the standard)
+                if c.currentData() == "P-M2-M3":
+                    c.setCurrentIndex(k)
+                c.setProperty("back", False)
         cur = self.col_cond.currentData()
         self.col_cond.clear()
         self.col_cond.addItem("Program: flexure, shear or both" if a13 else "Not by development or splicing", "auto")
@@ -297,7 +311,7 @@ class AdvancedTabs(QtWidgets.QTabWidget):
             after_e=self.after_e.currentData(), beam_v=self.beam_v.what.currentData(),
             beam_v_case=self.beam_v.case.currentData() or "", beam_v_value=self.beam_v.spins[0].value() / k,
             beam_rho=self.beam_rho.value(), beam_conforming=self.beam_conf.currentData(),
-            beam_condition=self.beam_cond.currentData(), col_dofs=self.dofs.currentData(),
+            beam_condition=self.beam_cond.currentData(), col_dofs=self.dofs.currentData(), steel_dofs=self.sdofs.currentData(),
             col_p=self.col_p.what.currentData(), col_p_case=self.col_p.case.currentData() or "",
             col_p_value=self.col_p.spins[0].value() / k, col_nud=self.col_nud.what.currentData(),
             col_nud_case=self.col_nud.case.currentData() or "", col_nud_value=self.col_nud.spins[0].value() / k,
@@ -323,7 +337,8 @@ class AdvancedTabs(QtWidgets.QTabWidget):
         """Show the options ``o`` (AutoOptions)."""
         k = self.k
         for c, x in ((self.ends, o.ends), (self.after_e, o.after_e), (self.beam_conf, o.beam_conforming),
-                     (self.beam_cond, o.beam_condition), (self.dofs, o.col_dofs), (self.col_cond, o.col_condition),
+                     (self.beam_cond, o.beam_condition), (self.dofs, o.col_dofs), (self.sdofs, o.steel_dofs or o.col_dofs),
+                     (self.col_cond, o.col_condition),
                      (self.steel_force, o.steel_force), (self.h_conc.kind, o.hyst_concrete),
                      (self.h_steel.kind, o.hyst_steel), (self.beam_v.what, o.beam_v), (self.beam_v.case, o.beam_v_case),
                      (self.col_p.what, o.col_p), (self.col_p.case, o.col_p_case), (self.col_nud.what, o.col_nud),
@@ -361,4 +376,5 @@ def shared_options(model, frames: Sequence[str]) -> Dict[str, Any]:
                 seen.append(one)
     if len(seen) == 1:
         return seen[0]
-    return {"standard": "ASCE 41-17", "steel_standard": "AISC 342-22"} if plain and not seen else {}
+    return {"standard": "ASCE 41-17", "steel_standard": "AISC 342-22", "col_dofs": "P-M2-M3", "steel_dofs":
+            "Parametric P-M2-M3"} if plain and not seen else {}

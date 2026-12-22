@@ -505,6 +505,13 @@ class MemberRow:
     strength: Optional[object] = None
 
 
+def _on_frame(model, fr, name: str):
+    """The hinge property ``name`` as it is on a frame (with what its assignment gives)."""
+    from .hinge_limits import with_inputs
+    x = next((a.inputs for a in (fr.hinges if fr is not None else None) or () if a.property == name), None)
+    return with_inputs(model.hinge_properties.get(name), x)
+
+
 def own_source(hp) -> Tuple[bool, float, float, float]:
     """(whether the hinge takes each member's own values - design.hinge_limits -, LC / L, Lb / L, K)."""
     from .hinges_dpt1303 import MEMBER_STANDARDS
@@ -513,6 +520,7 @@ def own_source(hp) -> Tuple[bool, float, float, float]:
     if hp.dof.upper() in ("PARS", "PARC") and (par.get("limits") or "typed") != "typed":
         return True, float(getattr(hp, "lc_ratio", 0.5) or 0.5), float(par.get("lb", 0.0) or 0.0), K
     if tb.get("standard") in MEMBER_STANDARDS:
+        K = float((tb.get("inputs") or {}).get("K", K) or K)
         return True, float(tb.get("lv_ratio", 0.5) or 0.5), float(tb.get("lb_ratio", 0.0) or 0.0), K
     return False, 0.5, 0.0, K
 
@@ -572,7 +580,7 @@ def check(model, results, case: str, step: int, level: int,
         # (22 Dec 2026) a parametric hinge with each member's own values: its shear about both axes
         rows = []
         for r in hs:
-            hp = model.hinge_properties.get(r["Hinge"])
+            hp = _on_frame(model, fr, r["Hinge"])
             if r["DOF"] in ("M2", "M3"):
                 rows.append((r, hp))
             elif r["DOF"] in ("PARS", "PARC") and hp is not None and own_source(hp)[0]:
@@ -623,7 +631,7 @@ def check(model, results, case: str, step: int, level: int,
             checks.append((f"{r['End']} {r['DOF']}", sc))
         strength = None
         if ef is not None:
-            hps = [h for h in (model.hinge_properties.get(r["Hinge"]) for r in hs) if h is not None]
+            hps = [h for h in (_on_frame(model, fr, r["Hinge"]) for r in hs) if h is not None]
             try:
                 strength = member_strength(model, frame, hps, ef)
             except Exception as exc:  # noqa: BLE001 (said in the row)

@@ -1722,7 +1722,8 @@ def _join_problem(model: Model, f: Frame, g: Frame, mid: str, f_at_mid: str, g_a
     if f.hinges or g.hinges:
         return "hinges are assigned (join them, then assign the hinges)"
     for k in ("cardinal_point", "modifiers", "mass_per_length", "rigid_factor", "auto_end_offsets", "pier",
-              "spandrel", "tension_limit", "compression_limit", "foundation", "nonlinear", "joint_offset_local"):
+              "spandrel", "tension_limit", "compression_limit", "foundation", "nonlinear", "joint_offset_local",
+              "hinge_no_drop", "hinge_negative_stiffness"):
         if getattr(f, k) != getattr(g, k):
             return f"{f.name} and {g.name} have a different {k.replace('_', ' ')}"
     return None
@@ -2345,7 +2346,7 @@ ASSIGN_FIELDS = {
               "display_cardinal", "joint_offset_i", "joint_offset_j", "joint_offset_local", "offsets_in_analysis", "modifiers", "mass_per_length",
               "tension_limit", "compression_limit", "auto_mesh", "mesh_segments", "mesh_at_intersections", "mesh_at_floor",
               "max_station_spacing", "min_stations", "pier", "spandrel", "reinforcement", "foundation", "nonlinear",
-              "hinges"),
+              "hinges", "hinge_no_drop", "hinge_negative_stiffness"),
     "area": ("section", "diaphragm", "angle", "modifiers", "lateral_modifiers", "mass_per_area", "auto_mesh",
              "mesh_type", "max_mesh_size", "fine_mesh", "mesh_divisions", "edge_releases", "spring", "pier",
              "spandrel", "wall_hinge", "wall_rebar"),
