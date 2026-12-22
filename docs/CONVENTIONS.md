@@ -865,12 +865,31 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   assessment values, gamma falling with curvature ductility); met at yield: no plastic rotation. Then held to the table
   (`cap_table`): C, IO, LS, CP not over the table's, E and the residual the table's; no table row: all strength lost at C,
   with a warning. Lap splices and loss in cycles are not in it.
-- Recommended hinges (22 Dec 2026, owner: usable without knowing hinges; `hinge_limits.recommended`): the first choice of
-  Auto Hinges, the button of Assign Hinges and the first of New Property. Beams M3; concrete columns M3 and M2 with My
-  following P; steel columns parametric P-M2-M3 on AISC 342-22 Eq. C3-4; braces ASCE 41-17 (Auto Hinges only). Values by
-  the table, on the safe side of what is not known: Lb = L; a free end bends in one curvature (LC = L, Cb 1). Gravity
-  case QD + 0.25 QL + QS. Strengths are the materials' own (steel without Fye: 1.10 fy). Check Model, before each run:
-  HINGE_VALUES (error: what a member lacks) and NO_HINGE (warning: members left elastic in the push).
+- Hinges ready with the first choices (22 Dec 2026, owner: usable without knowing hinges; `hinge_limits.recommended`):
+  concrete ASCE 41-17, steel AISC 342-22. Beams M3; concrete columns M3 and M2 with My following P; steel columns
+  parametric P-M2-M3 on Eq. C3-4; braces ASCE 41-17 (Auto Hinges only). Values by the table, on the safe side of what is
+  not known: Lb = L; a free end bends in one curvature (LC = L, Cb 1). Gravity case QD + 0.25 QL + QS. Strengths are the
+  materials' own (steel without Fye: 1.10 fy). Check Model, before each run: HINGE_VALUES (error: what a member lacks) and
+  NO_HINGE (warning: members left elastic in the push).
+- Define makes properties, Assign puts them on members (owner). Define > Frame Hinges > Add New Property: the material,
+  its standard, beams and columns - OK and they are in the list, ready; Adjust the values, or Modify/Show later. DPT
+  1303-57, ATC-40 and FEMA 273 there are one row for every member, and the window says so. Assign > Frame > Hinges: a
+  property, or Auto (Auto Hinges for the frames picked). Auto Hinges: a standard for concrete and one for steel. With the
+  first of each and no input changed the hinges are shared properties that follow the model (`AutoOptions.is_plain`); else
+  one for each member end. A property the user has changed is kept: the new one gets a number.
+- Auto Hinges > Advanced (22 Dec 2026, owner: no less detail than ETABS's Auto Hinge Assignment Data;
+  `app/auto_hinge_options.py`, `hinges_dpt1303.AutoOptions`; each opens on the program's value and is kept with the hinges,
+  so the window shows it again): place (ends, distance from the face), C / B, after E, V of beams and P, V of columns from
+  the program, a case or combination of the last run (its extremes) or typed; NUD with the lateral forces and VyE / VCol0E
+  (41-17); (rho - rho') / rho bal, Av / (bw s), s / d; conforming or not; conditions iii, iv of Table 10-7 and i to iv of
+  Table 10-8 (41-13), development or splicing of 41-17 Table 10-8 (never over the other rows); hysteresis and its
+  parameters; a steel column beyond the table's axial limit left out, or force controlled at its strength. The row chosen is
+  used as it is; what the program finds itself is said in the notes.
+- Columns by Auto: M2 and M3 apart; P-M2-M3 (concrete: ACI 318 surface, phi 1; steel: AISC 342-22 Eq. C3-4) and M2-M3 (the
+  strengths at the chosen P, held) follow each axis' curve by the plastic rotation; P-M2, P-M3; parametric.
+- A member's two interacting hinges are solved together (`elements._solve_together`): the closest point on both yield
+  surfaces in the metric of member and hinges in series. Under displacement control such models start with Newton and a real
+  line search (the correction halved until the unbalance falls). The convergence test is the same.
 - An interacting hinge with each member's own rotations follows its curve by the largest plastic rotation reached; the
   others by plastic work as before (the axial force's work brings C and E forward there).
 - Performance Check, Member column: steel AISC 342-22 C3-9 to C3-11 with m = 1. Shear of ASCE 41-17 concrete columns:
