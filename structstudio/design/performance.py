@@ -15,6 +15,8 @@
     x (the compression zone depth) at Mn(N); rho_tot on b h; Ac = bw d.
   - DPT 1303-57: columns Vn of Eq. 7.3-1 (k = 1, M/Vd = lu / 2d within 2 to 4, d = 0.8 h), beams
     Vc + Vs (0.17 sqrt(f'c) bw d + Av fyt d / s) - as Auto worked out whether shear controls.
+* Steel columns and braces whose hinges take each member's own values (22 Dec 2026): AISC 342-22 C3-9 to C3-11 with m =
+  1 at the step (hinges_aisc342.member_checks).
   The demand: the member's shear at its end face at the step (its local V2 for M3, V3 for M2), with the
   axial force there (Results.frame_end_forces_at).
 
@@ -404,8 +406,10 @@ def _dir_name(u) -> str:
     return f"{math.degrees(math.atan2(float(u[1]), float(u[0]))) % 180:.0f} deg"
 
 
-def shear_dpt(model, frame, end, dof, info, N, V) -> ShearCheck:
-    """DPT 1303-57 (as Auto): columns Eq. 7.3-1 with k = 1, beams Vc + Vs (SI)."""
+def shear_dpt(model, frame, end, dof, info, N, V, plastic: bool = False) -> ShearCheck:
+    """DPT 1303-57 (as Auto): columns Eq. 7.3-1 with k = 1, beams Vc + Vs (SI).  ASCE 41-17 columns (22 Dec 2026):
+    its own Eq. 10-3 (alpha_Col; k_nl 1.0 elastic, 0.7 - its lowest, the displacement ductility of 6 - once the hinge
+    has yielded, as the ductility is not worked out here)."""
     from .slenderness import auto_lu
     factors = tuple(info.get("factors", (1.0, 1.0)))
     th = 0.0 if dof == "M3" else math.pi / 2
@@ -420,6 +424,11 @@ def shear_dpt(model, frame, end, dof, info, N, V) -> ShearCheck:
         Vs = legs * a_leg * fyw * d / sh if sh > 0 else 0.0
         Vc = 0.5 * sq / mvd * math.sqrt(max(1 + max(N, 0.0) / (0.5 * sq * Ag * 1e6), 0.0)) * 0.8 * Ag * 1e6
         std = str(info.get("standard", "DPT 1303-57"))
+        if std == "ASCE 41-17":
+            from .hinges_asce41 import vcol0_17
+            k = 0.7 if plastic else 1.0
+            return ShearCheck(V, k * vcol0_17(legs * a_leg, fyw, d, sh, cs.fc, lu / (2 * d), N, Ag),
+                              f"ASCE 41-17 Eq. 10-3 (k_nl {k:g}, M/Vd {mvd:.3g})")
         eq = {"ASCE 41-06": "Eq. 6-4", "ASCE 41-13": "Eq. 10-3"}.get(std, "Eq. 7.3-1")
         return ShearCheck(V, Vs + Vc, f"{std} {eq} (k 1, M/Vd {mvd:.3g})")
     from . import hinges_en1998_3 as EN
@@ -491,6 +500,48 @@ class MemberRow:
     shear: List[Tuple[str, ShearCheck]]  # (end + dof, check)
     ok: bool
     notes: List[str] = field(default_factory=list)
+    # (22 Dec 2026) a steel column or brace: AISC 342-22 C3-9 to C3-11 (hinges_aisc342.MemberChecks); None not checked
+    strength: Optional[object] = None
+
+
+def own_source(hp) -> Tuple[bool, float, float, float]:
+    """(whether the hinge takes each member's own values - design.hinge_limits -, LC / L, Lb / L, K)."""
+    from .hinges_dpt1303 import MEMBER_STANDARDS
+    par, tb = getattr(hp, "par", None) or {}, getattr(hp, "table", None) or {}
+    K = float(getattr(hp, "buckling_k", 1.0) or 1.0)
+    if hp.dof.upper() in ("PARS", "PARC") and (par.get("limits") or "typed") != "typed":
+        return True, float(getattr(hp, "lc_ratio", 0.5) or 0.5), float(par.get("lb", 0.0) or 0.0), K
+    if tb.get("standard") in MEMBER_STANDARDS:
+        return True, float(tb.get("lv_ratio", 0.5) or 0.5), float(tb.get("lb_ratio", 0.0) or 0.0), K
+    return False, 0.5, 0.0, K
+
+
+def member_strength(model, frame: str, hps, ef):
+    """AISC 342-22 C3-9 to C3-11 of a steel column or brace at one step: the larger compression of its ends, the
+    larger moments, Cb of the straight line between the end moments; None for another member.  ``ef``: the end forces
+    [P V2 V3 T M2 M3] x 2 in model units (P tension +)."""
+    from . import hinge_limits as HL
+    from . import hinges_aisc342 as A
+    from .hinges_steel41 import i_section
+    fr = model.frames[frame]
+    own = [own_source(hp) for hp in hps if own_source(hp)[0]]
+    if fr.type == "Beam" or not own or not HL.is_steel(model, frame):
+        return None
+    U = model.units
+    F, M = U.factor("force"), U.factor("moment")
+    sec = model.frame_sections[fr.section]
+    s = i_section(model, sec, model.materials[sec.material])
+    a, b = model.points[fr.point_i], model.points[fr.point_j]
+    L = math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * U.factor("length")
+    lb = max(o[2] for o in own) or 1.0
+    P = -min(float(ef[0][0]), float(ef[1][0])) * F
+    mi, mj = float(ef[0][5]), float(ef[1][5])
+    q = [abs(mi + (mj - mi) * x) for x in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    top = max(q)
+    Cb = 1.0 if lb < 0.999 or top <= 0 else min(12.5 * top / (2.5 * top + 3 * q[1] + 4 * q[2] + 3 * q[3]), 3.0)
+    Fye = HL.expected_yield(model, frame, getattr(hps[0], "yield_factor", 1.0))
+    return A.member_checks(s, Fye, P, top * M, max(abs(float(ef[0][4])), abs(float(ef[1][4]))) * M, L,
+                           max(o[3] for o in own), lb * L, Cb)
 
 
 def check(model, results, case: str, step: int, level: int,
@@ -517,11 +568,24 @@ def check(model, results, case: str, step: int, level: int,
             flex_ok = True
         checks = []
         ef = results.frame_end_forces_at(frame, case, step) if have_forces else None
+        # (22 Dec 2026) a parametric hinge with each member's own values: its shear about both axes
+        rows = []
         for r in hs:
-            if r["DOF"] not in ("M2", "M3"):
-                continue
             hp = model.hinge_properties.get(r["Hinge"])
+            if r["DOF"] in ("M2", "M3"):
+                rows.append((r, hp))
+            elif r["DOF"] in ("PARS", "PARC") and hp is not None and own_source(hp)[0]:
+                rows += [(dict(r, DOF=ax), hp) for ax in ("M2", "M3")]
+        for r, hp in rows:
             info = dict(getattr(hp, "source_info", {}) or {})
+            if hp is not None and own_source(hp)[0]:
+                from .hinge_limits import is_steel
+                sec = model.frame_sections.get(fr.section)
+                mat = model.materials.get(sec.material) if sec is not None else None
+                ky = mat.fye / mat.fy if mat is not None and getattr(mat, "fye", None) and mat.fy else hp.yield_factor
+                kind = (fr.type or "Column").lower()
+                info = {"standard": "ASCE 41-17", "member": ("steel " + kind) if is_steel(model, frame) else kind,
+                        "primary": True, "factors": [1.0, ky if is_steel(model, frame) else 1.0]}
             if not info and hp is not None and getattr(hp, "table", None):
                 info = {"standard": hp.table.get("standard"), "member": hp.table.get("member"),
                         "primary": hp.table.get("primary", True), **{k: hp.table[k] for k in
@@ -545,12 +609,21 @@ def check(model, results, case: str, step: int, level: int,
                 if str(info["standard"]).startswith("EN"):
                     sc = shear_en(model, frame, r["End"], r["DOF"], info, N, r["PlasticDeformation"], V, pc)
                 else:
-                    sc = shear_dpt(model, frame, r["End"], r["DOF"], info, N, V)
+                    sc = shear_dpt(model, frame, r["End"], r["DOF"], info, N, V,
+                                   abs(float(r.get("PlasticDeformation") or 0.0)) > 1e-9)
             except Exception as exc:  # noqa: BLE001 (said in the row)
                 mnotes.append(f"{r['End']} {r['DOF']} shear: {exc}")
                 continue
             checks.append((f"{r['End']} {r['DOF']}", sc))
+        strength = None
+        if ef is not None:
+            hps = [h for h in (model.hinge_properties.get(r["Hinge"]) for r in hs) if h is not None]
+            try:
+                strength = member_strength(model, frame, hps, ef)
+            except Exception as exc:  # noqa: BLE001 (said in the row)
+                mnotes.append(f"AISC 342-22 C3-9 to C3-11: {exc}")
+        st_ok = strength is None or strength.worst <= 1.0
         sh_ok = all(sc.ratio <= 1.0 for _k, sc in checks)
         out.append(MemberRow(frame, getattr(fr, "type", ""), worst["Performance"] or "", flex_ok, checks,
-                             flex_ok and sh_ok, mnotes))
+                             flex_ok and sh_ok and st_ok, mnotes, strength))
     return out, notes

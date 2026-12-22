@@ -70,6 +70,11 @@ class SteelRefused(ValueError):
     """A member the tables (or what is done of them) do not cover, with why."""
 
 
+class NoPlastic(SteelRefused):
+    """(22 Dec 2026) The member may not yield in bending (another failure comes first, or a = 0) - not the same as a
+    table without a row for it."""
+
+
 class SteelRowMissing(SteelRefused):
     """(23 Dec 2026) A brace whose strength and deformations are computed but whose table has no row for one
     side (tension or compression): ``partial`` holds what is known - Pt, Pc (N), dT, dc (m), t, c (the

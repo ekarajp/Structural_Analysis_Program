@@ -392,6 +392,7 @@ class NonlinearBuilder:
             raise ModelError("HINGE_DOF", f"Hinge {prop.name}: unsupported DOF {prop.dof!r}")
         labels = [x.upper() for x in (prop.point_labels or [])]
         brittle = None
+        member_P = limits_from = None
         if prop.auto:
             pts, acc = self._auto_hinge(prop, fe, frame_obj, k_el)
             pts_n, acc_n = None, None
@@ -415,6 +416,8 @@ class NonlinearBuilder:
                         my_n = steel_y[2]  # (P: the expected buckling strength on the compression side)
                 elif kind == "strain":
                     raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: Use Yield Stress is for steel members")
+                elif self._by_member(prop):
+                    my_p = my_n = 1.0  # (worked out with the curve below)
                 else:
                     my_p, my_n = self._member_yield(prop, fe, frame_obj, end)
                 sf_f, sf_fn = my_p, my_n
@@ -481,8 +484,26 @@ class NonlinearBuilder:
                 if acc_n is None and pts_n is not None and acc is not None and sf_dn != sf_d:
                     acc_n = tuple(a * sf_dn for a in prop.acceptance)
         if brittle is None and not prop.auto and getattr(prop, "yield_from_member", False):
-            from ...design.hinges_dpt1303 import member_based, table_points
-            if member_based(prop.table):
+            from ...design.hinges_dpt1303 import MEMBER_STANDARDS, member_based, table_points
+            if (prop.table or {}).get("standard") in MEMBER_STANDARDS:
+                # (22 Dec 2026) this member's own values: a table for its material, or its section's analysis
+                from ...design import hinge_limits as HL
+                try:
+                    (sf_f, lp_), (sf_fn, ln_), member_P, _src = HL.member_hinge(
+                        self.model, self.am, frame_obj.name, self._frame_end(fe, end), dof, prop.table,
+                        prop.yield_factor)
+                except ValueError as exc:
+                    raise ModelError("HINGE_LIMITS", f"Frame {frame_obj.name}: hinge {prop.name}: {exc} - choose "
+                                                     "another source, type the curve or remove the hinge") from None
+                for w in {x.warn for x in (lp_, ln_)} - {""}:
+                    self._warn_once(f"Hinge {prop.name} (frame {frame_obj.name}): rotations from the section - {w}")
+                pts, pts_n = ([(0.0, my), (v.C, my * (1.0 + v.hard)), (v.C, my * v.c), (max(v.E, v.C), my * v.c)]
+                              for my, v in ((sf_f, lp_), (sf_fn, ln_)))
+                acc, acc_n = tuple(lp_[3:6]), tuple(ln_[3:6])
+                limits_from = (lp_.text, ln_.text)
+                if np.allclose(pts, pts_n, rtol=1e-9, atol=0.0) and np.allclose(acc, acc_n, rtol=1e-9, atol=0.0):
+                    pts_n = acc_n = None  # (the same both ways)
+            elif member_based(prop.table):
                 # (21 Dec 2026) EN 1998-3 Annex A: the curve and the limits of this member end
                 from ...design import hinges_en1998_3 as EN
                 try:
@@ -583,7 +604,8 @@ class NonlinearBuilder:
             if frame_obj is None:
                 raise ModelError("HINGE_PM", f"Hinge {prop.name}: P-M interaction needs its column")
             try:
-                pm = pm_curve(self.model, frame_obj.name, dof, pm_reference(self.model, frame_obj.name, prop),
+                pref = pm_reference(self.model, frame_obj.name, prop) if member_P is None else member_P
+                pm = pm_curve(self.model, frame_obj.name, dof, pref,
                               strength=tuple(getattr(prop, "pm_strength", (1.0, 1.0)) or (1.0, 1.0)))
             except ValueError as exc:
                 raise ModelError("HINGE_PM", f"Frame {frame_obj.name}: hinge {prop.name}: P-M interaction: {exc}") \
@@ -602,6 +624,8 @@ class NonlinearBuilder:
                    "force_sf": here.get("sf_f"), "force_sf_neg": here.get("sf_fn"),
                    "def_sf": here.get("sf_d"), "def_sf_neg": here.get("sf_dn"),
                    "brittle": brittle, "force_unit": fq, "def_unit": dq, "pm": pm is not None}
+        if limits_from is not None:
+            fh.used.update(limits_from=limits_from, gravity_P=float(member_P))
         return fh
 
     def coupled_hinge(self, prop, fe, end: str, frame_obj=None):
@@ -708,11 +732,31 @@ class NonlinearBuilder:
         else:
             raise ModelError("HINGE_INTERACTING", f"Hinge {name}: unknown interaction surface {prop.pm_surface!r}")
         dsf = float(prop.deformation_sf or 1.0)
+        own, own_P = None, 0.0
+        if self._by_member(prop):
+            # (22 Dec 2026) each member's own rotations (a table for its material, or its section's analysis)
+            from ...design import hinge_limits as HL
+            if frame_obj is None:
+                raise ModelError("HINGE_LIMITS", f"Hinge {name}: the rotations from the member need the frame")
+            axes = [c for c in dims if c != "P"]
+            try:
+                own, own_P = HL.member_rotations(self.model, self.am, frame_obj.name, axes, prop.table,
+                                                 prop.yield_factor, float(getattr(prop, "buckling_k", 1.0) or 1.0))
+            except ValueError as exc:
+                raise ModelError("HINGE_LIMITS", f"Frame {frame_obj.name}: hinge {name}: {exc} - choose another "
+                                                 "source, type the curve or remove the hinge") from None
+            for w in {v.warn for v in own.values()} - {""}:
+                self._warn_once(f"Hinge {name} (frame {frame_obj.name}): rotations from the section - {w}")
         curves = [dict(c, P=float(c.get("P", 0.0)) * F,
                        points=[(float(r) * dsf, float(f)) for r, f in c["points"]],
                        acceptance=None if c.get("acceptance") is None else tuple(float(a) * dsf
                                                                                   for a in c["acceptance"]))
                   for c in prop.pm_curves]
+        if own is not None:
+            curves = [{"P": 0.0, "angle": a, "acceptance": tuple(own[ax][3:6]),
+                       "points": [(0.0, 1.0), (own[ax].C, 1.0), (own[ax].C, own[ax].c),
+                                  (max(own[ax].E, own[ax].C), own[ax].c)]}
+                      for a, ax in ((0.0, "M2"), (90.0, "M3"), (180.0, "M2"), (270.0, "M3")) if ax in own]
         if not curves:
             if not prop.points:
                 raise ModelError("HINGE_POINTS", f"Hinge {name}: no moment-rotation curve")
@@ -723,9 +767,12 @@ class NonlinearBuilder:
         Lf = fe.kin.Lf
         kmap = {"P": el.E * el.A / fe.kin.L, "M2": 6.0 * el.E * el.I22 / Lf, "M3": 6.0 * el.E * el.I33 / Lf}
         kh = [prop.rigid_factor * kmap[c] for c in dims]
-        return PH.CoupledHinge(dims, end, surf, curves, kh, name=name, axial_hardening=bool(prop.pm_axial_hardening),
-                               residual=float(prop.residual or 0.0), fixed_angle=fixed, label=prop.dof,
-                               drop_after_e=bool(prop.drop_after_e))
+        h = PH.CoupledHinge(dims, end, surf, curves, kh, name=name, axial_hardening=bool(prop.pm_axial_hardening)
+                            and own is None, residual=float(prop.residual or 0.0), fixed_angle=fixed, label=prop.dof,
+                            drop_after_e=bool(prop.drop_after_e), by_rotation=own is not None)
+        if own is not None:
+            h.own, h.gravity_P = own, own_P
+        return h
 
     @staticmethod
     def _wide_flange(sec) -> bool:
@@ -796,6 +843,17 @@ class NonlinearBuilder:
                     raise ModelError("HINGE_YIELD", f"Hinge {name}: no plastic moduli for section {sec.name}")
                 Py = sec.A * U.factor("area") * fye
                 sf = {"Pt": Py, "Pc": Py, "M2": sp.Z22 * L1 ** 3 * fye, "M3": sp.Z33 * L1 ** 3 * fye}
+                lb = float(par.get("lb", 0.0) or 0.0)
+                if lb > 0 and (par.get("limits") or "typed") != "typed":
+                    # (22 Dec 2026) lateral-torsional buckling (AISC 342-22 C2.3a.1): the yield moment M3 is MCE
+                    from ...design import hinges_aisc342 as A342
+                    from ...design.hinge_limits import cb_linear
+                    from ...design.hinges_steel41 import SteelRefused, i_section
+                    try:
+                        sf["M3"] = min(sf["M3"], A342.flexure(i_section(self.model, sec, mat), fye, "33", lb * Lm,
+                                                              cb_linear(float(prop.lc_ratio), lb))[0])
+                    except SteelRefused as exc:
+                        raise ModelError("HINGE_YIELD", f"Hinge {name}: lateral-torsional buckling: {exc}") from None
                 if getattr(prop, "compression_yield", "") == "buckling":
                     # (22 Dec 2026, Codex E1) the compression scale factor at the member's expected buckling
                     # strength (AISC E3, phi 1, Fye, K x the frame's length) - by default A Fye, the Pye of
@@ -871,40 +929,45 @@ class NonlinearBuilder:
     def _computed_rotations(self, prop, how, kind, par, dsf, frame_obj, Pg, Lm) -> dict:
         """(22 Dec 2026, owner: worked out besides the table) C, D, E, D / B and IO, LS, CP of a parametric hinge put
         into ``par`` (multiples of the deformation scale factors) from a standard's table or from the member's own
-        section (design.hinge_limits), and {axis: where from}.  The section's analysis says nothing beyond C: E stays
-        the typed one (not before C), D / B the typed one."""
+        section (design.hinge_limits: the section's not over the table's unless ``cap_table`` is off, the table's E
+        and residual beyond C), and {axis: where from}."""
         from ...design import hinge_limits as HL
         name = prop.name
         if frame_obj is None:
             raise ModelError("HINGE_LIMITS", f"Hinge {name}: the rotations from the member need the frame")
         f = frame_obj.name
+        K, lc = float(getattr(prop, "buckling_k", 1.0) or 1.0), float(prop.lc_ratio)
+        lb = float(par.get("lb", 0.0) or 0.0)
+        Cb = HL.cb_linear(lc, lb)
         got, texts = {}, {}
-        for ax in ("M2", "M3"):
-            try:
-                Fye = HL.expected_yield(self.model, f, prop.yield_factor) if kind == "steel" else 0.0
+        try:
+            Fye = HL.expected_yield(self.model, f, prop.yield_factor) if kind == "steel" else 0.0
+            ax = ""
+            for ax in ("M2", "M3"):
                 if how == "table":
-                    r = HL.by_table(self.model, f, ax, Pg, Lm, Fye, float(getattr(prop, "buckling_k", 1.0) or 1.0))
+                    r = HL.by_table(self.model, f, ax, Pg, Lm, Fye, K, lb * Lm, Cb)
                 else:
-                    r = HL.by_section(self.model, f, ax, Pg, float(prop.lc_ratio) * Lm, Fye)
-            except ValueError as exc:
-                raise ModelError("HINGE_LIMITS", f"Frame {f}: hinge {name}, {ax}: {exc} - type the rotations or remove "
-                                                 "the hinge") from None
-            got[ax] = min(r, key=lambda v: v.cp)  # (one set for both directions: the smaller)
-            texts[ax] = got[ax].text
-            if got[ax].warn:
-                self._warn_once(f"Hinge {name} (frame {f}): rotations from the section - {got[ax].warn}")
+                    r = HL.by_section_held(self.model, f, ax, Pg, Lm, lc, Fye, K, bool(par.get("cap_table", True)),
+                                           lb * Lm, Cb)
+                got[ax] = min(r, key=lambda v: v.cp)  # (one set for both directions: the smaller)
+                texts[ax] = got[ax].text
+                if got[ax].warn:
+                    self._warn_once(f"Hinge {name} (frame {f}): rotations from the section - {got[ax].warn}")
+            ax = "axial"
+            eT, eC, texts["E"] = HL.axial_E(self.model, f, Pg, Lm, Fye, K)
+        except ValueError as exc:
+            raise ModelError("HINGE_LIMITS", f"Frame {f}: hinge {name}, {ax}: {exc} - choose another source, type the "
+                                             "rotations or remove the hinge") from None
         for ax, n in (("M2", "2"), ("M3", "3")):
             g, sf = got[ax], dsf[ax]
             par["c" + n] = par["u" + n] = g.C / sf
-            par["e" + n] = g.E / sf if g.E is not None else max(par["e" + n], g.C / sf)
+            par["e" + n] = g.E / sf
+        par["eT"], par["eC"] = eT / dsf["Pt"], eC / dsf["Pc"]
         a, b = got["M2"], got["M3"]
         par["dc"] = 1.0  # (the drop at C)
-        if how == "table":
-            par["loss"] = "independent"
-            par["dB_bend"] = min(a.c, b.c)
-            par["dB_axial"] = 1.0  # (c is of the moment at the member's P; the axial load is carried up to b)
-        elif par["loss"] == "dependent":
-            par["loss"] = "independent"
+        par["loss"] = "independent"
+        par["dB_bend"] = min(a.c, b.c)
+        par["dB_axial"] = 1.0  # (c is of the moment at the member's P; the axial load is carried up to b)
         par["u"] = 1.0 + min(a.hard, b.hard)
         par["cap"], par["cap_dep"] = "independent", []
         par["io"], par["ls"], par["cp"] = (x / dsf["M3"] for x in (b.io, b.ls, b.cp))
@@ -1064,6 +1127,20 @@ class NonlinearBuilder:
         except S41.SteelRefused as exc:
             raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the buckling strength of frame {frame_obj.name}: "
                                             f"{exc}") from None
+
+    @staticmethod
+    def _by_member(prop) -> bool:
+        from ...design.hinges_dpt1303 import MEMBER_STANDARDS
+        return (getattr(prop, "table", None) or {}).get("standard") in MEMBER_STANDARDS
+
+    def _frame_end(self, fe, end: str) -> str:
+        """The frame's end ("I" / "J") nearest the element end a hinge is on."""
+        try:
+            src = self.am.frames[fe.el.id]
+        except (AttributeError, IndexError, TypeError, KeyError):
+            src = fe.el
+        rd = getattr(src, "rel_start", 0.0) if end == "I" else getattr(src, "rel_end", 1.0)
+        return "I" if rd <= 0.5 else "J"
 
     def _member_yield(self, prop, fe, frame_obj, end):
         """(My+, My-) in SI of a table hinge taking the yield force from its member's bars."""

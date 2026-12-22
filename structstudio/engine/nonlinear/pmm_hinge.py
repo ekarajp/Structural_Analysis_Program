@@ -200,7 +200,8 @@ class CoupledHinge:
     behaviour elastic-perfectly plastic); flow normal to the surface (closest point in the metric of kh).
     s from the curve interpolated at first yield (``curves``): plastic work W = My1 x (area under the curve up
     to r) -> r -> s = F(r); past the last point the residual ``residual`` x the last value (``drop_after_e``)
-    or the last value."""
+    or the last value.  ``by_rotation`` (22 Dec 2026, a standard's rotations): s = F(r) at the largest plastic rotation
+    reached itself - with the work, the axial force's share of it brought C and E forward (4 % and 14 % at 0.09 Pye)."""
 
     # basic DOF (index, sign) of each component at each end (as FrameHinge._INDEX)
     _ROWS = {("P", "I"): (0, 1.0), ("P", "J"): (0, 1.0), ("M3", "I"): (1, -1.0), ("M3", "J"): (2, 1.0),
@@ -211,7 +212,7 @@ class CoupledHinge:
 
     def __init__(self, dims: Sequence[str], end: str, surface: Surface, curves: Sequence[dict], kh: Sequence[float],
                  name: str = "", axial_hardening: bool = True, residual: float = 0.0, fixed_angle: Optional[float] = None,
-                 label: str = "", drop_after_e: bool = True):
+                 label: str = "", drop_after_e: bool = True, by_rotation: bool = False):
         self.dims = tuple(dims)
         self.dof = label or "-".join(self.dims)
         self.end = end.upper()
@@ -222,6 +223,8 @@ class CoupledHinge:
         self.axial_hardening = axial_hardening
         self.residual = residual
         self.drop_after_e = drop_after_e
+        self.by_rotation = by_rotation
+        self._rot = [i for i, c in enumerate(self.dims) if c != "P"]
         self.fixed_angle = fixed_angle
         self.rows = [self._ROWS[(c, self.end)] for c in self.dims]
         self.ref = surface.ref[[COMP.index(c) for c in self.dims]]
@@ -268,6 +271,14 @@ class CoupledHinge:
             else:
                 t = (-F[k - 1] + math.sqrt(max(F[k - 1] ** 2 + 2.0 * kk * rem, 0.0))) / kk
             return max(F[k - 1] + kk * t, self.FLOOR)
+        return max((self.residual if self.drop_after_e else 1.0) * F[-1], self.FLOOR)
+
+    def _s_of_r(self, y, r):
+        pts = y["pts"]
+        x, F = pts[:, 0] - pts[0, 0], pts[:, 1]
+        for k in range(1, len(x)):
+            if r <= x[k]:
+                return max(float(F[k - 1] + (F[k] - F[k - 1]) * (r - x[k - 1]) / max(x[k] - x[k - 1], 1e-300)), self.FLOOR)
         return max((self.residual if self.drop_after_e else 1.0) * F[-1], self.FLOOR)
 
     def _G(self, s):
@@ -377,6 +388,9 @@ class CoupledHinge:
         def step(sz):
             qq, KK, _pl = self._project(qtr, sz, kh)
             dep = (qtr - qq) / kh
+            if self.by_rotation:
+                r = max(C["W"], float(np.linalg.norm((C["ep"] + dep)[self._rot])))
+                return self._s_of_r(y, r), r, qq, KK
             Wn = C["W"] + float(np.dot(0.5 * (qq + q0), dep))
             return self._s_of_W(y, max(Wn, 0.0)), Wn, qq, KK
         tol = 1e-12
@@ -507,6 +521,9 @@ PARAM_DEFAULTS = {
     # ASCE 41-17); "section" (moment - curvature of the member's own section, Priestley et al. 2007) - and the gravity
     # axial force they are at: "auto" (each member's own) or "typed" (stiff_P)
     "limits": "typed", "pg": "auto",
+    # (22 Dec 2026) "section": not over the table's values (the table's row for the member, when there is one); steel:
+    # the unbraced length / the member's length for lateral-torsional buckling (0: braced)
+    "cap_table": True, "lb": 0.0,
 }
 
 
@@ -537,13 +554,11 @@ def placeholders(par: dict, dsf: Optional[dict] = None) -> List[str]:
         elif name.startswith("IO") and p["cap"] == "dependent":
             continue
         # (22 Dec 2026) those a table or the section gives are not starting values
-        given = {"table": ("u", "u2", "u3", "c2", "c3", "dc", "e2", "e3", "dB_axial", "dB_bend", "io", "ls",
-                           "cp"),
-                 "section": ("u", "u2", "u3", "c2", "c3", "dc", "io", "ls", "cp")}.get(p.get("limits"), ())
+        both = ("u", "u2", "u3", "c2", "c3", "dc", "e2", "e3", "eT", "eC", "dB_axial", "dB_bend", "io", "ls", "cp")
+        given = {"table": both, "section": both}.get(p.get("limits"), ())
         use = [k for k in use if k not in given]
         if use and all(p[k] == PARAM_DEFAULTS[k] for k in use):
-            out.append(name if not given or name[0] == "D" else
-                       "deformations at E" if "e2" in use else "deformations at E, axial")
+            out.append(name if not given else "deformations at U, axial")
     for keys, si, name in ((("Pt", "Pc"), 1e-3, "axial deformation SF (1 mm)"),
                            (("M2", "M3"), 1.0, "bending deformation SF (1 rad)")):
         if dsf and any(abs(float(dsf[k]) - si) <= 1e-9 * si for k in keys):

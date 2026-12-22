@@ -155,16 +155,25 @@ def column_params(p_ratio: float, rho_t: float, v_index: float, primary: bool = 
 # ----------------------------------------------------------------- from a table (Define)
 # (21 Dec 2026) EN 1998-3 Annex A, read from the standard: its values come from each member (its
 # section, bars, ties, shear span), so a hinge of that source takes them from the member it is on
-TABLE_STANDARDS = (SOURCE, "EN 1998-3")
+# (22 Dec 2026, owner) values of each member itself (design.hinge_limits): a table for its material - steel AISC
+# 342-22, concrete ASCE 41-17 - or its section's analysis (Priestley et al. 2007)
+MEMBER_TABLE, MEMBER_SECTION = "AISC 342-22 / ASCE 41-17", "Section analysis"
+MEMBER_STANDARDS = (MEMBER_TABLE, MEMBER_SECTION)
+# (22 Dec 2026, owner: nothing to know, one choice for concrete and steel) Auto Hinges: hinge_limits.recommended for
+# beams and columns, ASCE 41-17 for braces and the gravity case
+RECOMMENDED = "Recommended"
+TABLE_STANDARDS = (SOURCE, "EN 1998-3") + MEMBER_STANDARDS
 TABLE_DEFAULTS = {"standard": SOURCE, "member": "beam", "mode": "flexure", "primary": True,
                   "rho_ratio": 0.0, "conforming": True, "v_index": 0.25, "s_close": True,
                   "p_ratio": 0.1, "rho_t": 0.006, "hoops_ok": False,
-                  "detailing": True, "expression": "A.3", "av": 1.0, "lv_ratio": 0.5}
+                  "detailing": True, "expression": "A.3", "av": 1.0, "lv_ratio": 0.5,
+                  "lb_ratio": 0.0, "cap_table": True}
 
 
 def member_based(table: dict) -> bool:
-    """A table hinge whose curve itself comes from each member (EN 1998-3), not only its My."""
-    return str((table or {}).get("standard", "")).startswith("EN")
+    """A table hinge whose curve itself comes from each member (EN 1998-3, MEMBER_STANDARDS), not only its My."""
+    std = str((table or {}).get("standard", ""))
+    return std.startswith("EN") or std in MEMBER_STANDARDS
 
 
 def table_values(table: dict) -> Tuple[Tuple[float, ...], str]:
@@ -296,7 +305,9 @@ def pm_reference(model, frame: str, prop) -> float:
 def generated_hinges(model) -> List[dict]:
     """The hinges whose yield force comes from their member, per frame and place (what the
     analysis will use): [{frame, property, place, dof, My+, My- (model units) or error}]."""
+    from types import SimpleNamespace
     out = []
+    cache = SimpleNamespace()  # (the gravity analysis, once)
     fM = model.units.factor("moment")
     for fname, fr in model.frames.items():
         for k, asg in enumerate(fr.hinges):
@@ -307,7 +318,14 @@ def generated_hinges(model) -> List[dict]:
             row = {"frame": fname, "property": hp.name, "name": f"{fname}H{k + 1}", "place": asg.relative_distance,
                    "dof": hp.dof}
             try:
-                if member_based(hp.table):
+                if (hp.table or {}).get("standard") in MEMBER_STANDARDS:
+                    from .hinge_limits import member_hinge
+                    (mp, lp), (mn, ln), P, _src = member_hinge(model, cache, fname, end, hp.dof, hp.table,
+                                                              hp.yield_factor)
+                    row.update(my_pos=mp / fM, my_neg=mn / fM, values="; ".join(
+                        f"{sg}C {v.C:.4g}, IO {v.io:.4g}, LS {v.ls:.4g}, CP {v.cp:.4g}"
+                        for sg, v in ((("", lp),) if lp == ln else (("+ ", lp), ("- ", ln)))) + f" (P {P / 1e3:.1f} kN)")
+                elif member_based(hp.table):
                     from . import hinges_en1998_3 as EN
                     sp, sn = EN.member_hinge(model, fname, end, hp.dof, hp.table)
                     row.update(my_pos=sp.My / fM, my_neg=sn.My / fM, values=(
@@ -391,6 +409,10 @@ class AutoOptions:
     en_detailing: bool = True
     en_av: float = 1.0
     en_lv_ratio: float = 0.5
+    # (22 Dec 2026) the rotations: "table" the standard's; "section" each member's section analysis, not over them
+    # (design.hinge_limits; not for EN 1998-3), LC = lc_ratio x the length
+    rotations: str = "table"
+    lc_ratio: float = 0.5
     # (22 Dec 2026) ASCE 41-13 Table 10-11: the columns' transverse reinforcement details - "135" (ACI 318
     # conforming seismic details with 135-degree hooks), "90" (closed hoops with 90-degree hooks), "other"
     asce_detail: str = "135"
@@ -469,6 +491,10 @@ class AutoReport:
     skipped: List[Tuple[str, str]] = field(default_factory=list)  # (frame, why)
     notes: List[str] = field(default_factory=list)
     partial: List[PartialHinge] = field(default_factory=list)  # (23 Dec 2026) braces with a missing row
+    # (22 Dec 2026) recommended hinges: {name: property}, {frame: names}, and each one's values to show
+    props: Dict[str, Any] = field(default_factory=dict)
+    given: Dict[str, List[str]] = field(default_factory=dict)
+    shown: List[AutoHinge] = field(default_factory=list)
 
 
 USER_VALUES = "USER VALUES - not from the ASCE 41 tables"
@@ -514,7 +540,7 @@ def gravity_case_loads(model, standard: str = "") -> Dict[str, float]:
     """QG = 1.1 (QD + QL), QL 25 % of the unreduced live load (5.2.8, Eq. 5.2-4): {pattern: scale}.
     (22 Dec 2026) ASCE 41-17: Eq. 7-3, QG = QD + QL + QS (QL 25 % of the unreduced live load, QS the snow)."""
     out = {}
-    e17 = standard == "ASCE 41-17"
+    e17 = standard in ("ASCE 41-17", RECOMMENDED)
     for n, p in model.load_patterns.items():
         t = p.type
         if t in ("Dead", "SuperDead"):
@@ -583,7 +609,89 @@ def _mat(model, name):
 def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> AutoReport:
     """The hinges of DPT 1303-57 for ``frames`` (concrete beams and columns with their bars):
     a report with each hinge (the properties are made by :func:`apply`).  ``opt.standard`` EN
-    1998-3: by its Annex A (hinges_en1998_3)."""
+    1998-3: by its Annex A (hinges_en1998_3).  ``opt.rotations`` "section": see _section_rotations."""
+    if opt.standard == RECOMMENDED:
+        return _recommended(model, frames, opt, grav)
+    rep = _table_hinges(model, frames, opt, grav)
+    if getattr(opt, "rotations", "table") == "section" and not str(opt.standard).startswith("EN"):
+        _section_rotations(model, rep, opt, grav)
+    return rep
+
+
+def _recommended(model, frames, opt: AutoOptions, grav) -> AutoReport:
+    """(22 Dec 2026, owner) hinge_limits.recommended for beams and columns; braces by ASCE 41-17."""
+    import dataclasses
+    from .hinge_limits import recommended
+    fr = [f for f in frames if f in model.frames]
+    br = [f for f in fr if model.frames[f].type == "Brace"]
+    rep = _table_hinges(model, br, dataclasses.replace(opt, standard="ASCE 41-17"), grav) if br else AutoReport()
+    rows = []
+    rep.props, rep.given, none = recommended(model, [f for f in fr if f not in br], rows=rows)
+    rep.skipped += list(none.items())
+    for f, dof, end, my, lim, P in rows:
+        v = [(x.C, x.E, x.c, x.io, x.ls, x.cp) for x in lim]
+        rep.shown.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my[0], my[1], v[0], v[1], lim[0].text,
+                                   [w for w in {x.warn for x in lim} if w], p_gravity=P, source=MEMBER_TABLE))
+    rep.notes.append("concrete by ASCE 41-17, steel by AISC 342-22, at each member's gravity axial force; the values "
+                     "follow the model when a section or its bars change; strengths as the materials give them")
+    return rep
+
+
+def _section_rotations(model, rep: "AutoReport", opt: "AutoOptions", grav) -> None:
+    """(22 Dec 2026, owner) The flexural hinges of ``rep`` with the rotations of each member's own section
+    (hinge_limits.by_section) in place of the table's, never over them; beyond C the table's E and residual.  Shear
+    met before yield: a, IO, LS, CP 0.  What cannot be worked out keeps the table's values and says why."""
+    from . import hinge_limits as HL
+    from .hinges_steel41 import NoPlastic
+    U = model.units
+    cache = {}
+    n = 0
+    for h in rep.hinges:
+        if h.dof not in ("M2", "M3"):
+            continue
+        key = (h.frame, h.dof)
+        if key not in cache:
+            fr = model.frames[h.frame]
+            L = _length(model, h.frame) * U.factor("length")
+            steel = HL.is_steel(model, h.frame)
+            P = 0.0
+            if grav is not None and (steel or fr.type != "Beam"):
+                try:
+                    ef = grav.frame_end_forces(h.frame, "__QG")
+                    a, b = -float(ef[0][0]), -float(ef[1][0])
+                    P = (max(a, b) if max(a, b) > 0 else min(a, b)) * U.factor("force")
+                except Exception:  # noqa: BLE001 (a frame not in the analysis)
+                    P = 0.0
+            try:
+                cache[key] = HL.by_section(model, h.frame, h.dof, P, opt.lc_ratio * L, HL.expected_yield(
+                    model, h.frame, h.strength[1]) if steel else 0.0, (1.0, 1.0) if steel else tuple(h.strength))
+            except NoPlastic as exc:
+                cache[key] = (None, str(exc))
+            except ValueError as exc:
+                cache[key] = str(exc)
+        got = cache[key]
+        if isinstance(got, str):
+            h.notes.append(f"section analysis not possible ({got}): the table's values")
+            continue
+        n += 1
+        if got[0] is None:
+            h.row = f"section analysis: {got[1]}; {h.row}"
+            h.params, h.params_neg = ((0.0, p[1], p[2], 0.0, 0.0, 0.0) if p is not None else None
+                                      for p in (h.params, h.params_neg))
+            continue
+
+        def one(sec, p):
+            v = HL.held(sec, HL.Limits(p[0], p[1], p[2], p[3], p[4], p[5], 0.0, "table"))
+            return (v.C, v.E, v.c, v.io, v.ls, v.cp)
+        h.params, h.params_neg = one(got[0], h.params), one(got[1], h.params_neg or h.params)
+        h.row = f"section analysis, not over the table: {got[0].text}; table: {h.row}"
+        h.notes += [x for x in {got[0].warn, got[1].warn} if x]
+    rep.notes.append(f"rotations of {n} bending hinges from the members' sections (Priestley et al. 2007: moment - "
+                     f"curvature, shear strength falling with ductility; LC = {opt.lc_ratio:g} L), not over the table's")
+
+
+def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> AutoReport:
+    """The standard's tables (auto_hinges)."""
     if str(getattr(opt, "standard", SOURCE)).startswith("EN"):
         from . import hinges_en1998_3 as EN
 
@@ -1073,6 +1181,10 @@ def apply(model, rep: AutoReport, opt: AutoOptions) -> List[str]:
     from ..model.nonlinear import FrameHingeAssignment
     done = set()
     names = []
+    if rep.given:
+        from .hinge_limits import assign_recommended
+        assign_recommended(model, rep.props, rep.given, opt.replace)
+        names += list(rep.props)
     for h in rep.hinges:
         fr = model.frames[h.frame]
         if opt.replace and h.frame not in done:

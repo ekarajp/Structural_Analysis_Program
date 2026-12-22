@@ -186,8 +186,16 @@ def _describe(prop, ch) -> List[Tuple[str, str, float, str]]:
     if not hasattr(ch, "par"):
         s = ch.surface
         src = "User" if s.name == "User" else ("the member" if prop.yield_from_member or "ACI" in s.name else "typed")
-        return [("Surface", "", s.name, ""), ("Reference P", "force", s.ref[0], src),
-                ("Reference M2", "moment", s.ref[1], src), ("Reference M3", "moment", s.ref[2], src)]
+        out = [("Surface", "", s.name, ""), ("Reference P", "force", s.ref[0], src),
+               ("Reference M2", "moment", s.ref[1], src), ("Reference M3", "moment", s.ref[2], src)]
+        if getattr(ch, "own", None):  # (22 Dec 2026) each member's own rotations
+            out.append(("Gravity P (compression +)", "force", ch.gravity_P, "QD + 0.25 QL + QS (ASCE 41-17 Eq. 7-3)"))
+            for ax, v in ch.own.items():
+                n = f", bending {ax[1]}"
+                out += [("C" + n, "angle", v.C, v.text), ("E" + n, "angle", v.E, v.text), ("D / B" + n, "", v.c, v.text),
+                        ("IO" + n, "angle", v.io, v.text), ("LS" + n, "angle", v.ls, v.text),
+                        ("CP" + n, "angle", v.cp, v.text)]
+        return out
     p, steel = ch.par, ch.kind == "steel"
     left = " ".join(start_values_of(ch, prop))
     own = bool(prop.yield_from_member)
@@ -233,11 +241,13 @@ def _describe(prop, ch) -> List[Tuple[str, str, float, str]]:
     if p["loss"] != "none":
         db = "starting value" if "D / B" in left else "typed"
         out += [("C bending 2 / SF", "", p["c2"], given or dsrc), ("C bending 3 / SF", "", p["c3"], given or dsrc),
-                ("D / C", "", p["dc"], given or dsrc), ("D / B axial", "", p["dB_axial"], given if how == "table" else db),
-                ("D / B bending", "", p["dB_bend"], given if how == "table" else db)]
+                ("D / C", "", p["dc"], given or dsrc), ("D / B axial", "", p["dB_axial"], given or db),
+                ("D / B bending", "", p["dB_bend"], given or db)]
         if p["loss"] == "dependent":
             out += [("P upper / Pc", "", p["PU"], "typed"), ("P lower / Pc", "", p["PL"], "typed")]
-    out += [(f"E {n} / SF", "", p[k], given if how == "table" and k[1] in "23" else dsrc) for k, n in (("eT", "tension"), ("eC", "compression"), ("e2", "bending 2"),
+    if given:
+        out.append(("E, axial", "", "see From", ch.limits_from["E"]))
+    out += [(f"E {n} / SF", "", p[k], given or dsrc) for k, n in (("eT", "tension"), ("eC", "compression"), ("e2", "bending 2"),
                                                         ("e3", "bending 3"))]
     dep = p.get("cap") == "dependent" and bool(p.get("cap_dep"))
     out.append(("Capacities", "", ("Dependent on P" + ("" if steel else " and V")) if dep else "Independent", ""))
@@ -291,6 +301,8 @@ def generated(model, am, asm) -> List[dict]:
                 try:
                     ch = b.coupled_hinge(prop, asm.frames[t["element"]], t["end"], fr)
                     row["param"] = _describe(prop, ch)
+                    if getattr(ch, "own", None):
+                        row["own"] = {ax: (v.C, v.io, v.ls, v.cp) for ax, v in ch.own.items()}
                     if hasattr(ch, "par"):
                         row["hinge"] = {"kind": ch.kind, "par": dict(ch.par), "sf": dict(ch.sf), "dsf": dict(ch.dsf)}
                     if hasattr(ch, "par"):
@@ -314,6 +326,39 @@ def generated(model, am, asm) -> List[dict]:
     return out
 
 
+def member_value_issues(model) -> List[Tuple[str, str]]:
+    """[(frame, message)] (22 Dec 2026, owner: said before the run) the hinges that take each member's own values
+    (design.hinge_limits) and cannot have them - the reason the analysis would stop with."""
+    from ...design.hinge_limits import own_hinge
+    if not any(own_hinge(model.hinge_properties.get(a.property)) for f in model.frames.values() for a in f.hinges or ()):
+        return []
+    from ...mesh.mesher import build_analysis_model
+    from ..solvers import Engine
+    try:
+        am = build_analysis_model(model)
+        rows = generated(model, am, Engine(model, am).asm)
+    except Exception:  # noqa: BLE001 (a model that cannot be built: its own messages say why)
+        return []
+    out = []
+    for r in rows:
+        if r.get("error") and own_hinge(model.hinge_properties.get(r["property"])):
+            if (r["frame"], r["error"]) not in out:
+                out.append((r["frame"], r["error"]))
+    return out
+
+
+def left_elastic(model) -> List[str]:
+    """(22 Dec 2026, owner: safe without knowing) the beams, columns and braces with no hinge in a model that is pushed
+    with hinges on others that take each member's own values: they stay elastic whatever force they get."""
+    from ...design.hinge_limits import own_hinge
+    from ...model.nonlinear import NonlinearStaticCase
+    if not any(isinstance(c, NonlinearStaticCase) and c.control == "Displacement" for c in model.load_cases.values()):
+        return []
+    if not any(own_hinge(model.hinge_properties.get(a.property)) for f in model.frames.values() for a in f.hinges or ()):
+        return []
+    return [n for n, f in model.frames.items() if f.type in ("Beam", "Column", "Brace") and not f.hinges]
+
+
 def compare(model, am, asm) -> List[dict]:
     """(22 Dec 2026, owner: worked out besides the tables) Every bending hinge's plastic rotations (rad) three ways: as
     the analysis uses them, by a standard's table and by the moment - curvature analysis of the member's own section
@@ -321,6 +366,7 @@ def compare(model, am, asm) -> List[dict]:
     "-"), P (N, compression +), used / table / section: (C, IO, LS, CP) or None, table_why, section_why}."""
     import math
     from ...design import hinge_limits as HL
+    from ...design.hinges_dpt1303 import MEMBER_STANDARDS
     from .builder import NonlinearBuilder
     b = NonlinearBuilder(model, am, asm)
     U = model.units
@@ -329,7 +375,7 @@ def compare(model, am, asm) -> List[dict]:
         prop = model.hinge_properties.get(row["property"])
         dof = str(row["dof"]).upper()
         axes = [dof] if dof in ("M2", "M3") else [x for x in ("M2", "M3") if x in dof] or \
-            (["M2", "M3"] if dof in ("PARS", "PARC", "PMM") else [])
+            (["M2", "M3"] if dof in ("PARS", "PARC", "PMM", "IPMM") else [])
         if prop is None or not axes:
             continue
         f = row["frame"]
@@ -347,8 +393,13 @@ def compare(model, am, asm) -> List[dict]:
                 P = b.gravity_P(prop, fr)[0]
             except Exception as exc:  # noqa: BLE001 (said in the row)
                 why = str(exc)
+        tb = getattr(prop, "table", None) or {}
+        if tb.get("standard") in MEMBER_STANDARDS:
+            lc = float(tb.get("lv_ratio", 0.5) or 0.5)
+        lb = float((par.get("lb") if dof in ("PARS", "PARC") else tb.get("lb_ratio")) or 0.0)
+        Cb = HL.cb_linear(lc, lb)
         for ax in axes:
-            key = (f, ax, P, lc, factor)
+            key = (f, ax, P, lc, factor, lb)
             if key not in done:
                 got = {}
                 for how in ("table", "section"):
@@ -357,7 +408,8 @@ def compare(model, am, asm) -> List[dict]:
                         continue
                     try:
                         fye = HL.expected_yield(model, f, factor) if HL.is_steel(model, f) else 0.0
-                        got[how] = (HL.by_table(model, f, ax, P, L, fye, float(getattr(prop, "buckling_k", 1.0) or 1.0))
+                        got[how] = (HL.by_table(model, f, ax, P, L, fye, float(getattr(prop, "buckling_k", 1.0) or 1.0),
+                                                lb * L, Cb)
                                     if how == "table" else HL.by_section(model, f, ax, P, lc * L, fye), "")
                     except ValueError as exc:
                         got[how] = (None, str(exc))
@@ -377,6 +429,8 @@ def compare(model, am, asm) -> List[dict]:
 
 def _used_rotations(row, ax):
     """((C, IO, LS, CP) positive, negative) plastic rotations of a generated hinge about ``ax``; None without them."""
+    if row.get("own") and ax in row["own"]:
+        return row["own"][ax], row["own"][ax]
     h = row.get("hinge")
     if h:
         p, sf = h["par"], h["dsf"]

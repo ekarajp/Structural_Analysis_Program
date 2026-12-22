@@ -5,8 +5,11 @@ take in bending, two ways that check each other:
   hinges_aisc342), concrete by ASCE 41-17 (Table 10-7 beams, 10-8 / 10-9 columns; the same routine as Auto Hinges,
   the materials' strengths as they are);
 * ``by_section`` - the moment - curvature analysis of the member's own section and bars (section_capacity: Priestley,
-  Calvi and Kowalsky 2007).  In flexure only: no shear failure, lap splice, bar slip but the strain penetration, or
-  strength lost in cycles - the tables, from tests, have them in their numbers.
+  Calvi and Kowalsky 2007), with the shear strength as it falls with ductility and the strain limits of ASCE 41-17
+  10.3.3.1.  Lap splices, bar slip but the strain penetration, and strength lost in cycles are not in it - the tables,
+  from tests, have them in their numbers;
+* ``by_section_held`` - what a hinge uses of the section's: not over the table's C, IO, LS, CP when there is a table
+  row for the member (``cap``), and beyond C - of which the analysis says nothing - the table's E and residual.
 
 Both at the gravity axial force: ``gravity_P`` (QG of ASCE 41-17 Eq. 7-3) or one given.  Rotations in rad, SI."""
 from __future__ import annotations
@@ -14,6 +17,8 @@ from __future__ import annotations
 from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
+
+from .hinges_steel41 import NoPlastic
 
 
 class Limits(NamedTuple):
@@ -83,8 +88,10 @@ class _At:
         return out
 
 
-def by_table(model, frame: str, dof: str, P: float, L: float, Fye: float = 0.0, K: float = 1.0):
-    """(positive, negative) Limits; ValueError with the reason when the tables have none."""
+def by_table(model, frame: str, dof: str, P: float, L: float, Fye: float = 0.0, K: float = 1.0, Lb: float = 0.0,
+             Cb: float = 1.0):
+    """(positive, negative) Limits; ValueError with the reason when the tables have none, NoPlastic when they allow no
+    plastic rotation.  ``Lb``: a steel member's unbraced length (m; 0: braced)."""
     kind = model.frames[frame].type
     if is_steel(model, frame):
         from . import hinges_aisc342 as A
@@ -93,8 +100,13 @@ def by_table(model, frame: str, dof: str, P: float, L: float, Fye: float = 0.0, 
         s = i_section(model, sec, model.materials[sec.material])
         axis = "33" if dof == "M3" else "22"
         beam = kind == "Beam" and abs(P) < 0.1 * s.A * Fye  # (C3.1)
-        r = A.beam(s, Fye, L, axis) if beam else A.column(s, Fye, L, P, axis, K)
+        r = A.beam(s, Fye, L, axis, Lb, Cb) if beam else A.column(s, Fye, L, P, axis, K, Lb, Cb)
         thy = (s.Z33 / s.I33 if axis == "33" else s.Z22 / s.I22) * Fye * L / (6 * s.E)
+        if P < 0 and not beam:
+            # (in tension under gravity: the row's larger rotations are not counted on - an earthquake can take the
+            # tension away; the lower of the tension row and of compression at P = 0)
+            z = A.column(s, Fye, L, 0.0, axis, K, Lb, Cb)
+            r = A.Row(*(min(a, b) for a, b in zip(r[:7], z[:7])), r.text + "; not over " + z.text)
         v = Limits(r.a, r.b, r.c, r.io, r.ls, r.cp, r.hard * r.a / thy, r.text)
         return v, v
     from .hinges_dpt1303 import AutoOptions, auto_hinges
@@ -106,12 +118,12 @@ def by_table(model, frame: str, dof: str, P: float, L: float, Fye: float = 0.0, 
 
     def lim(p):
         if not p[0] > 0:
-            raise ValueError("a = 0 (shear or axial failure first, ASCE 41-17)")
+            raise NoPlastic("a = 0 (shear or axial failure first, ASCE 41-17)")
         return Limits(p[0], p[1], p[2], p[3], p[4], p[5], 0.0, "ASCE " + h.row)
     return lim(h.params), lim(h.params_neg or h.params)
 
 
-def by_section(model, frame: str, dof: str, P: float, LC: float, Fye: float = 0.0):
+def by_section(model, frame: str, dof: str, P: float, LC: float, Fye: float = 0.0, strength=(1.0, 1.0)):
     """(positive, negative) Limits from the member's own section; ValueError with the reason when not possible."""
     from . import section_capacity as SC
     kind = model.frames[frame].type
@@ -119,16 +131,242 @@ def by_section(model, frame: str, dof: str, P: float, LC: float, Fye: float = 0.
         c = SC.of_steel(model, frame, dof, P, LC, Fye)
         caps = (c, c)
     elif kind == "Beam":
-        caps = SC.of_beam(model, frame, dof, LC)
+        caps = SC.of_beam(model, frame, dof, LC, strength)
     else:
-        c = SC.of_column(model, frame, dof, P, LC)
+        c = SC.of_column(model, frame, dof, P, LC, strength)
         caps = (c, c)
 
     def lim(c):
         if not c.theta_u > 0:
-            raise ValueError("no plastic rotation: the limit strain comes before the nominal strength")
+            raise NoPlastic("no plastic rotation: the limit strain comes before the nominal strength")
         io, ls, cp = c.limits()
-        text = (f"Priestley et al. 2007: phi_y {c.phi_y:.4g}, phi_u {c.phi_u:.4g} 1/m at {c.why_u}; {c.lp_note}"
+        text = (f"Priestley et al. 2007: phi_y {c.phi_y:.4g}, {c.governs}; {c.lp_note}"
                 + "".join("; " + n for n in c.notes))
         return Limits(cp, None, None, io, ls, cp, max(c.Mu / c.MN - 1.0, 0.0), text, "; ".join(c.notes))
     return lim(caps[0]), lim(caps[1])
+
+
+def held(sec: Limits, tab: Optional[Limits], cap: bool = True, why: str = "") -> Limits:
+    """The section's ``sec`` as a hinge uses it: with the table's E and residual beyond C, and with ``cap`` not over
+    the table's values.  No table row (``why``): E at C - the strength counted as lost there."""
+    if tab is None:
+        return sec._replace(E=sec.C, c=0.0, warn="; ".join(x for x in (
+            sec.warn, f"no table to hold the section's rotations to ({why}); all strength lost at C") if x))
+    C, io, ls, cp = sec.C, sec.io, sec.ls, sec.cp
+    text = sec.text + "; beyond C: " + tab.text
+    if cap:
+        C, io, ls, cp = min(C, tab.C), min(io, tab.io), min(ls, tab.ls), min(cp, tab.cp)
+        if (C, io, ls, cp) != (sec.C, sec.io, sec.ls, sec.cp):
+            text += "; held to the table: " + ", ".join(
+                n for n, a, b in (("C", C, sec.C), ("IO", io, sec.io), ("LS", ls, sec.ls), ("CP", cp, sec.cp)) if a < b)
+    return Limits(C, max(tab.E, C), tab.c, io, ls, cp, sec.hard * (C / sec.C if sec.C > 0 else 0.0), text, sec.warn)
+
+
+def by_section_held(model, frame: str, dof: str, P: float, L: float, lc: float, Fye: float = 0.0, K: float = 1.0,
+                    cap: bool = True, Lb: float = 0.0, Cb: float = 1.0):
+    """(positive, negative) of ``held``; NoPlastic also when the table allows no plastic rotation (with ``cap``)."""
+    s = by_section(model, frame, dof, P, lc * L, Fye)
+    t, why = (None, None), ""
+    try:
+        t = by_table(model, frame, dof, P, L, Fye, K, Lb, Cb)
+    except NoPlastic:
+        if cap:
+            raise
+        why = "it allows no plastic rotation"
+    except ValueError as exc:
+        why = str(exc)
+    return tuple(held(a, b, cap, why) for a, b in zip(s, t))
+
+
+def cb_linear(lc: float, lb: float) -> float:
+    """Cb (AISC 360 F1-1) of a straight moment diagram that is 0 at ``lc`` of the length, braced at its ends (``lb`` =
+    Lb / L 1); 1.0 for a part of the length."""
+    if lb < 0.999:
+        return 1.0
+    m = [abs(1.0 - x / max(lc, 1e-6)) for x in (0.25, 0.5, 0.75, 1.0)]
+    top = max(1.0, m[3])
+    return min(12.5 * top / (2.5 * top + 3 * m[0] + 4 * m[1] + 3 * m[2]), 3.0)
+
+
+def axial_E(model, frame: str, P: float, L: float, Fye: float, K: float) -> Tuple[float, float, str]:
+    """Point E of the axial deformation (plastic, m): (tension, compression, where from).
+
+    Steel: AISC 342-22 Table C3.3, columns in tension, b = 7 dT; in compression Table C3.4, d = n dc total - given for
+    braces: a column's compression is force-controlled in the standard (its strength is checked, C3-10, C3-11), so
+    this is the nearest document, not its rule for columns.  Concrete: the total strains e of ASCE 41-17 Table 10-17,
+    columns as chords of infilled frames, all other cases: 0.03 in tension, 0.01 in compression, over the length - the
+    nearest document again."""
+    U = model.units
+    if is_steel(model, frame):
+        import dataclasses
+        import math
+        from . import hinges_aisc342 as A
+        from .hinges_steel41 import i_section, pcl_360_10
+        sec = model.frame_sections[model.frames[frame].section]
+        s = i_section(model, sec, model.materials[sec.material])
+        EA = s.E * s.A
+        fh, _fm, wh, _wm = A.limits_341(s, Fye, max(P, 0.0) / (s.A * Fye))
+        lam = max(s.lam_f / fh, s.lam_w / wh)
+        lr = K * L / min(s.ry, s.rx) / math.sqrt(s.E / s.fy)
+        n = 3.0 * lam ** -1.0 * lr if s.kind == "Box" else 5.6 * lam ** -1.7 * lr ** 0.40
+        pce = pcl_360_10(dataclasses.replace(s, fy=Fye), K * L, K * L)[0]
+        return 7.0 * s.A * Fye * L / EA, max(n - 1.0, 0.1) * pce * L / EA, \
+            f"AISC 342-22 Table C3.3 (tension, 7 dT), C3.4 (compression, n {n:.3g}, given for braces)"
+    from .interaction import column_section
+    cs = column_section(model, frame)
+    sec = model.frame_sections[model.frames[frame].section]
+    Ec = model.materials[sec.material].E * U.factor("stress")
+    Po = 0.85 * cs.fc * (cs.Ag - cs.Ast) + cs.fy * cs.Ast
+    return max(0.03 - cs.fy / cs.Es, 1e-3) * L, max(0.01 - Po / (Ec * cs.Ag), 1e-3) * L, \
+        "ASCE 41-17 Table 10-17 (total strain 0.03, 0.01; given for chords of infilled frames)"
+
+
+def own_hinge(hp) -> bool:
+    """Whether the hinge property takes each member's own values (a table for its material or its section)."""
+    from .hinges_dpt1303 import MEMBER_STANDARDS
+    if hp is None:
+        return False
+    if hp.dof.upper() in ("PARS", "PARC"):
+        return ((getattr(hp, "par", None) or {}).get("limits") or "typed") != "typed"
+    return (getattr(hp, "table", None) or {}).get("standard") in MEMBER_STANDARDS
+
+
+def _member(model, am, frame, table, factor):
+    """(length m, gravity P, where from, LC / L, Lb, Cb, Fye) of ``frame`` for a table of MEMBER_STANDARDS."""
+    import math
+    fr = model.frames[frame]
+    a, b = model.points[fr.point_i], model.points[fr.point_j]
+    L = math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * model.units.factor("length")
+    steel = is_steel(model, frame)
+    P, src = (0.0, "a beam") if fr.type == "Beam" and not steel else gravity_P(model, am, frame)
+    lc, lb = float(table.get("lv_ratio", 0.5) or 0.5), float(table.get("lb_ratio", 0.0) or 0.0)
+    return L, P, src, lc, lb * L, cb_linear(lc, lb), expected_yield(model, frame, factor) if steel else 0.0
+
+
+def _of_table(model, frame, dof, table, L, P, lc, Lb, Cb, Fye, K):
+    from .hinges_dpt1303 import MEMBER_SECTION
+    if table.get("standard") == MEMBER_SECTION:
+        return by_section_held(model, frame, dof, P, L, lc, Fye, K, bool(table.get("cap_table", True)), Lb, Cb)
+    return by_table(model, frame, dof, P, L, Fye, K, Lb, Cb)
+
+
+def member_rotations(model, am, frame: str, axes, table: dict, factor: float = 1.0, K: float = 1.0):
+    """({axis: Limits, of its two directions the smaller}, gravity P) of an interacting hinge."""
+    L, P, _src, lc, Lb, Cb, Fye = _member(model, am, frame, table, factor)
+    return {ax: min(_of_table(model, frame, ax, table, L, P, lc, Lb, Cb, Fye, K), key=lambda v: v.cp)
+            for ax in axes}, P
+
+
+def recommended(model, frames, am=None, rows=None):
+    """(22 Dec 2026, owner: a hinge that is safe and to the standard with nothing to set)  Hinges for ``frames`` from
+    their material and use alone: ({property name: HingeProperty}, {frame: [property names, at both ends]}, {frame: why
+    it has none}).
+
+    Beams M3, concrete columns M3 and M2 (My following P by the section's P-M curve), steel columns parametric P-M2-M3
+    on the surface of AISC 342-22 Eq. C3-4 - rotations and IO, LS, CP by the table for the material (AISC 342-22,
+    ASCE 41-17) at each member's gravity axial force, every member tried here first.  What cannot be known is taken on
+    the safe side: steel braced against lateral-torsional buckling at the member's ends only; a member with a free end
+    bends in one curvature (LC = L, and Cb 1).  Braces: their own (Auto Hinges).  ``rows``: gets (frame, DOF, end,
+    (My+, My-) N m, (Limits+, Limits-), P N) of each hinge."""
+    from ..model.nonlinear import HingeProperty
+    from .hinges_dpt1303 import MEMBER_TABLE
+    curve = [(0.0, 1.0), (0.0, 1.0), (0.0, 0.0), (0.0, 0.0)]
+
+    def make(name, dof, hyst, free, **k):
+        lc, lb = (1.0, 0.99) if free else (0.5, 1.0)  # (Lb just under L: cb_linear gives 1, F1 for a free end)
+        if dof == "PARS":
+            k.update(par={"limits": "table", "lb": lb}, use_yield_deformation=True, lc_ratio=lc)
+        else:
+            k["table"] = {"standard": MEMBER_TABLE, "lv_ratio": lc, "lb_ratio": lb}
+        return HingeProperty(name, dof, list(curve), force_sf=0.0, deformation_sf=1.0, yield_from_member=True,
+                             hysteresis=hyst, yield_factor=1.10, source_info={"recommended": True}, **k)
+    kinds = {}
+    for free, tag in ((False, ""), (True, " Cantilever")):
+        kinds.update({
+            ("Beam", True, free): [make(f"REC Steel Beam{tag}", "M3", "Kinematic", free)],
+            ("Beam", False, free): [make(f"REC Concrete Beam{tag}", "M3", "Takeda", free)],
+            ("Column", True, free): [make(f"REC Steel Column{tag}", "PARS", "Isotropic", free, pm_surface="AISC 342-22")],
+            ("Column", False, free): [make(f"REC Concrete Column M{x}{tag}", f"M{x}", "Takeda", free,
+                                           pm_interaction=True) for x in (3, 2)]})
+    if am is None:
+        from types import SimpleNamespace
+        am = SimpleNamespace()
+    used = {}
+    for f in model.frames.values():
+        for q in (f.point_i, f.point_j):
+            used[q] = used.get(q, 0) + 1
+    held_up = {q for a in model.areas.values() for q in a.points}
+
+    def free_end(fr):
+        return any(used[q] == 1 and q not in held_up and not any(model.points[q].restraints or ())
+                   for q in (fr.point_i, fr.point_j))
+    props, out, none = {}, {}, {}
+    for f in frames:
+        fr = model.frames[f]
+        ps = kinds.get((fr.type, is_steel(model, f), free_end(fr)))
+        if ps is None:
+            none[f] = f"a {fr.type.lower()}: use Auto Hinges"
+            continue
+        got = []
+        try:
+            for p in ps:
+                for dof in (("M3", "M2") if p.dof == "PARS" else (p.dof,)):
+                    t = p.table or {"standard": MEMBER_TABLE, "lv_ratio": p.lc_ratio, "lb_ratio": p.par["lb"]}
+                    for end in ("I", "J"):
+                        a, b, P, _src = member_hinge(model, am, f, end, dof, t, p.yield_factor)
+                        got.append((f, dof, end, (a[0], b[0]), (a[1], b[1]), P))
+        except Exception as exc:  # noqa: BLE001 (said for the member)
+            none[f] = str(exc)
+            continue
+        props.update({p.name: p for p in ps})
+        out[f] = [p.name for p in ps]
+        if rows is not None:
+            rows += got
+    return props, out, none
+
+
+def assign_recommended(model, props, given, replace: bool = True) -> None:
+    """Put recommended()'s answer in the model: the properties and, at both ends, the hinges of each frame (in place
+    of its own with ``replace``; automatic properties no frame uses any more go)."""
+    import copy
+    from ..model.nonlinear import FrameHingeAssignment
+    for n, p in props.items():
+        model.hinge_properties[n] = copy.deepcopy(p)
+    old = set()
+    for f, names in given.items():
+        fr = model.frames[f]
+        if replace:
+            old |= {h.property for h in fr.hinges or ()}
+        fr.hinges = ([] if replace else list(fr.hinges or ())) + [
+            FrameHingeAssignment(n, rd) for rd in (0.0, 1.0) for n in names]
+    used = {h.property for g in model.frames.values() for h in g.hinges or ()}
+    for n in old - used:
+        if getattr(model.hinge_properties.get(n), "generated", ""):
+            del model.hinge_properties[n]
+
+
+def member_hinge(model, am, frame: str, end: str, dof: str, table: dict, factor: float = 1.0):
+    """((My, Limits) positive, negative, gravity P, where from) of an M2 / M3 hinge whose values are each member's own
+    (HingeProperty.table with a standard of hinges_dpt1303.MEMBER_STANDARDS); N, m."""
+    from .hinges_dpt1303 import member_yield
+    if dof not in ("M2", "M3"):
+        raise ValueError("for M2 / M3 hinges")
+    fr = model.frames[frame]
+    steel, beam = is_steel(model, frame), fr.type == "Beam"
+    L, P, src, lc, Lb, Cb, Fye = _member(model, am, frame, table, factor)
+    lim = _of_table(model, frame, dof, table, L, P, lc, Lb, Cb, Fye, 1.0)
+    if steel:
+        from . import hinges_aisc342 as A
+        from .hinges_steel41 import i_section
+        sec = model.frame_sections[fr.section]
+        s = i_section(model, sec, model.materials[sec.material])
+        m = A.strength(s, Fye, P, "33" if dof == "M3" else "22", Lb, Cb)
+        my = (m, m)
+    else:
+        from .interaction import column_section
+        if beam:
+            my = member_yield(model, frame, dof, end, {"member": "beam"})
+        else:
+            cs = column_section(model, frame)
+            my = member_yield(model, frame, dof, end, {"member": "column", "p_ratio": P / (cs.Ag * cs.fc)})
+    return (my[0], lim[0]), (my[1], lim[1]), P, src

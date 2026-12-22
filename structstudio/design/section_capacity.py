@@ -16,6 +16,16 @@ Based Seismic Design of Structures" (2007), Sections 4.2 and 4.3, read from the 
 * steel sections (4.3): "the principles ... can of course be equally applied to steel sections", compression strain to
   about 0.02 to avoid local buckling; no strain penetration (Lp = k LC); elastic - plastic at Fye.
 
+* shear (4.7.3, the modified UCSD model, its values for assessment; Fig. 4.22b, Eq. 4.71 - 4.76): V = VC + VS + VP, VC
+  = alpha beta gamma sqrt(f'c) 0.8 Ag (MPa), gamma 0.29 to 0.05 as the curvature ductility goes from 1 to 13 (columns:
+  yielding both ways) or 3 to 15 (beams: one way), VS with the crack at 30 degrees, VP = P (D - c) / (2 LC); beams 0.8
+  VC.  Failure where the shear of the bending strength, M / LC with the bars at 1.3 fy (4.5.1, 4.8.2: the overstrength
+  is for estimating shear), comes over it: the rotation there is the capacity ("Prediction of Ductility Capacity for
+  Flexure-Shear Failure", 4.7.3(f)); before phi_y no plastic rotation at all;
+* limits of ASCE 41-17 10.3.3.1 besides: the bars at most 0.05 in tension and 0.02 in compression; ties farther apart
+  than 4.2.5(c) do not hold the bars, so the section is taken as one without confining ties - 0.005 at the extreme
+  fibre.
+
 What the book says of it (p. 142): the ultimate strain (4.21) is low by about 1.3 to 1.6 under bending, kept for the
 damage-control limit.  So the rotation here is a lower estimate - to stand beside a table's value, which comes from
 tests.  IO, LS, CP from it by the factors of ASCE 41-17 7.6.3 item 6 (given there for test curves): CP = E, LS = 0.75
@@ -29,8 +39,12 @@ from typing import Callable, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.optimize import brentq
 
+from .hinges_steel41 import NoPlastic
+
 EPS_SH = 0.008  # (4.2.4: "usually starts at about")
 EPS_SU = 0.09   # (4.2.4: the lowest of its typical values: 0.09 tempcore, 0.10 - 0.12 A706)
+EPS_BAR_T, EPS_BAR_C, EPS_UNCONF = 0.05, 0.02, 0.005  # (ASCE 41-17 10.3.3.1)
+OVERSTRENGTH = 1.3  # (4.5.1: fyo = 1.3 fy)
 EPS_SPALL = 0.006  # (the cover's stress 0 here - between 2 eps_co and the core's strains; the book gives no number)
 EPS_STEEL = 0.02  # (4.3)
 
@@ -53,10 +67,17 @@ class Capacity:
     theta_y: float
     notes: List[str] = field(default_factory=list)
     curve: List[Tuple[float, float]] = field(default_factory=list)
+    phi_v: float = math.inf  # the shear strength met (concrete)
+    shear: str = ""
 
     @property
     def theta_u(self) -> float:
-        return max(self.phi_u - self.phi_y, 0.0) * self.Lp
+        return max(min(self.phi_u, self.phi_v) - self.phi_y, 0.0) * self.Lp
+
+    @property
+    def governs(self) -> str:
+        return f"shear at phi {self.phi_v:.4g} 1/m ({self.shear})" if self.phi_v < self.phi_u else \
+            f"phi_u {self.phi_u:.4g} 1/m at {self.why_u}"
 
     @property
     def theta_s(self) -> float:
@@ -161,6 +182,103 @@ def _curve(sec, P, top_eps, t_top, n=24):
     return out
 
 
+def gamma_ucsd(mu: float, biaxial: bool) -> float:
+    """Fig. 4.22(b), assessment of existing members (MPa)."""
+    a, b = (1.0, 13.0) if biaxial else (3.0, 15.0)
+    return 0.29 - (0.29 - 0.05) * min(max((mu - a) / (b - a), 0.0), 1.0)
+
+
+@dataclass
+class Shear:
+    """The modified UCSD model of one bending direction (N, m, Pa)."""
+    fc: float
+    Ag: float
+    D: float
+    LC: float
+    rho_l: float       # longitudinal steel (beams: the tension steel) / Ag
+    Av: float          # tie legs along the shear (circular: pi / 2 x the hoop's area)
+    fyh: float
+    s: float
+    c0: float          # cover to the hoop's centre
+    P: float
+    beam: bool = False
+
+    def parts(self, mu: float, c: float) -> Tuple[float, float, float]:
+        """(VC, VS, VP) at the curvature ductility ``mu`` with the neutral axis at the depth ``c``."""
+        al = min(max(3.0 - self.LC / self.D, 1.0), 1.5)
+        be = min(0.5 + 20.0 * self.rho_l, 1.0)
+        VC = al * be * gamma_ucsd(mu, not self.beam) * math.sqrt(self.fc / 1e6) * 0.8 * self.Ag * 1e6
+        if self.beam:
+            VC *= 0.8
+        VS = self.Av * self.fyh * max(self.D - c - self.c0, 0.0) / math.tan(math.radians(30.0)) / self.s \
+            if self.s > 0 else 0.0
+        return VC, VS, self.P * (self.D - c) / (2.0 * self.LC)
+
+    def strength(self, mu: float, c: float) -> float:
+        return sum(self.parts(mu, min(max(c, 0.0), self.D)))
+
+
+def shear_limit(sec: "_Section", P: float, sh: Shear, phi_y: float, phi_u: float, n: int = 16) -> Tuple[float, str]:
+    """(the curvature where M / LC of ``sec`` (bars at overstrength) meets the shear strength, words): from ``phi_y`` -
+    met there already when it is phi_y or less - to ``phi_u``; inf when it is not met.  (Under phi_y the envelope is
+    flat, Fig. 4.27, 4.29: nothing is read from the small curvatures with the whole section in compression.)"""
+    top = sec.top
+
+    def at(eps):
+        """(demand - strength, curvature, moment, neutral axis depth) with ``eps`` at the extreme fibre."""
+        phi, M = sec.at_strain(P, eps, top)
+        if not math.isfinite(phi):
+            return None
+        c = min(eps / phi, sh.D)
+        return M / sh.LC - sh.strength(phi / phi_y, c), phi, M, c
+
+    def strain(phi):
+        """The extreme fibre's strain at the curvature ``phi`` (it grows with it)."""
+        lo, hi = 0.0, 1e-4
+        while hi < 0.5:
+            v = at(hi)  # (None: less than the axial force's own strain - no bending with it)
+            if v is not None and v[1] >= phi:
+                break
+            lo, hi = hi, 1.3 * hi
+        for _ in range(60):  # (to where there is a value at both ends, then by its root)
+            v = at(lo) if lo > 0.0 else None
+            if v is not None or hi - lo < 1e-9 * hi:
+                break
+            m = 0.5 * (lo + hi)
+            w = at(m)
+            if w is None or w[1] < phi:
+                lo = m
+            else:
+                hi = m
+        else:
+            return hi
+        if v is None or v[1] >= phi:
+            return hi
+        return brentq(lambda e: at(e)[1] - phi, lo, hi, xtol=1e-9, rtol=1e-9)
+
+    def words(v):
+        a, b, c = sh.parts(v[1] / phi_y, v[3])
+        return (f"V {v[2] / sh.LC / 1e3:.0f} kN = VC {a / 1e3:.0f} + VS {b / 1e3:.0f} + VP {c / 1e3:.0f}, "
+                "Eq. 4.71")
+    e0 = strain(phi_y)
+    v = at(e0)
+    if v[0] > 0.0:
+        a, b, c = sh.parts(1.0, v[3])
+        return phi_y, (f"V {v[2] / sh.LC / 1e3:.0f} kN > VC {a / 1e3:.0f} + VS {b / 1e3:.0f} + VP {c / 1e3:.0f}, "
+                       "Eq. 4.71")
+    e1, last = strain(phi_u), e0
+    for k in range(1, n + 1):
+        e = e0 + (e1 - e0) * k / n
+        v = at(e)
+        if v is None:
+            break
+        if v[0] > 0.0:
+            v = at(brentq(lambda x: at(x)[0], last, e, xtol=1e-12, rtol=1e-12))
+            return v[1], words(v)
+        last = e
+    return math.inf, ""
+
+
 def _turn(poly, theta):
     c, s = math.cos(theta), math.sin(theta)
     p = np.asarray(poly, float)
@@ -169,9 +287,12 @@ def _turn(poly, theta):
 
 def concrete(outline, bars, fc: float, fy: float, fu: float, Es: float, Ec: float, P: float, theta: float, LC: float,
              db: float, ties: Tuple[float, float, float, float, float], fyh: float, *, circular: bool = False,
-             eps_su: float = EPS_SU, eps_su_ties: float = EPS_SU, n: int = 400, curve: bool = False) -> Capacity:
+             eps_su: float = EPS_SU, eps_su_ties: float = EPS_SU, eps_sh: float = EPS_SH, n: int = 240,
+             curve: bool = False, beam: bool = False, over: float = OVERSTRENGTH, shear: bool = True) -> Capacity:
     """A concrete column bent with compression towards ``theta`` (in the outline's axes).  ``bars`` (y, z, area);
-    ``ties`` (area of a leg, legs along the bending, legs across, spacing, tie diameter); SI, P compression +."""
+    ``ties`` (area of a leg, legs along the bending, legs across, spacing, tie diameter); SI, P compression +.
+    ``over``: the bars' overstrength over ``fy`` for the shear (``shear`` False: flexure alone).  NoPlastic when the
+    shear strength is met before phi_y."""
     from ..engine.nonlinear.hinges import plastic_hinge_length
     from ..model.section_shapes import _chords
     if not fu or fu <= fy:
@@ -211,9 +332,10 @@ def concrete(outline, bars, fc: float, fy: float, fu: float, Es: float, Ec: floa
         fl = rho_v = 0.0
         notes.append("no ties: the core as unconfined")
     fcc, ecc, ecu = mander(fc, fl, rho_v, fyh, eps_su_ties)
-    e = np.linspace(bot, top, n + 1)
+    # (strips with an edge at the core's own: the stress jumps there)
+    e = np.unique(np.concatenate([np.linspace(bot, top, n + 1), np.clip([-tc if circular else lo[0], tc], bot, top)]))
     t = 0.5 * (e[1:] + e[:-1])
-    h = (top - bot) / n
+    h = np.diff(e)
     # (the chords of the outline and of the core: widths along the strips)
     w = _chords([pl], t, 0)
     wc = np.minimum(_chords([core], t, 0), w)
@@ -224,10 +346,11 @@ def concrete(outline, bars, fc: float, fy: float, fu: float, Es: float, Ec: floa
     def cov_law(eps):
         return cover_stress(eps, fc, Ec)
 
-    def steel(eps):
-        return bar_stress(eps, fy, fu, Es, EPS_SH, eps_su)
-    sec = _Section([(t, wc * h, core_law), (t, (w - wc) * h, cov_law)], top, bot,
-                   (bt[:, 0], bb[:, 2], steel, lambda tt, eps: core_law(eps)))
+    def section(k):
+        return _Section([(t, wc * h, core_law), (t, (w - wc) * h, cov_law)], top, bot, (
+            bt[:, 0], bb[:, 2], lambda eps: bar_stress(eps, k * fy, k * fu, Es, max(eps_sh, 1.05 * k * fy / Es), eps_su),
+            lambda tt, eps: core_law(eps)))
+    sec = section(1.0)
     tb = float(bt[:, 0].min())
     ey = fy / Es
     phi1, M1, _w = _first(sec, P, [(-ey, tb, "bar yields"), (0.002, top, "concrete 0.002")])
@@ -235,14 +358,29 @@ def concrete(outline, bars, fc: float, fy: float, fu: float, Es: float, Ec: floa
     phi_y = phi1 * MN / M1
     es = 0.015 if P > 0 else 0.010
     phi_s, _m, why_s = _first(sec, P, [(0.004, top, "concrete 0.004"), (-es, tb, f"bar {es:g}")])
-    phi_u, Mu, why_u = _first(sec, P, [(ecu, tc, f"core {ecu:.4f} (4.21)"), (-0.6 * eps_su, tb,
-                                                                               f"bar {0.6 * eps_su:.3g} (0.6 eps_su)")])
+    s_max = (3.0 + 6.0 * (fu / fy - 1.0)) * float(dbars.min())
+    et = min(0.6 * eps_su, EPS_BAR_T)
+    cases = [(ecu, tc, f"core {ecu:.4f} (4.21)"), (-et, tb, f"bar {et:.3g} in tension"),
+             (EPS_BAR_C, float(bt[:, 0].max()), "bar 0.02 in compression")]
+    if not (0 < sh <= s_max):
+        cases.append((EPS_UNCONF, top, "concrete 0.005, not confined"))
+    phi_u, Mu, why_u = _first(sec, P, cases)
     Lp, note = plastic_hinge_length("PCK2007", LC, db, fy, fu, fy)
     lsp = 0.022 * fy / 1e6 * db
-    s_max = (3.0 + 6.0 * (fu / fy - 1.0)) * float(dbars.min())
     if sh > s_max:
-        notes.append(f"ties at {sh * 1e3:.0f} mm > {s_max * 1e3:.0f} mm, the bars may buckle first (4.2.5(c))")
+        notes.append(f"ties at {sh * 1e3:.0f} mm > {s_max * 1e3:.0f} mm (4.2.5(c)): the bars may buckle, the section "
+                     "taken as not confined")
     cap = Capacity(P, M1, phi1, MN, phi_y, phi_s, phi_u, Mu, why_s, why_u, Lp, note, phi_y * (LC + lsp) / 3.0, notes)
+    if shear:
+        if beam:
+            rho_l = float(bb[bt[:, 0] < 0.5 * (top + bot), 2].sum()) / abs(area)
+        else:
+            rho_l = float(bb[:, 2].sum()) / abs(area)
+        sv = Shear(fc, abs(area), top - bot, LC, rho_l, (0.5 * math.pi if circular else along) * a_leg, fyh, sh,
+                   top - tc, P, beam)
+        cap.phi_v, cap.shear = shear_limit(section(over), P, sv, phi_y, phi_u)
+        if cap.phi_v <= phi_y:
+            raise NoPlastic(f"shear strength met before yield ({cap.shear}): no plastic rotation")
     if curve:
         cap.curve = _curve(sec, P, ecu, tc)
     return cap
@@ -285,9 +423,18 @@ def _fu(mat, S) -> float:
     return (getattr(mat, "fu", None) or 0.0) * S
 
 
-def of_column(model, frame: str, dof: str, P: float, LC: float) -> Capacity:
+def _bar_strains(model, mat) -> dict:
+    """(22 Dec 2026) eps_sh, eps_su of the bars' own stress - strain curve when it has them (SteelPlateau); {}: the
+    book's typical values."""
+    nm = model.nonlinear_materials.get(getattr(mat, "nonlinear", None) or "") if mat is not None else None
+    if nm is None or nm.type != "SteelPlateau":
+        return {}
+    return {"eps_sh": float(nm.params["epssh"]), "eps_su": float(nm.params["epssu"])}
+
+
+def of_column(model, frame: str, dof: str, P: float, LC: float, strength=(1.0, 1.0)) -> Capacity:
     """A concrete column's bending ``dof`` ("M3" / "M2"): of its two directions the smaller capacity.  The materials'
-    f'c and fy as they are (as the hinge's own force scale factors); P compression +, LC from the critical section to
+    f'c and fy as they are (as the hinge's own force scale factors) x ``strength``; P compression +, LC from the critical section to
     the point of contraflexure (m)."""
     from ..model.column_rebar import own_bars
     from ..model.reinforcement import is_round
@@ -317,8 +464,12 @@ def of_column(model, frame: str, dof: str, P: float, LC: float) -> Capacity:
     th = (0.0, math.pi) if dof == "M3" else (math.pi / 2, 3 * math.pi / 2)
     if symmetric(cs):
         th = th[:1]
-    return min((concrete(cs.outline, cs.bars, cs.fc, cs.fy, _fu(bm, S), cs.Es, Ec, P, t, LC, db,
-                         (a_leg, along, across, sh, dh), fyh, circular=is_round(sec)) for t in th),
+    kc, ky = strength
+    kw = _bar_strains(model, bm)
+    su = _bar_strains(model, tm).get("eps_su", EPS_SU)
+    return min((concrete(cs.outline, cs.bars, kc * cs.fc, ky * cs.fy, ky * _fu(bm, S), cs.Es, Ec, P, t, LC, db,
+                         (a_leg, along, across, sh, dh), ky * fyh, circular=is_round(sec), eps_su_ties=su,
+                         over=max(OVERSTRENGTH / ky, 1.0), **kw) for t in th),
                key=lambda c: c.theta_u)
 
 
@@ -342,7 +493,7 @@ def of_steel(model, frame: str, dof: str, P: float, LC: float, Fye: float) -> Ca
                key=lambda c: c.theta_u)
 
 
-def of_beam(model, frame: str, dof: str, LC: float) -> Tuple[Capacity, Capacity]:
+def of_beam(model, frame: str, dof: str, LC: float, strength=(1.0, 1.0)) -> Tuple[Capacity, Capacity]:
     """(positive, negative bending) of a concrete beam with its bars, the smaller of its two ends; no axial force, its
     rectangle only (no slab)."""
     from ..model.beam_lines import beam_lines
@@ -374,7 +525,11 @@ def of_beam(model, frame: str, dof: str, LC: float) -> Tuple[Capacity, Capacity]
             if not low or len(low) == len(bars):
                 raise ValueError("bars at one face only")
             db = math.sqrt(4 * max(q[2] for q in low) / math.pi)
-            out[th].append(concrete([(-a, -b), (a, -b), (a, b), (-a, b)], bars, mat.fc * S, bm.fy * S, _fu(bm, S),
-                                    (bm.E or 200e9 / S) * S, mat.E * S, 0.0, th, LC, db, (leg, legs, 2, sh, dh),
-                                    tm.fy * S))
+            kc, ky = strength
+            out[th].append(concrete([(-a, -b), (a, -b), (a, b), (-a, b)], bars, kc * mat.fc * S, ky * bm.fy * S,
+                                    ky * _fu(bm, S), (bm.E or 200e9 / S) * S, mat.E * S, 0.0, th, LC, db,
+                                    (leg, legs, 2, sh, dh), ky * tm.fy * S, beam=True,
+                                    over=max(OVERSTRENGTH / ky, 1.0),
+                                    eps_su_ties=_bar_strains(model, tm).get("eps_su", EPS_SU),
+                                    **_bar_strains(model, bm)))
     return tuple(min(out[th], key=lambda c: c.theta_u) for th in (0.0, math.pi))

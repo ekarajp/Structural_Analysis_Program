@@ -3283,6 +3283,16 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         for _pn, msg, frames in start_value_issues(m):
             issues.append(dg.Issue("warning", f"HINGE_START_VALUES: {msg}", "frames", frames[0],
                                    hint="Set them in Define > Frame Hinges"))
+        # (22 Dec 2026, owner) hinges that take each member's own values and cannot have them - before the run
+        from ..engine.nonlinear.hinge_place import left_elastic, member_value_issues
+        for fr, msg in member_value_issues(m):
+            issues.append(dg.Issue("error", f"HINGE_VALUES: {msg}", "frames", fr,
+                                   hint="Assign > Frame > Hinges, or Define > Frame Hinges"))
+        bare = left_elastic(m)
+        if bare:
+            issues.append(dg.Issue("warning", f"NO_HINGE: {len(bare)} member(s) stay elastic in the push: "
+                                              f"{', '.join(bare[:8])}{' ...' if len(bare) > 8 else ''}", "frames", bare[0],
+                                   hint="Assign > Frame > Auto Hinges says why each has none"))
         return _located(m, issues)
 
     def validate_model(self, quiet_if_clean: bool = False):
