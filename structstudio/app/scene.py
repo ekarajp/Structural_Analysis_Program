@@ -3511,7 +3511,7 @@ def hinge_category(state: str, performance: str, scheme: Optional[str] = None) -
 def hinge_marks(model: Model, results, case: str, scale: float, frames: Optional[set] = None,
                 scheme: Optional[str] = None):
     """[(label, xyz, row)] of the yielded hinges of a nonlinear case on its deformed shape (the
-    shape's scale; the hinge at its element end, on the rigid end offset); and the rows of all
+    shape's scale; the hinge at its place); and the rows of all
     the hinges counted (for the legend)."""
     st = (DISPLAY.get("nl_step") or {}).get(case)
     try:
@@ -3544,6 +3544,10 @@ def hinge_marks(model: Model, results, case: str, scale: float, frames: Optional
         Lc = float(np.linalg.norm(b - a))
         t = min(0.10, 0.025 * ext / Lc) if Lc > 0 else 0.0
         xyz = a + (b - a) * t if r.get("End", "I") == "I" else b + (a - b) * t
+        rd = r.get("RelDist")
+        if rd is not None and 1e-6 < rd < 1.0 - 1e-6 and r.get("Span"):  # (22 Dec 2026) between the faces: where it is
+            u = (r["Distance"] / r["Span"] - el.rel_start) / max(el.rel_end - el.rel_start, 1e-12)
+            xyz = a + (b - a) * min(max(u, 0.0), 1.0)
         out.append((cat, xyz, r))
     return out, shown
 
@@ -3582,7 +3586,7 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
     order = HC.order(scheme)
     worst = {}  # one dot per member end (M2 and M3 at a column end: the most severe)
     for cat, xyz, r in marks:
-        k = (r.get("Element"), r.get("End")) if r.get("Element") is not None else \
+        k = (r.get("Element"), r.get("End"), round(float(r.get("Distance") or 0.0), 6)) if r.get("Element") is not None else \
             tuple(np.round(np.asarray(xyz, float), 9))
         if k not in worst or order.index(cat) > order.index(worst[k][0]):
             worst[k] = (cat, xyz)

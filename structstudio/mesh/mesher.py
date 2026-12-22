@@ -1089,12 +1089,19 @@ class Mesher:
             if keep[-1] != 1.0:
                 keep[-1] = 1.0
             params = keep
+        hinge_cuts = self._hinge_cuts(f, params, a + off_i, b + off_j, end_off_i, end_off_j, rigid_i, rigid_j)
+        params = sorted(params + hinge_cuts)
         if segments > 1 and len(params) - 1 < segments:
             am.warnings.append(f"Frame {f.name}: requested {segments} mesh segments, created {len(params)-1} "
                                "after merging cuts or excluding rigid end zones")
         node_ids = []
         joint_cuts = self._joint_cuts.get(f.name, {})
         for k, t in enumerate(params):
+            if t in hinge_cuts:  # (the hinge's own: joined to nothing else that may be there)
+                node_ids.append(len(am.nodes))
+                am.nodes.append(Node(id=node_ids[-1], xyz=a + t * (b - a)))
+                self._internal_nodes.add(node_ids[-1])
+                continue
             if shift is not None:
                 # true axis: a node there, rigidly linked to the joint at the ends and to
                 # the joints of members framing in along the joint-to-joint line
@@ -1189,7 +1196,7 @@ class Mesher:
                 releases_i=np.array(f.releases_i, bool) if first else np.zeros(6, bool),
                 releases_j=np.array(f.releases_j, bool) if last else np.zeros(6, bool),
                 fixity_i=fix_i if first else np.zeros(6), fixity_j=fix_j if last else np.zeros(6),
-                offset_i=off_i.copy(), offset_j=off_j.copy(),
+                offset_i=off_i + t0 * (off_j - off_i), offset_j=off_i + t1 * (off_j - off_i),  # (on the member's axis)
                 rigid_i=ri, rigid_j=rj,
                 end_offset_i=end_off_i if first else 0.0, end_offset_j=end_off_j if last else 0.0,
                 weight_span=span,
@@ -1209,6 +1216,39 @@ class Mesher:
             am.frames.append(el)
             elem_ids.append(el.id)
         am.object_to_frames[f.name] = elem_ids
+
+    HINGE_CUT_GAP = 0.02  # of the member: a hinge nearer a joint, a cut or a face than this needs no joint of its own
+
+    def _hinge_cuts(self, f: Frame, params, a, b, oi: float, oj: float, ri: float, rj: float) -> List[float]:
+        """(22 Dec 2026, Codex P0-01) The places (0..1) of joints of its own a member gets at its hinges within the clear
+        length, so that the analysis has them where they are.  A hinge at a face, or nearer than HINGE_CUT_GAP to a joint
+        or a face, is within its element at its exact place (engine.nonlinear.elements.ElasticHingeFrame) - no very
+        short pieces; a fiber hinge is at an element's end always: a joint at the face too, where the end offset is not
+        all rigid."""
+        if not f.hinges or f.nonlinear:
+            return []
+        from ..engine.nonlinear.hinge_place import relative_clear
+        L = float(np.linalg.norm(b - a))
+        if L <= 0:
+            return []
+        if oi + oj >= L:
+            oi = oj = 0.0
+        out: List[float] = []
+        for h in f.hinges:
+            prop = self.model.hinge_properties.get(h.property)
+            if prop is None:
+                continue
+            rd = relative_clear(h, L - oi - oj, self.U.factor("length"))[0]
+            fiber = bool(prop.is_pmm)
+            face = "i" if rd <= 1e-9 else "j" if rd >= 1 - 1e-9 else ""
+            if face and not (fiber and (oi - ri if face == "i" else oj - rj) > self.tol):
+                continue
+            t = (oi + rd * (L - oi - oj)) / L
+            gap = self.tol / L if fiber else max(self.HINGE_CUT_GAP, self.tol / L)
+            near = list(params) + out + ([] if fiber else [oi / L, 1.0 - oj / L])
+            if min(abs(t - x) for x in near) > gap:
+                out.append(t)
+        return out
 
     def _null_line_loads(self, f: Frame, a: np.ndarray, b: np.ndarray, L: float):
         """Loads on a null line (SAFE / ETABS): no element; each piece of the line

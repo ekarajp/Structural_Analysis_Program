@@ -917,6 +917,7 @@ class Results:
             t = ts[min(k, len(ts) - 1)] if ts else None
             place = {} if t is None else {"Name": t["name"], "RelDist": t["rd"],
                                           "Distance": t["x"] / self.U.factor("length"),
+                                          "Span": t["length"] / self.U.factor("length"),
                                           "Location": t["location"]}
             if x.get("pcl") and x["dof"] not in ("P", "V2", "V3", "T"):
                 # (22 Dec 2026) a steel column's flexural hinge: P/PCL (compression +) - ASCE 41-13 9.4.2.4.3

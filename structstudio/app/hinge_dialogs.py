@@ -6558,6 +6558,11 @@ _DOF_WORDS.update({d: ("Moment (projected)", "Rotation (projected)") for d in IN
 _DOF_WORDS["FPM3"] = ("Moment (resultant)", "Rotation")
 
 
+def _hinge_key(r) -> tuple:
+    """One hinge of the results: its element, property, DOF, end and name (two of a property can be near one end)."""
+    return r["Element"], r["Hinge"], r["DOF"], r["End"], r.get("Name", "")
+
+
 class HingeResultsDialog(QtWidgets.QDialog):
     """Display > Hinge Results: each hinge's deformation, force, State and Status at a step - or
     at every step (step by step) - and the picked hinge's force against its deformation.
@@ -6665,7 +6670,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         self.export_btn.clicked.connect(self.export)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
-        self.cur = None  # the hinge followed: (element, property, DOF, end)
+        self.cur = None  # the hinge followed: _hinge_key
         self._hist: Dict[tuple, list] = {}
         self._hist_of = None
         chain = [self.case, self.step, self.scope, self.frame_f, self.hinge_f, self.only, self.colours, self.same,
@@ -6770,7 +6775,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if key is None:
             return -1
         return next((i for i, r in enumerate(self.rows)
-                     if (r["Element"], r["Hinge"], r["DOF"], r["End"]) == key and r.get("Step", step) == step), -1)
+                     if _hinge_key(r)[:len(key)] == key and r.get("Step", step) == step), -1)
 
     def _select(self):
         """The row of the hinge followed at the step shown (none when it is filtered out there)."""
@@ -6791,7 +6796,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         key = self._key(i)
         if key is None:
             return
-        self.cur = key[:4]
+        self.cur = key[:5]
         st = self.rows[i].get("Step")
         if st is not None and st != self.step.value():
             self.step.blockSignals(True)
@@ -6879,8 +6884,8 @@ class HingeResultsDialog(QtWidgets.QDialog):
                 for r in self._filtered(res.hinge_results(name, s)):
                     rows.append(dict(r, Step=s + 1))
             # (step by step: each hinge's steps together, as ETABS's Hinge States table)
-            order = {(r["Element"], r["Hinge"], r["DOF"], r["End"]): k for k, r in enumerate(here)}
-            rows.sort(key=lambda r: (order.get((r["Element"], r["Hinge"], r["DOF"], r["End"]), 0), r["Step"]))
+            order = {_hinge_key(r): k for k, r in enumerate(here)}
+            rows.sort(key=lambda r: (order.get(_hinge_key(r), 0), r["Step"]))
         else:
             rows = here
         if self.only.isChecked():
@@ -6959,10 +6964,10 @@ class HingeResultsDialog(QtWidgets.QDialog):
         t.blockSignals(was)
         self._head(here)
         if rows and self._row_of(self.cur, self.step.value()) < 0 and \
-                self.cur not in {(r["Element"], r["Hinge"], r["DOF"], r["End"]) for r in rows}:
+                self.cur not in {_hinge_key(r) for r in rows}:
             # (nothing followed yet, or filtered out: the first hinge listed - at the step shown if it is there)
             r = next((r for r in rows if r.get("Step", self.step.value()) == self.step.value()), rows[0])
-            self.cur = (r["Element"], r["Hinge"], r["DOF"], r["End"])
+            self.cur = _hinge_key(r)
         elif not rows:
             self.cur = None
         self._select()
@@ -7010,12 +7015,12 @@ class HingeResultsDialog(QtWidgets.QDialog):
         if i is None or i < 0 or i >= len(self.rows):
             return None
         r = self.rows[i]
-        return (r["Element"], r["Hinge"], r["DOF"], r["End"]) + ((r["Step"],) if "Step" in r else ())
+        return _hinge_key(r) + ((r["Step"],) if "Step" in r else ())
 
     def history(self, key) -> List[tuple]:
         """[(deformation, force)] of one hinge at every step of the case (a pushover); a time
         history: its end state only."""
-        key = tuple(key[:4])
+        key = tuple(key[:5])
         name = self.case.currentText()
         res = self.doc.results
         if self._hist_of is not res:
@@ -7026,7 +7031,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         out = [(0.0, 0.0)]
         for s in range(n):
             for r in res.hinge_results(name, s if n > 1 else -1):
-                if (r["Element"], r["Hinge"], r["DOF"], r["End"]) == key:
+                if _hinge_key(r)[:len(key)] == key:
                     out.append((r["Deformation"], r["Force"]))
                     break
         self._hist[(name, key)] = out
@@ -7048,7 +7053,7 @@ class HingeResultsDialog(QtWidgets.QDialog):
         # the colour and the words of the mark: of the step marked, in the colours picked
         name = self.case.currentText()
         at = next((x for x in self.doc.results.hinge_results(name, self.step_index())
-                   if (x["Element"], x["Hinge"], x["DOF"], x["End"]) == key), None)
+                   if _hinge_key(x)[:len(key)] == key), None)
         if at is None:
             self.detail.setRowCount(0)
             self.plot.set_data([], message="No results of this hinge at the step")

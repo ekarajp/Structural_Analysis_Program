@@ -878,6 +878,14 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   property, or Auto (Auto Hinges for the frames picked). Auto Hinges: a standard for concrete and one for steel. With the
   first of each and no input changed the hinges are shared properties that follow the model (`AutoOptions.is_plain`); else
   one for each member end. A property the user has changed is kept: the new one gets a number.
+- A hinge acts where it is put (22 Dec 2026, Codex P0-01; before: at the nearest element end). Within the clear length the
+  mesher gives the member a joint of the hinge's own (`mesher._hinge_cuts`: joined to nothing else, in no diaphragm, no
+  restraint); at a face, or nearer than 2 % of the member to a joint or a face, it is a row of the element's section forces
+  at its place (`ElasticHingeFrame`, `FrameHinge.xi`: exact with span loads). Relative 0 / 1 is the face of the end offset
+  also when that offset is not all rigid. Models with such hinges give other results than before; a hinge at the end of a
+  member without offsets, or with rigid ones, does not. A relative hinge length (curvature, strain, parametric, fiber) is of
+  the clear length of the member (`builder._clear_length`; before: joint to joint), Use Yield Rotation of the whole member,
+  both however many analysis elements it has.
 - Define sets the starting values, all of them, Assign what is of the member (owner, 22 Dec 2026). A property by a standard
   shows no member's number; every value of it is the standard's (empty) or typed for all: C, E, D / B, IO, LS, CP and the
   strength at C (+ and - alike or apart), factors on My and on the rotations (`table["set"]` / `par["set"]`:

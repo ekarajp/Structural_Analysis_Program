@@ -337,8 +337,11 @@ def test_curvature_and_yield_rotation_of_an_interacting_hinge(app):
         _built(m, "SC", dataclasses.replace(base, curve_kind="curvature", curve_length_relative=True, curve_length_rel=0.1))
         c = got["K"].curves[0]
         per_m = m.units.factor("inverse_length")
+        # (22 Dec 2026, changed on purpose - Codex P0-02) of the clear length: the beam at its top takes 0.30 m
+        whole, L = L, L - 0.30 * m.units.factor("length")
         assert c["points"][1][0] == pytest.approx(0.05 * per_m * 0.1 * L)
         assert c["acceptance"][0] == pytest.approx(0.01 * per_m * 0.1 * L)
+        L = whole
         _built(m, "SC", dataclasses.replace(base, use_yield_deformation=True, yield_factor=1.0))
         cv = {round(c["angle"]): c for c in got["K"].curves}
         from structstudio.model.section_shapes import section_properties

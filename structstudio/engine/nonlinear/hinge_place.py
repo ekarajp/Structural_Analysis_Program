@@ -6,8 +6,11 @@ and the windows (Assign's check of the places, the generated hinges):
 * a hinge is given relative to the CLEAR length - between the end offsets, 0 the face at I,
   1 the face at J - or at a distance from the I- or J-end offset face (Codex's ETABS 21.1
   check, 22 Dec 2026: ETABS keeps what was typed and the place it gives);
-* the analysis puts it at the nearest element end of the frame (as before); a place more than
-  2 % of the clear length from that end is warned of;
+* the analysis has it there (Codex P0-01, 22 Dec 2026; before: at the nearest element end, up to half the
+  member away): the mesher gives the member a joint at a hinge between its faces
+  (mesh.mesher._hinge_cuts), and a hinge within an element - at the face of an end offset that is
+  not all rigid, or close to a joint - acts on the section forces of its place (``xi``: 0..1 along
+  the element's flexible length);
 * each hinge of a frame is named frame + "H" + its number in the frame's list (ETABS's
   generated names, B10H1, B10H2).
 
@@ -104,11 +107,28 @@ def relative_clear(asg, Lc: float, length_factor: float) -> Tuple[float, Optiona
     return (r if loc == "from_i" else 1.0 - r), bad
 
 
+def _element_at(els, L: float, x: float, oi: float):
+    """(element, the end of it nearest, ``xi`` along its flexible length or None at that end, the place the hinge acts)
+    of the place ``x`` (m from the I joint) of a member with the elements ``els``."""
+    tol = 1e-9 * max(L, 1.0)
+    has = [e for e in els if e.rel_start * L - tol <= x <= e.rel_end * L + tol] or [els[0] if x <= 0 else els[-1]]
+    el = has[0]
+    if len(has) > 1 and x <= oi + tol:  # (a joint at the I face: the member's side of it, not the offset's)
+        el = has[-1]
+    a, b = el.rel_start * L + float(el.rigid_i), el.rel_end * L - float(el.rigid_j)
+    if x <= a + tol or b - a <= tol:
+        return el, "I", None, a
+    if x >= b - tol:
+        return el, "J", None, b
+    xi = (x - a) / (b - a)
+    return el, "I" if xi <= 0.5 else "J", xi, x
+
+
 def targets(model, am, frame: str, hinges=None) -> List[dict]:
     """Every hinge of a frame (or of the list ``hinges`` it would get): {index, name (generated),
     property, location, distance (model units), rd (clear, 0..1), x (m from the I joint), clear
-    (m), offsets (m), element, end, at (m from the I joint: the element end used), moved (bool),
-    problem}."""
+    (m), offsets (m), element, end, xi (0..1 along the element's flexible length; None: at its end), at (m from the I
+    joint: where it acts), moved (bool), problem}."""
     fr = model.frames.get(frame)
     if fr is None:
         return []
@@ -126,25 +146,12 @@ def targets(model, am, frame: str, hinges=None) -> List[dict]:
     for k, asg in enumerate(hinges):
         rd, bad = relative_clear(asg, Lc, Lf)
         x = oi + rd * Lc
-        # at an end face (or inside the offset): the member's end element, as before 22 Dec 2026
-        t = 0.0 if x <= oi + 1e-9 else 1.0 if x >= L - oj - 1e-9 else (x / L if L > 0 else 0.0)
-        target = None
-        for el in els:
-            if el.rel_start - 1e-9 <= t <= el.rel_end + 1e-9:
-                end = "I" if (t - el.rel_start) <= (el.rel_end - t) else "J"
-                target = (el, end)
-                break
-        if target is None:
-            target = (els[-1], "J")
-        el, end = target
-        pos = (el.rel_start if end == "I" else el.rel_end) * L
-        # the element end, as a place on the clear length (an end inside an offset is its face)
-        pos_c = min(max((pos - oi) / Lc, 0.0), 1.0) if Lc > 0 else (0.0 if end == "I" else 1.0)
+        el, end, xi, pos = _element_at(els, L, x, oi)
         out.append({"index": k, "name": generated_name(frame, k), "frame": frame, "property": asg.property,
                     "location": getattr(asg, "location", "relative") or "relative",
                     "distance": float(getattr(asg, "distance", 0.0)), "rd": rd, "x": x, "clear": Lc,
-                    "length": L, "offsets": (oi, oj), "element": el.id, "end": end, "at": pos,
-                    "moved": abs(pos_c - rd) > 0.02, "problem": bad})
+                    "length": L, "offsets": (oi, oj), "element": el.id, "end": end, "xi": xi, "at": pos,
+                    "moved": abs(pos - x) > 1e-3 * max(L, 1e-12), "problem": bad})
     return out
 
 
@@ -329,7 +336,7 @@ def generated(model, am, asm) -> List[dict]:
                     row["error"] = str(exc)
             else:
                 try:
-                    row["used"] = b.hinge(prop, asm.frames[t["element"]], t["end"], fr).used
+                    row["used"] = b.hinge(prop, asm.frames[t["element"]], t["end"], fr, t["xi"]).used
                 except Exception as exc:  # (the analysis would stop with this message)
                     row["error"] = str(exc)
             out.append(row)

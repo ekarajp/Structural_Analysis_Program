@@ -145,9 +145,9 @@ class NonlinearBuilder:
                         self.warnings.append(f"Frame {name}: concentrated hinges ignored on a fiber member")
                         continue
                     fe = self.asm.frames[eid]
-                    pmm = [(p, e) for p, e in items if p.is_pmm]
-                    inter = [(p, e) for p, e in items if getattr(p, "is_interacting", False)]
-                    lumped = [(p, e) for p, e in items if not p.is_pmm and not getattr(p, "is_interacting", False)]
+                    pmm = [(p, e) for p, e, _x in items if p.is_pmm]
+                    inter = [(p, e, x) for p, e, x in items if getattr(p, "is_interacting", False)]
+                    lumped = [(p, e, x) for p, e, x in items if not p.is_pmm and not getattr(p, "is_interacting", False)]
                     if pmm:
                         if lumped or inter:
                             self.warnings.append(f"Frame {name}: M/P hinges ignored where a fiber P-M2-M3 hinge "
@@ -155,11 +155,12 @@ class NonlinearBuilder:
                         out[eid] = self._pmm_element(fe, pmm, fr)
                     else:
                         try:
-                            out[eid] = ElasticHingeFrame(fe, [self.hinge(p, fe, e, fr) for p, e in lumped],
-                                                         coupled=[self.coupled_hinge(p, fe, e, fr) for p, e in inter])
+                            out[eid] = ElasticHingeFrame(fe, [self.hinge(p, fe, e, fr, x) for p, e, x in lumped],
+                                                         coupled=[self._placed(self.coupled_hinge(p, fe, e, fr), x)
+                                                                  for p, e, x in inter])
                         except ValueError as exc:
                             raise ModelError("HINGE_INTERACTING", f"Frame {name}: {exc}") from None
-                    pcl = self._column_pcl(name, fr, fe, [p for p, _e in items])
+                    pcl = self._column_pcl(name, fr, fe, [p for p, _e, _x in items])
                     if pcl is not None:
                         out[eid].pcl, out[eid].pcl_k = pcl
         return out
@@ -208,7 +209,8 @@ class NonlinearBuilder:
             lpe = prop.hinge_length * L
             rule = getattr(prop, "hinge_length_rule", "") or ""
             if rule == "REL":  # (22 Dec 2026: Relative Length, of the clear length)
-                lpe, info_note = float(prop.curve_length_rel) * Lf, f"{prop.curve_length_rel:g} L"
+                lpe = float(prop.curve_length_rel) * self._clear_length(prop.name, frame_obj, fe)
+                info_note = f"{prop.curve_length_rel:g} L"
             elif rule:
                 lpe, why = self._rule_hinge_length(prop, rule, frame_obj, Lf)
                 info_note = why
@@ -332,7 +334,7 @@ class NonlinearBuilder:
         return S.FiberSection3D(sets, fe.el.G * fe.el.J, f"{frame_obj.name} (member)")
 
     def _place_hinges(self, name, fr, eids) -> Dict[int, List[FrameHinge]]:
-        return {eid: [self.hinge(p, self.asm.frames[eid], e, fr) for p, e in items]
+        return {eid: [self.hinge(p, self.asm.frames[eid], e, fr, x) for p, e, x in items]
                 for eid, items in self._hinge_targets(name, fr, eids).items()}
 
     def _fiber_element(self, fe, prop, first: bool, last: bool) -> NLFrame:
@@ -359,8 +361,8 @@ class NonlinearBuilder:
         return ForceBeamColumn(fe, secs, bi, max_iters=prop.max_iterations)
 
     def _hinge_targets(self, name, fr, eids):
-        """Element and end of every hinge assignment: {eid: [(property, "I" | "J")]} (22 Dec 2026:
-        hinge_place - the place on the clear length, or from an end offset face)."""
+        """Element and place of every hinge assignment: {eid: [(property, "I" | "J", xi)]} (22 Dec 2026: hinge_place -
+        the place on the clear length, or from an end offset face; ``xi`` None: at the element's end)."""
         from ...design.hinge_limits import assigned
         from .hinge_place import targets
         out = {}
@@ -377,12 +379,18 @@ class NonlinearBuilder:
                                      f"{'the I end' if t['rd'] <= 0.5 else 'the J end'} of its clear length")
             if t["moved"]:
                 L = max(t["length"], 1e-12)
-                self.warnings.append(f"Frame {name}: hinge {prop.name} at {t['x'] / L:.3f} placed at the element end "
-                                     f"{t['at'] / L:.3f}")
-            out.setdefault(t["element"], []).append((prop, t["end"]))
+                self.warnings.append(f"Frame {name}: hinge {prop.name} at {t['x'] / L:.3f} is in the rigid part of its end "
+                                     f"offset - placed at {t['at'] / L:.3f}")
+            out.setdefault(t["element"], []).append((prop, t["end"], t["xi"]))
         return out
 
-    def hinge(self, prop, fe, end: str, frame_obj=None) -> FrameHinge:
+    @staticmethod
+    def _placed(h, xi):
+        h.xi = xi
+        return h
+
+    def hinge(self, prop, fe, end: str, frame_obj=None, xi: Optional[float] = None) -> FrameHinge:
+        """``xi``: the hinge's place within the element's flexible length (0..1), None at its ``end``."""
         U = self.U
         dof = prop.dof.upper()
         el = fe.el
@@ -450,9 +458,13 @@ class NonlinearBuilder:
                                                     "of steel members")
                 # (Eq. 9-1 / FEMA 273 Eq. 5-1 with P = 0: Z Fye L / (6 E I); P: A Fye L / (E A); V: Vy / (12 E I / L^3);
                 # T: Ty / (G J / L))
-                sf_d = sf_dn = steel_y[0] / k_el
+                # - L the member's, however many analysis elements it has
+                Lw, Lfm = self._member_flexible(frame_obj, fe)
+                k_y = k_el * ((Lf / Lfm) if dof in ("M2", "M3") else (Lf / Lfm) ** 3 if dof in ("V2", "V3") else
+                              fe.kin.L / Lw)
+                sf_d = sf_dn = steel_y[0] / k_y
                 if len(steel_y) > 2 and steel_y[2]:
-                    sf_dn = steel_y[2] / k_el  # (P in compression: Pcr / (E A / L))
+                    sf_dn = steel_y[2] / k_y  # (P in compression: Pcr / (E A / L))
             else:
                 sf_d = prop.deformation_sf * dq if prop.deformation_sf else dq
                 sf_dn = prop.deformation_sf_neg * dq if getattr(prop, "deformation_sf_neg", 0.0) else sf_d
@@ -542,6 +554,8 @@ class NonlinearBuilder:
         # of it would make the member snap back; CSI's vertical drops C-D and after E are
         # regularised to that slope (event-to-event solvers jump instead)
         k_mem = (4.0 / 6.0) * k_el if dof in ("M3", "M2") else k_el
+        if xi is not None and dof in ("M2", "M3"):  # (the member's stiffness at a hinge within it)
+            k_mem *= 1.0 - 3.0 * xi * (1.0 - xi)
         reg = getattr(prop, "drop_regularisation", None) or self.drop_regularisation
         ratio = float(getattr(frame_obj, "hinge_negative_stiffness", 0.1) or 0.1) if frame_obj is not None else 0.1
         if ratio != 0.1:  # (Hinge Overwrites)
@@ -635,6 +649,7 @@ class NonlinearBuilder:
                         backbone_points=pos, acceptance_neg=acc_n,
                         yield_deformation_neg=neg[0][0] if neg else None, backbone_points_neg=neg,
                         state_points=state_pts(pts), state_points_neg=state_pts(pts_n), brittle=brittle, pm=pm)
+        fh.xi = xi
         # (22 Dec 2026) what this hinge was built with - (plastic deformation, force) in SI, the limits,
         # the scale factors - for the generated hinges window (read only; nothing reads it back)
         here = locals()
@@ -891,7 +906,8 @@ class NonlinearBuilder:
         if getattr(prop, "curve_kind", "") == "curvature":
             # (22 Dec 2026, Codex P2-9: Moment - Curvature) the bending deformation SFs are curvatures: x the hinge
             # length, the plastic rotation of a uniform plastic curvature over it
-            lp = (prop.curve_length_rel * Lm if prop.curve_length_relative else prop.curve_length_abs * L1)
+            lp = (prop.curve_length_rel * self._clear_length(name, frame_obj, fe) if prop.curve_length_relative
+                  else prop.curve_length_abs * L1)  # (of the clear length: _curve_length)
             if not lp > 0:
                 raise ModelError("HINGE_PARAMETRIC", f"Hinge {name}: the hinge length must be over 0")
             dsf["M2"] *= lp / L1
@@ -1082,15 +1098,36 @@ class NonlinearBuilder:
         """ASCE 41-17 Table 10-5, columns: EI / (Ec Ig) at the gravity compression ratio P / (Ag f'c)."""
         return 0.3 + 0.4 * min(max((r - 0.1) / 0.4, 0.0), 1.0)
 
+    def _clear_length(self, hinge: str, frame_obj, fe) -> float:
+        """The member's length between its end offsets (m)."""
+        from .hinge_place import frame_span
+        span = frame_span(self.am, frame_obj.name) if frame_obj is not None else None
+        if span is None:
+            return fe.kin.L
+        L, oi, oj = span
+        if frame_obj is not None:  # (offsets typed that leave no clear length: the mesh keeps 1 % of it, a hinge none)
+            a = b = 0.0
+            if not self.model.frame_auto_end_offsets(frame_obj):
+                a, b = (float(getattr(frame_obj, k) or 0.0) * self.U.factor("length") for k in ("end_offset_i", "end_offset_j"))
+            if a + b >= L * (1.0 - 1e-9):
+                raise ModelError("HINGE_LENGTH", f"Frame {frame_obj.name}: hinge {hinge}: the end offsets leave no clear "
+                                                 "length for a relative hinge length")
+        return L - oi - oj
+
+    def _member_flexible(self, frame_obj, fe) -> Tuple[float, float]:
+        """(whole length, flexible length) of the member of a frame (m) - of all its analysis elements."""
+        eids = self.am.object_to_frames.get(frame_obj.name, []) if frame_obj is not None else []
+        if len(eids) < 2:
+            return fe.kin.L, fe.kin.Lf
+        k = [self.asm.frames[e].kin for e in eids]
+        return sum(x.L for x in k), sum(x.Lf for x in k)
+
     def _curve_length(self, prop, frame_obj, fe) -> float:
         """(23 Dec 2026) The hinge length (SI) of a Moment-Curvature / Stress-Strain curve."""
         if getattr(prop, "curve_length_relative", True):
-            L = None
-            if frame_obj is not None:
-                a, b = self.model.points.get(frame_obj.point_i), self.model.points.get(frame_obj.point_j)
-                if a is not None and b is not None:
-                    L = math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * self.U.factor("length")
-            Lp = float(prop.curve_length_rel) * (L if L else fe.kin.L)
+            # (22 Dec 2026, Codex P0-02) of the member's clear length: its length less the end offsets - however many
+            # analysis elements it has (before: joint to joint)
+            Lp = float(prop.curve_length_rel) * self._clear_length(prop.name, frame_obj, fe)
         else:
             Lp = float(prop.curve_length_abs) * self.U.factor("length")
         if Lp <= 0:

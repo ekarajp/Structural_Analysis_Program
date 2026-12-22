@@ -138,8 +138,8 @@ def test_distance_from_an_end_and_beyond_the_clear_length(app, monkeypatch):
 
 
 def test_place_rule_of_the_analysis_and_frame_flip():
-    """The analysis puts a hinge at the nearest element end and warns when that is more than 2 % of
-    the clear length away; reversing a frame keeps the hinge at the same face."""
+    """The analysis has a hinge where it is (22 Dec 2026, changed on purpose - Codex P0-01; before: at the nearest element
+    end, with a warning); reversing a frame keeps the hinge at the same face."""
     from structstudio.engine.nonlinear.hinge_place import targets
     from structstudio.mesh.mesher import build_analysis_model
     from structstudio.model.frame_ops import reverse_frame
@@ -150,7 +150,8 @@ def test_place_rule_of_the_analysis_and_frame_flip():
     t = targets(m, am, "B0")
     assert [x["name"] for x in t] == ["B0H1", "B0H2"]
     assert t[0]["x"] == pytest.approx(OFF) and t[0]["end"] == "I" and not t[0]["moved"]
-    assert t[1]["x"] == pytest.approx(L - OFF - 1.0) and t[1]["moved"]  # (one element: at its J end)
+    assert t[1]["x"] == pytest.approx(L - OFF - 1.0) and not t[1]["moved"]
+    assert t[1]["at"] == pytest.approx(L - OFF - 1.0) and len(am.object_to_frames["B0"]) == 2
     reverse_frame(m.frames["B0"], L)
     assert [h.location for h in m.frames["B0"].hinges] == ["from_j", "from_i"]
 

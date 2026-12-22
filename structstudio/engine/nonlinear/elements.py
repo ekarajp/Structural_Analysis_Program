@@ -591,6 +591,8 @@ class FrameHinge:
         self.acceptance_neg = acceptance_neg
         self.yield_deformation_neg = yield_deformation_neg
         self.backbone_points_neg = list(backbone_points_neg) if backbone_points_neg else None
+        # (22 Dec 2026, Codex P0-01) within the element, 0..1 along its flexible length; None: at the end
+        self.xi: Optional[float] = None
         self.max_def = 0.0
         self.min_def = 0.0
         self._c_ext = (0.0, 0.0)
@@ -710,9 +712,13 @@ class ElasticHingeFrame(NLFrame):
         # elongation / twist); shear hinges (20 Dec 2026) on the end shear: each hinge is a row
         # b of the basic forces (its force b.q + c, c the span loads' share; its deformation
         # adds b^T h to the basic deformations - in series)
+        # (22 Dec 2026, Codex P0-01) a hinge within the element (``xi``, 0..1 of its flexible length): the row of the
+        # section force there - exact, no joint needed
         seen, kept = set(), []
         for h in hinges:
-            key = h.index if h.index is not None else ("V", h.dof, h.end)
+            inside = getattr(h, "xi", None) is not None
+            key = ("xi", h.dof, round(h.xi, 9)) if inside and h.dof not in ("P", "T") else \
+                h.index if h.index is not None else ("V", h.dof, h.end)
             if key in seen:
                 raise ValueError(f"frame element {self.id}: two hinges act on the same DOF ({h.dof} {h.end})")
             seen.add(key)
@@ -725,6 +731,16 @@ class ElasticHingeFrame(NLFrame):
         crow = []
         for ch_ in self.chinges:
             start = len(kept) + len(crow)
+            xi = getattr(ch_, "xi", None)
+            if xi is not None:
+                for c, (idx, sg) in zip(ch_.dims, ch_.rows):
+                    if ("xi", c, round(xi, 9)) in seen or (c == "P" and idx in seen and ("V", "coupledP") not in seen):
+                        raise ValueError(f"frame element {self.id}: an interacting hinge and another hinge act on the "
+                                         f"same DOF ({ch_.dof} {ch_.end})")
+                    crow.append((idx, sg) if c == "P" else (self._row_at(c, xi), 1.0))
+                    seen.update({idx, ("V", "coupledP")} if c == "P" else {("xi", c, round(xi, 9))})
+                self._cslices.append(slice(start, start + len(ch_.rows)))
+                continue
             for idx, _sg in ch_.rows:
                 if idx in seen and not (idx == 0 and ("V", "coupledP") in seen):
                     raise ValueError(f"frame element {self.id}: an interacting hinge and another hinge act on the same "
@@ -739,17 +755,23 @@ class ElasticHingeFrame(NLFrame):
         self.ms = len(kept)
         rows = np.zeros((len(kept) + len(crow), 6))
         for n, h in enumerate(kept):
-            if h.index is not None:
+            if getattr(h, "xi", None) is not None and h.dof in ("M2", "M3"):
+                rows[n] = self._row_at(h.dof, h.xi)
+            elif h.index is not None:
                 rows[n, h.index] = 1.0
             else:
                 rows[n] = self.B.T[h.local]
         for n, (idx, _sg) in enumerate(crow):
-            rows[len(kept) + n, idx] = 1.0
+            if isinstance(idx, np.ndarray):
+                rows[len(kept) + n] = idx
+            else:
+                rows[len(kept) + n, idx] = 1.0
         self.Bh = rows
         self.csgn = np.array([sg for _i, sg in crow])
         self.ch = np.zeros(len(rows))
         self.idx = np.array([h.index if h.index is not None else -1 for h in self.hinges], dtype=int)
-        self.sgn = np.array([h.sign for h in self.hinges])
+        self.sgn = np.array([1.0 if getattr(h, "xi", None) is not None and h.dof in ("M2", "M3") else h.sign
+                             for h in self.hinges])
         self.max_iters, self.tol = max_iters, tol
         m = len(rows)
         self.pm_any = any(h.pm is not None for h in self.hinges)
@@ -759,6 +781,12 @@ class ElasticHingeFrame(NLFrame):
         self.Cv = np.zeros(6)
         self._hk = np.zeros(m)
         self._hf = np.zeros(m)
+
+    @staticmethod
+    def _row_at(dof: str, xi: float) -> np.ndarray:
+        """The row of the basic forces giving the internal moment M3 / M2 (CSI sign) at ``xi`` of the flexible length."""
+        b = _b_matrix(xi)
+        return b[1] if dof == "M3" else -b[2]
 
     # basic DOFs: 0 N, 1 M3 at I, 2 M3 at J, 3 M2 at I, 4 M2 at J, 5 T; releases_i / _j are
     # (P, V2, V3, T, M2, M3) in member axes
@@ -801,8 +829,12 @@ class ElasticHingeFrame(NLFrame):
     def _loads_changed(self):
         # span loads' share of a shear hinge's force (the simply supported end shear)
         if hasattr(self, "Bh"):
-            self.ch = np.array([0.0 if h.index is not None else float(self.R_ss[h.local]) for h in self.hinges]
+            self.ch = np.array([self._load_share(h) for h in self.hinges]
                                + [0.0] * (len(self.Bh) - len(self.hinges)))
+            for ch_, sl in zip(self.chinges, self._cslices):
+                if getattr(ch_, "xi", None) is not None and self.loads:
+                    s = ss_section_forces(self.loads, self.L, self.R_ss, ch_.xi * self.L)
+                    self.ch[sl] = [{"M3": s[1], "M2": -s[2]}.get(c, 0.0) for c in ch_.dims]
         q0 = self._clamped_basic_forces()
         r = self._rel_idx
         if r.size:  # the span loads with the ends released: q0 - K_r (D + K_rr)^-1 q0_r
@@ -811,6 +843,24 @@ class ElasticHingeFrame(NLFrame):
             q0 = q0 - K[:, r] @ np.linalg.solve(J, q0[r])
             q0[r[self._rel_k == 0.0]] = 0.0
         self.q0 = q0
+
+    def _load_share(self, h) -> float:
+        """The span loads' share of a hinge's force (the simply supported member's force at its place)."""
+        xi = getattr(h, "xi", None)
+        if h.index is not None:
+            if xi is None or not self.loads or h.dof not in ("M2", "M3"):
+                return 0.0
+            s = ss_section_forces(self.loads, self.L, self.R_ss, xi * self.L)
+            return float(s[1] if h.dof == "M3" else -s[2])
+        r = float(self.R_ss[h.local])
+        if xi is None or not self.loads:
+            return r
+        # shear within the element: the end shear less the loads between that end and the hinge
+        c = 1 if h.dof == "V2" else 2
+        left = sum(float(_load_resultant_left(ld, xi * self.L, self.L)[0][c]) for ld in self.loads)
+        if h.end == "I":
+            return r + left
+        return r + sum(float(_load_resultant_left(ld, self.L, None)[0][c]) for ld in self.loads) - left
 
     def basic_initial_stiffness(self):
         if not len(self.Bh):
