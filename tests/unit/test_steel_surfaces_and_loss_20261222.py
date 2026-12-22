@@ -333,6 +333,8 @@ def test_forms_offer_and_keep_the_new_choices(app):
     # concrete parametric: from each member, with the gravity force
     q = HG.default_hinge("C", "concrete", "PARC", m.units)
     assert q.use_yield_deformation
+    # (22 Dec 2026, changed on purpose - owner: new hinges start from the standard's table; typed as before here)
+    q.par = {"limits": "typed"}
     props = {"C": q}
     w = HG.ParametricHingeDialog(Document(m), None, "C", props)
     assert w.use_d.isChecked() and w.w["dsf_M3"].text() == "from member" and w.w["stiff_P"].isEnabled()

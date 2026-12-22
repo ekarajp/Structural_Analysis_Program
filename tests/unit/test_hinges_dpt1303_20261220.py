@@ -183,6 +183,8 @@ def test_windows(app, monkeypatch):
     monkeypatch.setattr(HG.AutoReportDialog, "exec", lambda self: shown.append(self.table.rowCount()) or 0)
     d = HG.AutoHingesDialog(doc)
     assert d.which.currentData() == "all"
+    # (22 Dec 2026, changed on purpose - owner: the window opens on Recommended; DPT 1303-57 is under test here)
+    d.standard.setCurrentIndex(d.standard.findData("DPT 1303-57"))
     d.dirs["+Y"].setChecked(False)
     d.dirs["-Y"].setChecked(False)
     d.accept()

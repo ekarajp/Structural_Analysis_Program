@@ -174,7 +174,8 @@ def test_concrete_against_the_books_figure():
 
 
 def test_concrete_equilibrium_written_out():
-    """The damage-control state: the neutral axis from the core's limit strain and phi_u, then the forces added up
+    """The damage-control state (22 Dec 2026, later: the bars' 0.05 of ASCE 41-17 10.3.3.1 comes before the core's
+    limit here): the neutral axis from the extreme bar's strain and phi_u, then the forces added up
     strip by strip with the stress - strain curves written here again."""
     P = 2e6
     bars, core, Ec, c = _pck_column(P)
@@ -183,8 +184,9 @@ def test_concrete_equilibrium_written_out():
     ecc = 0.002 * (1 + 5 * (fcc / 30 - 1))
     ecu = 0.004 + 1.4 * 0.00872 * 425 * 0.10 / fcc
     xc = core / 2
-    assert "core" in c.why_u
-    tna = xc - ecu / c.phi_u
+    assert c.why_u == "bar 0.05 in tension"
+    tna = -0.34 + 0.05 / c.phi_u
+    assert c.phi_u * (xc - tna) < ecu
 
     def popov(e, f, e0):
         if e <= 0:
@@ -255,8 +257,10 @@ def test_generated_values_and_their_sources():
         r = next(x for x in _compare(_steel(how)) if x["dof"] == "M3")
         assert r["used"][1:] == pytest.approx(r[how][1:], rel=1e-9)
         assert r["used"][3] == pytest.approx(d["CP, bending 3"][0], rel=1e-12)
-    # (the section says nothing beyond C: E stays the typed one and is said to be a starting value)
-    assert d["E bending 3 / SF"] == (20.0, "starting value")
+    # (the section says nothing beyond C: E and the residual are the table's; E in tension 7 dT, Table C3.3)
+    assert d["E bending 3 / SF"][0] * d["Bending 3, M3 deformation SF"][0] == pytest.approx(0.07)
+    assert d["D / B bending"][0] == pytest.approx(0.4 * (1 - 300.0 / (_z(W1)[0] * FYE)))
+    assert d["E tension / SF"][0] == pytest.approx(7.0) and not any(s_ == "starting value" for _x, s_ in d.values())
 
 
 def test_axis_2_is_not_given_more_than_its_own():
@@ -307,7 +311,8 @@ def test_concrete_column_both_ways():
     """The section's: 3 m x 0.5, DB20 (fy 400, fu 560), ties 150 mm over (3 + 6 x 0.4) x 20 = 108 mm - warned of."""
     m = _rc_column(P_hinge=_pc("section"))
     r = next(x for x in _compare(m) if x["dof"] == "M3")
-    assert r["side"] == "+-" and r["used"][1:] == pytest.approx(r["section"][1:])
+    assert r["side"] == "+-"
+    assert r["used"] == pytest.approx(tuple(min(a, b) for a, b in zip(r["section"], r["table"])))
     assert "Lp = 0.352 m" in r["section_why"] and "108 mm" in r["section_why"]
     assert "Table 10-8" in r["table_why"] and r["table"][3] > 0
     fy = 0.022 * 400 * 0.020
@@ -389,10 +394,10 @@ def test_the_form(app):
         assert not w.w["c3"].isEnabled() and not w.w["pg"].isEnabled() and not w.lc.isEnabled()
         w.w["limits"].setCurrentIndex(w.w["limits"].findData("table"))
         assert w.w["cp"].text() == "from table" and w.w["e3"].text() == "from table" and w.w["pg"].isEnabled()
-        assert w.w["loss"].currentData() == "independent" and not w.w["loss"].isEnabled() and not w.lc.isEnabled()
+        assert w.w["loss"].currentData() == "independent" and not w.w["loss"].isEnabled() and not w.cap.isEnabled()
         w.w["limits"].setCurrentIndex(w.w["limits"].findData("section"))
-        assert w.w["cp"].text() == "from section" and w.w["e3"].isEnabled() and w.lc.isEnabled()
-        assert "deformations at E" in w.start.text() and "IO" not in w.start.text()
+        assert w.w["cp"].text() == "from section" and w.lc.isEnabled()
+        assert not w.w["e3"].isEnabled() and w.start.text() == "" and w.cap.isEnabled() and w.cap.isChecked()
         w.lc.setValue(1.0)
         w.w["limits"].setCurrentIndex(w.w["limits"].findData("typed"))
         assert w.w["cp"].isEnabled() and w.w["cp"].value() == 8.0  # (the typed ones kept)

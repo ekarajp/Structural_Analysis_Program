@@ -177,8 +177,11 @@ def test_auto_window_offers_the_standards(app):
     from structstudio.app.document import Document
     d = HG.AutoHingesDialog(Document(_portal()))
     # (22 Dec 2026, changed on purpose: ASCE 41-06 / 41-13 added after the two; then 41-17)
-    assert [d.standard.itemData(i) for i in range(d.standard.count())] == ["DPT 1303-57", "EN 1998-3", "ASCE 41-06",
+    # (22 Dec 2026, changed on purpose - owner: the first choice is Recommended, concrete and steel)
+    assert d.standard.itemData(0) == "Recommended" and d.standard.currentIndex() == 0
+    assert [d.standard.itemData(i) for i in range(1, d.standard.count())] == ["DPT 1303-57", "EN 1998-3", "ASCE 41-06",
                                                                           "ASCE 41-13", "ASCE 41-17"]
     assert d.en_expr.isHidden()
-    d.standard.setCurrentIndex(1)
+    d.advanced.setChecked(True)  # (22 Dec 2026, changed on purpose - owner: the details are under Advanced)
+    d.standard.setCurrentIndex(d.standard.findData("EN 1998-3"))
     assert not d.en_expr.isHidden() and "EN 1998-3 Annex A" in d.info.text()

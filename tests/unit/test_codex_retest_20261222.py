@@ -591,6 +591,8 @@ def test_parametric_form_fields_and_axes(app):
     from structstudio.app.document import Document
     m = _column(W1)
     props = {"P1": HG.default_hinge("P1", "steel", "PARS", m.units)}
+    # (22 Dec 2026, changed on purpose - owner: new hinges start from the standard's table; the typed form is under test)
+    props["P1"].par = {"limits": "typed"}
     d = HG.ParametricHingeDialog(Document(m), None, "P1", props)
     assert d.w["sf_Pt"].text() == "from member" and d.w["dsf_M3"].text() == "from member"
     assert not d.w["u"].isEnabled() and not d.w["c3"].isEnabled() and "IO, LS, CP" in d.start.text()
