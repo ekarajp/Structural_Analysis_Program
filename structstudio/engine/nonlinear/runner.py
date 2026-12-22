@@ -403,6 +403,13 @@ class NonlinearRunner:
         if failed:
             res.warnings.append(f"Case {case.name}: stopped before the end - {failed}")
             self.failures[case.name] = failed
+        fell = sorted({(self.am.frames[x["element"]].object, x["name"]) for st in steps for x in st["hinges"]
+                       if x.get("fell")})
+        if fell:  # (22 Dec 2026, Codex P0-04)
+            res.warnings.append(
+                f"Case {case.name}: {len(fell)} hinge(s) lost strength within one step, where the member unloads into them "
+                f"faster than their curve falls (snap-back) - the steps have no point on that part of the curve: "
+                + ", ".join(f"{a} ({b})" for a, b in fell[:4]) + (" ..." if len(fell) > 4 else ""))
         cap = _capacity_points(steps)
         history["capacity_points"] = cap
         if cap.get("peak") and (cap.get("strength_loss_20") or cap.get("first_branch_hold")):

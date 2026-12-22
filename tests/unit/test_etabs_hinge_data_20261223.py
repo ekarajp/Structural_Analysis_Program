@@ -237,7 +237,10 @@ def test_use_yield_moment_and_rotation_of_a_steel_member():
     assert I_used == pytest.approx(I33, rel=1e-3)
     m2, top2 = _cant(p, steel=True)
     res2 = _push(m2, top2, My / L / k_el + 2.4 * th_y * L, n=80)
-    assert res2.hinge_results("PUSH")[0]["State"] in ("C to D", "D to E")
+    # (22 Dec 2026, changed on purpose - Codex P0-05: the state is of the curve the case follows) at C the hinge loses 0.8 My
+    # at the held tip: the member gives back 0.8 My / (3 E I / L) = 1.6 theta_y, 3.6 theta_y in all - past E at 3
+    h2 = res2.hinge_results("PUSH")[0]
+    assert h2["State"] == ">E" and abs(h2["PlasticDeformation"]) > 3.0 * th_y
 
 
 def test_use_yield_rotation_refused_for_a_member_not_of_steel():

@@ -198,7 +198,7 @@ def test_hinge_overwrites_are_saved_copied_and_in_the_menu(app, tmp_path):
     from structstudio.app.menus import iter_commands
     from structstudio.model import Model
     m = _mixed()
-    assert (m.frames["B0"].hinge_no_drop, m.frames["B0"].hinge_negative_stiffness) == (False, 0.1)
+    assert (m.frames["B0"].hinge_no_drop, m.frames["B0"].hinge_negative_stiffness) == (False, None)
     m.frames["B0"].hinge_no_drop, m.frames["B0"].hinge_negative_stiffness = True, 0.05
     m.hinge_properties["F"] = HingeProperty("F", "PMM", fiber_from_member=True, hinge_length_rule="REL", curve_length_rel=0.08)
     path = str(tmp_path / "a.json")

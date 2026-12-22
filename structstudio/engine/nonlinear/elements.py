@@ -591,6 +591,8 @@ class FrameHinge:
         self.acceptance_neg = acceptance_neg
         self.yield_deformation_neg = yield_deformation_neg
         self.backbone_points_neg = list(backbone_points_neg) if backbone_points_neg else None
+        self.typed_points: Optional[list] = None  # total deformations of B, C, D, E as typed (static cases)
+        self.typed_points_neg: Optional[list] = None
         # (22 Dec 2026, Codex P0-01) within the element, 0..1 along its flexible length; None: at the end
         self.xi: Optional[float] = None
         self.max_def = 0.0
@@ -630,6 +632,21 @@ class FrameHinge:
             return ">E" if abs(d) > self._brittle_tol() else "A to B"
         if not self.backbone_points:
             return ""
+        m, a = self.material, abs(d)
+        typed = self.typed_points_neg if d < 0 and self.typed_points_neg else self.typed_points
+        if typed and getattr(m, "vertical", None) is not None and m.drop_mode == "redistribute":
+            # (22 Dec 2026, Codex P0-05) the curve this case follows: the drops where they are defined, each held until it
+            # is released - not the sloped curve of the time histories
+            sgn = -1.0 if d < 0 else 1.0
+            drops = m.vertical["drops_neg" if d < 0 else "drops_pos"] or m.vertical["drops_pos"]
+            lev = m._pts[0].levels if getattr(m, "_pts", None) else {}
+            for i, (di, _dF, _eps) in enumerate(drops):
+                if a >= di and lev.get((sgn, i), 0.0) < 1.0:
+                    return "D to E" if len(typed) > 3 and di >= typed[3] * (1.0 - 1e-9) else "C to D"
+            for lab, dd in zip(("A to B", "B to C", "C to D", "D to E"), typed):
+                if a <= dd:
+                    return lab
+            return ">E"
         if d < 0 and (self.state_points_neg or self.backbone_points_neg):
             ds = self.state_points_neg or [p[0] for p in self.backbone_points_neg]
         else:
@@ -1101,6 +1118,7 @@ class ElasticHingeFrame(NLFrame):
                     continue
                 if ys[k] is None:
                     ys[k] = c._first_yield(p[sl])
+                c._s_now = sizes[k]
                 new.append(c._size(ys[k], q0s[k], p[sl], dep[sl])[0])
             if all(abs(a - b) <= 1e-12 * max(1.0, b) for a, b in zip(new, sizes)):
                 return sg * (ep + dep + p / kh)
@@ -1246,6 +1264,8 @@ class ElasticHingeFrame(NLFrame):
                         "R3": float(rot.get("M3", 0.0)), "U1": float(rot.get("P", 0.0)),
                         "U1p": float(T["ep"][ch_.dims.index("P")]) if "P" in ch_.dims else 0.0,
                         "angle": ch_._angle(T), "size": float(T["s"]), "interacting": True})
+            if getattr(ch_, "fell_through", False):
+                out[-1]["fell"] = True
             pl = getattr(self, "pl", None)
             if pl is not None and len(pl) >= 12:  # (22 Dec 2026, Codex P1-5) the member's shears at the hinge
                 # (as the section forces: + at end I is the negative of the end force)

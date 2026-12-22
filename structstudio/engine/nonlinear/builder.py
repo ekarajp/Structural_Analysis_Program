@@ -384,6 +384,16 @@ class NonlinearBuilder:
             out.setdefault(t["element"], []).append((prop, t["end"], t["xi"]))
         return out
 
+    def _negative_limit(self, prop, frame_obj) -> Optional[float]:
+        """The limiting negative stiffness ratio of a frame's hinges (Hinge Overwrites), None: none given.  Not over a
+        half: at the member's own stiffness its state is no longer one (it snaps back within itself)."""
+        r = getattr(frame_obj, "hinge_negative_stiffness", None) if frame_obj is not None else None
+        if not r:
+            return None
+        if float(r) > 0.5:
+            self._warn_once(f"Frame {frame_obj.name}: limiting negative stiffness ratio {float(r):g} - 0.5 used")
+        return min(float(r), 0.5)
+
     @staticmethod
     def _placed(h, xi):
         h.xi = xi
@@ -557,9 +567,9 @@ class NonlinearBuilder:
         if xi is not None and dof in ("M2", "M3"):  # (the member's stiffness at a hinge within it)
             k_mem *= 1.0 - 3.0 * xi * (1.0 - xi)
         reg = getattr(prop, "drop_regularisation", None) or self.drop_regularisation
-        ratio = float(getattr(frame_obj, "hinge_negative_stiffness", 0.1) or 0.1) if frame_obj is not None else 0.1
-        if ratio != 0.1:  # (Hinge Overwrites)
-            reg = 1.0 / ratio
+        limit = self._negative_limit(prop, frame_obj)
+        if limit is not None:  # (Hinge Overwrites)
+            reg = 1.0 / limit
 
         def total(points, vertical=False):
             """Total-deformation backbone; ``vertical``: drops as vertical slivers,
@@ -569,7 +579,9 @@ class NonlinearBuilder:
                 f = abs(f)
                 d = dp + f / kh
                 if last_f is not None and f < last_f:
-                    need = reg * (last_f - f) / k_mem
+                    # (as typed when it falls less steeply than half the member's stiffness: 22 Dec 2026, Codex P0-04 -
+                    # any fall steeper than a tenth was made vertical at C)
+                    need = (2.0 if vertical else reg) * (last_f - f) / k_mem
                     if d - last_d < need:
                         if vertical:
                             eps = 1e-9 * max(last_d, 1e-12)
@@ -603,7 +615,7 @@ class NonlinearBuilder:
         if dneg is None:
             dneg = list(dpos)
         vertical = None
-        if dpos or dneg:
+        if (dpos or dneg) and limit is None:
             vertical = {"pos": vpos, "neg": vneg, "drops_pos": dpos, "drops_neg": dneg}
         hp = dict(getattr(prop, "hyst_params", {}) or {})
         if prop.hysteresis.lower() == "brb hardening" and not prop.auto and brittle is None:
@@ -650,6 +662,14 @@ class NonlinearBuilder:
                         yield_deformation_neg=neg[0][0] if neg else None, backbone_points_neg=neg,
                         state_points=state_pts(pts), state_points_neg=state_pts(pts_n), brittle=brittle, pm=pm)
         fh.xi = xi
+
+        def typed_pts(points):
+            """Total deformations of B, C, D, E as typed (what a case with vertical drops follows)."""
+            if points is None:
+                return None
+            at = {n: dp + abs(f) / kh for n, (dp, f) in zip(labels if len(labels) == len(points) else "BCDE", points)}
+            return [at[n] for n in "BCDE" if n in at]
+        fh.typed_points, fh.typed_points_neg = typed_pts(pts), typed_pts(pts_n)
         # (22 Dec 2026) what this hinge was built with - (plastic deformation, force) in SI, the limits,
         # the scale factors - for the generated hinges window (read only; nothing reads it back)
         here = locals()
@@ -823,6 +843,9 @@ class NonlinearBuilder:
                             P=0.0 if "P" in dims else -own_P if own is not None else
                             float(par.get("P_fixed", 0.0) or 0.0) * F)
         h.shapes, h.yield_rot = shapes, yield_rot
+        limit = self._negative_limit(prop, frame_obj)
+        if limit is not None:
+            h.fall_k = (limit * kmap["M2"] * 4.0 / 6.0, limit * kmap["M3"] * 4.0 / 6.0)
         if h.P:
             try:
                 h._G(1.0)
@@ -910,7 +933,7 @@ class NonlinearBuilder:
         if getattr(prop, "curve_kind", "") == "curvature":
             # (22 Dec 2026, Codex P2-9: Moment - Curvature) the bending deformation SFs are curvatures: x the hinge
             # length, the plastic rotation of a uniform plastic curvature over it
-            lp = (prop.curve_length_rel * self._clear_length(name, frame_obj, fe) if prop.curve_length_relative
+            lp = (prop.curve_length_rel * self._clear_length(name, frame_obj, fe, prop.curve_length_of) if prop.curve_length_relative
                   else prop.curve_length_abs * L1)  # (of the clear length: _curve_length)
             if not lp > 0:
                 raise ModelError("HINGE_PARAMETRIC", f"Hinge {name}: the hinge length must be over 0")
@@ -1102,13 +1125,16 @@ class NonlinearBuilder:
         """ASCE 41-17 Table 10-5, columns: EI / (Ec Ig) at the gravity compression ratio P / (Ag f'c)."""
         return 0.3 + 0.4 * min(max((r - 0.1) / 0.4, 0.0), 1.0)
 
-    def _clear_length(self, hinge: str, frame_obj, fe) -> float:
-        """The member's length between its end offsets (m)."""
+    def _clear_length(self, hinge: str, frame_obj, fe, of: str = "clear") -> float:
+        """The member's length between its end offsets (m); ``of`` "joints": joint to joint (older files)."""
         from .hinge_place import frame_span
         span = frame_span(self.am, frame_obj.name) if frame_obj is not None else None
         if span is None:
             return fe.kin.L
         L, oi, oj = span
+        if of == "joints":
+            a, b = self.model.points[frame_obj.point_i], self.model.points[frame_obj.point_j]
+            return math.dist((a.x, a.y, a.z), (b.x, b.y, b.z)) * self.U.factor("length")
         if frame_obj is not None:  # (offsets typed that leave no clear length: the mesh keeps 1 % of it, a hinge none)
             a = b = 0.0
             if not self.model.frame_auto_end_offsets(frame_obj):
@@ -1131,7 +1157,7 @@ class NonlinearBuilder:
         if getattr(prop, "curve_length_relative", True):
             # (22 Dec 2026, Codex P0-02) of the member's clear length: its length less the end offsets - however many
             # analysis elements it has (before: joint to joint)
-            Lp = float(prop.curve_length_rel) * self._clear_length(prop.name, frame_obj, fe)
+            Lp = float(prop.curve_length_rel) * self._clear_length(prop.name, frame_obj, fe, prop.curve_length_of)
         else:
             Lp = float(prop.curve_length_abs) * self.U.factor("length")
         if Lp <= 0:

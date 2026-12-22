@@ -215,10 +215,11 @@ class Frame:
     # nonlinear analysis: distributed plasticity property and / or concentrated hinges
     nonlinear: Optional[str] = None
     hinges: list = field(default_factory=list)  # FrameHingeAssignment
-    # (22 Dec 2026, Assign > Frame > Hinge Overwrites) the hinges never lose strength; the steepest loss, of the member's
-    # stiffness (what keeps a member from snapping back)
+    # (22 Dec 2026, Assign > Frame > Hinge Overwrites) the hinges never lose strength; the steepest loss as a part of the
+    # member's stiffness 4 E I / L (E A / L ...) in every kind of case - None: drops as defined in static cases (vertical
+    # ones released at a held displacement), 0.1 in time histories
     hinge_no_drop: bool = False
-    hinge_negative_stiffness: float = 0.1
+    hinge_negative_stiffness: Optional[float] = None
     # concrete design: the reinforcement mark of the beam / column schedule (Design > Concrete
     # Frame Design) - checked with those bars; None = designed
     reinforcement: Optional[str] = None

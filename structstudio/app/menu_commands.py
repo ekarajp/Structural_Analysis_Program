@@ -2304,8 +2304,8 @@ class MenuCommandsMixin:
                                                    hinge_negative_stiffness=v["ratio"]),
                          fields=lambda f: [
                              ("no_drop", "Hinges never lose strength (not fiber hinges)", bool(f.hinge_no_drop)),
-                             ("ratio", "Steepest loss / member stiffness (0.1)", float(f.hinge_negative_stiffness),
-                              {"min": 0.001, "max": 1.0})])
+                             ("ratio", "Limiting negative stiffness ratio (blank = drops as defined)",
+                              f.hinge_negative_stiffness, {"optional": True, "min": 0.001, "max": 0.5})])
 
     def assign_frame_mesh(self):
         from ..model.objects import MAX_FRAME_MESH_SEGMENTS

@@ -312,7 +312,7 @@ def test_extra_points_keep_the_states():
                  fixed_angle=90.0, names=("B", "BC", "C", "D", "E"))
     y = h._first_yield([2e5])
     for r, want in ((0.02, "B to C"), (0.05, "D to E"), (0.07, ">E")):
-        h.T = dict(h.T, ep=[r], x=[r], **{"yield": y})
+        h.T = dict(h.T, ep=[r], x=[r], W=r, **{"yield": y})
         assert h.state_and_performance()[0] == want
 
 

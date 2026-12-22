@@ -24,8 +24,9 @@ def _prop(angles=None, dof="IPMM", **k):
     return p
 
 
-def _hinge(p, shape=None):
+def _hinge(p, shape=None, drop=False):
     m = _model(prop=p, dof=p.dof)
+    m.frames["F"].hinge_no_drop = not drop
     if shape:
         for k, v in shape.items():
             setattr(m.frame_sections["WS"], k, v)

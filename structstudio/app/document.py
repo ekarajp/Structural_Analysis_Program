@@ -861,6 +861,8 @@ class Document:
                           f"confinement belongs to the ties of a section. The material has the unconfined curve now"
                           f"{' (it had: ' + had + ', model units)' if had else ''}. The file changes when it is saved",
                           "warning")
+            for text in getattr(self.model, "older_hinges", None) or []:
+                self.note(f"Hinges: {text}", "warning")
             gone = getattr(self.model, "dropped_values", None) or []
             if gone:
                 self.note("Lengths given by hand that were not numbers were taken out (the code's lengths are "

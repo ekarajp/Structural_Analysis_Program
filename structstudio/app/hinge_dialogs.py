@@ -272,6 +272,19 @@ def shape_of(standard: str, material: str):
     return [(0.0, 1.0), (1.0, up), (1.0, 0.3), (1.8, 0.3)], (0.22, 0.45, 0.68), text
 
 
+def _joints_box() -> QtWidgets.QCheckBox:
+    w = QtWidgets.QCheckBox("Joint to joint")
+    w.setToolTip("As this file was analysed before: the length joint to joint.  Untick: the clear length")
+    return w
+
+
+def _older_length(box, p) -> None:
+    """Shown only for a property of an older file (HingeProperty.curve_length_of)."""
+    old = getattr(p, "curve_length_of", "clear") == "joints"
+    box.setProperty("older", old)
+    box.setChecked(old)
+
+
 def _list_cases(rows, model):
     """The load cases and combinations P and V can be taken from, in their boxes."""
     from ..design.hinge_limits import INPUT_FORCES, force_cases
@@ -1338,14 +1351,16 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.type_def.setChecked(True)
         self.curve_len = spin(0.0, 1e6, 4, "The hinge length: rotation = curvature x length (strain x length)")
         _narrow(self.curve_len, width=96)
-        self.curve_rel = QtWidgets.QCheckBox("Relative to the frame length")
-        self.curve_rel.setToolTip("The length as a part of the frame's length")
+        self.curve_rel = QtWidgets.QCheckBox("Relative to the clear length")
+        self.curve_rel.setToolTip("The length as a part of the frame's clear length (between its end offsets)")
+        self.curve_of = _joints_box()
         self.curve_len_label = QtWidgets.QLabel("Hinge length")
         tl_.addWidget(self.type_def, 0, 0, 1, 2)
         tl_.addWidget(self.type_alt, 1, 0, 1, 2)
         tl_.addWidget(self.curve_len_label, 2, 0)
         tl_.addWidget(self.curve_len, 2, 1)
         tl_.addWidget(self.curve_rel, 3, 1)
+        tl_.addWidget(self.curve_of, 4, 1)
         cright.addWidget(tg)
         # ---- Load Carrying Capacity Beyond Point E
         eg = self.egroup = QtWidgets.QGroupBox("After point E")
@@ -1499,7 +1514,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             w.valueChanged.connect(self._changed)
         for w in (self.dof, self.hyst):
             w.currentIndexChanged.connect(self._changed)
-        for w in (self.unsym, self.after_drop, self.after_extra, self.type_alt, self.curve_rel, self.use_yd):
+        for w in (self.unsym, self.after_drop, self.after_extra, self.type_alt, self.curve_rel, self.curve_of, self.use_yd):
             w.toggled.connect(self._changed)
         self.yield_member.toggled.connect(self._table_changed)
         for w in (self.extra_bc, self.extra_cd):
@@ -1748,6 +1763,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         self.type_alt.setVisible(tw[1] is not None)
         self.type_alt.setEnabled(alt_ok)
         alt = self.type_alt.isChecked()
+        self.curve_of.setVisible(alt and self.curve_rel.isChecked() and self.curve_of.property("older") is True)
         for w in (self.curve_len, self.curve_rel, self.curve_len_label):
             w.setEnabled(alt)
             w.setVisible(alt)
@@ -2065,6 +2081,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         (self.type_alt if kind else self.type_def).setChecked(True)
         rel = bool(getattr(p, "curve_length_relative", True))
         self.curve_rel.setChecked(rel)
+        _older_length(self.curve_of, p)
         self.curve_len.setValue(float(getattr(p, "curve_length_rel", 0.1) if rel else getattr(p, "curve_length_abs", 0.0)))
         self.use_yd.setChecked(bool(getattr(p, "use_yield_deformation", False)))
         self.yfac.setValue(float(getattr(p, "yield_factor", 1.0) or 1.0))
@@ -2208,6 +2225,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                    drop_after_e=self.after_drop.isChecked(), behavior="brittle" if brittle else "ductile",
                    curve_kind=kind if not brittle else "", curve_length_relative=rel,
                    curve_length_rel=self.curve_len.value() if rel else p.curve_length_rel,
+                   curve_length_of="joints" if self.curve_of.isChecked() else "clear",
                    curve_length_abs=p.curve_length_abs if rel else self.curve_len.value(),
                    use_yield_deformation=self.use_yd.isChecked() and not brittle, hyst_params=hp,
                    yield_factor=self.yfac.value(), show_acceptance=self.show_acc.isChecked(),
@@ -2839,7 +2857,9 @@ class InteractingHingeDialog(QtWidgets.QDialog):
         self.clen = _dspin(0.0, 1e9, 4, "Curvature x this = rotation", width=90)
         self.clen.setValue(float(p.curve_length_rel if rel else p.curve_length_abs))
         self.crel = QtWidgets.QCheckBox("x L")
-        self.crel.setToolTip("Hinge length as a fraction of the member's length")
+        self.crel.setToolTip("Hinge length as a fraction of the member's clear length (between its end offsets)")
+        self.curve_of = _joints_box()
+        _older_length(self.curve_of, p)
         self.crel.setChecked(rel)
         self.clen_label = QtWidgets.QLabel("Hinge length")
         self.use_yd = QtWidgets.QCheckBox("Use Yield Rotation (steel)")
@@ -2860,6 +2880,7 @@ class InteractingHingeDialog(QtWidgets.QDialog):
         tl.addWidget(self.clen_label, 1, 0)
         tl.addWidget(self.clen, 1, 1)
         tl.addWidget(self.crel, 1, 2)
+        tl.addWidget(self.curve_of, 1, 3)
         tl.addWidget(self.use_yd, 2, 0, 1, 3)
         tl.addWidget(self.sym, 3, 0, 1, 3)
         tl.addWidget(self.extra["BC"], 4, 0)
@@ -2992,6 +3013,7 @@ class InteractingHingeDialog(QtWidgets.QDialog):
             w.setVisible(code == "User")
         self.type_box.setVisible(not own)
         cur = self.ctype.currentData() == "curvature"
+        self.curve_of.setVisible(cur and self.curve_of.property("older") is True)
         for w in (self.clen_label, self.clen, self.crel):
             w.setVisible(cur)
         self.use_yd.setVisible(not cur and self.material != "concrete")
@@ -3171,6 +3193,7 @@ class InteractingHingeDialog(QtWidgets.QDialog):
         else:
             p.curve_kind = self.ctype.currentData()
             p.curve_length_relative = self.crel.isChecked()
+            p.curve_length_of = "joints" if self.curve_of.isChecked() else "clear"
             if self.crel.isChecked():
                 p.curve_length_rel = self.clen.value()
             else:
@@ -3351,11 +3374,15 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         f.addRow("Type", self.spec)
         row = QtWidgets.QHBoxLayout()
         self.lp = _dspin(0.0, 1e6, 4, "The plastic hinge length", width=90)
-        self.lp_rel = QtWidgets.QCheckBox("x member length")
+        self.lp_rel = QtWidgets.QCheckBox("x clear length")
+        self.curve_of = _joints_box()
+        _older_length(self.curve_of, self.p)
+        self.curve_of.setVisible(self.curve_of.isChecked())
         self.lp_rel.setChecked(bool(self.p.curve_length_relative))
         self.lp.setValue(self.p.curve_length_rel if self.p.curve_length_relative else self.p.curve_length_abs)
         row.addWidget(self.lp)
         row.addWidget(self.lp_rel)
+        row.addWidget(self.curve_of)
         row.addStretch(1)
         self._lp_row = QtWidgets.QWidget()
         row.setContentsMargins(0, 0, 0, 0)
@@ -3761,6 +3788,7 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         p.lc_ratio = self.lc.value()
         p.curve_kind = "curvature" if curv else ""
         p.curve_length_relative = self.lp_rel.isChecked()
+        p.curve_length_of = "joints" if self.curve_of.isChecked() else "clear"
         if self.lp_rel.isChecked():
             p.curve_length_rel = self.lp.value()
         else:

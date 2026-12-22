@@ -898,12 +898,16 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   the property; every reader takes the property through `hinge_limits.assigned`. Edit as User-defined there: a new property
   with that curve as typed points, My still the member's.
 - Interacting hinges with typed curves (22 Dec 2026): Moment - Rotation or Moment - Curvature (x the hinge length); Use
-  Yield Rotation, steel: Z Fye L / (6 E I) about each axis, between the axes as an ellipse (ours); points BC, CD (not
+  Yield Rotation, steel: Z Fye L / (6 E I) about each axis, between the axes as an ellipse (ours), the shape
+  interpolated between the angles typed and scaled at the hinge's own angle; the strength follows the plastic work along
+  the curve itself, whatever the step - a fall faster than the member unloads is passed in one step, and told; points BC, CD (not
   states); doubly symmetric: curves of 0 to 90 deg for all quadrants. M2-M3: the surface cut at a typed P, with each
   member's own values at its gravity P (before: at P = 0).
 - Hinge Overwrites (Assign > Frame, 22 Dec 2026; `Frame.hinge_no_drop`, `hinge_negative_stiffness`): the backbone held
-  up at what it reached, no drop after E (not fiber hinges); the steepest loss as a part of the member's stiffness (0.1)
-  where drops are spread (time history, Regularised). No subdivision at hinges: they are inside the elements. A fiber
+  up at what it reached, no drop after E (not fiber hinges); the limiting negative stiffness ratio: no
+  loss steeper than that part of the element's 4 E I / L (E A / L ...), in every kind of case, interacting hinges too, at
+  most 0.5 (blank: drops as defined in static cases - vertical ones released at a held displacement, falls the element can
+  follow as typed -, 0.1 in time histories). The state shown is of the curve the case follows. A fiber
   hinge's length: typed, a part of the clear length, or by a rule. A property renamed in its window keeps its frames.
 - Auto Hinges > Advanced (22 Dec 2026, owner: no less detail than ETABS's Auto Hinge Assignment Data;
   `app/auto_hinge_options.py`, `hinges_dpt1303.AutoOptions`; each opens on the program's value and is kept with the hinges,

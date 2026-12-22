@@ -318,6 +318,9 @@ class HingeProperty:
     curve_length_rel: float = 0.1
     curve_length_abs: float = q("length", 0.0)
     curve_length_relative: bool = True
+    # (22 Dec 2026, Codex P0-02) what a relative hinge length is of: "clear" the member's clear length (between its end
+    # offsets); "joints" its length joint to joint (files before schema 2.15, as they were analysed)
+    curve_length_of: str = "clear"
     # (23 Dec 2026) ETABS "Use Yield Rotation / Displacement (Steel Objects Only)": the deformation SF is the
     # member's yield deformation, My / (6 E I / L) for M2 and M3 (ASCE 41-13 Eq. 9-1, P = 0), Py / (E A / L)
     # for P; ``yield_from_member`` is ETABS's "Use Yield Moment / Force" (steel: Z fy, A fy; concrete: the
@@ -440,6 +443,38 @@ def _conv_auto(p, src, dst):
 
 
 HINGE_LOCATIONS = ("relative", "from_i", "from_j")
+
+
+def read_older_hinges(model) -> List[str]:
+    """A file of before schema 2.15 (22 Dec 2026): what of its hinges is kept as it was, and what is analysed another way
+    now - to be told when it is opened."""
+    out, kept = [], []
+    for p in model.hinge_properties.values():
+        if (p.curve_kind or "") and p.curve_length_relative:
+            p.curve_length_of = "joints"
+            kept.append(p.name)
+    inside, face = [], []
+    for f in model.frames.values():
+        if f.hinge_negative_stiffness == 0.1:
+            f.hinge_negative_stiffness = None
+        if any(1e-9 < float(h.relative_distance) < 1.0 - 1e-9 for h in f.hinges or ()):
+            inside.append(f.name)
+        elif f.hinges and (model.frame_auto_end_offsets(f) or f.end_offset_i or f.end_offset_j) and \
+                model.frame_rigid_factor(f) < 1.0:
+            face.append(f.name)
+
+    def names(x):
+        return ", ".join(x[:6]) + (" ..." if len(x) > 6 else "")
+    if inside:
+        out.append(f"{len(inside)} frame(s) have hinges between their ends: now analysed where they are (before: at the "
+                   f"nearest element end) - results differ from earlier versions: {names(inside)}")
+    if face:
+        out.append(f"{len(face)} frame(s) have hinges at an end offset that is not all rigid: now at its face - results may "
+                   f"differ a little from earlier versions: {names(face)}")
+    if kept:
+        out.append(f"Relative hinge length of the length joint to joint kept in {names(kept)}: untick Joint to joint in "
+                   "the property for the clear length")
+    return out
 
 
 @dataclass

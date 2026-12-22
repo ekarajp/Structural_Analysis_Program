@@ -255,8 +255,8 @@ class CoupledHinge:
     Rigid-plastic in series with the member (elastic stiffness ``kh`` per component - a large multiple of the
     member's own); yield on ``surface`` scaled by s (P too when ``axial_hardening``, else only M2, M3: the axial
     behaviour elastic-perfectly plastic); flow normal to the surface (closest point in the metric of kh).
-    s from the curve interpolated at first yield (``curves``): plastic work W = My1 x (area under the curve up
-    to r) -> r -> s = F(r); past the last point the residual ``residual`` x the last value (``drop_after_e``)
+    s from the curve interpolated at first yield (``curves``): plastic work = My1 x (area under the curve up
+    to r) -> r (the state's "W": the curve's plastic rotation) -> s = F(r); past the last point the residual ``residual`` x the last value (``drop_after_e``)
     or the last value.  ``by_rotation`` (22 Dec 2026, a standard's rotations): s = F(r) at the largest plastic rotation
     reached itself - with the work, the axial force's share of it brought C and E forward (4 % and 14 % at 0.09 Pye)."""
 
@@ -282,6 +282,8 @@ class CoupledHinge:
         # (22 Dec 2026, Codex P0-03) Use Yield Rotation: the curves as typed (rotation / yield rotation) and the yield
         # rotations about axes 2, 3 - the shape interpolated between the curves' angles, x the yield rotation at the
         # hinge's own angle; ``curves`` are then the shapes at their angles, scaled (to be shown)
+        self.fall_k = None  # (Hinge Overwrites) the steepest falls about axes 2, 3 (moment / rotation)
+        self.fell_through = False  # a falling part of the curve was passed within one step
         self.shapes: List[dict] = []
         self.yield_rot = None
         self.kh = np.asarray(kh, float)
@@ -323,32 +325,57 @@ class CoupledHinge:
         if My <= 1e-9 * float(np.max(np.abs(self.ref))):
             # axial yield with no moment: the work measured with the axial force, normalised as the moments
             My = abs(P) * float(self.surface.ref[2] / self.surface.ref[0])
-        return {"theta": th, "pts": pts, "acc": acc, "My": max(My, 1e-30), "P": P}
+        My = max(My, 1e-30)
+        ended = False
+        if self.fall_k is not None:
+            pts, ended = self._limited(pts, My, 1.0 / (c * c / self.fall_k[0] + s_ * s_ / self.fall_k[1]))
+        return {"theta": th, "pts": pts, "acc": acc, "My": My, "P": P, "ended": ended}
 
-    def _s_of_W(self, y, W):
+    def _limited(self, pts, My: float, k: float):
+        """(the curve with no part falling more steeply than ``k`` (moment / rotation), the loss after E too; True: that
+        loss is in it)."""
+        out = [tuple(pts[0])]
+        for r, f in pts[1:]:
+            fall = max(out[-1][1] - f, 0.0) * My / k
+            out.append((max(float(r), out[-1][0] + fall), float(f)))
+        if self.drop_after_e:
+            f = max(self.residual * out[-1][1], self.FLOOR)
+            out.append((out[-1][0] + max(out[-1][1] - f, 0.0) * My / k, f))
+        return np.array(out), self.drop_after_e
+
+    def _area(self, y, r: float) -> float:
+        """The area under the curve (M / My over the plastic rotation) from first yield to ``r``."""
         pts = y["pts"]
-        r = pts[:, 0] - pts[0, 0]
-        F = pts[:, 1]
-        e = W / y["My"]
-        acc = 0.0
-        for k in range(1, len(r)):
-            dr_tot = r[k] - r[k - 1]
-            de = 0.5 * (F[k - 1] + F[k]) * dr_tot
-            if e > acc + de:
-                acc += de
+        x, F = pts[:, 0] - pts[0, 0], np.maximum(pts[:, 1], self.FLOOR)
+        out = 0.0
+        for k in range(1, len(x)):
+            w = min(r, x[k]) - x[k - 1]
+            if w <= 0.0:
+                if r <= x[k]:
+                    return out
                 continue
-            if dr_tot <= 0:  # (a vertical drop: the lower value from here on)
-                acc += de
-                continue
-            # within this segment: 0.5 (F0 + F(t)) t = e - acc with F linear in t
-            kk = (F[k] - F[k - 1]) / dr_tot
-            rem = e - acc
-            if abs(kk) < 1e-14:
-                t = rem / max(F[k - 1], 1e-30)
-            else:
-                t = (-F[k - 1] + math.sqrt(max(F[k - 1] ** 2 + 2.0 * kk * rem, 0.0))) / kk
-            return max(F[k - 1] + kk * t, self.FLOOR)
-        return max((self.residual if self.drop_after_e else 1.0) * F[-1], self.FLOOR)
+            f1 = F[k - 1] + (F[k] - F[k - 1]) * w / (x[k] - x[k - 1])
+            out += 0.5 * (F[k - 1] + f1) * w
+            if r <= x[k]:
+                return out
+        return out + max(r - x[-1], 0.0) * self._s_of_r(y, x[-1] + 1.0)
+
+    def _advance(self, y, r0: float, m: float, w: float) -> float:
+        """The curve's plastic rotation after a step from ``r0``: ``m`` the work of the moments at the surface's own size
+        (a rotation, over My), ``w`` that of the axial force when it does not follow the size (over My).  The work of the
+        step is the curve's area over it: A(r0 + d) - A(r0) = m (A(r0 + d) - A(r0)) / d + w."""
+        if w <= 0.0:
+            return r0 + m
+        A0 = self._area(y, r0)
+
+        def g(d):
+            a = self._area(y, r0 + d) - A0
+            return a * (d - m) - w * d
+        hi = m + w / self.FLOOR + 1e-300  # (the curve is never under FLOOR: there g >= 0)
+        lo = m if m > 0.0 else 0.0
+        if lo == 0.0:  # (no moment: the area itself is the work)
+            return r0 + brentq(lambda d: self._area(y, r0 + d) - A0 - w, 0.0, hi * (1.0 + 1e-9), xtol=1e-18, rtol=1e-14)
+        return r0 + brentq(g, lo, hi * (1.0 + 1e-9), xtol=1e-18, rtol=1e-14)
 
     def _s_of_r(self, y, r):
         pts = y["pts"]
@@ -356,7 +383,7 @@ class CoupledHinge:
         for k in range(1, len(x)):
             if r <= x[k]:
                 return max(float(F[k - 1] + (F[k] - F[k - 1]) * (r - x[k - 1]) / max(x[k] - x[k - 1], 1e-300)), self.FLOOR)
-        return max((self.residual if self.drop_after_e else 1.0) * F[-1], self.FLOOR)
+        return max((self.residual if self.drop_after_e and not y.get("ended") else 1.0) * F[-1], self.FLOOR)
 
     def _G(self, s):
         """Constraint rows in hinge-force space at size s: G q <= b."""
@@ -412,13 +439,25 @@ class CoupledHinge:
         return C["q"] / g0 if 0.0 < g0 < 1.0 else C["q"]
 
     def _size(self, y, q0, q, dep):
-        """(size of the surface, its measure) after the plastic deformations ``dep`` at the forces ``q``."""
+        """(size of the surface, its measure) after the plastic deformations ``dep`` at the forces ``q``.  The measure:
+        the curve's plastic rotation, advanced by the plastic work along the curve itself (22 Dec 2026, Codex P0-04 - the
+        work of a step at the mean of its two ends' forces counted a drop within one step twice and more: a hinge past
+        D carried the strength after E)."""
         C = self.C
         if self.by_rotation:
             r = max(C["W"], float(np.linalg.norm((C["ep"] + dep)[self._rot])))
             return self._s_of_r(y, r), r
-        W = C["W"] + float(np.dot(0.5 * (q + q0), dep))
-        return self._s_of_W(y, max(W, 0.0)), W
+        s0, s1 = float(C["s"]), float(self._s_now)
+        if not np.any(q0):  # (from no force at all: it met the surface where it is now)
+            q0 = np.asarray(q, float) * (s0 / s1)
+        m = w = 0.0
+        for i, c in enumerate(self.dims):  # (the forces at the surface's own size: mean of the step's two ends)
+            if c != "P" or self.axial_hardening:
+                m += 0.5 * (q[i] / s1 + q0[i] / s0) * dep[i]
+            else:
+                w += 0.5 * (q[i] + q0[i]) * dep[i]
+        r = self._advance(y, C["W"], max(float(m), 0.0) / y["My"], max(float(w), 0.0) / y["My"])
+        return self._s_of_r(y, r), r
 
     def _return(self, qtr, kh):
         """The return from the trial forces ``qtr`` in the metric kh^-1: (q, plastic deformation increment, state
@@ -435,6 +474,7 @@ class CoupledHinge:
 
         def step(sz):
             qq, KK, _pl = self._project(qtr, sz, kh)
+            self._s_now = sz
             return (*self._size(y, q0, qq, (qtr - qq) / kh), qq, KK)
         tol = 1e-12
         for _ in range(30):
@@ -443,10 +483,19 @@ class CoupledHinge:
                 break
             s = s_new
         else:
-            # (22 Dec 2026) the size and the work chase each other (a steep curve): the root of s(W(s)) - s
-            lo, hi = self.FLOOR, 1.05 * max(max(float(np.max(np.abs(y["pts"][:, 1]))), 1.0), C["s"])
-            flo, fhi = step(lo)[0] - lo, step(hi)[0] - hi
-            if flo < 0.0 or fhi > 0.0:
+            # (22 Dec 2026) the size and the rotation chase each other (a steep curve): the root of s(r(s)) - s nearest
+            # below where the iteration came to - on a falling curve steeper than the member unloads, the first
+            # state of balance it falls to, not one further down the curve
+            top = 1.05 * max(max(float(np.max(np.abs(y["pts"][:, 1]))), 1.0), C["s"])
+            hi = s if step(s)[0] - s <= 0.0 else top
+            lo, flo = hi, 0.0
+            for v in np.linspace(hi, self.FLOOR, 97)[1:]:
+                flo = step(v)[0] - v
+                if flo >= 0.0:
+                    lo = float(v)
+                    break
+                hi = float(v)
+            if lo >= hi or step(hi)[0] - hi > 0.0:
                 raise ElementNonConvergence(f"hinge {self.name}: the size of the yield surface did not settle")
             s = lo if flo == 0.0 else brentq(lambda v: step(v)[0] - v, lo, hi, xtol=1e-14, rtol=1e-14, maxiter=200)
             _sn, W, q, Kt = step(s)
@@ -478,6 +527,13 @@ class CoupledHinge:
         return ep + dep + q / kh
 
     def commit(self):
+        y = self.T["yield"]
+        if y is not None and type(self) is CoupledHinge:
+            x, a, b = y["pts"][:, 0] - y["pts"][0, 0], self.C["W"], self.T["W"]
+            F = y["pts"][:, 1]
+            # (22 Dec 2026, Codex P0-04) a part that falls over some rotation, passed whole within the step
+            self.fell_through = any(F[k] < F[k - 1] - 1e-9 and x[k] > x[k - 1] * (1 + 1e-9) + 1e-12 and a <= x[k - 1]
+                                    and b >= x[k] for k in range(1, len(x)))
         self.C = dict(self.T)
         r = self.rotation()[0]
         self.max_def, self.min_def = max(self.max_def, r), min(self.min_def, r)
@@ -527,10 +583,13 @@ class CoupledHinge:
             return "A to B", ""
         pts = y["pts"]
         r = abs(Rp)
+        # (22 Dec 2026, Codex P0-04) the state: where on its curve the strength is (with the axial force's share of the
+        # work); IO, LS, CP: the plastic rotation
+        at = max(float(T["W"]), 0.0)
         names = [(n, float(x)) for n, x in zip(self.names, pts[:, 0] - pts[0, 0]) if n in ("B", "C", "D", "E")]
         state = ">E"
         for (a, _x), (b, x) in zip(names, names[1:]):  # (BC, CD: of the curve only)
-            if r <= x:
+            if at <= x * (1.0 + 1e-9):
                 state = f"{a} to {b}"
                 break
         perf = ""

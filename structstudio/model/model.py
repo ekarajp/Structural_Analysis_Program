@@ -37,7 +37,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.14"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.15"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -64,6 +64,9 @@ SCHEMA_VERSION = "2.14"  # 2.1: area loads are load panels made from the areas (
 # 2.14: Project Settings - the detailing standard and lengths given by hand per bar size
 #   (ProjectSettings.detailing_code / detailing_own, used by set_lengths), the project's
 #   default units (units / display_units); files before: ACI 318-19, none by hand, none set.
+# 2.15: a relative hinge length is of the clear length (HingeProperty.curve_length_of "clear"); files before: of the
+#   length joint to joint, kept so until changed in the property; Frame.hinge_negative_stiffness None (no limit but in
+#   time histories) - files before kept 0.1, which static cases did not use
 
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
@@ -2362,6 +2365,10 @@ class Model:
                 r = getattr(f, "rebar", None)
                 if hasattr(r, "end_length_top") and r.end_length and not r.end_length_top:
                     r.end_length_top = r.end_length
+        m.older_hinges = []
+        if _version_tuple(data.get("schema_version", "1.0")) < (2, 15):
+            from .nonlinear import read_older_hinges
+            m.older_hinges = read_older_hinges(m)
         m.migrated_rebar_sections = []
         if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
             from .reinforcement import migrate_beam_sections
