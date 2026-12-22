@@ -99,7 +99,9 @@ def test_add_new_cancelled_adds_nothing_and_ok_adds(app, doc, monkeypatch):
     d = HG.HingeListDialog(doc)
     n0 = len(d.props)
     # (changed on purpose 23 Dec 2026: Add New opens ETABS's small Hinge Property Data first)
-    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: QtWidgets.QDialog.Accepted)
+    # (22 Dec 2026, changed on purpose - owner: OK gives a ready one; the type window is under Other type)
+    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: self.members.setCurrentText("Other type...") or
+                        QtWidgets.QDialog.Accepted)
     monkeypatch.setattr(HG.HingeTypeDialog, "exec", lambda self: QtWidgets.QDialog.Rejected)
     assert d.add() is None and len(d.props) == n0
     monkeypatch.setattr(HG.HingeTypeDialog, "exec", lambda self: (self.accept(), QtWidgets.QDialog.Accepted)[1])
@@ -170,7 +172,9 @@ def test_add_new_type_window_and_generated_rows(app, doc, monkeypatch):
         self.accept()
         return QtWidgets.QDialog.Accepted
     monkeypatch.setattr(HG.HingeTypeDialog, "exec", fake)
-    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: QtWidgets.QDialog.Accepted)
+    # (22 Dec 2026, changed on purpose - owner: OK gives a ready one; the type window is under Other type)
+    monkeypatch.setattr(HG.HingeDefaultsDialog, "exec", lambda self: self.members.setCurrentText("Other type...") or
+                        QtWidgets.QDialog.Accepted)
     n = d.add()
     assert n == "MYP" and d.props[n].dof == "P" and d.props[n].behavior == "brittle"
     assert seen["types"][:6] == ["Axial P", "Shear V2", "Shear V3", "Torsion T", "Moment M2", "Moment M3"]

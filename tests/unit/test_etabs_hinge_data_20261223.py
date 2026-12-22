@@ -296,7 +296,10 @@ def test_new_property_starts_from_steel_concrete_or_user(app, monkeypatch):
 
     def defaults_exec(self):
         order.append("defaults")
+        # (22 Dec 2026, changed on purpose - owner: the material, then the standard; the type window is under Other type)
         self.steel.setChecked(True)
+        self.standard.setCurrentText("FEMA 273")
+        self.members.setCurrentText("Other type...")
         return QtWidgets.QDialog.Accepted
 
     def type_exec(self):

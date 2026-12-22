@@ -177,11 +177,13 @@ def test_auto_window_offers_the_standards(app):
     from structstudio.app.document import Document
     d = HG.AutoHingesDialog(Document(_portal()))
     # (22 Dec 2026, changed on purpose: ASCE 41-06 / 41-13 added after the two; then 41-17)
-    # (22 Dec 2026, changed on purpose - owner: the first choice is Recommended, concrete and steel)
-    assert d.standard.itemData(0) == "Recommended" and d.standard.currentIndex() == 0
-    assert [d.standard.itemData(i) for i in range(1, d.standard.count())] == ["DPT 1303-57", "EN 1998-3", "ASCE 41-06",
-                                                                          "ASCE 41-13", "ASCE 41-17"]
-    assert d.en_expr.isHidden()
-    d.advanced.setChecked(True)  # (22 Dec 2026, changed on purpose - owner: the details are under Advanced)
+    # (22 Dec 2026, changed on purpose - owner: concrete's standard, the newest first; steel's its own list)
+    assert [d.standard.itemData(i) for i in range(d.standard.count())] == ["ASCE 41-17", "DPT 1303-57", "EN 1998-3",
+                                                                          "ASCE 41-13", "ASCE 41-06"]
+    assert [d.steel_std.itemData(i) for i in range(d.steel_std.count())] == ["AISC 342-22", "ASCE 41-17", "ASCE 41-13"]
+    # (22 Dec 2026, changed on purpose - owner: the details are in tabs under Advanced)
+    en_tab = d.tabs.indexOf(d.tabs.f_en.parentWidget())
+    assert d.tabs.isHidden() and not d.tabs.isTabVisible(en_tab)
+    d.advanced.setChecked(True)
     d.standard.setCurrentIndex(d.standard.findData("EN 1998-3"))
-    assert not d.en_expr.isHidden() and "EN 1998-3 Annex A" in d.info.text()
+    assert not d.tabs.isHidden() and d.tabs.isTabVisible(en_tab) and "EN 1998-3 Annex A" in d.info.text()

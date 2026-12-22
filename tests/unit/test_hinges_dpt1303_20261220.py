@@ -183,7 +183,7 @@ def test_windows(app, monkeypatch):
     monkeypatch.setattr(HG.AutoReportDialog, "exec", lambda self: shown.append(self.table.rowCount()) or 0)
     d = HG.AutoHingesDialog(doc)
     assert d.which.currentData() == "all"
-    # (22 Dec 2026, changed on purpose - owner: the window opens on Recommended; DPT 1303-57 is under test here)
+    # (22 Dec 2026, changed on purpose - owner: the window opens on ASCE 41-17; DPT 1303-57 is under test here)
     d.standard.setCurrentIndex(d.standard.findData("DPT 1303-57"))
     d.dirs["+Y"].setChecked(False)
     d.dirs["-Y"].setChecked(False)
@@ -210,8 +210,9 @@ def test_windows(app, monkeypatch):
     a.remove()
     a.accept()
     assert [(h.property, h.relative_distance) for h in doc.model.frames["B0"].hinges] == [("B0-M3-I", 0.0)]
-    # no Auto shortcut in the Define and Assign windows (Assign > Frame > Auto Hinges is the command)
-    assert not hasattr(HG.HingePropertiesDialog, "auto") and not hasattr(HG.AssignHingesDialog, "auto")
+    # no Auto in Define: it makes properties only (22 Dec 2026, changed on purpose - owner: Define makes, Assign
+    # assigns; Assign's list now has Auto as ETABS's does, before it was only Assign > Frame > Auto Hinges)
+    assert not any("auto" in n.lower() for n in vars(HG.HingePropertiesDialog)) and hasattr(HG.AssignHingesDialog, "add_auto")
     # results windows
     doc.results = _run(doc.model)
     pc = HG.PushoverCurveDialog(doc)
@@ -244,7 +245,8 @@ def test_assign_window_add_where(app, monkeypatch):
     m = _portal(dead=False)
     doc = Document(m)
     a = HG.AssignHingesDialog(doc, ["B0", "C0"])
-    assert not a.add_btn.isEnabled() and not a.empty.isHidden()
+    # (22 Dec 2026, changed on purpose - owner: as ETABS, Auto is one of the properties to add, so Add is on)
+    assert a.add_btn.isEnabled() and a.prop.count() == 1 and a.prop.currentData() == "auto" and not a.empty.isHidden()
     a.reject()
     m.hinge_properties["H1"] = HingeProperty("H1")
     m.hinge_properties["H2"] = HingeProperty("H2")

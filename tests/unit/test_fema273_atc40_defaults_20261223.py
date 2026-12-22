@@ -68,7 +68,10 @@ def test_type_window_follows_the_defaults_for_each_dof(app, monkeypatch):
     d = HG.HingeListDialog(Document(m))
 
     def defaults_exec(self):
+        # (22 Dec 2026, changed on purpose - owner: the material, then the standard; the type window is under Other type)
         self.steel.setChecked(True)
+        self.standard.setCurrentText("FEMA 273")
+        self.members.setCurrentText("Other type...")
         return QtWidgets.QDialog.Accepted
 
     def type_exec(self):
@@ -80,7 +83,8 @@ def test_type_window_follows_the_defaults_for_each_dof(app, monkeypatch):
     p = d.props[d.add()]
     assert p.dof == "P" and p.points[1] == (11.0, 1.33) and p.compression_yield == "buckling"
     dd = HG.HingeDefaultsDialog()
-    dd.dpt.setChecked(True)
+    dd.concrete.setChecked(True)
+    dd.standard.setCurrentText("DPT 1303-57")
     assert dd.choice() == "dpt"
 
 
