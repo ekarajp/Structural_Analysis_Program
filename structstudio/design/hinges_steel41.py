@@ -402,6 +402,18 @@ def column_17(s: ISection, Fye: float, L: float, PG: float, axis: str = "33", st
                                f"eta {eta:.3g}), Mpce {Mpce / 1e3:.1f} kN m (Eq. 9-7)")
 
 
+def flexure_at(std: str, s: ISection, Fye: float, P: float, axis: str = "33") -> Tuple[float, str]:
+    """(22 Dec 2026) (M N m, words): the expected flexural strength at the axial force P (compression +, N) of a column too
+    loaded for the table's rotations: 41-13 Eq. 9-4, 41-17 Eq. 9-7; at least 0."""
+    if s.kind == "Box" and axis == "22":
+        s, axis = s.turned(), "33"
+    Mpe = (s.Z33 if axis == "33" else s.Z22) * Fye
+    p = min(abs(P) / (s.A * Fye), 1.0)
+    if std == "ASCE 41-13":
+        return min(1.18 * Mpe * (1 - p), Mpe), "1.18 Z Fye (1 - P/Pye) <= Z Fye (Eq. 9-4)"
+    return (Mpe * (1 - p / 2) if p < 0.2 else 9.0 / 8.0 * Mpe * (1 - p)), "Mpce (Eq. 9-7)"
+
+
 # ------------------------------------------------------------------ shear (the Performance Check)
 def _cv2(h_t: float, kv: float, E: float, Fy: float) -> float:
     """Cv2 of AISC 360-16 G2.2 (G2-9 to G2-11)."""

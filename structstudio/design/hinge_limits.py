@@ -257,17 +257,8 @@ def member_rotations(model, am, frame: str, axes, table: dict, factor: float = 1
             for ax in axes}, P
 
 
-def recommended(model, frames, am=None, rows=None):
-    """(22 Dec 2026, owner: a hinge that is safe and to the standard with nothing to set)  Hinges for ``frames`` from
-    their material and use alone: ({property name: HingeProperty}, {frame: [property names, at both ends]}, {frame: why
-    it has none}).
-
-    Beams M3, concrete columns M3 and M2 (My following P by the section's P-M curve), steel columns parametric P-M2-M3
-    on the surface of AISC 342-22 Eq. C3-4 - rotations and IO, LS, CP by the table for the material (AISC 342-22,
-    ASCE 41-17) at each member's gravity axial force, every member tried here first.  What cannot be known is taken on
-    the safe side: steel braced against lateral-torsional buckling at the member's ends only; a member with a free end
-    bends in one curvature (LC = L, and Cb 1).  Braces: their own (Auto Hinges).  ``rows``: gets (frame, DOF, end,
-    (My+, My-) N m, (Limits+, Limits-), P N) of each hinge."""
+def recommended_kinds() -> dict:
+    """{(use, steel?, a free end?): its hinge properties} of recommended(): the same whatever the model."""
     from ..model.nonlinear import HingeProperty
     from .hinges_dpt1303 import MEMBER_TABLE
     curve = [(0.0, 1.0), (0.0, 1.0), (0.0, 0.0), (0.0, 0.0)]
@@ -283,23 +274,42 @@ def recommended(model, frames, am=None, rows=None):
     kinds = {}
     for free, tag in ((False, ""), (True, " Cantilever")):
         kinds.update({
-            ("Beam", True, free): [make(f"REC Steel Beam{tag}", "M3", "Kinematic", free)],
-            ("Beam", False, free): [make(f"REC Concrete Beam{tag}", "M3", "Takeda", free)],
-            ("Column", True, free): [make(f"REC Steel Column{tag}", "PARS", "Isotropic", free, pm_surface="AISC 342-22")],
-            ("Column", False, free): [make(f"REC Concrete Column M{x}{tag}", f"M{x}", "Takeda", free,
+            ("Beam", True, free): [make(f"Steel Beam{tag}", "M3", "Kinematic", free)],
+            ("Beam", False, free): [make(f"Concrete Beam{tag}", "M3", "Takeda", free)],
+            ("Column", True, free): [make(f"Steel Column{tag}", "PARS", "Isotropic", free, pm_surface="AISC 342-22")],
+            ("Column", False, free): [make(f"Concrete Column M{x}{tag}", f"M{x}", "Takeda", free,
                                            pm_interaction=True) for x in (3, 2)]})
-    if am is None:
-        from types import SimpleNamespace
-        am = SimpleNamespace()
+    return kinds
+
+
+def free_ends(model):
+    """fr -> whether an end of the frame is free: no other frame, no area, no support there."""
     used = {}
     for f in model.frames.values():
         for q in (f.point_i, f.point_j):
             used[q] = used.get(q, 0) + 1
     held_up = {q for a in model.areas.values() for q in a.points}
+    return lambda fr: any(used[q] == 1 and q not in held_up and not any(model.points[q].restraints or ())
+                          for q in (fr.point_i, fr.point_j))
 
-    def free_end(fr):
-        return any(used[q] == 1 and q not in held_up and not any(model.points[q].restraints or ())
-                   for q in (fr.point_i, fr.point_j))
+
+def recommended(model, frames, am=None, rows=None):
+    """(22 Dec 2026, owner: a hinge that is safe and to the standard with nothing to set)  Hinges for ``frames`` from
+    their material and use alone: ({property name: HingeProperty}, {frame: [property names, at both ends]}, {frame: why
+    it has none}).
+
+    Beams M3, concrete columns M3 and M2 (My following P by the section's P-M curve), steel columns parametric P-M2-M3
+    on the surface of AISC 342-22 Eq. C3-4 - rotations and IO, LS, CP by the table for the material (AISC 342-22,
+    ASCE 41-17) at each member's gravity axial force, every member tried here first.  What cannot be known is taken on
+    the safe side: steel braced against lateral-torsional buckling at the member's ends only; a member with a free end
+    bends in one curvature (LC = L, and Cb 1).  Braces: their own (Auto Hinges).  ``rows``: gets (frame, DOF, end,
+    (My+, My-) N m, (Limits+, Limits-), P N) of each hinge."""
+    from .hinges_dpt1303 import MEMBER_TABLE
+    kinds = recommended_kinds()
+    if am is None:
+        from types import SimpleNamespace
+        am = SimpleNamespace()
+    free_end = free_ends(model)
     props, out, none = {}, {}, {}
     for f in frames:
         fr = model.frames[f]
@@ -325,20 +335,26 @@ def recommended(model, frames, am=None, rows=None):
     return props, out, none
 
 
-def assign_recommended(model, props, given, replace: bool = True) -> None:
-    """Put recommended()'s answer in the model: the properties and, at both ends, the hinges of each frame (in place
+def assign_recommended(model, props, given, replace: bool = True, where=(0.0, 1.0)) -> None:
+    """Put recommended()'s answer in the model: the properties and, at ``where`` (relative places), the hinges of each frame (in place
     of its own with ``replace``; automatic properties no frame uses any more go)."""
     import copy
+    import dataclasses
     from ..model.nonlinear import FrameHingeAssignment
+    as_name = {}
     for n, p in props.items():
-        model.hinge_properties[n] = copy.deepcopy(p)
+        k, use = 1, n
+        while use in model.hinge_properties and model.hinge_properties[use] != dataclasses.replace(p, name=use):
+            k, use = k + 1, f"{n} {k + 1}"  # (one of that name changed by the user is kept; this gets a name of its own)
+        as_name[n] = use
+        model.hinge_properties[use] = dataclasses.replace(copy.deepcopy(p), name=use)
     old = set()
     for f, names in given.items():
         fr = model.frames[f]
         if replace:
             old |= {h.property for h in fr.hinges or ()}
         fr.hinges = ([] if replace else list(fr.hinges or ())) + [
-            FrameHingeAssignment(n, rd) for rd in (0.0, 1.0) for n in names]
+            FrameHingeAssignment(as_name[n], rd) for rd in where for n in names]
     used = {h.property for g in model.frames.values() for h in g.hinges or ()}
     for n in old - used:
         if getattr(model.hinge_properties.get(n), "generated", ""):

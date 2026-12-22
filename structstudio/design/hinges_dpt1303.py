@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import copy
 import math
+import dataclasses
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -162,6 +163,8 @@ MEMBER_STANDARDS = (MEMBER_TABLE, MEMBER_SECTION)
 # (22 Dec 2026, owner: nothing to know, one choice for concrete and steel) Auto Hinges: hinge_limits.recommended for
 # beams and columns, ASCE 41-17 for braces and the gravity case
 RECOMMENDED = "Recommended"
+# (22 Dec 2026) steel beams and columns by AISC 342-22 (Tables C2.2, C3.6); braces with it: ASCE 41-17
+AISC_342 = "AISC 342-22"
 TABLE_STANDARDS = (SOURCE, "EN 1998-3") + MEMBER_STANDARDS
 TABLE_DEFAULTS = {"standard": SOURCE, "member": "beam", "mode": "flexure", "primary": True,
                   "rho_ratio": 0.0, "conforming": True, "v_index": 0.25, "s_close": True,
@@ -442,6 +445,85 @@ class AutoOptions:
     brb_beta: float = 0.0
     brb_omega: float = 0.0
     brb_tested: bool = False
+    # (22 Dec 2026, owner: adjustable in no less detail than ETABS's Auto Hinge Assignment Data) each "auto" / None /
+    # "" is worked out by the program as before.  Beams: V "auto" (gravity + plastic moments), "case" (``beam_v_case``
+    # of ``results``) or "user"; (rho - rho') / rho_bal; stirrups "yes" / "no" (conforming); condition iii / iv
+    beam_v: str = "auto"
+    beam_v_case: str = ""
+    beam_v_value: float = 0.0  # (model units, as every force here)
+    beam_rho: Optional[float] = None
+    beam_conforming: str = "auto"
+    beam_condition: str = "auto"  # "auto" (i or ii) | "iii" | "iv"
+    # columns, concrete and steel: P (compression +) of the yield moments and, concrete 41-17, NUD with the lateral
+    # forces ("same": P); the shear as V2 (for M3) and V3 (for M2), or the ratio VyE / VCol0E (41-17), Vp / Vo (41-13)
+    col_p: str = "auto"
+    col_p_case: str = ""
+    col_p_value: float = 0.0
+    col_nud: str = "same"  # "same" | "case" | "user"
+    col_nud_case: str = ""
+    col_nud_value: float = 0.0
+    col_v: str = "auto"  # "auto" | "case" | "user" | "ratio"
+    col_v_case: str = ""
+    col_v2: float = 0.0
+    col_v3: float = 0.0
+    col_rho: Optional[float] = None  # Av / (bw s)
+    col_s_d: Optional[float] = None
+    col_condition: str = "auto"  # 41-13: "auto" | "i" .. "iv"; 41-17: "iv" = development or splicing
+    # which hinges a column gets: "M2+M3" (two, apart) | "M2" | "M3" | "P-M2" | "P-M3" | "M2-M3" | "P-M2-M3"
+    col_dofs: str = "M2+M3"
+    # a steel column with P too large for the table (flexure force controlled): "none" | "elastic" | "drop"
+    steel_force: str = "none"
+    # all: where (``ends`` both / I / J, ``offset`` x the clear length from the face), after E ("drop" / "keep"), the
+    # force at C / B (None: the program's), the cyclic models ("" the program's) and their parameters
+    ends: str = "both"
+    offset: float = 0.0
+    after_e: str = "drop"
+    ultimate: Optional[float] = None
+    hyst_concrete: str = ""
+    hyst_steel: str = ""
+    hyst_params: Dict[str, Dict[str, float]] = field(default_factory=dict)  # {"concrete" / "steel": {...}}
+    # (22 Dec 2026, owner: a standard for concrete, one for steel) the steel members' standard: AISC_342, "ASCE 41-17",
+    # "ASCE 41-13"; "": ``standard`` for all, as before
+    steel_standard: str = ""
+    results: Any = field(default=None, repr=False, compare=False)  # the last analysis, for the cases above
+
+    def is_plain(self) -> bool:
+        """The first choices (ASCE 41-17, AISC 342-22) with nothing of the tables changed: the hinges then follow the
+        model (hinge_limits.recommended)."""
+        own = {k for k in self.changed() if not k.startswith(("en_", "brace_", "brb"))}
+        return self.standard == "ASCE 41-17" and self.steel_standard == AISC_342 and not own - {
+            "standard", "steel_standard", "replace", "ends", "offset"}
+
+    def changed(self) -> Dict[str, Any]:
+        """The options that are not as they start (kept with the hinges, so the window opens on them again)."""
+        base = AutoOptions()
+        return {f.name: copy.deepcopy(getattr(self, f.name)) for f in dataclasses.fields(self)
+                if f.name != "results" and getattr(self, f.name) != getattr(base, f.name)}
+
+
+def case_forces(results, frame: str, case: str) -> Tuple[float, float, float]:
+    """(P, |V2|, |V3|) of a frame's two ends in a load case or combination already analysed (model units): P the
+    largest compression (+), or the largest tension (-) without any; the envelope's extremes."""
+    if results is None:
+        raise ValueError(f"case {case}: run the analysis first")
+    import numpy as np
+    try:
+        st = results.frame_forces(frame, case)
+    except Exception as exc:  # noqa: BLE001 (a case not run)
+        raise ValueError(f"no results of {case} for frame {frame} ({exc})") from None
+    a = np.vstack([np.asarray(f, float)[[0, -1]] for f in (st.forces, st.forces_min) if f is not None])
+    comp = float((-a[:, 0]).max())
+    return (comp if comp > 0 else float((-a[:, 0]).min())), float(np.abs(a[:, 1]).max()), float(np.abs(a[:, 2]).max())
+
+
+def option_P(opt: "AutoOptions", model, frame: str, P: float) -> Tuple[float, str]:
+    """(P N, words) of a column by the option: ``P`` (gravity) unless a case or a value is chosen."""
+    fF = model.units.factor("force")
+    if opt.col_p == "user":
+        return opt.col_p_value * fF, "as given"
+    if opt.col_p == "case":
+        return case_forces(opt.results, frame, opt.col_p_case)[0] * fF, f"from {opt.col_p_case}"
+    return P, ""
 
 
 @dataclass
@@ -463,6 +545,8 @@ class AutoHinge:
     # (22 Dec 2026) the force rise B -> C as a fraction of B (+, -): None - flat (hardening_ratio); a BRB:
     # omega - 1 and beta omega - 1 (ASCE 41 9.5.4.3.3)
     hardening: Optional[Tuple[float, float]] = None
+    other: Optional["AutoHinge"] = None  # (22 Dec 2026) an interacting hinge: its M2 values (this: M3)
+    p_cut: float = 0.0  # the axial force the strengths are for (N, compression +), whether My follows P or not
 
 
 @dataclass
@@ -610,12 +694,122 @@ def auto_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> Au
     """The hinges of DPT 1303-57 for ``frames`` (concrete beams and columns with their bars):
     a report with each hinge (the properties are made by :func:`apply`).  ``opt.standard`` EN
     1998-3: by its Annex A (hinges_en1998_3).  ``opt.rotations`` "section": see _section_rotations."""
-    if opt.standard == RECOMMENDED:
+    if opt.standard == RECOMMENDED or opt.steel_standard and opt.is_plain():
         return _recommended(model, frames, opt, grav)
+    if opt.steel_standard:
+        return _two_standards(model, frames, opt, grav)
+    if opt.col_dofs.startswith("P-M") and not opt.pm_columns:
+        opt = dataclasses.replace(opt, pm_columns=True)
+    if opt.col_dofs == PARAMETRIC:
+        cols = [f for f in frames if f in model.frames and model.frames[f].type == "Column"]
+        rep = auto_hinges(model, [f for f in frames if f not in cols], dataclasses.replace(opt, col_dofs="M2+M3"), grav)
+        _parametric(model, cols, opt, rep)
+        return rep
     rep = _table_hinges(model, frames, opt, grav)
     if getattr(opt, "rotations", "table") == "section" and not str(opt.standard).startswith("EN"):
         _section_rotations(model, rep, opt, grav)
+    _by_options(model, rep, opt)
     return rep
+
+
+PARAMETRIC = "Parametric P-M2-M3"
+
+
+def _parametric(model, cols, opt: "AutoOptions", rep: "AutoReport") -> None:
+    """Columns with one parametric P-M2-M3 hinge a material: every member's own values by ``MEMBER_TABLE`` (concrete
+    ASCE 41-17, steel AISC 342-22), or by its section (``rotations``); tried here for each."""
+    from types import SimpleNamespace
+    from ..model.nonlinear import HingeProperty
+    from .hinge_limits import is_steel, member_hinge
+    am = SimpleNamespace()
+    how = "section" if opt.rotations == "section" else "table"
+    std = MEMBER_SECTION if how == "section" else MEMBER_TABLE
+    for f in cols:
+        steel = is_steel(model, f)
+        name = f"AUTO Parametric {'Steel' if steel else 'Concrete'}"
+        par = {"limits": how, "lb": 1.0}
+        try:
+            P0 = option_P(opt, model, f, 0.0)[0] if opt.col_p != "auto" else None
+            if opt.col_p == "user":
+                par.update(pg="typed", stiff_P=opt.col_p_value)
+            elif opt.col_p == "case":
+                rep.skipped.append((f, "parametric: P is the gravity force or a given value, not a case's"))
+                continue
+            if P0 is not None:
+                am._gravity_QG = ({"given": 1.0}, {f: P0})
+            t = {"standard": std, "lv_ratio": opt.lc_ratio, "lb_ratio": 1.0}
+            for dof in ("M3", "M2"):
+                for end in ("I", "J"):
+                    a, b, P, _s = member_hinge(model, am, f, end, dof, t, opt.steel_factor)
+                    v = [(x.C, x.E, x.c, x.io, x.ls, x.cp) for x in (a[1], b[1])]
+                    rep.shown.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", a[0], b[0], v[0], v[1], a[1].text, [],
+                                               p_gravity=P, source=std))
+        except Exception as exc:  # noqa: BLE001 (said for the member)
+            rep.shown = [h for h in rep.shown if h.frame != f]
+            rep.skipped.append((f, f"parametric: {exc}"))
+            continue
+        rep.props[name] = HingeProperty(
+            name, "PARS" if steel else "PARC", [(0.0, 1.0), (0.0, 1.0), (0.0, 0.0), (0.0, 0.0)], force_sf=0.0,
+            deformation_sf=1.0, yield_from_member=True, use_yield_deformation=True, hysteresis="Isotropic", par=par,
+            lc_ratio=opt.lc_ratio, yield_factor=opt.steel_factor, pm_surface="AISC 342-22" if steel else "ACI 318 phi 1",
+            source_info={"dofs": PARAMETRIC})
+        rep.given[f] = [name]
+    if cols:
+        rep.notes.append("parametric columns: concrete by ASCE 41-17, steel by AISC 342-22, each member's own values")
+
+
+def places(opt) -> List[Tuple[str, float]]:
+    """[(end, relative place)] of the options: ``offset`` x the clear length from the faces."""
+    o = min(max(float(opt.offset), 0.0), 0.5)
+    return [(e, r) for e, r in (("I", o), ("J", 1.0 - o)) if opt.ends in ("both", e)]
+
+
+def _two_standards(model, frames, opt: "AutoOptions", grav) -> "AutoReport":
+    """Concrete members by ``standard``, steel ones by ``steel_standard``, in one report."""
+    from .hinge_limits import is_steel
+    fr = [f for f in frames if f in model.frames]
+    steel = [f for f in fr if is_steel(model, f)]
+    rep = AutoReport()
+    for fs, std in (([f for f in fr if f not in steel], opt.standard), (steel, opt.steel_standard)):
+        if not fs:
+            continue
+        r = auto_hinges(model, fs, dataclasses.replace(opt, standard=std, steel_standard=""), grav)
+        rep.hinges += r.hinges
+        rep.skipped += r.skipped
+        rep.partial += r.partial
+        rep.shown += r.shown
+        rep.props.update(r.props)
+        rep.given.update(r.given)
+        rep.notes += [x for x in r.notes if x not in rep.notes]
+    return rep
+
+
+def _by_options(model, rep: "AutoReport", opt: "AutoOptions") -> None:
+    """(22 Dec 2026) The options every standard shares on the hinges made: a column's degrees of freedom (one of two,
+    or the two axes as one interacting hinge) and the ends."""
+    two, keep = {}, []
+    for h in rep.hinges:
+        if h.dof in ("M2", "M3"):
+            if opt.ends != "both" and h.end != opt.ends:
+                continue
+            if model.frames[h.frame].type == "Column" and opt.col_dofs != "M2+M3" and not h.info.get("force"):
+                if opt.col_dofs in ("M2-M3", "P-M2-M3"):
+                    two.setdefault((h.frame, h.end), {})[h.dof] = h
+                    continue
+                if h.dof != opt.col_dofs[-2:]:
+                    continue
+                h.info["dofs"] = opt.col_dofs
+                h.p_gravity = None if opt.col_dofs in ("M2", "M3") else h.p_gravity
+        keep.append(h)
+    for (f, end), ax in two.items():
+        if len(ax) < 2:
+            rep.skipped.append((f, f"{end}: values of one axis only: no {opt.col_dofs} hinge"))
+            continue
+        h = ax["M3"]
+        dof = "IPMM" if opt.col_dofs == "P-M2-M3" else "M2-M3"
+        keep.append(dataclasses.replace(h, dof=dof, name=f"{f}-{opt.col_dofs}-{end}", other=ax["M2"],
+                                        info=dict(h.info, dofs=opt.col_dofs), row=f"M3: {h.row} | M2: {ax['M2'].row}"))
+    rep.hinges = keep
 
 
 def _recommended(model, frames, opt: AutoOptions, grav) -> AutoReport:
@@ -655,7 +849,9 @@ def _section_rotations(model, rep: "AutoReport", opt: "AutoOptions", grav) -> No
             L = _length(model, h.frame) * U.factor("length")
             steel = HL.is_steel(model, h.frame)
             P = 0.0
-            if grav is not None and (steel or fr.type != "Beam"):
+            if fr.type == "Column" and opt.col_p != "auto":
+                P = option_P(opt, model, h.frame, 0.0)[0]
+            elif grav is not None and (steel or fr.type != "Beam"):
                 try:
                     ef = grav.frame_end_forces(h.frame, "__QG")
                     a, b = -float(ef[0][0]), -float(ef[1][0])
@@ -773,6 +969,13 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
         fyt = (tm.fy * S if tm is not None and tm.fy else bm.fy * S) * opt.fy_factor
         Es = (bm.E or 0.0) * S or 200e9
         ef = end_forces(f)
+        beam_case_v = 0.0
+        if opt.beam_v == "case":
+            try:
+                beam_case_v = case_forces(opt.results, f, opt.beam_v_case)[1] * U.factor("force")
+            except ValueError as exc:
+                rep.skipped.append((f, str(exc)))
+                continue
         Lf = _length(model, f) * L
         half = [0.0, 0.0]
         for k, pt in enumerate((model.frames[f].point_i, model.frames[f].point_j)):
@@ -810,6 +1013,10 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
             else:
                 notes.append("no gravity forces: Vgravity taken as 0")
             V = vg + (mp_any + mn_any) / lc
+            v_said = f"V {V / 1e3:.1f} kN (gravity {vg / 1e3:.1f} + (Mn+ + Mn-) / clear span {lc:.2f} m)"
+            if opt.beam_v != "auto":
+                V = abs(opt.beam_v_value) * U.factor("force") if opt.beam_v == "user" else beam_case_v
+                v_said = f"V {V / 1e3:.1f} kN ({'as given' if opt.beam_v == 'user' else 'from ' + opt.beam_v_case})"
             d = max(d_pos, d_neg)
             sq = math.sqrt(fc / 1e6)
             v_index = V / (b * 1000 * d * 1000 * sq)
@@ -823,16 +1030,32 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
                 notes.append("no stirrups at this end")
             shear_ctrl = V > Vc + Vs
             conforming = tie is not None and s_d <= 1.0 / 3.0 + 1e-9 and Vs >= 0.75 * V
+            if opt.beam_conforming in ("yes", "no") and conforming != (opt.beam_conforming == "yes"):
+                notes.append(f"stirrups taken as {'' if not conforming else 'not '}conforming, as chosen (the program "
+                             f"finds them {'not ' if not conforming else ''}conforming)")
+                conforming = opt.beam_conforming == "yes"
+            chosen = None
+            if opt.beam_condition in ("iii", "iv"):
+                try:
+                    chosen = A41.beam_condition(asce or SOURCE, opt.beam_condition, s_d)
+                except ValueError as exc:
+                    notes.append(str(exc))
+                if chosen and shear_ctrl:
+                    notes.append("the program finds condition ii (shear) too: the smaller values are to be used (note b)")
             out = []
             for sign, (As, Asp, dd) in (("+", (As_b, As_t, d_pos)), ("-", (As_t, As_b, d_neg))):
                 rr = (As - Asp) / (b * dd) / rb if rb > 0 and dd > 0 else 0.0
-                if asce:
+                if opt.beam_rho is not None:
+                    rr = opt.beam_rho
+                if chosen:
+                    vals, row = chosen
+                elif asce:
                     vals, row = A41.beam_params(asce, rr, conforming, A41.psi_index(v_index), opt.primary,
                                                 shear_ctrl, s_d)
                 else:
                     vals, row = beam_params(rr, conforming, v_index, opt.primary, shear_ctrl, s_d)
                 out.append((vals, row))
-            notes.append(f"V {V / 1e3:.1f} kN (gravity {vg / 1e3:.1f} + (Mn+ + Mn-) / clear span {lc:.2f} m), "
+            notes.append(f"{v_said}, "
                          f"Vn {(Vc + Vs) / 1e3:.1f} kN; stirrups s/d {s_d:.2f}")
             if asce:
                 notes.append(f"{asce}: Vn = Vc + Vs as DPT's Auto (ACI 318: 0.17 sqrt(f'c) bw d + Av fy d / s); "
@@ -863,6 +1086,19 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
             P = max(-float(ef[0][0]), -float(ef[1][0]), 0.0) * U.factor("force")  # (CSI P: tension +)
         else:
             notes.append("no gravity forces: P taken as 0")
+        try:
+            P, p_said = option_P(opt, model, f, P)
+            P = max(P, 0.0)
+            nud, nud_said = P, ""
+            if opt.col_nud == "user":
+                nud, nud_said = max(opt.col_nud_value * U.factor("force"), 0.0), "as given"
+            elif opt.col_nud == "case":
+                nud, nud_said = max(case_forces(opt.results, f, opt.col_nud_case)[0], 0.0) * U.factor("force"), \
+                    f"from {opt.col_nud_case}"
+            case_v = case_forces(opt.results, f, opt.col_v_case) if opt.col_v == "case" else None
+        except ValueError as exc:
+            rep.skipped.append((f, str(exc)))
+            continue
         lu = max(auto_lu(model, f), 0.1)
         fr = model.frames[f]
         from ..model.column_rebar import own_bars
@@ -874,26 +1110,39 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
         tm = _mat(model, getattr(r, "tie_material", "")) or _mat(model, getattr(r, "long_material", ""))
         fyt = (tm.fy * S if tm is not None and tm.fy else cs.fy) * opt.fy_factor
         sq = math.sqrt(cs.fc / 1e6)
+        s0 = s
         for dof, theta, depth_dim, width_dim, legs in (
                 ("M3", 0.0, sec.t3, sec.t2 or sec.t3, getattr(r, "tie_legs_2", 2)),
                 ("M2", math.pi / 2, sec.t2 or sec.t3, sec.t3, getattr(r, "tie_legs_3", 2))):
             hh, bw = depth_dim * L, width_dim * L
+            s = s0
             if getattr(r, "ties_kind", "") == "spiral":
                 legs = 2
             my = mn_at(cs, P, theta)
             my_n = mn_at(cs, P, theta + math.pi)
             d = 0.8 * hh
             Vp = (my + my_n) / lu
+            v_said = ""
+            if opt.col_v == "user":
+                Vp, v_said = abs(opt.col_v2 if dof == "M3" else opt.col_v3) * U.factor("force"), " (as given)"
+            elif case_v is not None:
+                Vp, v_said = case_v[1 if dof == "M3" else 2] * U.factor("force"), f" (from {opt.col_v_case})"
             v_index = Vp / (bw * 1000 * d * 1000 * sq)
             av = legs * tie_a
             rho_t = av / (bw * s) if s > 0 and bw > 0 else 0.0
+            if opt.col_rho is not None:  # (Av of that ratio at the spacing there)
+                rho_t = opt.col_rho
+                s = s if s > 0 else (opt.col_s_d or 0.5) * d
+                av = rho_t * bw * s
+            sp = s if opt.col_s_d is None else opt.col_s_d * d  # (the spacing of the s/d rules)
+            ratio = None if opt.col_v != "ratio" else abs(opt.col_v2 if dof == "M3" else opt.col_v3)
             mvd = min(max(lu / (2 * d), 2.0), 4.0)
             Nu = P
             Vn = (av * fyt * d / s if s > 0 else 0.0) + (0.5 * sq / mvd * math.sqrt(
                 1 + Nu / (0.5 * sq * Ag * 1e6)) * 0.8 * Ag * 1e6)
             Vs = av * fyt * d / s if s > 0 else 0.0
             shear_ctrl = Vp > Vn
-            hoops = s > 0 and s <= d / 3 + 1e-9 and Vs >= 0.75 * Vp
+            hoops = sp > 0 and sp <= d / 3 + 1e-9 and Vs >= 0.75 * Vp
             p_ratio = P / (Ag * cs.fc) if cs.fc > 0 else 0.0
             extra = []
             if asce == "ASCE 41-06":
@@ -908,32 +1157,43 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
             elif asce == "ASCE 41-17":
                 spiral = getattr(r, "ties_kind", "") == "spiral" and (sec.shape == "Circular" or sec.shape.endswith(
                     "Pipe"))
-                v0 = A41.vcol0_17(av, fyt, d, s, cs.fc, lu / (2 * d), P, Ag)
+                v0 = A41.vcol0_17(av, fyt, d, s, cs.fc, lu / (2 * d), nud, Ag) if sp == s else \
+                    A41.vcol0_17(av * sp / s if s > 0 else av, fyt, d, sp, cs.fc, lu / (2 * d), nud, Ag)
+                n_ud = nud / (Ag * cs.fc) if cs.fc > 0 else 0.0
                 try:
-                    vals, row = A41.column_params_17(p_ratio, rho_t, Vp / v0 if v0 > 0 else math.inf, cs.fc, fyt,
-                                                     spiral, opt.asce_detail == "135")
+                    vals, row = A41.column_params_17(n_ud, rho_t, ratio if ratio is not None else Vp / v0 if v0 > 0
+                                                     else math.inf, cs.fc, fyt, spiral, opt.asce_detail == "135")
+                    if opt.col_condition == "iv":
+                        vals, row = A41.column_development_17(n_ud, rho_t, sum(b_[2] for b_ in cs.bars) / Ag, fyt,
+                                                              cs.fy, vals)
                 except ValueError as exc:
                     rep.skipped.append((f, f"{dof}: {exc}"))
                     continue
                 extra.append(f"VyE {Vp / 1e3:.1f} kN ((My+ + My-)/clear height), VCol0E {v0 / 1e3:.1f} kN (Eq. 10-3, "
-                             "k_nl 1, expected strengths); NUD = the gravity axial force of Eq. 7-3 (Eq. 7-34, with "
-                             "the lateral forces, not worked out); rho_t = Av/(bw s)")
+                             "k_nl 1, expected strengths); NUD " + (
+                                 f"{nud / 1e3:.1f} kN {nud_said}" if nud_said else "= P (Eq. 7-34, with the lateral "
+                                 "forces, not worked out)") + "; rho_t = Av/(bw s)"
+                             + (f"; VyE/VCol0E {ratio:.3g} as given" if ratio is not None else ""))
             elif asce == "ASCE 41-13":
                 vo = A41.vo_eq(av, fyt, d, s, cs.fc, lu / (2 * d), P, Ag)
-                cond, why = A41.condition_13(Vp / vo if vo > 0 else math.inf, opt.asce_detail, rho_t,
-                                             s / d if d > 0 else math.inf)
-                h135 = opt.asce_detail == "135" and s > 0 and s <= d / 3 + 1e-9 and Vs >= 0.75 * Vp
+                cond, why = A41.condition_13(ratio if ratio is not None else Vp / vo if vo > 0 else math.inf,
+                                             opt.asce_detail, rho_t, sp / d if d > 0 else math.inf)
+                if opt.col_condition != "auto":
+                    why = f"condition {opt.col_condition} chosen (the program: {cond}, {why})"
+                    cond = opt.col_condition
+                h135 = opt.asce_detail == "135" and sp > 0 and sp <= d / 3 + 1e-9 and Vs >= 0.75 * Vp
                 vals, row = A41.column_params_13(p_ratio, rho_t, A41.psi_index(v_index), cond, h135)
                 row = why + " -> " + row
                 extra.append(f"Vo {vo / 1e3:.1f} kN (Eq. 10-3, expected strengths)")
             else:
                 vals, row = column_params(p_ratio, rho_t, v_index, opt.primary, shear_ctrl, hoops)
-            n2 = list(notes) + [f"P {P / 1e3:.1f} kN (gravity QG), clear height {lu:.2f} m, Vp {Vp / 1e3:.1f} kN, "
+            n2 = list(notes) + [f"P {P / 1e3:.1f} kN ({p_said or 'gravity QG'}), clear height {lu:.2f} m, "
+                                f"Vp {Vp / 1e3:.1f} kN{v_said}, "
                                 + (f"Vn {Vn / 1e3:.1f} kN (Eq. 7.3-1, k = 1)" if not asce else "; ".join(
                                     x for x in extra if x))]
             for end in ("I", "J"):
                 rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my, my_n, vals, vals, row, n2,
-                                            p_gravity=P if opt.pm_columns else None,
+                                            p_gravity=P if opt.pm_columns else None, p_cut=P,
                                             strength=(opt.fc_factor, opt.fy_factor), source=asce or SOURCE,
                                             info={"standard": asce or SOURCE, "member": "column",
                                                   "primary": opt.primary,
@@ -964,10 +1224,74 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
     return rep
 
 
+def _aisc_hinges(model, frames, opt, grav, rep):
+    """(22 Dec 2026) Steel beams (M3) and columns (M3, M2) by AISC 342-22 Tables C2.2, C3.6 with every option of the
+    window: the values hinge_limits.member_hinge gives the recommended ones, here for each member apart."""
+    from types import SimpleNamespace
+    from . import hinge_limits as HL
+    from . import hinges_aisc342 as A342
+    from .hinges_steel41 import NoPlastic, SteelRefused, i_section
+    fF = model.units.factor("force")
+    free = HL.free_ends(model)
+    for f in frames:
+        fr = model.frames[f]
+        P, p_said = 0.0, "gravity"
+        try:
+            if grav is not None:
+                ef = grav.frame_end_forces(f, "__QG")
+                a, b = -float(ef[0][0]), -float(ef[1][0])
+                P = (max(a, b) if max(a, b) > 0 else min(a, b)) * fF
+            if fr.type == "Column":
+                P, said = option_P(opt, model, f, P)
+                p_said = said or p_said
+        except ValueError as exc:
+            rep.skipped.append((f, str(exc)))
+            continue
+        am = SimpleNamespace(_gravity_QG=({"QG": 1.0}, {f: P}))
+        one = free(fr)
+        t = {"standard": MEMBER_TABLE, "lv_ratio": 1.0 if one else opt.lc_ratio, "lb_ratio": 0.99 if one else 1.0}
+        info = {"standard": AISC_342, "member": "steel " + fr.type.lower(), "factors": [1.0, opt.steel_factor]}
+        notes = [f"P {P / 1e3:.1f} kN ({p_said})", "held against lateral-torsional buckling at the member's ends"]
+        for dof in ("M3",) if fr.type == "Beam" else ("M3", "M2"):
+            for end in ("I", "J"):
+                name = f"{f}-{dof}-{end}"
+                try:
+                    a, b, _P, _s = HL.member_hinge(model, am, f, end, dof, t, opt.steel_factor)
+                except NoPlastic as exc:
+                    if opt.steel_force == "none" or fr.type != "Column":
+                        rep.skipped.append((f, f"{dof}: {exc}"))
+                        break
+                    sec = model.frame_sections[fr.section]
+                    s = i_section(model, sec, model.materials[sec.material])
+                    L = _length(model, f) * model.units.factor("length")
+                    m = A342.strength(s, HL.expected_yield(model, f, opt.steel_factor), P, "33" if dof == "M3" else "22",
+                                      t["lb_ratio"] * L, HL.cb_linear(t["lv_ratio"], t["lb_ratio"]))
+                    if m <= 0:
+                        rep.skipped.append((f, f"{dof}: {exc}"))
+                        break
+                    rep.hinges.append(AutoHinge(f, end, dof, name, m, m, (0.0,) * 6, (0.0,) * 6, str(exc), list(notes) + [
+                        "force controlled: elastic to MCE at P (AISC 342-22 C3)",
+                        "all force lost there" if opt.steel_force == "drop" else "elastic beyond it"],
+                        strength=(1.0, opt.steel_factor), source=AISC_342, info=dict(info, force=opt.steel_force)))
+                    continue
+                except (SteelRefused, ValueError) as exc:
+                    rep.skipped.append((f, f"{dof}: {exc}"))
+                    break
+                v = [(x.C, x.E, x.c, x.io, x.ls, x.cp) for x in (a[1], b[1])]
+                rep.hinges.append(AutoHinge(f, end, dof, name, a[0], b[0], v[0], v[1], a[1].text, list(notes),
+                                            strength=(1.0, opt.steel_factor), source=AISC_342, info=dict(info), p_cut=P))
+    rep.notes.append(f"steel by AISC 342-22 (Tables C2.2, C3.6); Fye the material's, else fy x {opt.steel_factor:g}")
+
+
 def _steel_hinges(model, frames, opt, std, grav, rep):
     """(22 Dec 2026) The hinges of steel I / box beams (M3) and columns (M3, M2) by ASCE 41-13 Table 9-6 or 41-17
     Table 9-7.1 (hinges_steel41); other standards have no steel table here: skipped, saying so."""
     from . import hinges_steel41 as S41
+    if std == AISC_342:
+        _aisc_hinges(model, [f for f in frames if model.frames[f].type != "Brace"], opt, grav, rep)
+        frames, std = [f for f in frames if model.frames[f].type == "Brace"], "ASCE 41-17"
+        if not frames:
+            return
     if std not in S41.EDITIONS:
         why = {"ASCE 41-06": "ASCE 41-06 Table 5-6 needs AISC LRFD 1999 / AISC 341-02, not in the set read",
                "EN 1998-3": "EN 1998-3 Annex B (steel) is not in the set read"}.get(
@@ -1010,13 +1334,21 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
             P *= U.factor("force")
         else:
             P = 0.0
+        p_said = ""
+        if fr.type == "Column":
+            try:
+                P, p_said = option_P(opt, model, f, P)
+            except ValueError as exc:
+                rep.skipped.append((f, str(exc)))
+                continue
         info = {"standard": std, "member": "steel " + fr.type.lower(), "factors": [1.0, opt.steel_factor]}
         notes = [f"Fye {Fye / 1e6:.0f} MPa (fy x {opt.steel_factor:g}, Table 9-3)", f"L {L:.3g} m (joint to joint)"]
         if fr.type == "Beam":
             dofs = (("M3", "33"),)
         else:
             dofs = (("M3", "33"), ("M2", "22"))
-            notes.append(f"P {P / 1e3:.1f} kN (gravity" + (", Eq. 7-3)" if std == "ASCE 41-17" else ")"))
+            notes.append(f"P {P / 1e3:.1f} kN (" + (p_said or "gravity" + (", Eq. 7-3" if std == "ASCE 41-17" else ""))
+                         + ")")
         for dof, axis in dofs:
             try:
                 if fr.type == "Beam":
@@ -1031,6 +1363,20 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
                 else:
                     my, vals, row = S41.column_17(s, Fye, L, P, axis, int(getattr(opt, "steel_link_stiffeners", 0)))
             except S41.SteelRefused as exc:
+                if opt.steel_force != "none" and fr.type == "Column" and ("force controlled" in str(exc)
+                                                                          or "elastic for flexure" in str(exc)):
+                    # (as the standard's note: no plastic rotation - elastic up to the strength at P)
+                    m, m_said = S41.flexure_at(std, s, Fye, P, axis)
+                    if m <= 0:
+                        rep.skipped.append((f, f"{dof}: {exc}"))
+                        continue
+                    for end in ("I", "J"):
+                        rep.hinges.append(AutoHinge(
+                            f, end, dof, f"{f}-{dof}-{end}", m, m, (0.0,) * 6, (0.0,) * 6, str(exc), list(notes) + [
+                                f"force controlled: elastic to M = {m_said}",
+                                "all force lost there" if opt.steel_force == "drop" else "elastic beyond it"],
+                            strength=(1.0, opt.steel_factor), source=std, info=dict(info, force=opt.steel_force)))
+                    continue
                 rep.skipped.append((f, f"{dof}: {exc}"))
                 continue
             for end in ("I", "J"):
@@ -1140,39 +1486,103 @@ def hardening_ratio(model, frame: str, dof: str, my: float, a: float) -> float:
     return 0.0
 
 
-def make_property(model, h: AutoHinge):
-    """The hinge property of ``h`` (model units, moment normalised by My, rotation in rad)."""
+def make_property(model, h: AutoHinge, opt: Optional[AutoOptions] = None):
+    """The hinge property of ``h`` (model units, moment normalised by My, rotation in rad); ``opt``: the options every
+    standard shares (after E, C / B, hysteresis)."""
     from ..model.nonlinear import HingeProperty
+    opt = opt or AutoOptions()
     fM = model.units.factor("force" if h.dof in ("P", "V2", "V3") else "moment")
+    steel = str((h.info or {}).get("member", "")).startswith("steel")
+
+    def rise(my, a, k):
+        if opt.ultimate is not None and h.dof in ("M2", "M3", "M2-M3", "IPMM") and a > 0:
+            return max(opt.ultimate - 1.0, 0.0)
+        return hardening_ratio(model, h.frame, h.dof, my, a) if h.hardening is None else h.hardening[k]
+
+    def curve(vals, my, k):
+        a, b, c = vals[:3]
+        return [(0.0, 1.0), (a, 1.0 + rise(my, a, k)), (a, c), (max(b, a), c)]
+    info = dict(h.info) if h.info else {"standard": h.source.split(" Annex")[0], "factors": list(h.strength)}
+    if h.p_gravity is not None:
+        info.setdefault("P", h.p_gravity / model.units.factor("force"))
+    more = dict(drop_after_e=opt.after_e != "keep", source_info=info)
+    lab, un = ("P", "kN") if h.dof == "P" else ("My", "kN m")
+    text = f"; {h.row}; " + "; ".join(h.notes)
+    if info.get("force"):  # (22 Dec 2026) no plastic rotation in the table: force controlled
+        return HingeProperty(h.name, dof=h.dof, points=[(0.0, 1.0), (0.0, 1.0), (0.0, 0.0), (0.0, 0.0)],
+                             force_sf=h.my_pos / fM, deformation_sf=1.0, behavior="brittle", max_force_ratio=1.0,
+                             lose_at_max=info["force"] == "drop", acceptance=(1.0, 1.0, 1.0), hysteresis="Kinematic",
+                             generated=f"Auto ({h.source}): M max {h.my_pos / 1e3:.1f} kN m{text}", source_info=info)
+    if h.other is not None or steel and str(info.get("dofs", "")).startswith("P-M"):
+        return _interacting(model, h, opt, curve, more, text)
     a, b, c, io, ls, cp = h.params
-    hr = hardening_ratio(model, h.frame, h.dof, h.my_pos, a) if h.hardening is None else h.hardening[0]
-    pts = [(0.0, 1.0), (a, 1.0 + hr), (a, c), (max(b, a), c)]
+    pts = curve(h.params, h.my_pos, 0)
     pts_n = None
     acc_n = None
     if h.params_neg is not None and (h.params_neg != h.params or abs(h.my_neg - h.my_pos) > 1e-6 * max(h.my_pos, 1)):
-        an, bn, cn, ion, lsn, cpn = h.params_neg
-        hrn = hardening_ratio(model, h.frame, h.dof, h.my_neg, an) if h.hardening is None else h.hardening[1]
+        ion, lsn, cpn = h.params_neg[3:]
         k = h.my_neg / h.my_pos if h.my_pos > 0 else 1.0
-        pts_n = [(0.0, k), (an, k * (1.0 + hrn)), (an, k * cn), (max(bn, an), k * cn)]
+        pts_n = [(d, k * f) for d, f in curve(h.params_neg, h.my_neg, 1)]
         acc_n = (ion, lsn, cpn)
-    lab, un = ("P", "kN") if h.dof == "P" else ("My", "kN m")
     note = (f"Auto ({h.source}): {lab}+ {h.my_pos / 1e3:.1f} {un}" + (f", {lab}- {h.my_neg / 1e3:.1f} {un}" if pts_n
-                                                                         else "")
-            + f"; {h.row}; " + "; ".join(h.notes))
-    if pts_n is not None and str((h.info or {}).get("member", "")).startswith("steel"):
+                                                                         else "") + text)
+    if pts_n is not None and steel:
         note += ("; hysteresis Takeda: the engine's Kinematic is symmetric (built on the + side) and would ignore "
                  "this - side")
     pm = h.p_gravity is not None and h.dof in ("M2", "M3")
     if pm:
         note += "; My follows P (P-M)"
+    hyst = opt.hyst_steel if steel else opt.hyst_concrete
+    more["hyst_params"] = dict(opt.hyst_params.get("steel" if steel else "concrete", {})) if hyst else {}
     return HingeProperty(h.name, dof=h.dof, points=pts, points_neg=pts_n, force_sf=h.my_pos / fM,
                          deformation_sf=1.0, acceptance=(io, ls, cp), acceptance_neg=acc_n,
-                         hysteresis=("Kinematic" if str((h.info or {}).get("member", "")).startswith("steel")
-                                     and pts_n is None else "Takeda"), generated=note, pm_interaction=pm,
-                         pm_p_ref=(h.p_gravity / model.units.factor("force")) if pm else 0.0,
-                         pm_strength=tuple(h.strength) if pm else (1.0, 1.0),
-                         source_info=dict(h.info) if h.info else {"standard": h.source.split(" Annex")[0],
-                                                                    "factors": list(h.strength)})
+                         hysteresis=hyst or ("Kinematic" if steel and pts_n is None else "Takeda"), generated=note,
+                         pm_interaction=pm, pm_p_ref=(h.p_gravity / model.units.factor("force")) if pm else 0.0,
+                         pm_strength=tuple(h.strength) if pm else (1.0, 1.0), **more)
+
+
+def _interacting(model, h: AutoHinge, opt, curve, more, text):
+    """(22 Dec 2026) One hinge for a column's two axes (P-M2-M3, M2-M3), or a steel P-M2 / P-M3 one: the curve of each
+    axis and side, followed by the plastic rotation; the surface ACI 318 (phi 1, the bars), AISC 342-22 Eq. C3-4 or, in
+    one plane, ASCE 41-13 Eq. 9-4.  M2-M3: the strengths at the axial force of the options, held there."""
+    from ..model.nonlinear import HingeProperty
+    U = model.units
+    steel = str(h.info.get("member", "")).startswith("steel")
+    m3, m2 = (h, h.other) if h.other is not None else ((h, None) if h.dof == "M3" else (None, h))
+    curves = []
+    for ax, angle in ((m2, 0.0), (m3, 90.0)):
+        for k, turn in ((0, 0.0), (1, 180.0)):
+            if ax is not None:
+                v = ax.params if k == 0 or ax.params_neg is None else ax.params_neg
+                curves.append({"P": 0.0, "angle": angle + turn, "points": curve(v, ax.my_neg if k else ax.my_pos, k),
+                               "acceptance": tuple(v[3:6])})
+    dof = h.dof if h.other is not None else str(h.info["dofs"])
+    k = dict(yield_from_member=steel, yield_factor=h.strength[1] if steel else 1.0, pm_strength=tuple(h.strength),
+             pm_surface=("AISC 342-22" if h.other is not None else "ASCE 41-13 Eq 9-4") if steel else "ACI 318 phi 1")
+    if dof == "M2-M3":
+        fM = U.factor("moment")
+        if steel:  # (at the P of the table's strengths; Pc, Pt not used by the two axes)
+            Pye = max(h.my_pos, m2.my_pos) / fM
+            k.update(yield_from_member=False, pm_strengths=(Pye, Pye, m2.my_pos / fM, m3.my_pos / fM))
+        else:
+            from ..engine.nonlinear import pmm_hinge as PH
+            pts, ref = PH.aci_points(model, h.frame, h.strength)
+            s = PH.Surface(pts, ref, PH.COMP, "ACI 318 (phi 1)")
+            free = s.b - s.A[:, 0] * (-float(h.p_cut) / s.ref[0])
+            if float(free.min()) <= 0:
+                raise ValueError("P is beyond the section's axial strength")
+            ring = []
+            for i in range(36):
+                t = math.radians(10.0 * i)
+                d = s.A[:, 1] * math.cos(t) / s.ref[1] + s.A[:, 2] * math.sin(t) / s.ref[2]
+                r = min(f_ / x for f_, x in zip(free, d) if x > 1e-300)
+                ring.append((0.0, r * math.cos(t) / fM, r * math.sin(t) / fM))
+            k.update(pm_surface="User", pm_user_surface=[ring + ring[:1]])
+    side = ", ".join(f"{n} {x.my_pos / 1e3:.1f}" for n, x in (("M3", m3), ("M2", m2)) if x is not None)
+    return HingeProperty(h.name, dof, curves[0]["points"], force_sf=0.0, deformation_sf=1.0,
+                         acceptance=curves[0]["acceptance"], hysteresis="Isotropic", pm_curves=curves,
+                         pm_axial_hardening=False, par={"measure": "rotation"},
+                         generated=f"Auto ({h.source}): My {side} kN m at P{text}", **k, **more)
 
 
 def apply(model, rep: AutoReport, opt: AutoOptions) -> List[str]:
@@ -1183,7 +1593,10 @@ def apply(model, rep: AutoReport, opt: AutoOptions) -> List[str]:
     names = []
     if rep.given:
         from .hinge_limits import assign_recommended
-        assign_recommended(model, rep.props, rep.given, opt.replace)
+        for p in rep.props.values():
+            if not p.source_info.get("recommended"):
+                p.source_info["options"] = opt.changed()
+        assign_recommended(model, rep.props, rep.given, opt.replace, [r for _e, r in places(opt)])
         names += list(rep.props)
     for h in rep.hinges:
         fr = model.frames[h.frame]
@@ -1196,10 +1609,13 @@ def apply(model, rep: AutoReport, opt: AutoOptions) -> List[str]:
                         p in [x.property for x in g.hinges] for g in model.frames.values()):
                     del model.hinge_properties[p]
             done.add(h.frame)
-        prop = make_property(model, h)
+        prop = make_property(model, h, opt)
+        if opt.standard != SOURCE or opt.changed():
+            prop.source_info["options"] = opt.changed()
         model.hinge_properties[prop.name] = prop
         fr.hinges = [x for x in fr.hinges if x.property != prop.name] + [
-            FrameHingeAssignment(prop.name, 0.0 if h.end == "I" else 1.0)]
+            FrameHingeAssignment(prop.name, dict(places(dataclasses.replace(opt, ends="both")))[h.end]
+                                 if h.dof != "P" else 0.0 if h.end == "I" else 1.0)]
         names.append(prop.name)
     return names
 

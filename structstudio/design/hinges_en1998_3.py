@@ -305,7 +305,7 @@ def auto_hinges(model, frames: Sequence[str], opt, grav=None):
     """Auto hinges of concrete beams and columns by EN 1998-3 Annex A (``opt``: the Auto options
     of hinges_dpt1303 with the EN ones): a report as DPT 1303-57's (the properties made by its
     ``apply``)."""
-    from .hinges_dpt1303 import AutoHinge, AutoReport
+    from .hinges_dpt1303 import AutoHinge, AutoReport, option_P
     from .slenderness import auto_lu
     from ..model.beam_lines import beam_lines
     en = ENOptions(primary=opt.primary, detailing=opt.en_detailing, expression=opt.en_expression, av=opt.en_av,
@@ -355,6 +355,12 @@ def auto_hinges(model, frames: Sequence[str], opt, grav=None):
     for f in cols:
         ef = end_forces(f)
         P = max(-float(ef[0][0]), -float(ef[1][0]), 0.0) * U.factor("force") if ef is not None else 0.0
+        try:
+            P, p_said = option_P(opt, model, f, P)
+            P = max(P, 0.0)
+        except ValueError as exc:
+            rep.skipped.append((f, str(exc)))
+            continue
         lu = max(auto_lu(model, f), 0.1)
         for dof in ("M3", "M2"):
             try:
@@ -362,13 +368,13 @@ def auto_hinges(model, frames: Sequence[str], opt, grav=None):
             except ValueError as exc:
                 rep.skipped.append((f, f"{dof}: {exc}"))
                 break
-            notes = [f"P {P / 1e3:.1f} kN (gravity QG), clear height {lu:.2f} m", f"+ {describe(sp)}",
+            notes = [f"P {P / 1e3:.1f} kN ({p_said or 'gravity QG'}), clear height {lu:.2f} m", f"+ {describe(sp)}",
                      f"- {describe(sn)}"]
             if ef is None:
                 notes.append("no gravity forces: P taken as 0")
             for end in ("I", "J"):
                 rep.hinges.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", sp.My, sn.My, params(sp), params(sn), row,
-                                            notes, p_gravity=P if opt.pm_columns else None,
+                                            notes, p_gravity=P if opt.pm_columns else None, p_cut=P,
                                             strength=(opt.fc_factor, opt.fy_factor), source=SOURCE + " Annex A",
                                             info=info("column")))
     rep.notes.append("EN 1998-3 Annex A: My of the section and bars (phi 1, the strengths times the factors: mean / "

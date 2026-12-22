@@ -111,6 +111,17 @@ T10_8_III = {
     (0.1, 0.0005): (0.0, 0.006, 0.0, 0.0, 0.005, 0.006),
     (0.6, 0.0005): (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
 }
+# (22 Dec 2026, read from the page: 41-13 p. 193) condition iv, inadequate development or splicing along the clear height
+T10_8_IV = {
+    (0.1, 0.006): (0.0, 0.060, 0.4, 0.0, 0.045, 0.060),
+    (0.6, 0.006): (0.0, 0.008, 0.4, 0.0, 0.007, 0.008),
+    (0.1, 0.0005): (0.0, 0.006, 0.2, 0.0, 0.005, 0.006),
+    (0.6, 0.0005): (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+}
+# Table 10-7 of 41-13 (p. 192) and of 41-17 (p. 150), the same numbers: condition iii (inadequate development or splicing
+# along the span; stirrups <= d/2 or not) and iv (inadequate embedment into the joint)
+T10_7_DEVELOPMENT = {True: (0.0030, 0.02, 0.0, 0.0015, 0.01, 0.02), False: (0.0030, 0.01, 0.0, 0.0015, 0.005, 0.01)}
+T10_7_EMBEDMENT = (0.015, 0.03, 0.2, 0.01, 0.02, 0.03)
 # ---------------------------------------------------------------- ASCE/SEI 41-17
 # (read 22 Dec 2026 from ASCE-41-17.pdf p. 197, the page turned; Errata 1-4 change nothing in it) Table 10-7:
 # the same conditions and, row by row, the same numbers as 41-13's - transcribed apart, not borrowed
@@ -174,6 +185,18 @@ def beam_params(edition: str, rho_ratio: float, conforming: bool, v_psi: float, 
         f"V/(bw d sqrt f'c) {v_psi:.3g} (psi)")
 
 
+def beam_condition(edition: str, condition: str, s_over_d: float) -> Tuple[Tuple[float, ...], str]:
+    """(22 Dec 2026) the row of Table 10-7 for condition "iii" or "iv" (41-13, 41-17), which the bars given cannot
+    tell: chosen by the engineer."""
+    if edition not in ("ASCE 41-13", "ASCE 41-17"):
+        raise ValueError(f"{edition}: conditions iii and iv are here for ASCE 41-13 and 41-17 only")
+    tab = ("41-17 " if edition == "ASCE 41-17" else "") + "Table 10-7"
+    if condition == "iv":
+        return T10_7_EMBEDMENT, f"{tab} iv (embedment into the joint), chosen"
+    close = s_over_d <= 0.5 + 1e-9
+    return T10_7_DEVELOPMENT[close], f"{tab} iii (development or splicing), stirrups {'<=' if close else '>'} d/2, chosen"
+
+
 def column_params_06(p_ratio: float, conforming: bool, v_psi: float, primary: bool = True,
                      shear_controlled: bool = False, p_over_po: float = 0.0, hoops_full: bool = False,
                      has_hoops: bool = True) -> Tuple[Tuple[float, ...], str, bool]:
@@ -224,9 +247,9 @@ def column_params_13(p_ratio: float, rho_t: float, v_psi: float, condition: str,
             return _mix(a, b, tr)
         vals = _mix(at(0.1), at(0.6), tp)
     else:
-        tr = _t(rho_t, 0.0005, 0.006)
-        lo = _mix(T10_8_III[(0.1, 0.0005)], T10_8_III[(0.1, 0.006)], tr)
-        hi = _mix(T10_8_III[(0.6, 0.0005)], T10_8_III[(0.6, 0.006)], tr)
+        tr, T = _t(rho_t, 0.0005, 0.006), T10_8_IV if condition == "iv" else T10_8_III
+        lo = _mix(T[(0.1, 0.0005)], T[(0.1, 0.006)], tr)
+        hi = _mix(T[(0.6, 0.0005)], T[(0.6, 0.006)], tr)
         vals = _mix(lo, hi, tp)
     row = (f"Table 10-8 {condition}, P/(Ag f'c) {p_ratio:.3g}, rho {rho_t:.4g}"
            + (f", V/(bw d sqrt f'c) {v_psi:.3g} (psi)" if condition == "ii" else ""))
@@ -302,6 +325,24 @@ def column_params_17(n_ud: float, rho_t: float, vy_v0: float, fc: float, fyt: fl
            + (f" (taken {r:.4g})" if r != rho_t else "") + f", VyE/VCol0E {vy_v0:.3g}"
            + (" (taken 0.2)" if v != vy_v0 else ""))
     return vals, row
+
+
+def column_development_17(n_ud: float, rho_t: float, rho_l: float, fyt: float, fyl: float,
+                          free: Tuple[float, ...]) -> Tuple[Tuple[float, ...], str]:
+    """(22 Dec 2026) ((a, b, c, IO, LS, CP), the row) of ASCE 41-17 Table 10-8, columns controlled by inadequate
+    development or splicing along the clear height (p. 151): a = rho_t fytE / (8 rho_l fylE), 0 to 0.025; b = 0.012 -
+    0.085 NUD/(Ag f'cE) + 12 rho_t (note e: rho_t not over 0.0075 there), a to 0.06; c = 0.15 + 36 rho_t <= 0.4; IO 0, LS
+    0.5 b, CP 0.7 b; never over ``free``, the values of the same column not so controlled (note c).  Note d (a 0 unless
+    two tie groups cross the splice) is the engineer's to see."""
+    if rho_t < 0.0005:
+        raise ValueError(f"rho_t {rho_t:.4g} < 0.0005: the equations of Table 10-8 are not valid")
+    r = min(rho_t, 0.0175)
+    a = min(max(r * fyt / (8.0 * rho_l * fyl), 0.0), 0.025) if rho_l > 0 else 0.0
+    b = min(max(0.012 - 0.085 * max(n_ud, 0.0) + 12.0 * min(r, 0.0075), a, 0.0), 0.06)
+    c = min(0.15 + 36.0 * r, 0.4)
+    vals = tuple(min(x, y) for x, y in zip((a, b, c, 0.0, 0.5 * b, 0.7 * b), free))
+    return vals, (f"41-17 Table 10-8 (controlled by development or splicing, chosen): NUD/(Ag f'cE) {n_ud:.3g}, rho_t "
+                  f"{rho_t:.4g}, rho_l {rho_l:.4g}; at least two tie groups across the splice (note d)")
 
 
 TABLES: Dict[str, str] = {"ASCE 41-06": "Tables 6-7, 6-8", "ASCE 41-13": "Tables 10-7, 10-8, 10-11",

@@ -487,7 +487,8 @@ def shear_steel(model, frame, dof, info, V) -> ShearCheck:
     s = S41.i_section(model, sec, mat)
     factors = tuple(info.get("factors", (1.0, 1.10)))
     Fye = s.fy * float(factors[1] if len(factors) > 1 else 1.10)
-    Vn, how = S41.shear_strength(str(info.get("standard", "")), s, Fye, dof)
+    std = str(info.get("standard", ""))  # (AISC 342-22 hinges: V as ASCE 41-17, AISC 360 Chapter G)
+    Vn, how = S41.shear_strength("ASCE 41-17" if std == "AISC 342-22" else std, s, Fye, dof)
     return ShearCheck(V, Vn, how)
 
 
@@ -576,6 +577,11 @@ def check(model, results, case: str, step: int, level: int,
                 rows.append((r, hp))
             elif r["DOF"] in ("PARS", "PARC") and hp is not None and own_source(hp)[0]:
                 rows += [(dict(r, DOF=ax), hp) for ax in ("M2", "M3")]
+            elif hp is not None and r["DOF"] in ("IPMM", "P-M2-M3", "M2-M3", "P-M2", "P-M3") and (
+                    own_source(hp)[0] or (getattr(hp, "source_info", None) or {}).get("standard")):
+                # (22 Dec 2026) an interacting hinge by a standard: the shear along each of its axes (before, none was
+                # checked, and nothing said so)
+                rows += [(dict(r, DOF=ax), hp) for ax in ("M2", "M3") if ax in r["DOF"] or r["DOF"] == "IPMM"]
         for r, hp in rows:
             info = dict(getattr(hp, "source_info", {}) or {})
             if hp is not None and own_source(hp)[0]:

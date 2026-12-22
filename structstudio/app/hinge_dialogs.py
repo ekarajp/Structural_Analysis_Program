@@ -5,6 +5,7 @@ Display > Hinge Results."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import math
 from typing import Dict, List, Optional, Sequence
 
@@ -1094,6 +1095,14 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             self.extra_bc.setChecked(False)
             self.extra_cd.setChecked(False)
             self.yield_member.setChecked(True)
+        elif p.points and not any(abs(d) > 0 for d, _f in p.points):
+            # (22 Dec 2026) from each member's own values to typed ones: there is no curve yet - the starting one, which
+            # Check Model names until it is changed
+            from ..engine.nonlinear.hinge_place import USER_START as START
+            p.points, p.acceptance = list(START["points"]), tuple(START["acceptance"])
+            self._loading = True
+            self._show_points(p)
+            self._loading = False
         self._shown()
         self._changed()
 
@@ -1654,13 +1663,24 @@ def _default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
     has no source read here (steel T; concrete P, V2, V3, T curves) starts from the user curve and says so;
     concrete V2 / V3 still take Use Yield Force (Vc + Vs)."""
     dof = (dof or "M3").upper()
-    if kind == "recommended" and (dof in ("M2", "M3") or dof in INTERACTING_DOFS and dof not in ("PARS", "PARC")):
+    # (22 Dec 2026) the standards of New Hinge Property: "aisc342" (steel), "asce4117", "en" (concrete); the DOFs they
+    # say nothing of start as the material's others
+    conc = kind in ("asce4117", "en")
+    if kind == "en" and dof in ("M2", "M3"):
+        tb = dict(HD.TABLE_DEFAULTS, standard="EN 1998-3", member="column" if dof == "M2" else "beam")
+        return HingeProperty(name, dof, [(0.0, 1.0), (0.0, 1.0), (0.0, 0.0), (0.0, 0.0)], force_sf=1.0, deformation_sf=1.0,
+                             hysteresis="Takeda", table=tb, yield_from_member=True,
+                             source_info={"defaults": "concrete: EN 1998-3 Annex A, each member", "defaults_kind": kind})
+    if kind in ("recommended", "aisc342", "asce4117") and (
+            dof in ("M2", "M3") or dof in INTERACTING_DOFS and dof not in ("PARS", "PARC")):
         # (22 Dec 2026, owner) each member's own values by the table for its material (design.hinge_limits)
         return HingeProperty(name, dof, [(0.0, 1.0), (0.0, 1.0), (0.0, 0.0), (0.0, 0.0)], force_sf=0.0,
                              deformation_sf=1.0, hysteresis="Isotropic" if dof in INTERACTING_DOFS else "Takeda",
-                             pm_surface="AISC 342-22", yield_from_member=True, yield_factor=1.10,
+                             pm_surface="ACI 318 phi 1" if conc else "AISC 342-22", yield_factor=1.10,
+                             yield_from_member=not conc or dof in ("M2", "M3"),
                              table={"standard": HD.MEMBER_TABLE, "lb_ratio": 1.0},  # (not known to be braced: at its ends)
-                             source_info={"defaults": f"recommended: {HD.MEMBER_TABLE}", "defaults_kind": kind})
+                             source_info={"defaults": HD.MEMBER_TABLE, "defaults_kind": kind})
+    kind = "concrete" if conc else "steel" if kind == "aisc342" else kind
     if dof in ("PARS", "PARC"):
         # (24 Dec 2026) the scale factors from each member (deformations too for steel); the rest as
         # PARAM_DEFAULTS (shape exponents: ETABS's Help; others ours - Codex C5)
@@ -2239,7 +2259,7 @@ class ParametricHingeDialog(QtWidgets.QDialog):
                  (("M3", "M3"), ("M2", "M2"), ("P", "P"), ("M3 at PL", "M3L"), ("M2 at PL", "M2L")))
         # (22 Dec 2026) C, E, D / B and IO, LS, CP in bending: typed, a standard's table or the member's own section
         combo(self.simple, "limits", "Rotations and IO, LS, CP", ((
-            "Table, " + ("AISC 342-22" if self.steel else "ASCE 41-17") + " (recommended)", "table"),
+            "Table, " + ("AISC 342-22" if self.steel else "ASCE 41-17"), "table"),
             ("Section analysis", "section"), ("Typed", "typed")))
         self.w["limits"].setToolTip(
             "Table: " + ("AISC 342-22 Table C3.6 (columns, braces), C2.2 (beams)" if self.steel else
@@ -2680,43 +2700,129 @@ class UserSurfaceDialog(QtWidgets.QDialog):
 
 
 class HingeDefaultsDialog(QtWidgets.QDialog):
-    """(23 Dec 2026, ETABS's Default For Added Hinges) what a new hinge property starts from: Steel, Concrete or
-    User Defined (default_hinge says the values)."""
+    """New Hinge Property (22 Dec 2026, owner): the material - Concrete, Steel or User Defined -, the standard and the
+    members; OK and it is in the list, ready.  Adjust the values opens its data next, Modify/Show later.  Other type and
+    User Defined go on to the type (HingeTypeDialog), as ETABS's workflow."""
 
-    def __init__(self, parent=None):
+    # (text, default_hinge's kind, members it has values for, words)
+    CONCRETE = (("ASCE 41-17", "asce4117", 2, "Each member's own strength, rotations and IO, LS, CP. Ready to use."),
+                ("DPT 1303-57", "dpt", 2, "Each member's strength; one table row for all of them: check it suits."),
+                ("EN 1998-3", "en", 2, "Each member's own values; columns at P/(Ag f'c) 0.10: check it."),
+                ("ATC-40", "concrete", 1, "Each member's strength; Table 9-6 beams, conforming, one row: check it suits."))
+    STEEL = (("AISC 342-22", "aisc342", 2, "Each member's own strength, rotations and IO, LS, CP. Ready to use."),
+             ("FEMA 273", "steel", 1, "Each member's strength; Table 5-4 beams, one row: check it suits."))
+
+    def __init__(self, parent=None, model=None):
         super().__init__(parent)
         self.setWindowTitle("New Hinge Property")
+        self.units = getattr(model, "units", None)
         v = QtWidgets.QVBoxLayout(self)
-        g = QtWidgets.QGroupBox("Start from")
-        gl = QtWidgets.QVBoxLayout(g)
-        # (22 Dec 2026, owner: the first choice, picked already, is safe and to a standard)
-        self.rec = QtWidgets.QRadioButton("Recommended (standard's table, each member)")
-        self.steel = QtWidgets.QRadioButton("Steel (FEMA 273)")
-        self.concrete = QtWidgets.QRadioButton("Concrete (ATC-40)")
-        self.dpt = QtWidgets.QRadioButton("Concrete (DPT 1303-57)")
+        row = QtWidgets.QHBoxLayout()
+        self.concrete = QtWidgets.QRadioButton("Concrete")
+        self.steel = QtWidgets.QRadioButton("Steel")
         self.user = QtWidgets.QRadioButton("User Defined")
-        self.rec.setChecked(True)
-        for w, tip in ((self.rec, "Bending: steel AISC 342-22, concrete ASCE 41-17 - strength, rotations and IO, LS, CP "
-                                  "of each member at its gravity axial force. Nothing to set"),
-                       (self.steel, "P, V, M: FEMA 273 Tables 5-4, 5-8; Use Yield from each member (material Fye)"),
-                       (self.concrete, "M: ATC-40 Table 9-6 (conforming rows averaged), My of each member's bars; "
-                                       "V: Vy = Vc + Vs"),
-                       (self.dpt, "M: DPT 1303-57 table (row picked in the window), My of each member's bars; "
-                                  "V: Vy = Vc + Vs"),
-                       (self.user, "A curve to type")):
-            w.setToolTip(tip)
-            gl.addWidget(w)
-        v.addWidget(g)
+        for w in (self.concrete, self.steel, self.user):
+            row.addWidget(w)
+        row.addStretch(1)
+        v.addLayout(row)
+        f = QtWidgets.QFormLayout()
+        self.standard = QtWidgets.QComboBox()
+        self.members = QtWidgets.QComboBox()
+        f.addRow("Standard", self.standard)
+        f.addRow("For", self.members)
+        v.addLayout(f)
+        self.info = QtWidgets.QLabel("")
+        self.info.setWordWrap(True)
+        self.info.setMinimumHeight(2 * self.fontMetrics().lineSpacing() + 2)
+        v.addWidget(self.info)
+        self.adjust = QtWidgets.QCheckBox("Adjust the values")
+        self.adjust.setToolTip("Open its data next; or later, Modify/Show Property")
+        v.addWidget(self.adjust)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+        (self.steel if self._mostly_steel(model) else self.concrete).setChecked(True)
+        for w in (self.concrete, self.steel, self.user):
+            w.toggled.connect(lambda on: self._material() if on else None)
+        self.standard.currentIndexChanged.connect(self._standard)
+        self.members.currentIndexChanged.connect(self._sync)
+        self._material()
+        self.setMinimumWidth(360)
+
+    @staticmethod
+    def _mostly_steel(model) -> bool:
+        """The material the window opens on: that of most of the model's beams and columns (concrete without any)."""
+        if model is None:
+            return False
+        from ..design.hinge_limits import is_steel
+        n = [0, 0]
+        for k, fr in model.frames.items():
+            if fr.type in ("Beam", "Column"):
+                n[bool(is_steel(model, k))] += 1
+        return n[1] > n[0]
+
+    def _rows(self):
+        return self.CONCRETE if self.concrete.isChecked() else self.STEEL if self.steel.isChecked() else ()
+
+    def _material(self):
+        self.standard.blockSignals(True)
+        self.standard.clear()
+        for text, kind, _n, _w in self._rows():
+            self.standard.addItem(text, kind)
+        self.standard.blockSignals(False)
+        self._standard()
+
+    def _standard(self, *_):
+        rows = self._rows()
+        self.members.blockSignals(True)
+        self.members.clear()
+        if rows:
+            if rows[self.standard.currentIndex()][2] == 2:
+                self.members.addItem("Beams and columns", "both")
+            self.members.addItem("Beams", "beam")
+            if self.members.count() > 1:
+                self.members.addItem("Columns", "column")
+            self.members.addItem("Other type...", "")
+        self.members.blockSignals(False)
+        self._sync()
+
+    def _sync(self, *_):
+        rows = self._rows()
+        self.standard.setEnabled(bool(rows))
+        self.members.setEnabled(bool(rows))
+        ready = bool(self.members.currentData())
+        self.adjust.setEnabled(ready)
+        self.info.setText(rows[self.standard.currentIndex()][3] if ready else
+                          "Next: its type and values." if rows else "Next: its type and a curve to type.")
 
     def choice(self) -> str:
-        for w, k in ((self.rec, "recommended"), (self.steel, "steel"), (self.concrete, "concrete"), (self.dpt, "dpt")):
-            if w.isChecked():
-                return k
-        return "user"
+        """default_hinge's kind."""
+        return str(self.standard.currentData()) if self._rows() else "user"
+
+    def ready(self) -> Dict[str, HingeProperty]:
+        """{name: property} complete; {} for a type to pick next."""
+        what = self.members.currentData()
+        if not self._rows() or not what:
+            return {}
+        kind, steel = self.choice(), self.steel.isChecked()
+        uses = {"beam": ("Beam",), "column": ("Column",)}.get(what, ("Beam", "Column"))
+        if kind in ("asce4117", "aisc342"):
+            from ..design.hinge_limits import recommended_kinds
+            return {p.name: p for u in uses for p in recommended_kinds()[(u, steel, False)]}
+        out = {}
+        for u in uses:
+            for dof in ("M3",) if u == "Beam" else ("M3", "M2"):
+                name = f"{self.standard.currentText()} {u}" + (f" {dof}" if u == "Column" else "")
+                p = out[name] = default_hinge(name, kind, dof, self.units)
+                if u == "Column":
+                    p.pm_interaction = True
+                if p.table:
+                    p.table["member"] = u.lower()
+                    if kind == "dpt":  # (the column's row, conforming - P/(Ag f'c) and ties as its table opens)
+                        vals, _row = HD.table_values(p.table)
+                        p.points, p.acceptance = HD.table_points(vals), tuple(vals[3:6])
+        return out
 
 
 class HingeTypeDialog(QtWidgets.QDialog):
@@ -2838,6 +2944,9 @@ class HingeListDialog(QtWidgets.QDialog):
         self.table.cellDoubleClicked.connect(lambda *_: self.modify())
         self.table.itemSelectionChanged.connect(self._enable)
         gl.addWidget(self.table)
+        self.note = QtWidgets.QLabel("" if self.props else "Add New Property, then OK: ready to use.")
+        self.note.setWordWrap(True)
+        gl.addWidget(self.note)
         lay.addWidget(self.listgroup, 1)
         col = QtWidgets.QVBoxLayout()
         clk = QtWidgets.QGroupBox("Click to:")
@@ -2900,6 +3009,10 @@ class HingeListDialog(QtWidgets.QDialog):
     def _row_values(self, p: HingeProperty):
         beh = "Force Controlled" if getattr(p, "behavior", "ductile") == "brittle" else "Deformation Controlled"
         frm = "Auto" if p.generated else (f"{p.table.get('standard', '')} table" if p.table else "User")
+        limits = (getattr(p, "par", None) or {}).get("limits", "typed") if p.dof in ("PARS", "PARC") else "typed"
+        if limits != "typed":
+            frm = "Section analysis" if limits == "section" else (
+                "AISC 342-22" if p.dof == "PARS" else "ASCE 41-17") + " table"
         return [hinge_type_text(p), beh, "No", frm]
 
     def _fill(self, keep: Optional[str] = None):
@@ -2983,13 +3096,36 @@ class HingeListDialog(QtWidgets.QDialog):
             i += 1
         return f"{base}{i}"
 
+    def add_ready(self, props: Dict[str, HingeProperty]) -> List[str]:
+        """Complete properties into the list; a name there already: the new one gets a number."""
+        new = []
+        for n, p in props.items():
+            k, use = 1, n
+            while use in self.props:
+                k, use = k + 1, f"{n} {k + 1}"
+            self.props[use] = dataclasses.replace(copy.deepcopy(p), name=use)
+            new.append(use)
+        self.show_details.setChecked(True)
+        self._fill(new[0])
+        self.note.setText(f"Added {len(new)}. OK, then Assign > Frame > Hinges.")
+        return new
+
     def add(self):
-        """Add New Property (ETABS's workflow): first the defaults - Steel, Concrete or User Defined
-        (HingeDefaultsDialog) - then the name, behaviour and type (HingeTypeDialog), then its data
+        """Add New Property: the material, standard and members (HingeDefaultsDialog); OK and it is in the list, ready
+        (22 Dec 2026, owner: one button, nothing to adjust), its data opened next with Adjust the values.  Other type
+        and User Defined as ETABS's workflow: the name, behaviour and type (HingeTypeDialog), then its data
         (Modify/Show Hinge Property...)."""
-        dd = HingeDefaultsDialog(self)
+        dd = HingeDefaultsDialog(self, self.doc.model)
         if dd.exec() != QtWidgets.QDialog.Accepted:
             return None
+        ready = dd.ready()
+        if ready:
+            new = self.add_ready(ready)
+            if dd.adjust.isChecked():
+                for n in new:
+                    self._edit(n)
+                self._fill(new[0])
+            return new[0]
         n = self._new_name("FH")
         self.props[n] = default_hinge(n, dd.choice(), units=self.doc.model.units)
         before = copy.deepcopy(self.props)
@@ -3599,6 +3735,7 @@ class AssignHingesDialog(QtWidgets.QDialog):
     joint, with the unit) and any place beyond the frame's clear length (refused on OK)."""
 
     WHERE = (("Both ends", "both"), ("Start (I)", "i"), ("End (J)", "j"), ("At", "at"))
+    AUTO = "Auto (by a standard)..."
     LOCATIONS = (("Relative to clear length", "relative"), ("Distance from I-end offset", "from_i"),
                  ("Distance from J-end offset", "from_j"))
 
@@ -3615,21 +3752,6 @@ class AssignHingesDialog(QtWidgets.QDialog):
         names = ", ".join(self.frames[:6]) + (" ..." if len(self.frames) > 6 else "")
         self.frames_label = QtWidgets.QLabel(f"Frames: {names} ({len(self.frames)})")
         v.addWidget(self.frames_label)
-        # (22 Dec 2026, owner: usable without knowing hinges) one button: the table's hinges for each member's
-        # material and use, at both ends, and done
-        rec = QtWidgets.QHBoxLayout()
-        self.rec_btn = QtWidgets.QPushButton("Use Recommended Hinges")
-        self.rec_btn.setAutoDefault(False)
-        self.rec_btn.setStyleSheet("font-weight: bold; padding: 5px 12px;")
-        self.rec_btn.setToolTip("Beams M3, columns P-M2-M3 (steel) or M3 and M2 with P-M (concrete), both ends; strength, "
-                                "rotations and IO, LS, CP of each member by AISC 342-22 (steel) or ASCE 41-17 (concrete). "
-                                "Replaces the frames' hinges")
-        self.rec_btn.clicked.connect(self.use_recommended)
-        rec.addWidget(self.rec_btn)
-        rl = QtWidgets.QLabel("Both ends, by the standard's tables. Nothing to set.")
-        rl.setWordWrap(True)
-        rec.addWidget(rl, 1)
-        v.addLayout(rec)
         self.sketch = MemberSketch()
         self.sketch.setMaximumHeight(92)
         v.addWidget(self.sketch)
@@ -3666,7 +3788,7 @@ class AssignHingesDialog(QtWidgets.QDialog):
         self.add_btn.setAutoDefault(False)
         self.add_btn.clicked.connect(self.add)
         f.addWidget(self.add_btn, 2, 5)
-        self.empty = QtWidgets.QLabel("No hinge properties yet: Define... (or Assign > Frame > Auto Hinges).")
+        self.empty = QtWidgets.QLabel("No properties of your own yet: Auto, or Define...")
         self.empty.setWordWrap(True)
         f.addWidget(self.empty, 3, 0, 1, 6)
         v.addLayout(f)
@@ -3711,7 +3833,7 @@ class AssignHingesDialog(QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
         # (22 Dec 2026) Tab goes through the window in the order it is read
-        chain = [self.rec_btn, self.prop, self.define_btn, *self.where_btns, self.loc, self.at, self.add_btn, self.tabs, self.list,
+        chain = [self.prop, self.define_btn, *self.where_btns, self.loc, self.at, self.add_btn, self.tabs, self.list,
                  *self.remove_btns, self.replace, bb.button(QtWidgets.QDialogButtonBox.Ok),
                  bb.button(QtWidgets.QDialogButtonBox.Cancel)]
         for a, b in zip(chain, chain[1:]):
@@ -3776,13 +3898,14 @@ class AssignHingesDialog(QtWidgets.QDialog):
         cur = select or self.prop.currentText()
         self.prop.clear()
         hp = self.doc.model.hinge_properties
+        self.prop.addItem(self.AUTO, "auto")  # (22 Dec 2026, as ETABS: Auto is one of the properties to add)
         for n in sorted(hp):
             self.prop.addItem(n)
         if cur and self.prop.findText(cur) >= 0:
             self.prop.setCurrentText(cur)
-        has = self.prop.count() > 0
-        self.add_btn.setEnabled(has)
-        self.empty.setVisible(not has)
+        elif hp:
+            self.prop.setCurrentIndex(1)
+        self.empty.setVisible(not hp)
 
     def _where_text(self, h) -> str:
         from ..engine.nonlinear.hinge_place import location_text
@@ -3864,27 +3987,28 @@ class AssignHingesDialog(QtWidgets.QDialog):
         self.tabs.setTabText(1, f"Check ({len(rows)})")
 
     # ---- actions
-    def use_recommended(self):
-        """(22 Dec 2026) hinge_limits.recommended on the frames picked, in one step; the frames it has nothing for are
-        listed with the reason and keep what they have."""
-        from ..design.hinge_limits import assign_recommended, recommended
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
-        try:
-            props, given, none = recommended(self.doc.model, self.frames)
-        finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
-        if given:
-            self.doc.edit(lambda m: assign_recommended(m, props, given))
-        if none:
-            QtWidgets.QMessageBox.information(
-                self, "Recommended Hinges", f"Given to {len(given)} frame(s). None for {len(none)}:\n" + "\n".join(
-                    f"{f}: {why}" for f, why in list(none.items())[:12]) + ("\n..." if len(none) > 12 else ""))
-        if given:
+    def add_auto(self):
+        """Auto: Auto Hinges for the frames picked, at the place picked; what it makes is in the model at once."""
+        d = AutoHingesDialog(self.doc, self, selected=self.frames, cases=False)
+        w = self._where()
+        if w in ("i", "j"):
+            d.tabs.ends.setCurrentIndex(d.tabs.ends.findData(w.upper()))
+        elif w == "at":  # (a place on the clear length: from the nearer face)
+            r = self.at.value() if self.loc.currentData() == "relative" else None
+            if r is not None:
+                d.tabs.ends.setCurrentIndex(d.tabs.ends.findData("I" if r <= 0.5 else "J"))
+                d.tabs.offset.setValue(min(r, 1.0 - r))
+                d.advanced.setChecked(True)
+        d.exec()
+        if d.result() == QtWidgets.QDialog.Accepted:
             super().accept()
 
     def add(self):
         p = self.prop.currentText()
         if not p:
+            return
+        if self.prop.currentData() == "auto":
+            self.add_auto()
             return
         w = self._where()
         if w == "at":
@@ -3955,7 +4079,7 @@ class AutoHingesDialog(QtWidgets.QDialog):
     """Auto (DPT 1303-57): the beams' and columns' hinges from their bars and, if asked, the
     nonlinear cases - gravity, pushes, time history - in one go."""
 
-    def __init__(self, doc, parent=None, selected: Sequence[str] = ()):
+    def __init__(self, doc, parent=None, selected: Sequence[str] = (), cases: bool = True):
         super().__init__(parent)
         from ..design import hinges_dpt1303 as HD
         self.doc, self.HD = doc, HD
@@ -3968,12 +4092,14 @@ class AutoHingesDialog(QtWidgets.QDialog):
         f1 = QtWidgets.QFormLayout(g1)
         # (21 Dec 2026) the standard of the hinges
         self.standard = QtWidgets.QComboBox()
-        self.standard.addItem("Recommended (concrete and steel)", HD.RECOMMENDED)
-        self.standard.addItem("DPT 1303-57 (Tables 7.3-1, 7.3-2)", HD.SOURCE)
-        self.standard.addItem("EN 1998-3 (Annex A)", "EN 1998-3")
-        self.standard.addItem("ASCE 41-06 (Tables 6-7, 6-8)", "ASCE 41-06")
-        self.standard.addItem("ASCE 41-13 (Tables 9-6, 10-7, 10-8)", "ASCE 41-13")
-        self.standard.addItem("ASCE 41-17 (Tables 9-7.1, 10-7 to 10-9)", "ASCE 41-17")
+        # (22 Dec 2026, owner: a standard for concrete and one for steel; the first of each, picked already, is ready)
+        for text, code in (("ASCE 41-17", "ASCE 41-17"), ("DPT 1303-57", HD.SOURCE), ("EN 1998-3", "EN 1998-3"),
+                           ("ASCE 41-13", "ASCE 41-13"), ("ASCE 41-06", "ASCE 41-06")):
+            self.standard.addItem(text, code)
+        self.steel_std = QtWidgets.QComboBox()
+        for text, code in (("AISC 342-22", HD.AISC_342), ("ASCE 41-17", "ASCE 41-17"), ("ASCE 41-13", "ASCE 41-13")):
+            self.steel_std.addItem(text, code)
+        self.steel_std.setToolTip("Beams and columns; braces with AISC 342-22: ASCE 41-17")
         self.asce_detail = QtWidgets.QComboBox()
         self.asce_detail.addItem("ACI 318 seismic, 135-degree hooks", "135")
         self.asce_detail.addItem("Closed hoops, 90-degree hooks", "90")
@@ -4049,21 +4175,20 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.pm_cols.setChecked(True)
         self.pm_cols.setToolTip("While pushed, each column hinge's moment follows Mn(P) of its section and bars "
                                 "(the acceptance criteria stay those of the gravity P)")
-        f1.addRow("Standard", self.standard)
+        f1.addRow("Concrete", self.standard)
+        f1.addRow("Steel", self.steel_std)
         f1.addRow("Frames", self.which)
-        f1.addRow("Members", self.member)
         rr = QtWidgets.QHBoxLayout()
         rr.addWidget(self.rot, 1)
         rr.addWidget(QtWidgets.QLabel("LC / L"))
         rr.addWidget(self.rot_lc)
-        f1.addRow("Rotations", rr)
+        rot_w = QtWidgets.QWidget()
+        rot_w.setLayout(rr)
+        rr.setContentsMargins(0, 0, 0, 0)
         self.en_rows = []
         for lab, w in (("NC by", self.en_expr), ("", self.en_detail), ("av (A.10a)", self.en_av),
                        ("Lv / clear length", self.en_lv)):
-            f1.addRow(lab, w)
-            self.en_rows.append((f1.labelForField(w), w))
-        f1.addRow("Column hoops", self.asce_detail)
-        self.asce_rows = [(f1.labelForField(self.asce_detail), self.asce_detail)]
+            self.en_rows.append((lab, w))
         srow = QtWidgets.QHBoxLayout()
         srow.addWidget(self.st_f)
         self.st_k_lab = QtWidgets.QLabel("K")
@@ -4075,16 +4200,14 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.st_box = QtWidgets.QWidget()
         self.st_box.setLayout(srow)
         srow.setContentsMargins(0, 0, 0, 0)
-        f1.addRow("Steel: Fye/fy", self.st_box)
-        self.steel_rows = [(f1.labelForField(self.st_box), self.st_box)]
-        self.standard.currentIndexChanged.connect(self._standard_changed)
         fr = QtWidgets.QHBoxLayout()
         fr.addWidget(self.fy_f)
         fr.addWidget(QtWidgets.QLabel("f'c"))
         fr.addWidget(self.fc_f)
-        f1.addRow("Factors: fy", fr)
-        f1.addRow(self.replace)
-        f1.addRow(self.pm_cols)
+        fr.addStretch(1)
+        fac_w = QtWidgets.QWidget()
+        fac_w.setLayout(fr)
+        fr.setContentsMargins(0, 0, 0, 0)
         # (22 Dec 2026) steel braces and BRBs (ASCE 41-13 Table 9-7 / 41-17 Table 9-8): their options apart
         self.brace_opts = {"brace_k": 1.0, "brace_f26": True, "brace_tension_only": False, "brace_ry": 1.0,
                            "brb": False, "brb_beta": 0.0, "brb_omega": 0.0, "brb_tested": False,
@@ -4094,7 +4217,6 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.brace_btn.setAutoDefault(False)
         self.brace_btn.setToolTip("Steel braces and BRBs (ASCE 41-13 / 41-17): KL, connections, BRB beta and omega")
         self.brace_btn.clicked.connect(self.edit_braces)
-        f1.addRow(self.brace_btn)
         # (22 Dec 2026, owner: compact) the hinges and the cases side by side
         cols = QtWidgets.QHBoxLayout()
         cols.addWidget(g1, 1)
@@ -4147,22 +4269,48 @@ class AutoHingesDialog(QtWidgets.QDialog):
         tr.addWidget(self.drift)
         tr.addWidget(QtWidgets.QLabel("Steps"))
         tr.addWidget(self.steps)
-        f2.addRow("To", tr)
+        tr.addStretch(1)
+        to_w = QtWidgets.QWidget()
+        to_w.setLayout(tr)
+        tr.setContentsMargins(0, 0, 0, 0)
         hr = QtWidgets.QHBoxLayout()
         hr.addWidget(self.fn, 1)
         hr.addWidget(QtWidgets.QLabel("x"))
         hr.addWidget(self.th_scale)
         hr.addWidget(QtWidgets.QLabel("g"))
-        f2.addRow("Time history", hr)
+        th_w = QtWidgets.QWidget()
+        th_w.setLayout(hr)
+        hr.setContentsMargins(0, 0, 0, 0)
         cols.addWidget(self.g2, 1)
         self.info = _OneLineLabel("")
         v.addWidget(self.info)
         # (22 Dec 2026, owner: few choices, safe as it opens) the rest under Advanced
+        from .auto_hinge_options import AdvancedTabs, shared_options
         self.advanced = QtWidgets.QCheckBox("Advanced")
         self.advanced.toggled.connect(self._standard_changed)
-        v.addWidget(self.advanced)
-        self._more = [(f1, x) for x in (self.member, rr, self.asce_detail, self.st_box, fr, self.replace, self.pm_cols,
-                                        self.brace_btn)] + [(f2, x) for x in (tr, hr)]
+        ar = QtWidgets.QHBoxLayout()
+        ar.addWidget(self.advanced)
+        ar.addStretch(1)
+        v.addLayout(ar)
+        res = getattr(doc, "results", None)
+        run = [n for n in getattr(res, "cases", {}) or {} if n in m.load_cases] + (
+            list(m.load_combinations) if res is not None else [])
+        du = _du()
+        self.tabs = AdvancedTabs(
+            {"replace": self.replace, "member": self.member, "rotations": rot_w, "pm": self.pm_cols,
+             "hoops": self.asce_detail, "factors": fac_w, "steel": self.st_box, "braces": self.brace_btn,
+             "en": self.en_rows, "cases": (("To", to_w), ("Time history", th_w))}, run,
+            (du.factor("force"), du.label("force")) if du else (1.0, m.units.force))
+        self.tabs.dofs.currentIndexChanged.connect(self._dofs_changed)
+        v.addWidget(self.tabs)
+        self.standard.currentIndexChanged.connect(self._standard_changed)
+        self.steel_std.currentIndexChanged.connect(self._standard_changed)
+        if not cases:  # (from Assign > Frame > Hinges: the hinges only)
+            self.g2.setChecked(False)
+            self.g2.hide()
+        had = shared_options(m, self.selected or [n for n, x in m.frames.items() if x.hinges])
+        if had:
+            self._load(had)
         self._standard_changed()
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Cancel)
         self.go = bb.addButton("Create", QtWidgets.QDialogButtonBox.AcceptRole)
@@ -4170,63 +4318,65 @@ class AutoHingesDialog(QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
 
+    def _load(self, had: dict):
+        """Open on the options the hinges there were made with."""
+        o = self.HD.AutoOptions(**{k: x for k, x in had.items() if k in self.HD.AutoOptions.__dataclass_fields__})
+        for c, x in ((self.standard, o.standard), (self.steel_std, o.steel_standard or o.standard)):
+            if c.findData(x) >= 0:
+                c.setCurrentIndex(c.findData(x))
+        self._standard_changed()
+        for c, x in ((self.member, o.primary), (self.en_expr, o.en_expression), (self.asce_detail, o.asce_detail),
+                     (self.rot, o.rotations)):
+            if c.findData(x) >= 0:
+                c.setCurrentIndex(c.findData(x))
+        for w, x in ((self.fy_f, o.fy_factor), (self.fc_f, o.fc_factor), (self.st_f, o.steel_factor), (self.st_k, o.steel_k),
+                     (self.st_stiff, o.steel_link_stiffeners), (self.rot_lc, o.lc_ratio), (self.en_av, o.en_av),
+                     (self.en_lv, o.en_lv_ratio)):
+            w.setValue(x)
+        self.pm_cols.setChecked(o.pm_columns)
+        if "en_detailing" in had:
+            self.en_detail.setChecked(o.en_detailing)
+        self.brace_opts.update({k: x for k, x in had.items() if k in self.brace_opts})
+        self.tabs.load(o)
+        self.advanced.setChecked(bool({k for k in had if not k.startswith("en_")} - {"standard", "steel_standard",
+                                                                                    "replace"}))
+
+    def _fit(self):
+        lay = self.layout()
+        lay.activate()
+        w = max(self.minimumSizeHint().width(), 620)
+        self.control_info.setMinimumHeight(self.control_info.heightForWidth(240))
+        self.resize(w, max(lay.heightForWidth(w), lay.minimumSize().height()) + 4)
+
+    def _dofs_changed(self, *_):
+        self.pm_cols.setEnabled(self.tabs.dofs.currentData() == "M2+M3")
+
     def _standard_changed(self, *_):
-        std = str(self.standard.currentData())
+        std, steel = str(self.standard.currentData()), str(self.steel_std.currentData())
         en = std.startswith("EN")
-        rec = std == self.HD.RECOMMENDED
-        for w in (self.rot, self.rot_lc, self.member, self.fy_f, self.fc_f, self.pm_cols):
-            w.setEnabled(not (rec or en and w in (self.rot, self.rot_lc)))  # (Recommended: nothing to set)
-        adv = getattr(self, "advanced", None)
-        for form, x in getattr(self, "_more", []):
-            form.setRowVisible(x, adv.isChecked())
-        if adv is not None and not adv.isChecked():
-            self._info_text(std, en)
-            for _lab, w in self.en_rows:
-                self.en_rows[0][1].parentWidget().layout().setRowVisible(w, False)
-            return
-        for _lab, w in self.en_rows:
-            w.parentWidget().layout().setRowVisible(w, en)
-        for lab, w in self.en_rows:
-            w.setVisible(en)
-            if lab is not None:
-                lab.setVisible(en)
-        for lab, w in getattr(self, "asce_rows", []):
-            w.setVisible(std in ("ASCE 41-13", "ASCE 41-17"))
-            if lab is not None:
-                lab.setVisible(std in ("ASCE 41-13", "ASCE 41-17"))
-        for lab, w in getattr(self, "steel_rows", []):
-            w.setVisible(std in ("ASCE 41-13", "ASCE 41-17"))
-            if lab is not None:
-                lab.setVisible(std in ("ASCE 41-13", "ASCE 41-17"))
-        if hasattr(self, "st_k"):
-            self.st_k.setVisible(std == "ASCE 41-13")
-            self.st_k_lab.setVisible(std == "ASCE 41-13")
-            self.st_stiff.setVisible(std == "ASCE 41-17")
-            self.st_stiff_lab.setVisible(std == "ASCE 41-17")
+        self.rot.setEnabled(not en)
+        self.rot_lc.setEnabled(not en)
+        if hasattr(self, "tabs"):
+            self.tabs.show_for(std, steel)
+            self.tabs.setVisible(self.advanced.isChecked())
+            self.tabs.setTabVisible(self.tabs._tab(self.tabs.f_cases), not self.g2.isHidden())
+            self.st_k.setVisible(steel == "ASCE 41-13")
+            self.st_k_lab.setVisible(steel == "ASCE 41-13")
+            self.st_stiff.setVisible(steel == "ASCE 41-17")
+            self.st_stiff_lab.setVisible(steel == "ASCE 41-17")
+            self._dofs_changed()
+            QtCore.QTimer.singleShot(0, self._fit) if self.isVisible() else self._fit()
         self._info_text(std, en)
 
     def _info_text(self, std, en):
-        if std == self.HD.RECOMMENDED:
-            self.info.setText("Ready to use: concrete by ASCE 41-17, steel by AISC 342-22, each member's own values.")
-            return
-        if std.startswith("ASCE"):
-            cols = {"ASCE 41-06": "Table 6-8", "ASCE 41-13": "Tables 10-8 and 10-11 (Vp/Vo, hoop details)",
-                    "ASCE 41-17": "Table 10-8 (10-9 circular with spirals; VyE/VCol0E)"}[std]
-            steel = {"ASCE 41-13": "; steel I beams and columns: Table 9-6 (PCL by AISC 360-10 Chapter E)",
-                     "ASCE 41-17": "; steel I beams and columns: Table 9-7.1 (with Errata 1), short ones Table "
-                                   "9-7.2 link rows"}.get(std, "")
-            self.info.setText(
-                f"{std}: beams {'Table 6-7' if std.endswith('06') else 'Table 10-7'}, columns {cols}, from the "
-                "bars given in the model; factors: expected / lower-bound strength (Table "
-                f"{'6-4' if std.endswith('06') else '10-1'}: f'c 1.50, fy 1.25){steel}; the gravity forces from a "
-                f"linear analysis of QG{' (Eq. 7-3)' if std == 'ASCE 41-17' else ''}.")
-            return
-        self.info.setText(
-            "EN 1998-3 Annex A from the bars, ties and shear span of each member end: theta_y (A.10a), NC, SD = 3/4 "
-            "theta_u, DL = theta_y (kept as IO, LS, CP, named DL, SD, NC); the strengths times the factors (mean / confidence factor); "
-            "the gravity forces from a linear analysis of QG." if en else
-            "Beams: Table 7.3-1, columns: Table 7.3-2 of DPT 1303-57, from the bars given in the model; the gravity "
-            "forces from a linear analysis of QG.")
+        """One line: what the standards picked use (the tables by name in the tip)."""
+        conc = {"ASCE 41-17": "Tables 10-7, 10-8, 10-9", "ASCE 41-13": "Tables 10-7, 10-8, 10-11", "ASCE 41-06":
+                "Tables 6-7, 6-8", "EN 1998-3": "EN 1998-3 Annex A: DL, SD, NC shown as IO, LS, CP"}.get(
+                    std, "Tables 7.3-1, 7.3-2")
+        steel = {"ASCE 41-17": "Table 9-7.1 (Errata 1), braces 9-8", "ASCE 41-13": "Table 9-6, braces 9-7"}.get(
+            str(self.steel_std.currentData()), "Tables C2.2, C3.6; braces ASCE 41-17 Table 9-8")
+        self.info.setText(f"Each member's own values, from its section, bars and gravity force. Concrete: {conc}. Steel: "
+                          f"{steel}.")
 
     def _fill_control(self):
         """The roof joints, the one DPT 1303-57 5.3.3.2.3 suggests first; an existing push's
@@ -4253,13 +4403,15 @@ class AutoHingesDialog(QtWidgets.QDialog):
         self.control.setCurrentText(cur or sugg)
         if info:
             lu = m.units.length
-            txt = (f"Suggested {sugg} ({info['x']:.4g}, {info['y']:.4g}, {info['z']:.4g} {lu}): nearest the "
-                   f"{info['how']} at ({info['cx']:.4g}, {info['cy']:.4g}) (5.3.3.2.3).")
+            where = (f"Suggested {sugg} ({info['x']:.4g}, {info['y']:.4g}, {info['z']:.4g} {lu}); the "
+                     f"{info['how']} at ({info['cx']:.4g}, {info['cy']:.4g}) (DPT 1303-57 5.3.3.2.3)")
+            txt = f"{sugg}: nearest the {info['how'].split(' (')[0]}."
             if info["tied"]:
-                txt += " As near: " + ", ".join(info["tied"]) + " (the smallest x, then y, is taken)."
+                txt += " As near: " + ", ".join(info["tied"][:3]) + (" ..." if len(info["tied"]) > 3 else "") + "."
+                where += "; of joints as near, the smallest x, then y"
             if cur and cur != sugg:
                 txt += f" The existing pushes use {cur}: kept."
-            txt += " With a penthouse, choose a joint of the main roof."
+            self.control_info.setToolTip(where + ". With a penthouse, choose a joint of the main roof.")
             self.control_info.setText(txt)
         else:
             self.control_info.setText("No roof joint: the model has no frames.")
@@ -4351,7 +4503,9 @@ class AutoHingesDialog(QtWidgets.QDialog):
                              asce_detail=self.asce_detail.currentData(), steel_factor=self.st_f.value(),
                              steel_k=self.st_k.value(), steel_link_stiffeners=self.st_stiff.value(),
                              rotations=self.rot.currentData() if self.rot.isEnabled() else "table",
-                             lc_ratio=self.rot_lc.value(), **self.brace_opts)
+                             lc_ratio=self.rot_lc.value(), results=getattr(self.doc, "results", None),
+                             steel_standard=self.steel_std.currentData(),
+                             **self.brace_opts, **self.tabs.used())
         frames = self.frames()
         m = self.doc.model
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
