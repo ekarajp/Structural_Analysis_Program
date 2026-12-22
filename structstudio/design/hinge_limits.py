@@ -44,20 +44,158 @@ INPUTS = ("P", "V", "rho", "stirrups", "beam_condition", "NUD", "ratio", "rho_t"
 INPUT_FORCES = ("P", "V", "NUD")
 
 
-def with_inputs(prop, x):
-    """The property as it is on a frame whose assignment gives ``x`` (INPUTS); itself without any, or when its values are
-    not each member's own.  They go in the working copy's table (or ``par``, parametric) as "inputs"."""
+# (22 Dec 2026, owner: Define sets the starting values - all of them) What a property by a standard sets itself in place of
+# each member's: HingeProperty.table["set"] (par["set"], parametric) - "C", "E" plastic rotations (rad), "hard" the moment
+# at C and "c" at D, E over My, "io", "ls", "cp" (rad), "rot" / "my" factors on what is not typed / on My; "neg": the same
+# keys for the negative side when it is not as the positive one.  And its table inputs (INPUTS) in table["inputs"], which
+# an assignment's own go before.
+SET_KEYS = ("C", "E", "hard", "c", "io", "ls", "cp")
+
+
+def set_side(s: Optional[dict], side: str = "pos") -> dict:
+    s = s or {}
+    return dict(s["neg"]) if side == "neg" and s.get("neg") is not None else {k: v for k, v in s.items() if k != "neg"}
+
+
+def as_set(v: Optional[Limits], s: dict) -> Limits:
+    """The Limits ``v`` of a member with what the property sets; ``v`` None: all of them set."""
+    if not s:
+        return v
+    k = float(s.get("rot", 1.0) or 1.0)
+    if v is None:
+        v = Limits(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, "")
+
+    def rot(key, x):
+        return float(s[key]) if key in s else None if x is None else x * k
+    C, E = rot("C", v.C), rot("E", v.E)
+    said = [n for n, key in (("C", "C"), ("E", "E"), ("M at C", "hard"), ("D / B", "c"), ("IO", "io"), ("LS", "ls"),
+                             ("CP", "cp")) if key in s] + ([f"rotations x {k:g}"] if k != 1.0 else [])
+    io, ls, cp = rot("io", v.io), rot("ls", v.ls), rot("cp", v.cp)
+    if not io <= ls * (1 + 1e-9) or not ls <= cp * (1 + 1e-9):
+        raise ValueError(f"IO {io:.4g}, LS {ls:.4g}, CP {cp:.4g} are out of order with what the property sets - set all three")
+    return v._replace(C=C, E=None if E is None else max(E, C), io=io, ls=ls, cp=cp,
+                      hard=float(s["hard"]) - 1.0 if "hard" in s else v.hard, c=float(s["c"]) if "c" in s else v.c,
+                      text=v.text + ("; set in the property: " + ", ".join(said) if said else ""))
+
+
+def with_set(make, s: Optional[dict]):
+    """(positive, negative) of ``make()`` with the property's ``s``; a member its standard has no row for is taken when
+    every value is set."""
+    p, n = set_side(s), set_side(s, "neg")
+    try:
+        got = make()
+    except ValueError:
+        if all(k in p for k in SET_KEYS) and all(k in n for k in SET_KEYS):
+            return as_set(None, p), as_set(None, n)
+        raise
+    return as_set(got[0], p), as_set(got[1], n)
+
+
+def en_limits(sides, s: Optional[dict]):
+    """((My, Limits) positive, negative) of EN 1998-3's two sides with the property's ``s``."""
+    from . import hinges_en1998_3 as EN
+    pp = [EN.params(v) for v in sides]
+    lim = with_set(lambda: tuple(Limits(q[0], q[1], q[2], q[3], q[4], q[5], 0.0, "EN 1998-3 Annex A") for q in pp), s)
+    return tuple((v.My * float(set_side(s, w).get("my", 1.0) or 1.0), x) for v, x, w in zip(sides, lim, ("pos", "neg")))
+
+
+def points_of(my: float, v: Limits, flat: bool = False):
+    """B to E: [(plastic rotation, moment)]."""
+    c = v.c or 0.0
+    return [(0.0, my), (v.C, my * (1.0 if flat else 1.0 + v.hard)), (v.C, my * c),
+            (max(v.E if v.E is not None else v.C, v.C), my * c)]
+
+
+CASE = "case:"  # (a force of INPUTS from an analysis: "case:" and the name of a load case or combination)
+
+
+def force_cases(model) -> list:
+    """The load cases and combinations P and V can be of: linear static ones, and their linear sums."""
+    out = [n for n, c in model.load_cases.items()
+           if getattr(c, "type", "") == "LinearStatic" and not getattr(c, "stiffness_from", None)]
+    return out + [n for n in getattr(model, "load_combinations", None) or {} if _sum_of(model, n) is not None]
+
+
+def _sum_of(model, name: str, seen=()):
+    """{linear static case: scale} of a case or a combination; None when it is not a linear sum of them."""
+    from ..model.loads import combo_kind
+    c = model.load_cases.get(name)
+    if c is not None and name not in (getattr(model, "load_combinations", None) or {}):
+        return {name: 1.0} if getattr(c, "type", "") == "LinearStatic" and not getattr(c, "stiffness_from", None) else None
+    co = (getattr(model, "load_combinations", None) or {}).get(name)
+    if co is None or combo_kind(co.type) != "linearadd" or name in seen:
+        return None
+    out = {}
+    for it in co.items:
+        if it.is_combo:
+            d = _sum_of(model, it.name, tuple(seen) + (name,))
+        else:
+            k = model.load_cases.get(it.name)
+            d = {it.name: 1.0} if k is not None and getattr(k, "type", "") == "LinearStatic" and not getattr(
+                k, "stiffness_from", None) else None
+        if d is None:
+            return None
+        for n, f in d.items():
+            out[n] = out.get(n, 0.0) + f * float(it.scale)
+    return out or None
+
+
+def case_force(model, am, frame: str, name: str, key: str, dof: str = "M3") -> float:
+    """P (compression +, of the two ends the larger compression) or V (the larger of the two ends, in the plane of
+    ``dof``) of ``frame`` under the load case or combination ``name``: model units.  One linear analysis for each."""
+    ends = getattr(am, "_case_ends", None) if am is not None else None
+    if ends is None:
+        ends = {}
+        if am is not None:
+            am._case_ends = ends
+    if (name, frame) not in ends:
+        cases = _sum_of(model, name)
+        if cases is None:
+            raise ValueError(f"{name} is not a linear static load case or a linear sum of them - pick another for P or V")
+        import copy
+        from ..engine.solvers import Engine
+        from ..mesh.mesher import build_analysis_model
+        from ..results import Results
+        m = copy.deepcopy(model)
+        m.load_cases = {n: c for n, c in m.load_cases.items() if n in cases}
+        m.load_combinations = {}
+        a = build_analysis_model(m)
+        eng = Engine(m, a)
+        r = eng.run(list(cases))
+        res = Results(m, a, r, eng)
+        for n, f in model.frames.items():
+            if n == frame or f.hinges:
+                ends[(name, n)] = sum(k * np.asarray(res.frame_end_forces(n, c), float) for c, k in cases.items())
+    F = ends[(name, frame)]
+    if key == "V":
+        return float(np.abs(F[:, 2 if dof == "M2" else 1]).max())
+    a, b = -float(F[0][0]), -float(F[1][0])  # (CSI P: tension +)
+    return max(a, b) if max(a, b) > 0 else min(a, b)
+
+
+def with_inputs(prop, x, where=None):
+    """The property as it is on a frame whose assignment gives ``x`` (INPUTS), before what the property gives for every
+    member; itself without any, or when its values are not each member's own.  They go in the working copy's table (or
+    ``par``, parametric) as "inputs".  ``where`` (model, analysis model, frame): the forces of load cases as numbers."""
     import dataclasses
-    if prop is None or not x or not own_hinge(prop):
+    if prop is None or not own_hinge(prop):
         return prop
-    g = dict(x)
-    if prop.dof.upper() in ("PARS", "PARC"):
+    own = prop.dof.upper() in ("PARS", "PARC")
+    g = {**(((prop.par if own else prop.table) or {}).get("inputs") or {}), **(x or {})}
+    if not g:
+        return prop
+    g = {k: v for k, v in g.items() if v != "auto"}  # (an assignment's "auto": the program's, not the property's)
+    if where is not None:
+        for k in INPUT_FORCES:
+            if str(g.get(k, "")).startswith(CASE):
+                g[k] = case_force(*where, g[k][len(CASE):], k, prop.dof)
+    if own:
         par, k = dict(prop.par or {}), {}
         if "LC" in g:
             k["lc_ratio"] = float(g.pop("LC"))
         if "Lb" in g:
             par["lb"] = float(g.pop("Lb"))
-        if "P" in g:
+        if "P" in g and not isinstance(g["P"], str):
             par.update(pg="typed", stiff_P=float(g["P"]))
         if "K" in g:
             k["buckling_k"] = float(g["K"])
@@ -69,9 +207,17 @@ def with_inputs(prop, x):
     return dataclasses.replace(prop, table=dict(t, inputs=g))
 
 
-def assigned(model, asg):
+def given_inputs(model, asg) -> dict:
+    """What an assignment and its property give for the table's row, the assignment's first."""
+    p = model.hinge_properties.get(asg.property)
+    return {**(((p.par or {}).get("inputs") or (p.table or {}).get("inputs") or {}) if p is not None else {}),
+            **(getattr(asg, "inputs", None) or {})}
+
+
+def assigned(model, asg, am=None, frame: str = ""):
     """The hinge property of an assignment with what was given for that frame; None when it is not defined."""
-    return with_inputs(model.hinge_properties.get(asg.property), getattr(asg, "inputs", None))
+    return with_inputs(model.hinge_properties.get(asg.property), getattr(asg, "inputs", None),
+                       (model, am, frame) if frame else None)
 
 
 def _options(inputs) -> dict:
@@ -313,14 +459,15 @@ def _of_table(model, frame, dof, table, L, P, lc, Lb, Cb, Fye, K):
     x = table.get("inputs") or {}
     K = float(x.get("K", K) or K)
     if table.get("standard") == MEMBER_SECTION:
-        return by_section_held(model, frame, dof, P, L, lc, Fye, K, bool(table.get("cap_table", True)), Lb, Cb, x)
-    return by_table(model, frame, dof, P, L, Fye, K, Lb, Cb, x)
+        return with_set(lambda: by_section_held(model, frame, dof, P, L, lc, Fye, K, bool(table.get("cap_table", True)), Lb,
+                                                Cb, x), table.get("set"))
+    return with_set(lambda: by_table(model, frame, dof, P, L, Fye, K, Lb, Cb, x), table.get("set"))
 
 
 def member_rotations(model, am, frame: str, axes, table: dict, factor: float = 1.0, K: float = 1.0):
     """({axis: Limits, of its two directions the smaller}, gravity P) of an interacting hinge."""
     L, P, _src, lc, Lb, Cb, Fye = _member(model, am, frame, table, factor)
-    return {ax: min(_of_table(model, frame, ax, table, L, P, lc, Lb, Cb, Fye, K), key=lambda v: v.cp)
+    return {ax: min(_of_table(model, frame, ax, table, L, P, lc, Lb, Cb, Fye, K), key=lambda v: (v.cp, v.C))
             for ax in axes}, P
 
 
@@ -338,7 +485,7 @@ def member_curve(model, am, frame: str, prop, dof: str, end: str = "I") -> dict:
         if par.get("pg") == "typed":
             x["P"] = float(par.get("stiff_P", 0.0) or 0.0)
         t = {"standard": MEMBER_SECTION if par.get("limits") == "section" else MEMBER_TABLE, "lv_ratio": prop.lc_ratio,
-             "lb_ratio": par.get("lb", 0.0), "cap_table": par.get("cap_table", True)}
+             "lb_ratio": par.get("lb", 0.0), "cap_table": par.get("cap_table", True), "set": par.get("set")}
     if t.get("standard") in MEMBER_STANDARDS:
         if kind not in ("M2", "M3"):
             x.setdefault("K", float(getattr(prop, "buckling_k", 1.0) or 1.0))
@@ -346,9 +493,11 @@ def member_curve(model, am, frame: str, prop, dof: str, end: str = "I") -> dict:
         a, b, P, _src = member_hinge(model, am, frame, end, dof, t, prop.yield_factor)
         up = (a[1].hard, b[1].hard)
         if kind not in ("M2", "M3"):  # (one set for both directions: the smaller; the strength's rise: parametric only)
-            low = min((a[1], b[1]), key=lambda v: v.cp)
+            low = min((a[1], b[1]), key=lambda v: (v.cp, v.C))
             a, b, up = (a[0], low), (b[0], low), (0.0, 0.0)
-            if kind in ("PARS", "PARC") and par.get("curve") == "trilinear":  # (elastic - perfectly plastic: flat)
+            if "hard" in (t.get("set") or {}):
+                up = (low.hard, low.hard)
+            if kind in ("PARS", "PARC") and (par.get("curve") == "trilinear" or "hard" in (par.get("set") or {})):  # (elastic - perfectly plastic: flat)
                 other, _P = member_rotations(model, am, frame, ("M2", "M3"), t, prop.yield_factor)
                 up = (min(v.hard for v in other.values()),) * 2
         rows = [(my, (v.C, v.E if v.E is not None else v.C, v.c or 0.0), (v.io, v.ls, v.cp), h)
@@ -359,7 +508,7 @@ def member_curve(model, am, frame: str, prop, dof: str, end: str = "I") -> dict:
         from .interaction import column_section
         used = {}
         sides = EN.member_hinge(model, frame, end, dof, t)
-        rows = [(v.My, EN.params(v)[:3], EN.params(v)[3:], 0.0) for v in sides]
+        rows = [(my, (v.C, v.E, v.c or 0.0), (v.io, v.ls, v.cp), v.hard) for my, v in en_limits(sides, t.get("set"))]
         cs = column_section(model, frame) if t.get("member") == "column" else None
         P, text = (float(t.get("p_ratio", 0.0)) * cs.Ag * cs.fc if cs is not None else 0.0), "EN 1998-3 Annex A"
     out = {"P": P, "text": text, "used": used}
@@ -499,4 +648,5 @@ def member_hinge(model, am, frame: str, end: str, dof: str, table: dict, factor:
         else:
             cs = column_section(model, frame)
             my = member_yield(model, frame, dof, end, {"member": "column", "p_ratio": P / (cs.Ag * cs.fc)})
-    return (my[0], lim[0]), (my[1], lim[1]), P, src
+    f = [float(set_side(table.get("set"), w).get("my", 1.0) or 1.0) for w in ("pos", "neg")]
+    return (my[0] * f[0], lim[0]), (my[1] * f[1], lim[1]), P, src

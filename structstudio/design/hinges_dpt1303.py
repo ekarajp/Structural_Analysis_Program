@@ -315,13 +315,18 @@ def generated_hinges(model) -> List[dict]:
     fM = model.units.factor("moment")
     for fname, fr in model.frames.items():
         for k, asg in enumerate(fr.hinges):
-            hp = assigned(model, asg)
+            try:
+                hp, bad = assigned(model, asg, cache, fname), None
+            except ValueError as exc:
+                hp, bad = assigned(model, asg), str(exc)
             if hp is None or not getattr(hp, "yield_from_member", False):
                 continue
             end = "I" if asg.relative_distance <= 0.5 else "J"
             row = {"frame": fname, "property": hp.name, "name": f"{fname}H{k + 1}", "place": asg.relative_distance,
                    "dof": hp.dof}
             try:
+                if bad:
+                    raise ValueError(bad)
                 if (hp.table or {}).get("standard") in MEMBER_STANDARDS:
                     from .hinge_limits import member_hinge
                     (mp, lp), (mn, ln), P, _src = member_hinge(model, cache, fname, end, hp.dof, hp.table,

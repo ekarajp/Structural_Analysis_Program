@@ -878,8 +878,12 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   property, or Auto (Auto Hinges for the frames picked). Auto Hinges: a standard for concrete and one for steel. With the
   first of each and no input changed the hinges are shared properties that follow the model (`AutoOptions.is_plain`); else
   one for each member end. A property the user has changed is kept: the new one gets a number.
-- Define holds the rule, Assign what is of the member (owner, 22 Dec 2026). A property by a standard shows the shape of its
-  curve and its tables, no member's number. Assign > Frame > Hinges > Values: the curve on each frame picked
+- Define sets the starting values, all of them, Assign what is of the member (owner, 22 Dec 2026). A property by a standard
+  shows no member's number; every value of it is the standard's (empty) or typed for all: C, E, D / B, IO, LS, CP and the
+  strength at C (+ and - alike or apart), factors on My and on the rotations (`table["set"]` / `par["set"]`:
+  `hinge_limits.as_set`, `with_set`), and its table's inputs (`table["inputs"]` / `par["inputs"]`). Order: the assignment's
+  ("auto": the program's again), the property's, the program's. P, NUD, V also of a linear static case or a linear sum of
+  them ("case:NAME", `hinge_limits.case_force`). Assign > Frame > Hinges > Values: the curve on each frame picked
   (`hinge_limits.member_curve`: the one the analysis builds, tested against it) and what goes into its table row, the
   program's or typed for the frames picked - kept in `FrameHingeAssignment.inputs` (`hinge_limits.INPUTS`: P for all; V, rho,
   stirrups, condition of beams; NUD, VyE / VCol0E, rho_t, s / d, hoops, development of columns; K, Lb of steel; LC), never in

@@ -378,6 +378,11 @@ class HingeProperty:
 
     def convert_units(self, src, dst) -> "HingeProperty":
         out = self._convert_points(src, dst)
+        for name in ("table", "par"):  # (forces typed for the standard's table row: design.hinge_limits.INPUTS)
+            d = getattr(out, name) or {}
+            if d.get("inputs"):
+                out = dataclasses.replace(out, **{name: dict(d, inputs={
+                    k: _conv(v, "force", src, dst) if k in ("P", "V", "NUD") and not isinstance(v, str) else v for k, v in d["inputs"].items()})})
         return dataclasses.replace(out, hinge_length=_conv(self.hinge_length, "length", src, dst),
                                    pm_p_ref=_conv(self.pm_p_ref, "force", src, dst),
                                    curve_length_abs=_conv(self.curve_length_abs, "length", src, dst))
@@ -456,7 +461,7 @@ class FrameHingeAssignment:
 
     def convert_units(self, src, dst) -> "FrameHingeAssignment":
         out = convert_tagged(self, src, dst)
-        return dataclasses.replace(out, inputs={k: _conv(v, "force", src, dst) if k in ("P", "V", "NUD") else v
+        return dataclasses.replace(out, inputs={k: _conv(v, "force", src, dst) if k in ("P", "V", "NUD") and not isinstance(v, str) else v
                                                 for k, v in (self.inputs or {}).items()})
 
 

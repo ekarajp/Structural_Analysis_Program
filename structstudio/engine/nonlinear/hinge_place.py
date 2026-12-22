@@ -290,9 +290,15 @@ def generated(model, am, asm) -> List[dict]:
         if not fr.hinges:
             continue
         for t in targets(model, am, name):
-            prop = assigned(model, fr.hinges[t["index"]])
+            bad = None
+            try:
+                prop = assigned(model, fr.hinges[t["index"]], am, name)
+            except ValueError as exc:
+                prop, bad = assigned(model, fr.hinges[t["index"]]), str(exc)
             row = dict(t, dof=getattr(prop, "dof", "?"), used=None, error=None, note="")
-            if prop is None:
+            if bad:
+                row["error"] = bad
+            elif prop is None:
                 row["error"] = "the hinge property is not defined"
             elif fr.nonlinear:
                 row["note"] = "a fiber member: concentrated hinges not used"
@@ -415,7 +421,10 @@ def compare(model, am, asm) -> List[dict]:
     U = model.units
     out, done = [], {}
     for row in generated(model, am, asm):
-        prop = HL.assigned(model, model.frames[row["frame"]].hinges[row["index"]])
+        if row["error"] and any(str(v).startswith(HL.CASE) for v in HL.given_inputs(
+                model, model.frames[row["frame"]].hinges[row["index"]]).values()):
+            continue
+        prop = HL.assigned(model, model.frames[row["frame"]].hinges[row["index"]], am, row["frame"])
         dof = str(row["dof"]).upper()
         axes = [dof] if dof in ("M2", "M3") else [x for x in ("M2", "M3") if x in dof] or \
             (["M2", "M3"] if dof in ("PARS", "PARC", "PMM", "IPMM") else [])

@@ -368,7 +368,10 @@ class NonlinearBuilder:
             if self.model.hinge_properties.get(asg.property) is None:
                 raise ModelError("UNKNOWN_HINGE", f"Frame {name}: hinge property {asg.property!r} is not defined")
         for t in targets(self.model, self.am, name):
-            prop = assigned(self.model, fr.hinges[t["index"]])
+            try:
+                prop = assigned(self.model, fr.hinges[t["index"]], self.am, name)
+            except ValueError as exc:
+                raise ModelError("HINGE_LIMITS", f"Frame {name}: hinge {fr.hinges[t['index']].property}: {exc}") from None
             if t["problem"]:
                 self.warnings.append(f"Frame {name}: hinge {t['name']} ({prop.name}): {t['problem']} - put at "
                                      f"{'the I end' if t['rd'] <= 0.5 else 'the J end'} of its clear length")
@@ -496,7 +499,7 @@ class NonlinearBuilder:
                 if acc_n is None and pts_n is not None and acc is not None and sf_dn != sf_d:
                     acc_n = tuple(a * sf_dn for a in prop.acceptance)
         if brittle is None and not prop.auto and getattr(prop, "yield_from_member", False):
-            from ...design.hinges_dpt1303 import MEMBER_STANDARDS, member_based, table_points
+            from ...design.hinges_dpt1303 import MEMBER_STANDARDS, member_based
             if (prop.table or {}).get("standard") in MEMBER_STANDARDS:
                 # (22 Dec 2026) this member's own values: a table for its material, or its section's analysis
                 from ...design import hinge_limits as HL
@@ -527,10 +530,10 @@ class NonlinearBuilder:
                     sp, sn = EN.member_hinge(self.model, frame_obj.name, "I" if rd <= 0.5 else "J", dof, prop.table)
                 except ValueError as exc:
                     raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: {exc}") from None
-                pp, pn = EN.params(sp), EN.params(sn)
-                pts = [(d, f * sp.My) for d, f in table_points(pp)]
-                pts_n = [(d, f * sn.My) for d, f in table_points(pn)]
-                acc, acc_n = tuple(pp[3:6]), tuple(pn[3:6])
+                from ...design.hinge_limits import en_limits, points_of
+                (sf_f, lp_), (sf_fn, ln_) = en_limits((sp, sn), prop.table.get("set"))
+                pts, pts_n = points_of(sf_f, lp_), points_of(sf_fn, ln_)
+                acc, acc_n = tuple(lp_[3:6]), tuple(ln_[3:6])
         no_drop = brittle is None and frame_obj is not None and getattr(frame_obj, "hinge_no_drop", False)
         if no_drop:  # (Hinge Overwrites: the strength never falls)
             pts, pts_n = (None if side is None else held_up(side) for side in (pts, pts_n))
@@ -777,7 +780,7 @@ class NonlinearBuilder:
                   for c in prop.pm_curves]
         if own is not None:
             curves = [{"P": 0.0, "angle": a, "acceptance": tuple(own[ax][3:6]),
-                       "points": [(0.0, 1.0), (own[ax].C, 1.0), (own[ax].C, own[ax].c),
+                       "points": [(0.0, 1.0), (own[ax].C, 1.0 + own[ax].hard if "hard" in (prop.table.get("set") or {}) else 1.0), (own[ax].C, own[ax].c),
                                   (max(own[ax].E, own[ax].C), own[ax].c)]}
                       for a, ax in ((0.0, "M2"), (90.0, "M3"), (180.0, "M2"), (270.0, "M3")) if ax in own]
         if not curves:
@@ -1013,11 +1016,13 @@ class NonlinearBuilder:
             ax = ""
             for ax in ("M2", "M3"):
                 if how == "table":
-                    r = HL.by_table(self.model, f, ax, Pg, Lm, Fye, K, lb * Lm, Cb, par.get("inputs"))
+                    r = HL.with_set(lambda: HL.by_table(self.model, f, ax, Pg, Lm, Fye, K, lb * Lm, Cb, par.get("inputs")),
+                                    par.get("set"))
                 else:
-                    r = HL.by_section_held(self.model, f, ax, Pg, Lm, lc, Fye, K, bool(par.get("cap_table", True)),
-                                           lb * Lm, Cb, par.get("inputs"))
-                got[ax] = min(r, key=lambda v: v.cp)  # (one set for both directions: the smaller)
+                    r = HL.with_set(lambda: HL.by_section_held(
+                        self.model, f, ax, Pg, Lm, lc, Fye, K, bool(par.get("cap_table", True)), lb * Lm, Cb,
+                        par.get("inputs")), par.get("set"))
+                got[ax] = min(r, key=lambda v: (v.cp, v.C))  # (one set for both directions: the smaller)
                 texts[ax] = got[ax].text
                 if got[ax].warn:
                     self._warn_once(f"Hinge {name} (frame {f}): rotations from the section - {got[ax].warn}")
@@ -1037,9 +1042,12 @@ class NonlinearBuilder:
         par["dB_bend"] = min(a.c, b.c)
         par["dB_axial"] = 1.0  # (c is of the moment at the member's P; the axial load is carried up to b)
         par["u"] = 1.0 + min(a.hard, b.hard)
+        if "hard" in (par.get("set") or {}):  # (a strength at C set in the property: a rise to it)
+            par["curve"] = "trilinear"
         par["cap"], par["cap_dep"] = "independent", []
         par["io"], par["ls"], par["cp"] = (x / dsf["M3"] for x in (b.io, b.ls, b.cp))
-        par["ratio2"] = min((x / dsf["M2"]) / (y / dsf["M3"]) for x, y in ((a.io, b.io), (a.ls, b.ls), (a.cp, b.cp)))
+        par["ratio2"] = min(((x / dsf["M2"]) / (y / dsf["M3"]) for x, y in ((a.io, b.io), (a.ls, b.ls), (a.cp, b.cp))
+                             if y > 0), default=1.0)
         return texts
 
     def _concrete_yield_deformations(self, prop, frame_obj, sf, Lm, Pg) -> dict:

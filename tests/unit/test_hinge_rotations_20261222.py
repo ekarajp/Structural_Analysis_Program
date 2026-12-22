@@ -393,7 +393,9 @@ def test_the_form(app):
     try:
         assert not w.w["c3"].isEnabled() and not w.w["pg"].isEnabled() and not w.lc.isEnabled()
         w.w["limits"].setCurrentIndex(w.w["limits"].findData("table"))
-        assert w.w["cp"].text() == "from table" and w.w["e3"].text() == "from table" and w.w["pg"].isEnabled()
+        assert w.w["cp"].text() == "from table" and w.w["e3"].text() == "from table"
+        # (22 Dec 2026, changed on purpose - owner: Define sets the starting values) P is one of the table's inputs
+        assert not w.w["pg"].isEnabled() and not w.shape.boxes["steel"].isHidden() and "P" in w.shape.rows
         assert w.w["loss"].currentData() == "independent" and not w.w["loss"].isEnabled() and not w.cap.isEnabled()
         w.w["limits"].setCurrentIndex(w.w["limits"].findData("section"))
         assert w.w["cp"].text() == "from section" and w.lc.isEnabled()

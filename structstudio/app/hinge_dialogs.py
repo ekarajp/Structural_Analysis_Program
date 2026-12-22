@@ -264,32 +264,222 @@ def shape_of(standard: str, material: str):
     in Assign > Frame > Hinges > Values."""
     up = 1.15 if material == "steel" or standard == HD.MEMBER_SECTION else 1.0
     if standard.startswith("EN"):
-        return [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (1.0, 0.0)], (0.0, 0.72, 1.0), "EN 1998-3 Annex A: DL, SD, NC"
+        return [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (1.0, 0.0)], (0.0, 0.6, 1.0), "EN 1998-3 Annex A: DL, SD, NC"
     text = "ACI section, Priestley et al. 2007" if standard == HD.MEMBER_SECTION and material != "steel" else \
         "Priestley et al. 2007" if standard == HD.MEMBER_SECTION else \
         "AISC 342-22 Tables C2.2, C3.6" if material == "steel" else \
         "ASCE 41-17 Tables 10-7, 10-8, 10-9" if material == "concrete" else ""
-    return [(0.0, 1.0), (1.0, up), (1.0, 0.3), (1.8, 0.3)], (0.25, 0.5, 0.75), text
+    return [(0.0, 1.0), (1.0, up), (1.0, 0.3), (1.8, 0.3)], (0.22, 0.45, 0.68), text
 
 
-class RuleShape(QtWidgets.QWidget):
-    """(22 Dec 2026, owner: Define is the rule, a member's numbers are seen in Assign) the shape a standard gives, and its
-    tables."""
+def _list_cases(rows, model):
+    """The load cases and combinations P and V can be taken from, in their boxes."""
+    from ..design.hinge_limits import INPUT_FORCES, force_cases
+    names = force_cases(model)
+    for k in INPUT_FORCES:
+        rows[k].cases(names)
 
-    def __init__(self, parent=None):
+
+def hinge_uses(p: HingeProperty, model) -> List[str]:
+    """What a property by a standard is for, of concrete: "beam", "column" - the frames it is on, else by its type."""
+    on = {f.type for f in model.frames.values() if any(h.property == p.name for h in f.hinges or ())}
+    got = [u for u, t in (("beam", "Beam"), ("column", "Column")) if t in on]
+    return got or (["beam"] if p.dof == "M3" and not p.pm_interaction else ["column"])
+
+
+class _RuleCells(QtWidgets.QStyledItemDelegate):
+    """An empty cell reads "standard" in grey: the value is the standard's."""
+
+    def initStyleOption(self, option, index):  # noqa: N802 (Qt)
+        super().initStyleOption(option, index)
+        if index.column() and not index.data() and index.flags() & QtCore.Qt.ItemIsEditable:
+            option.text = "standard"
+            option.palette.setColor(QtGui.QPalette.Text, QtGui.QColor(140, 140, 140))
+
+
+class RuleValues(QtWidgets.QWidget):
+    """(22 Dec 2026, owner: Define sets the starting values, all of them) A property by a standard: its curve B to E and IO,
+    LS, CP - each the standard's or typed, + and - alike or apart -, scale factors, and the inputs of its table - each
+    member's own or typed for all.  Kept as HingeProperty.table's "set" and "inputs" (design.hinge_limits)."""
+
+    changed = QtCore.Signal()
+    CELLS = {(1, 0): "hard", (1, 1): "C", (2, 0): "c", (3, 1): "E", (4, 1): "io", (5, 1): "ls", (6, 1): "cp"}
+    SHOWN = {(0, 0): "1", (0, 1): "0", (2, 1): "as C", (3, 0): "as D"}
+
+    def __init__(self, model, my: bool = True, sides: bool = True, parent=None):
+        """``my``: a factor on My too; ``sides``: the negative side can have its own."""
         super().__init__(parent)
+        units = model.units
+        self.units, self._my, self._sides, self._loading = units, my, sides, False
+        self._what = ("", "", "M", ("beam",))
         v = QtWidgets.QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        self.plot = XYPlot(min_size=(330, 190))
+        gb = QtWidgets.QGroupBox("Backbone curve and acceptance criteria")
+        g = QtWidgets.QGridLayout(gb)
+        g.setContentsMargins(6, 4, 6, 4)
+        self.tab = QtWidgets.QTableWidget(7, 5)
+        self.tab.setItemDelegate(_RuleCells(self.tab))
+        self.tab.verticalHeader().setVisible(False)
+        self.tab.verticalHeader().setDefaultSectionSize(21)
+        self.tab.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.tab.setToolTip("Empty: the standard's. Type a number to set it for every member; clear it to go back")
+        for r, n in enumerate(list(POINT_NAMES) + ["IO", "LS", "CP"]):
+            it = QtWidgets.QTableWidgetItem(n)
+            it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+            self.tab.setItem(r, 0, it)
+            for side in (0, 1):
+                for c in (0, 1):
+                    it = QtWidgets.QTableWidgetItem("" if (r, c) in self.CELLS else self.SHOWN.get((r, c), ""))
+                    if (r, c) not in self.CELLS:
+                        it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
+                        it.setForeground(QtGui.QColor(120, 120, 120))
+                    self.tab.setItem(r, 1 + 2 * side + c, it)
+        self.tab.setFixedHeight(self.tab.horizontalHeader().sizeHint().height() + 7 * 21 + 6)
+        g.addWidget(self.tab, 0, 0, QtCore.Qt.AlignTop)
+        self.tab.setMinimumWidth(255)
+        self.plot = XYPlot(min_size=(250, 175))
         self.plot.schematic = True
+        g.addWidget(self.plot, 0, 1)
+        self.sym = QtWidgets.QCheckBox("Same values both sides")
+        self.sym.setChecked(True)
+        self.sym.setVisible(sides)
         self.text = QtWidgets.QLabel("")
-        v.addWidget(self.plot, 1)
-        v.addWidget(self.text)
+        g.addWidget(self.sym, 1, 0)
+        g.addWidget(self.text, 1, 1)
+        g.setColumnStretch(0, 3)
+        g.setColumnStretch(1, 2)
+        v.addWidget(gb)
+        gs = self.scales = QtWidgets.QGroupBox("Scale factors")
+        h = QtWidgets.QGridLayout(gs)
+        h.setContentsMargins(6, 4, 6, 4)
+        self.f = {}
+        self._heads = [QtWidgets.QLabel("Positive"), QtWidgets.QLabel("Negative")]
+        h.addWidget(self._heads[0], 0, 1)
+        h.addWidget(self._heads[1], 0, 2)
+        for r, (k, lab, tip) in enumerate((("my", "Yield moment My x", "On My of each member"),
+                                           ("rot", "Rotations x", "On the standard's rotations and IO, LS, CP (not on typed "
+                                                                  "ones)")), start=1):
+            lw = QtWidgets.QLabel(lab)
+            h.addWidget(lw, r, 0)
+            for c, side in ((1, "pos"), (2, "neg")):
+                w = self.f[(k, side)] = _dspin(0.01, 100.0, 3, tip, width=90)
+                w.setValue(1.0)
+                w.valueChanged.connect(self._edited)
+                h.addWidget(w, r, c)
+            if k == "my" and not my:
+                for w in (lw, self.f[(k, "pos")], self.f[(k, "neg")]):
+                    w.hide()
+        h.setColumnStretch(3, 1)
+        v.addWidget(gs)
+        self.boxes, self.rows = {}, {}
+        for use, title in (("beam", "Table inputs, beams"), ("column", "Table inputs, columns"), ("steel", "Table inputs")):
+            b = self.boxes[use] = QtWidgets.QGroupBox(title)
+            bg = QtWidgets.QGridLayout(b)
+            bg.setContentsMargins(6, 4, 6, 4)
+            bg.setVerticalSpacing(3)
+            for n, (key, lab, choices, tip, _who) in enumerate(self._inputs(use)):
+                ch = [("Each member's" if t == "Program" else t, d) for t, d in choices] if choices else (
+                    ("Each member's", None), ("Typed", "typed"))
+                w = _Input(key, choices and ch, tip)
+                if not choices:
+                    w._auto = w._first = "Each member's"
+                    w.how.setItemText(0, w._auto)
+                w.changed.connect(self._edited)
+                self.rows[key] = w
+                bg.addWidget(QtWidgets.QLabel(lab.format(f=(_du() or units).label("force"))), n // 2, 2 * (n % 2))
+                bg.addWidget(w, n // 2, 2 * (n % 2) + 1)
+            bg.setColumnStretch(1, 1)
+            bg.setColumnStretch(3, 1)
+            v.addWidget(b)
+        _list_cases(self.rows, model)
+        v.addStretch(1)
+        self.tab.itemChanged.connect(self._edited)
+        self.sym.toggled.connect(self._edited)
 
-    def show_for(self, standard: str, material: str, moment: str = "M"):
+    @staticmethod
+    def _inputs(use):  # (LC / L and Lb / L: fields of the property's own windows)
+        return [x for x in MEMBER_INPUTS if use in x[4] and x[0] not in ("LC", "Lb")]
+
+    def _k(self, key) -> float:
+        """(display units) / (model units)."""
+        from ..design.hinge_limits import INPUT_FORCES
+        du = _du()
+        return self.units.factor("force") / du.factor("force") if du and key in INPUT_FORCES else 1.0
+
+    def load(self, set_: Optional[dict], inputs: Optional[dict]):
+        self._loading = True
+        s_, neg = dict(set_ or {}), (set_ or {}).get("neg")
+        for side, d in ((0, s_), (1, neg if neg is not None else s_)):
+            for (r, c), key in self.CELLS.items():
+                self.tab.item(r, 1 + 2 * side + c).setText(_num(d[key], ".6g") if key in d else "")
+            for k in ("my", "rot"):
+                self.f[(k, ("pos", "neg")[side])].setValue(float(d.get(k, 1.0) or 1.0))
+        self.sym.setChecked(neg is None)
+        for key, w in self.rows.items():
+            w.set((inputs or {}).get(key), None, self._k(key))
+        self._loading = False
+        self._show()
+
+    def values(self):
+        """(set, inputs) as typed."""
+        def side(n):
+            d = {}
+            for (r, c), key in self.CELLS.items():
+                try:
+                    d[key] = float(self.tab.item(r, 1 + 2 * n + c).text())
+                except ValueError:
+                    pass
+            for k in ("my", "rot"):
+                x = self.f[(k, ("pos", "neg")[n])].value()
+                if x != 1.0 and (k != "my" or self._my):
+                    d[k] = x
+            return d
+        out = side(0)
+        if not self.sym.isChecked():
+            out["neg"] = side(1)
+        return out, {k: w.value() for k, w in self.rows.items() if w.value() is not None}
+
+    def problem(self) -> str:
+        """What cannot be: IO, LS, CP or C, E out of order; "" when all is well."""
+        s_, _x = self.values()
+        for d, n in ((s_, ""), (s_.get("neg") or {}, " (negative side)")):
+            for a, b in (("io", "ls"), ("ls", "cp"), ("io", "cp"), ("C", "E")):
+                if a in d and b in d and d[a] > d[b]:
+                    return f"{a.upper()} is over {b.upper()}{n}."
+            if any(d.get(k, 0.0) < 0 for k in ("C", "E", "io", "ls", "cp", "c", "hard")):
+                return f"No value under 0{n}."
+        return ""
+
+    def show_for(self, standard: str, material: str, moment: str = "M", uses: Sequence[str] = ("beam",)):
+        self._what = (standard, material, moment, tuple(uses))
+        self._show()
+
+    def _edited(self, *_):
+        if self._loading:
+            return
+        self._show()
+        self.changed.emit()
+
+    def _show(self):
+        standard, material, moment, uses = self._what
+        two = self._sides and not self.sym.isChecked()
+        self.tab.setHorizontalHeaderLabels(["Point"] + (["M+ / My", "Rot.+ rad", "M- / My", "Rot.- rad"] if two else
+                                                        ["M / My", "Rotation (rad)", "", ""]))
+        self.tab.setMinimumWidth(420 if two else 255)
+        for c in (3, 4):
+            self.tab.setColumnHidden(c, not two)
+        self._heads[0].setVisible(two)
+        self._heads[1].setVisible(two)
+        self.f[("my", "neg")].setVisible(two and self._my)
+        self.f[("rot", "neg")].setVisible(two)
+        member = standard in HD.MEMBER_STANDARDS  # (EN 1998-3 has its own group of inputs)
+        for use, b in self.boxes.items():
+            b.setVisible(member and self._inputs_on(use, material, uses))
         draw_shape(self.plot, standard, material, moment)
-        t = shape_of(standard, material)[2]
-        self.text.setText((t + ".  " if t else "") + "Values: Assign > Frame > Hinges")
+        self.text.setText(shape_of(standard, material)[2])
+
+    def _inputs_on(self, use, material, uses):
+        return use == "steel" if material == "steel" else use != "steel" and use in uses
 
 
 def draw_shape(plot, standard: str, material: str, moment: str = "M"):
@@ -318,16 +508,44 @@ class _Input(QtWidgets.QWidget):
         self.edit = None
         for text, data in choices or (("Program", None), ("Typed", "typed")):
             self.how.addItem(text, data)
-        self._auto = self.how.itemText(0)
+        self._auto = self._first = self.how.itemText(0)
         h.addWidget(self.how, 1)
         if not choices:
             self.edit = QtWidgets.QLineEdit()
             self.edit.setMaximumWidth(110)
+            self.edit.setMinimumWidth(60)
             h.addWidget(self.edit)
             self.edit.editingFinished.connect(self._typed)
         self.setToolTip(tip)
         self.how.currentIndexChanged.connect(self._picked)
         self._program = ""
+
+    def cases(self, names):
+        """The load cases and combinations the force can be of, listed after "Typed"."""
+        cur = self.how.currentData()
+        self.how.blockSignals(True)
+        while self.how.count() > 2:
+            self.how.removeItem(2)
+        for n in names:
+            self.how.addItem(str(n), f"case:{n}")
+        self.how.setCurrentIndex(max(self.how.findData(cur), 0) if cur is not None else 0)
+        self.how.blockSignals(False)
+
+    def over(self, given):
+        """What the property gives for every member (None: nothing): the first choice then, the program's the last."""
+        k = self.how.findData("auto")
+        self.how.blockSignals(True)
+        if given is None:
+            if k >= 0:
+                self.how.removeItem(k)
+            self._first = self._auto
+        else:
+            if k < 0:
+                self.how.addItem(self._auto, "auto")
+            word = self.how.itemText(self.how.findData(given)) if self.how.findData(given) > 0 else ""
+            self._first = f"Property: {word}" if word else "Property"
+        self.how.setItemText(0, self._first)
+        self.how.blockSignals(False)
 
     def set(self, value, program, factor: float = 1.0):
         """``value`` given (None: the program's), ``program`` what went into the row: a number, two, a word or None."""
@@ -336,22 +554,26 @@ class _Input(QtWidgets.QWidget):
         if self.edit is None:
             self.how.setCurrentIndex(max(self.how.findData(value), 0) if value is not None else 0)
             word = next((self.how.itemText(i) for i in range(1, self.how.count()) if self.how.itemData(i) == program), "") \
-                if value is None else ""
-            self.how.setItemText(0, f"{self._auto}: {word.lower()}" if word else self._auto)
+                if value is None and self._first == self._auto else ""
+            self.how.setItemText(0, f"{self._auto}: {word.lower()}" if word else self._first)
         else:
             two = program if isinstance(program, tuple) else (program,)
             said = [_num(x * factor) for x in two if x is not None]
             self._program = said[0] if said else ""
-            self.how.setCurrentIndex(0 if value is None else 1)
-            self.edit.setText(_num(float(value) * factor, ".6g") if value is not None else " / ".join(dict.fromkeys(said)))
-            self.edit.setReadOnly(value is None)
-            self.edit.setEnabled(value is not None)
+            case = isinstance(value, str)
+            if case and self.how.findData(value) < 0:  # (not in the model any more: said by the analysis)
+                self.how.addItem(value[len("case:"):], value)
+            self.how.setCurrentIndex(0 if value is None else self.how.findData(value) if case else 1)
+            typed = value is not None and not case
+            self.edit.setText(_num(float(value) * factor, ".6g") if typed else " / ".join(dict.fromkeys(said)))
+            self.edit.setReadOnly(not typed)
+            self.edit.setEnabled(typed)
         self.how.blockSignals(False)
 
     def value(self):
         """What is given, None the program's."""
         d = self.how.currentData()
-        if d is None or self.edit is None:
+        if d is None or self.edit is None or d != "typed":
             return d
         try:
             return float(self.edit.text().replace(",", "")) / self.factor
@@ -359,8 +581,11 @@ class _Input(QtWidgets.QWidget):
             return None
 
     def _picked(self, *_):
-        if self.edit is not None and self.how.currentIndex() == 1:
-            self.edit.setText(self._program or "0")  # (from the program's)
+        if self.edit is not None:
+            on = self.how.currentIndex() == 1
+            self.edit.setText((self.edit.text().split(" / ")[0] or self._program or "0") if on else "")  # (from the one shown)
+            self.edit.setReadOnly(not on)
+            self.edit.setEnabled(on)
         self.changed.emit()
 
     def _typed(self):
@@ -483,6 +708,7 @@ class MemberCurve(QtWidgets.QWidget):
             self.frame.blockSignals(False)
         self.axis.setVisible(p.is_interacting and p.dof not in ("P-M2", "P-M3"))
         self.own = HL_own(p)
+        _list_cases(self.rows, self.doc.model)
         self.inputs = dict(inputs or {}) if self.own else {}
         self.box.setVisible(self.own)
         self.typed.setVisible(p.dof not in ("PARS", "PARC"))
@@ -528,9 +754,11 @@ class MemberCurve(QtWidgets.QWidget):
                     Lb=(self.p.par or {}).get("lb", 0.0) if par else t.get("lb_ratio", 0.0))
         U = self.doc.model.units
         from ..design.hinge_limits import INPUT_FORCES
+        mine = (self.p.par if par else t).get("inputs") or {}
         for k, w in self.rows.items():
             v = self.inputs.get(k)
-            x = used.get(k)
+            x = used.get(k, mine.get(k) if k not in INPUT_FORCES else None)
+            w.over(mine.get(k))
             if k in INPUT_FORCES:  # (used: N; kept: model units; shown: display units)
                 w.set(v, x if x is None else x / U.factor("force"), self._shown_force())
             else:
@@ -586,7 +814,7 @@ class MemberCurve(QtWidgets.QWidget):
         am = self.doc.analysis_mesh() if hasattr(self.doc, "analysis_mesh") else None
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
-            d = self.data = member_curve(self.doc.model, am, f, with_inputs(p, self.inputs), self.dof())
+            d = self.data = member_curve(self.doc.model, am, f, with_inputs(p, self.inputs, (self.doc.model, am, f)), self.dof())
         except Exception as exc:  # noqa: BLE001 (what the member lacks)
             self.plot.set_data([], message=f"{f}: {exc}")
             return
@@ -928,8 +1156,9 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         dl.setColumnStretch(0, 3)
         dl.setColumnStretch(1, 2)
         cleft.addWidget(dg)
-        self.shape = RuleShape()  # (in its place with values worked out for each member)
+        self.shape = RuleValues(doc.model)  # (in its place with values worked out for each member)
         cleft.addWidget(self.shape, 1)
+        self.shape.changed.connect(self._changed)
         # ---- Scaling (Positive / Negative)
         sg = self.sfgroup = QtWidgets.QGroupBox("Scale factors")
         sl = QtWidgets.QGridLayout(sg)
@@ -1299,7 +1528,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
         """The window's size: small with nothing to type but a few numbers (each member's own values)."""
         self.layout().activate()
         ms = self.minimumSizeHint()
-        w, h = (1150, 660) if self.single is None else (720, 0) if self._own() else \
+        w, h = (1150, 660) if self.single is None else (900, 0) if self._own() else \
             (560, 0) if self.dof.currentText() in ("PMM", "FPM3") or self.b_brittle.isChecked() else (900, 0)
         self.resize(max(w, ms.width()), max(h, ms.height()))
 
@@ -1424,9 +1653,14 @@ class HingePropertiesDialog(QtWidgets.QDialog):
                 "detailing": self.t_detail.isChecked(), "expression": self.t_expr.currentData(),
                 "av": self.t_av.value(), "lv_ratio": self.t_lv.value(),
                 "lb_ratio": self.t_lb.value(), "cap_table": self.t_cap.isChecked()}
+        if HD.member_based(t):  # (what the property sets itself, and the inputs typed for every member)
+            for k, x in zip(("set", "inputs"), self.shape.values()):
+                if x and (k == "set" or t["standard"] in HD.MEMBER_STANDARDS):
+                    t[k] = x
         return t
 
     def _set_table(self, tb: dict):
+        self.shape.load((tb or {}).get("set"), (tb or {}).get("inputs"))
         t = dict(HD.TABLE_DEFAULTS)
         t.update(tb or {})
         for c, k in ((self.t_member, "member"), (self.t_mode, "mode"), (self.t_primary, "primary"),
@@ -2050,7 +2284,7 @@ class HingePropertiesDialog(QtWidgets.QDialog):
             return
         p = self.props[self.current]
         if member_valued(p) and getattr(p, "behavior", "ductile") != "brittle":
-            self.shape.show_for(p.table["standard"], self.material, p.dof)
+            self.shape.show_for(p.table["standard"], self.material, p.dof, hinge_uses(p, self.doc.model))
             return
         if p.is_pmm:
             src = p.fiber_section or "the member's section and bars"
@@ -2143,6 +2377,9 @@ class HingePropertiesDialog(QtWidgets.QDialog):
 
     def accept(self):
         if self.single is not None and not rename_ok(self, self.single, self.props):
+            return
+        if self._own() and self.shape.problem():
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), self.shape.problem())
             return
         self._store()
         if self.single is not None:  # (the list window stores the model)
@@ -2549,7 +2786,8 @@ class InteractingHingeDialog(QtWidgets.QDialog):
         cl = QtWidgets.QGridLayout(self.curve_box)
         cl.setContentsMargins(0, 0, 0, 0)
         gv.addWidget(self.curve_box, 1)
-        self.shape = RuleShape()
+        self.shape = RuleValues(doc.model, my=False, sides=False)
+        self.shape.load((p.table or {}).get("set"), (p.table or {}).get("inputs"))
         gv.addWidget(self.shape, 1)
         self.ratios = QtWidgets.QWidget()
         rl = QtWidgets.QHBoxLayout(self.ratios)
@@ -2701,7 +2939,7 @@ class InteractingHingeDialog(QtWidgets.QDialog):
     def _fit(self):
         self.layout().activate()
         ms = self.minimumSizeHint()
-        w, h = (640, 0) if self.rot.currentData() else (820, 520)
+        w, h = (860, 0) if self.rot.currentData() else (820, 520)
         self.resize(max(w, ms.width()), max(h, ms.height()))
 
     def _names(self) -> List[str]:
@@ -2769,7 +3007,7 @@ class InteractingHingeDialog(QtWidgets.QDialog):
         self.shape.setVisible(own)
         if own:
             self.table["standard"] = self.rot.currentData()
-            self.shape.show_for(self.rot.currentData(), self.material)
+            self.shape.show_for(self.rot.currentData(), self.material, "M", ("column",))
         steel, sec = self.material != "concrete", self.rot.currentData() == HD.MEMBER_SECTION
         self.ratios.setVisible(own and (steel or sec))
         for w in (self.lb_label, self.lb):
@@ -2917,8 +3155,15 @@ class InteractingHingeDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), "All curves need the same number of points.")
             return
         p = self.p
-        p.pm_surface = self.surf.currentData()
         std = self.rot.currentData()
+        if std and self.shape.problem():
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), self.shape.problem())
+            return
+        p.pm_surface = self.surf.currentData()
+        for k, x in zip(("set", "inputs"), self.shape.values()):
+            self.table.pop(k, None)
+            if x:
+                self.table[k] = x
         p.table = dict(self.table, standard=std, lv_ratio=self.lc.value(), lb_ratio=self.lb.value(),
                        cap_table=self.cap.isChecked()) if std else {}
         if std:
@@ -2989,8 +3234,14 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         self.about = QtWidgets.QLabel("")
         self.about.setWordWrap(True)
         v.addWidget(self.about)
-        self.shape = RuleShape()
+        self.shape = RuleValues(doc.model, my=False, sides=False)
+        if par.get("limits") != "typed" and par.get("pg") == "typed":  # (typed the way of before)
+            par["inputs"] = {"P": float(par.get("stiff_P", 0.0) or 0.0), **(par.get("inputs") or {})}
+            par["pg"] = "auto"
+        self.shape.load(par.get("set"), par.get("inputs"))
         v.addWidget(self.shape, 1)
+        self.ratios = QtWidgets.QHBoxLayout()
+        v.addLayout(self.ratios)
         self.advanced = QtWidgets.QCheckBox("Advanced")
         self.advanced.setToolTip("Scale factors, yield surface, curve, cyclic degradation, capacities")
         v.addWidget(self.advanced)
@@ -3139,16 +3390,23 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         self.lc = _dspin(0.05, 1.0, 3, "Critical section to the point of contraflexure / member length: 0.5 double "
                                        "curvature, 1.0 a cantilever", width=110)
         self.lc.setValue(float(getattr(self.p, "lc_ratio", 0.5) or 0.5))
-        f.addRow("LC / L", self.lc)
+        self._lc_label = QtWidgets.QLabel("LC / L")
+        self.ratios.addWidget(self._lc_label)
+        self.ratios.addWidget(self.lc)
         self.cap = QtWidgets.QCheckBox("Not over the table")
         self.cap.setToolTip("Section analysis: C, IO, LS, CP at most the table's, which come from tests")
         self.cap.setChecked(bool(par.get("cap_table", True)))
         self.cap.toggled.connect(self._shown)
-        f.addRow(self.cap)
         if self.steel:
             num(f, "lb", "Lb / L", 0.0, 1.0, 3, "Unbraced length / member length for lateral-torsional buckling (AISC "
                                                 "342-22 C2-4); 0: braced")
             self.w["lb"].setSpecialValueText("braced")
+            self._lb_label = QtWidgets.QLabel("Lb / L")
+            f.takeRow(self.w["lb"]).labelItem.widget().deleteLater()
+            self.ratios.addWidget(self._lb_label)
+            self.ratios.addWidget(self.w["lb"])
+        self.ratios.addWidget(self.cap)
+        self.ratios.addStretch(1)
         combo(f, "curve", "Curve shape", (("Elastic perfectly plastic", "epp"), ("Trilinear", "trilinear")))
         loss = (("None", "none"), ("Independent of P", "independent")) + \
             ((("Dependent on P", "dependent"),) if self.steel else ())
@@ -3282,19 +3540,19 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         given = how != "typed"
         self.about.setText("Over the table is allowed: check it." if how == "section" and not self.cap.isChecked() else "")
         self.about.setVisible(bool(self.about.text()))
-        self.shape.setVisible(given and not self.advanced.isChecked())
+        self.shape.setVisible(given)
         if given:
             self.shape.show_for(HD.MEMBER_SECTION if how == "section" else HD.MEMBER_TABLE, "steel" if self.steel else
-                                "concrete")
+                                "concrete", "M", ("column",))
         if not given and not self.advanced.isChecked():
             self.advanced.setChecked(True)
-        typed_p = self.w["pg"].currentData() == "typed"
-        self.w["pg"].setEnabled(given)
-        self.w["stiff_P"].setEnabled(typed_p if given else not self.steel and self.use_d.isChecked())
-        self.lc.setEnabled(given)
+        self.w["pg"].setEnabled(False)  # (its table inputs: P)
+        self.w["stiff_P"].setEnabled(not given and not self.steel and self.use_d.isChecked())
+        for w in (self._lc_label, self.lc) + ((self._lb_label, self.w["lb"]) if self.steel else ()):
+            w.setEnabled(given)
+            w.setVisible(given)
         self.cap.setEnabled(how == "section")
-        if "lb" in self.w:
-            self.w["lb"].setEnabled(given)
+        self.cap.setVisible(how == "section")
         for k in ("dsf_Pt", "dsf_Pc", "dsf_M2", "dsf_M3"):
             self.w[k].computed(self.use_d.isChecked())
         for k, ax in (("dsf_M2", 2), ("dsf_M3", 3)):
@@ -3379,6 +3637,8 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         par["cap_dep"] = [[sp.value() for sp in col] for col in self.capd]
         par["checked"] = self.checked.isChecked()
         par["cap_table"] = self.cap.isChecked()
+        if par["limits"] != "typed":
+            par.update({k: x for k, x in zip(("set", "inputs"), self.shape.values()) if x})
         return par
 
     def _draw(self, *_):
@@ -3464,6 +3724,9 @@ class ParametricHingeDialog(QtWidgets.QDialog):
         if not rename_ok(self, self.name_, self.props):
             return
         par = self.values()
+        if par["limits"] != "typed" and self.shape.problem():
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), self.shape.problem())
+            return
         if par["cap"] == "dependent":
             for col in par["cap_dep"]:
                 if not col[0] <= col[1] <= col[2]:
