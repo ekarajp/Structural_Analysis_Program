@@ -878,6 +878,12 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   property, or Auto (Auto Hinges for the frames picked). Auto Hinges: a standard for concrete and one for steel. With the
   first of each and no input changed the hinges are shared properties that follow the model (`AutoOptions.is_plain`); else
   one for each member end. A property the user has changed is kept: the new one gets a number.
+- A fiber hinge is its fibers at the member's end over the hinge length alone (HingeRadau's end point, weight lp; the
+  second Radau point elastic, as forceBeamColumn HingeRadau), frame hinges, HingeRadau members and fiber wall hinges alike
+  (22 Dec 2026, Codex P1-01; before: over 4 lp - too soft). The critical section is the end (face), not the middle of the
+  hinge length. The ACI surface of interacting hinges (`pmm_hinge._aci_surface`): 32 directions of the neutral axis in the
+  section's proportions, each with the depths its curve needs - about 1 % at most under the section's strength (before:
+  up to 3.5 %, 9 % near Po); worked out once for a section and its bars.
 - A hinge acts where it is put (22 Dec 2026, Codex P0-01; before: at the nearest element end). Within the clear length the
   mesher gives the member a joint of the hinge's own (`mesher._hinge_cuts`: joined to nothing else, in no diaphragm, no
   restraint); at a face, or nearer than 2 % of the member to a joint or a face, it is a row of the element's section forces

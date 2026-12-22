@@ -131,9 +131,9 @@ Phase 5 targets this gap.
   element with HingeRadau integration: the fiber section over the hinge length
   `lp` (default half the depth) at each hinged end, elastic in between; hinge
   rotations reported are curvature × lp at the end sections.
-* **Hinge location.**  Hinges sit at the ends of the flexible span of the
-  element nearest to the assigned relative distance (a warning is issued when
-  that is more than 2 % away); interior hinges need a mesh point.
+* **Hinge location.**  A hinge acts where it is assigned (22 Dec 2026): the
+  member gets a joint of its own there, or the hinge is a row of the element's
+  section forces at its place (at a face, or near a joint).
 * **Fiber members and rigid zones.**  Fiber members deform over the flexible
   length in every direction; CSI's linear frame lets axial and torsion act
   over the full length (the hinged elastic member follows CSI).  End releases

@@ -441,15 +441,17 @@ def radau(n: int = 3) -> BeamIntegration:
 
 def hinge_radau(lpI: float, lpJ: float, L: float) -> BeamIntegration:
     """Modified Gauss-Radau plastic hinge integration (Scott & Fenves 2006,
-    OpenSees ``HingeRadau``): two Radau points over 4 lp at each end with the
-    hinge section, two Gauss points for the elastic interior."""
+    OpenSees ``HingeRadau``): two Radau points over 4 lp at each end, two Gauss points
+    between.  The hinge section is at the end points alone, whose weight is lp; the four
+    others take the interior (elastic) section - with the hinge section at the second
+    Radau points too (before 22 Dec 2026, Codex P1-01) cracking and yielding ran over 4 lp."""
     a = 1.0 / L
     alpha = 0.5 - 2.0 * (lpI + lpJ) * a
     beta = 0.5 + 2.0 * (lpI - lpJ) * a
     g = 1.0 / math.sqrt(3.0)
     xi = [0.0, 8.0 / 3.0 * lpI * a, -alpha * g + beta, alpha * g + beta, 1.0 - 8.0 / 3.0 * lpJ * a, 1.0]
     w = [lpI * a, 3.0 * lpI * a, alpha, alpha, 3.0 * lpJ * a, lpJ * a]
-    bi = BeamIntegration(xi, w, ["hinge_i", "hinge_i", "interior", "interior", "hinge_j", "hinge_j"])
+    bi = BeamIntegration(xi, w, ["hinge_i", "interior", "interior", "interior", "interior", "hinge_j"])
     bi.name = "HingeRadau"
     return bi
 

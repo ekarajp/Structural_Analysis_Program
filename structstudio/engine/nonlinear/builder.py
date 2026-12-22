@@ -229,7 +229,7 @@ class NonlinearBuilder:
                                  f"by {f:.2f} to fit the member")
             lp = {k: v * f for k, v in lp.items()}
         bi = S.hinge_radau(lp["I"], lp["J"], Lf)
-        e = ForceBeamColumn(fe, [sec["I"], sec["I"], secE, secE, sec["J"], sec["J"]], bi)
+        e = ForceBeamColumn(fe, [sec["I"], secE, secE, secE, secE, sec["J"]], bi)
         for h in info:
             h["lp"] = lp[h["end"]]
             h["max"] = 0.0
@@ -331,6 +331,8 @@ class NonlinearBuilder:
         sets = [S.FiberSet(mc, ys, zs, a_c)]
         if len(bars):
             sets.append(S.FiberSet(ms, bars[:, 0], bars[:, 1], bars[:, 2]))
+        if not len(bars) or not bars[:, 2].sum() > 0:  # (22 Dec 2026: their size not in the project)
+            self._warn_once(f"Fiber hinge of {frame_obj.name}: the member has no bars (or no bar size) - plain concrete")
         return S.FiberSection3D(sets, fe.el.G * fe.el.J, f"{frame_obj.name} (member)")
 
     def _place_hinges(self, name, fr, eids) -> Dict[int, List[FrameHinge]]:
@@ -352,7 +354,7 @@ class NonlinearBuilder:
             bi = S.hinge_radau(lpI, lpJ, Lf)
             el = fe.el
             secE = S.ElasticSection3D(el.E * el.A, el.E * el.I33, el.E * el.I22, el.G * el.J)
-            secs = [sec_i, sec_i, secE, secE, sec_j, sec_j]
+            secs = [sec_i, secE, secE, secE, secE, sec_j]
         else:
             bi = S.make_integration(prop.integration, prop.n_points)
             secs = [sec_i] * bi.n
@@ -1531,8 +1533,7 @@ class NonlinearBuilder:
         fe = FrameFormulation(fel, xb, xt)
         if 8.0 * lp < 0.9 * H:
             bi = S.hinge_radau(lp, lp, H)
-            secs = [section(), None, secE, secE, section(), None]
-            secs[1], secs[5] = secs[0], secs[4]
+            secs = [section(), secE, secE, secE, secE, section()]
             mode = f"plastic hinges {lp:.3g} m long at both ends ({why}), elastic between"
         else:
             bi = S.lobatto(5)

@@ -107,24 +107,85 @@ def aisc342_c34(Pye: float, M2p: float, M3p: float, wide_flange: bool) -> List[T
     return out
 
 
-def aci_points(model, frame: str, factors=(1.0, 1.0), n_theta: int = 36, n_c: int = 30):
+_ACI_CACHE: Dict[tuple, tuple] = {}
+
+
+def _thinned(q: np.ndarray, tol: float) -> np.ndarray:
+    """The points (rows) of a polyline to keep so that it stays within ``tol`` of the others (Douglas and Peucker)."""
+    keep = np.zeros(len(q), bool)
+    keep[[0, -1]] = True
+    todo = [(0, len(q) - 1)]
+    while todo:
+        a, b = todo.pop()
+        if b - a < 2:
+            continue
+        d = q[b] - q[a]
+        w = q[a + 1:b] - q[a]
+        n2 = float(d @ d)
+        off = w - np.outer(np.clip(w @ d / n2, 0.0, 1.0), d) if n2 > 0 else w
+        e = np.sqrt((off * off).sum(axis=1))
+        k = int(np.argmax(e))
+        if e[k] > tol:
+            keep[a + 1 + k] = True
+            todo += [(a, a + 1 + k), (a + 1 + k, b)]
+    return np.nonzero(keep)[0]
+
+
+def _aci_surface(cs, n_theta: int = 32, n_c: int = 160, tol: float = 0.0015):
+    """(points (P tension +, M2, M3), reference) of a section's nominal surface: ``n_theta`` directions of the neutral
+    axis (even in the section's own proportions), each with the depths its curve needs - so that the surface through them
+    is about 1 % at most under the section's strength (22 Dec 2026, Codex P1-02: 30 depths the same for all directions were
+    up to 3.5 % under it, 9 % near pure compression about both axes)."""
+    from ...design.interaction import section_point
+    o = np.array(cs.outline, float)
+    h, b = (float(np.ptp(o[:, k])) for k in (0, 1))
+    Po = 0.85 * cs.fc * (cs.Ag - cs.Ast) + cs.fy * cs.Ast
+    Pt = -cs.fy * cs.Ast
+    curves = []
+    for k in range(n_theta):
+        f = 2.0 * math.pi * k / n_theta
+        th = math.atan2(math.sin(f) / b, math.cos(f) / h)
+        d = float(np.ptp(o @ np.array([math.cos(th), math.sin(th)])))
+        depths = np.concatenate([np.geomspace(0.005 * d, 0.05 * d, n_c // 16, endpoint=False),
+                                 np.linspace(0.05 * d, 1.4 * d, n_c * 13 // 16, endpoint=False),
+                                 np.geomspace(1.4 * d, 60.0 * d, n_c // 8)])
+        curves.append(np.array([section_point(cs, th, float(c))[:3] for c in depths]))
+    m2, m3 = (max(float(max(np.abs(c[:, j]).max() for c in curves)), 1.0) for j in (1, 2))
+    scale = np.array([max(Po, 1.0), m2, m3])
+    # pure compression and tension, every bar at fy: with bars not alike on the two sides they have a moment
+    bars = np.asarray(cs.bars, float).reshape(-1, 3)
+    St = bars[:, 2] @ bars[:, :2]  # (of the bars about axes 3, 2: y2, y3)
+    Sc = section_point(cs, 0.0, 1e6 * max(h, b))
+    ends = (np.array([Pt, -cs.fy * St[1], -cs.fy * St[0]]), np.array([Po, Sc[1], Sc[2]]))
+    ends = [np.where(np.abs(e) < 1e-9 * np.array([Po, m2, m3]), 0.0, e) for e in ends]
+    pts = [(-float(e[0]), float(e[1]), float(e[2])) for e in ends[::-1]]
+    for c in curves:
+        q = np.vstack([ends[0], c, ends[1]])
+        pts += [(-float(p), float(a), float(e)) for p, a, e in q[_thinned(q / scale, tol)[1:-1]]]
+    return pts, (float(Po), m2, m3)
+
+
+def aci_points(model, frame: str, factors=(1.0, 1.0)):
     """(points (P tension +, M2, M3) in N, N m; reference) of the nominal interaction surface (phi 1) of a
     concrete member's section and bars (design.interaction: ACI 318's rectangular block, eps_cu 0.003),
-    f'c and fy times ``factors``; the pure compression Po and tension (bars yielding) points added.
+    f'c and fy times ``factors``, pure compression Po and tension (bars yielding) included.
     ValueError when the member has no section with bars."""
     import copy
-    from ...design.interaction import NotSupported, column_section, interaction_surface
+    from ...design.interaction import NotSupported, column_section
     try:
         cs = copy.deepcopy(column_section(model, frame))
     except NotSupported as exc:
         raise ValueError(str(exc)) from None
     cs.fc *= float(factors[0])
     cs.fy *= float(factors[1])
-    isf = interaction_surface(cs, n_theta=n_theta, n_c=n_c)
-    pts = [(-float(p), float(m2), float(m3)) for p, m2, m3 in zip(isf.P.ravel(), isf.M2.ravel(), isf.M3.ravel())]
-    pts += [(-float(isf.Po), 0.0, 0.0), (-float(isf.Pt), 0.0, 0.0)]
-    ref = (float(isf.Po), float(np.abs(isf.M2).max()) or 1.0, float(np.abs(isf.M3).max()) or 1.0)
-    return pts, ref
+    key = (tuple(map(tuple, np.round(np.asarray(cs.outline, float), 9))),
+           tuple(map(tuple, np.round(np.asarray(cs.bars, float).reshape(-1, 3), 12))), float(cs.fc), float(cs.fy), float(cs.Es))
+    if key not in _ACI_CACHE:  # (columns of one section and bars: worked out once)
+        if len(_ACI_CACHE) > 400:
+            _ACI_CACHE.clear()
+        _ACI_CACHE[key] = _aci_surface(cs)
+    pts, ref = _ACI_CACHE[key]
+    return list(pts), ref
 
 
 # ------------------------------------------------------------------ curves
