@@ -235,13 +235,14 @@ class ScreenGuard(QtCore.QObject):
         QtCore.QTimer.singleShot(0, note)  # (after it was made to fit)
 
     def eventFilter(self, obj, ev):  # noqa: N802 (Qt)
+        if not isinstance(obj, QtWidgets.QDialog):  # (first: this sees every event of the program)
+            return False
         t = ev.type()
-        if t in (QtCore.QEvent.Show, QtCore.QEvent.Hide) and isinstance(obj, QtWidgets.QDialog) and not isinstance(obj, self.LEAVE) \
-                and obj.isWindow() and not ev.spontaneous():
+        if t in (QtCore.QEvent.Show, QtCore.QEvent.Hide) and not isinstance(obj, self.LEAVE) and obj.isWindow() and not ev.spontaneous():
             self._memory(obj, t)
         if t not in (QtCore.QEvent.Show, QtCore.QEvent.Type.DevicePixelRatioChange, QtCore.QEvent.Type.ScreenChangeInternal):
             return False
-        if not isinstance(obj, QtWidgets.QDialog) or isinstance(obj, self.LEAVE) or not obj.isWindow() \
+        if isinstance(obj, self.LEAVE) or not obj.isWindow() \
                 or getattr(obj, "_fit_to_screen", None) is not None:
             return False
         if t == QtCore.QEvent.Show and not isinstance(obj, FitsScreen):
