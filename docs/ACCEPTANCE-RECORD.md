@@ -4,8 +4,8 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 
 ## Build and machine
 
-- Build: Structural Studio 0.1.0, build `b2f0fcd74b0d`
-- Recorded: 2026-12-23T21:08:45+07:00
+- Build: Structural Studio 0.1.0, build `e58c1ecdbdf9`
+- Recorded: 2026-12-24T00:56:19+07:00
 - System: Linux 6.18.44-fc-v5705 (x86_64)
 - Python: 3.13.18
 - Solver: SciPy SuperLU (single thread)
@@ -13,16 +13,16 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 ## Installation check (`python -m structstudio.app --check`)
 
 ```
-OK     Python: 3.13.18 (/usr/local/bin/python3)
+OK     Python: 3.13.18 (/usr/local/bin/python)
 OK     numpy: 2.5.3
 OK     scipy: 1.18.1
 OK     PySide6: 6.12.1
-OK     vtk: 9.7.3
+OK     vtk: 9.7.2
 OK     openpyxl: 3.1.5
 OK     pypdf: 6.17.0
 note   pypardiso: not installed (ModuleNotFoundError): the faster solver; without it the SciPy solver is used
 note   pyodbc: not installed (ModuleNotFoundError): Access databases; other files need nothing
-OK     Program: Structural Studio 0.1.0, build b2f0fcd74b0d - /home/claude/structural_analysis_program/structstudio
+OK     Program: Structural Studio 0.1.0, build e58c1ecdbdf9 - /home/claude/studio/structstudio
 OK     Program files: whole
 OK     Program folder: all of the program is read from its own folder
 note   Kind of copy: a source folder under version control (a development copy)
@@ -37,12 +37,12 @@ This checks this machine; it is not the test of a clean installation.
 
 ## Tests
 
-From `full-audit.xml`: 4819 passed, 3 failed, 367 skipped (5189 in all, 70.7 min of test time).
+From `full113.xml`: 5041 passed, 1 failed, 384 skipped (5426 in all, 58.0 min of test time).
 
 | Folder | Passed | Failed | Skipped |
 |---|---|---|---|
 | `(a file not collected)` | 0 | 0 | 1 |
-| `tests/unit` | 4654 | 3 | 361 |
+| `tests/unit` | 4876 | 1 | 378 |
 | `tests/verification` | 150 | 0 | 5 |
 | `tests/xcheck` | 15 | 0 | 0 |
 
@@ -58,7 +58,7 @@ Verification and cross-check sets, by file:
 
 Skipped, by reason:
 
-- 252 x runs in the child interpreter (test_gui_in_subprocess)
+- 268 x runs in the child interpreter (test_gui_in_subprocess)
 - 56 x desktop test: run in the child interpreter
 - 14 x runs in the child interpreter (test_nav_render_in_subprocess)
 - 13 x runs in the child interpreter (test_sections_in_subprocess)
@@ -67,19 +67,18 @@ Skipped, by reason:
 - 4 x could not import 'pypardiso': No module named 'pypardiso'
 - 2 x no mass along the track: no mode
 - 1 x collection skipped
+- 1 x MKL PARDISO not available
+- 1 x a Qt application exists in this process
+- 1 x could not import 'ezdxf': No module named 'ezdxf'
 - 1 x reference file not in this copy: Example15d2.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
 - 1 x reference file not in this copy: Example15e1.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
 - 1 x reference file not in this copy: Example15e2.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
 - 1 x reference file not in this copy: Example15f1.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
 - 1 x reference file not in this copy: Example15f2.base_reactions.csv (export: scripts/Export-VerificationResults.cmd)
-- 1 x a Qt application exists in this process
-- 1 x MKL PARDISO not available
 
 Failed:
 
 - `tests.unit.test_nav_render::test_nav_render_in_subprocess`
-- `tests.unit.test_hinge_define_values_20261222::test_assign_shows_what_the_property_gives`
-- `tests.unit.test_hinge_define_values_20261222::test_every_table_input_seen_is_kept`
 
 ## What the build does and does not do
 
