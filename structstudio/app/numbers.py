@@ -107,7 +107,10 @@ def parse_number(text: str, decimal: str = None) -> float:
                 s = whole + "." + frac + e
     if not _PLAIN.match(s):
         raise ValueError(f"{text!r} is not a number")
-    return float(s)
+    x = float(s)
+    if x in (float("inf"), float("-inf")):  # (23 Dec 2026: 1e999 was read as infinite)
+        raise ValueError(f"{text!r} is too large a number")
+    return x
 
 
 def format_number(value: float, spec: str = "g") -> str:
