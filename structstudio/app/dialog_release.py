@@ -87,6 +87,11 @@ def _own_callbacks(d, first) -> int:
             for h in holders(fn):
                 if h is tup or id(h) in seen:
                     continue
+                if isinstance(h, tuple):  # (23 Dec 2026: ``lambda _=False, f=lambda: self.sort(0): f()`` - the default of a slot)
+                    seen.add(id(h))
+                    if functions_connected(h, seen):
+                        continue
+                    return False
                 if not isinstance(h, types.CellType) or not only_connected(h, seen):
                     return False  # in a list, a dict ...: somebody else calls it
         return True
