@@ -647,6 +647,12 @@ class CoupledHinge:
         return self.T["yield"] is not None and (self.T["s"] < 1.0 or self.level > 0.0)
 
     @property
+    def breaking(self) -> bool:
+        """The trial state loses its strength for good at this step's end (force controlled, time histories)."""
+        return self.brittle is not None and self.brittle["lose"] and self.fall_k is None \
+            and self.drop_mode != "redistribute" and self.T["yield"] is not None and not self.broken
+
+    @property
     def broken(self) -> bool:
         """(23 Dec 2026) Force controlled, its strength lost in an earlier step: no force any more, either way."""
         return self.brittle is not None and self.C["yield"] is not None and (
@@ -690,8 +696,7 @@ class CoupledHinge:
             # (22 Dec 2026, Codex P0-04) a part that falls over some rotation, passed whole within the step
             self.fell_through = any(F[k] < F[k - 1] - 1e-9 and x[k] > x[k - 1] * (1 + 1e-9) + 1e-12 and a <= x[k - 1]
                                     and b >= x[k] for k in range(1, len(x)))
-        if self.brittle is not None and self.brittle["lose"] and self.fall_k is None and self.drop_mode != "redistribute" \
-                and self.T["yield"] is not None:
+        if self.breaking or (self.broken and self.drop_mode != "redistribute"):
             self.T["s"] = self.FLOOR
         self.C = dict(self.T)
         r = self.rotation()[0]

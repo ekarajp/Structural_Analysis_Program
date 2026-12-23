@@ -1681,6 +1681,11 @@ class HingeMaterial(_ScalarGroup):
         pt.levels[key] = float(level)
         pt._dirty = True
 
+    @property
+    def breaking(self) -> bool:
+        """The trial state loses its strength for good at this step's end (force controlled, time histories)."""
+        return any(getattr(p, "Tbreak", False) and p.Cc > 0.0 for p in getattr(self, "_pts", ()))
+
     def _new_point(self):
         h = self.hysteresis.lower()
         if h == "kinematic":

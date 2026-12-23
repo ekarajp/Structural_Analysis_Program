@@ -16,7 +16,7 @@ from ..results import CaseResult
 from ..solvers import _scale_load
 from . import monitor as MON
 from .analysis import (ConvergenceTest, Damping, GroundMotion, StaticAnalysis, StepFailed, TimeLoad, TransientAnalysis,
-                       rayleigh_period_pair)
+                       rayleigh_period_pair, EVENT_HALVINGS)
 from .elements import ElementNonConvergence
 from .builder import NonlinearBuilder
 from .domain import NonlinearDomain
@@ -232,6 +232,11 @@ class NonlinearRunner:
         span = any(dom._elem_loads_cache.get(pat) for pat in case.loads) if hasattr(dom, "_elem_loads_cache") else False
         return {"direction": d, "z": [lv[0] for lv in levels], "force": [lv[1] for lv in levels],
                 "mass": [lv[2] for lv in levels], "span_loads": bool(span)}
+
+    def _rigid_modes(self, dom) -> np.ndarray:
+        """Unit motions of the whole structure along and about the global axes, free coordinates (n, 6)."""
+        asm = self.asm
+        return np.array([asm.influence_vector_reduced(d)[asm.dofs.free] for d in ("UX", "UY", "UZ", "RX", "RY", "RZ")]).T
 
     # ===================================================== nonlinear static
     def nonlinear_static(self, case) -> CaseResult:
@@ -638,7 +643,11 @@ class NonlinearRunner:
         keep_loops = 0 < n_hinges * (int(case.n_steps) // every + 1) <= LOOP_POINTS
         failed = None
 
+        rigid = self._rigid_modes(dom) if damp.alpha_m or damp.beta_k or damp.modal_shapes is not None else None
+        BD, dpk = [], {}
+
         def record(k):
+            """``k`` None: within a step (its peaks only)."""
             uf, react = self._state(dom)
             u6 = uf.reshape(-1, 6)
             nonlocal fmax, fmin
@@ -656,7 +665,14 @@ class NonlinearRunner:
             br = self._base_reaction(react, uf)
             bpk["max"] = br.copy() if "max" not in bpk else np.maximum(bpk["max"], br)
             bpk["min"] = br.copy() if "min" not in bpk else np.minimum(bpk["min"], br)
-            if k % every == 0:
+            bd = None
+            if rigid is not None:  # (the supports' share of the damping: with the reactions it balances the inertia)
+                bd = -(rigid.T @ ta.damping_force())
+                dpk["max"] = np.maximum(dpk.get("max", bd + br), bd + br)
+                dpk["min"] = np.minimum(dpk.get("min", bd + br), bd + br)
+            if k is not None and k % every == 0:
+                if bd is not None:
+                    BD.append(bd)
                 times.append(ta.t)
                 D.append(u6[mon].copy())
                 V.append(dom.full(ta.v).reshape(-1, 6)[mon].copy())
@@ -667,6 +683,7 @@ class NonlinearRunner:
                     loops.append(dom.hinge_points())
 
         record(0)
+        ta.on_substep = lambda: record(None)
         watch = dom.monitor = MON.Monitor(case.name, int(case.n_steps), self.live)
         try:
             for k in range(1, int(case.n_steps) + 1):
@@ -697,6 +714,7 @@ class NonlinearRunner:
                 "algorithm_stats": {k: (len(v) if isinstance(v, list) else v) for k, v in ta.stats.items()},
                 "equilibrium": "converged at every step" if not failed else "stopped (not converged)",
                 "energy_balance": ta.energy_balance(),
+                "base_damping": np.array(BD) if BD else None, "base_total": dpk or None, "halved": ta.events,
                 "temporal_check": {"status": "not checked (set dt_check to compare with dt/2)"}}
         kind = "NonlinearTimeHistory" if case.nonlinear else "LinearTimeHistory"
         res = self._final_result(case, kind, dom, hist)
@@ -1003,7 +1021,7 @@ class NonlinearRunner:
             br = self._base_reaction(react, uf)
             bpk["max"] = br.copy() if "max" not in bpk else np.maximum(bpk["max"], br)
             bpk["min"] = br.copy() if "min" not in bpk else np.minimum(bpk["min"], br)
-            if k % every == 0:
+            if k is not None and k % every == 0:
                 times.append(ta.t)
                 D.append(u6[mon].copy())
                 V.append(dom.full(ta.v).reshape(-1, 6)[mon].copy())
@@ -1018,6 +1036,18 @@ class NonlinearRunner:
         Pk = F0 - pN
         norm = np.where(static | rigid, 1.0, 1.0 / np.maximum(om, 1e-12)) if hinged else np.ones(m)  # (energy, not force)
 
+        # (23 Dec 2026, Codex P0-06) the share of the mass the vectors with a period move, in the directions the ground does
+        shares = {}
+        for d in dict.fromkeys(g.direction for g in ground):
+            Mr = dom.M @ dom.influence(d)
+            tot = float(dom.influence(d) @ Mr)
+            shares[d] = float(np.sum((Phi[:, ~static].T @ Mr) ** 2) / tot) if tot > 0 else 1.0
+            if shares[d] < 0.9:
+                self.am.warnings.append(f"Case {case.name}: FNA's vectors carry {100 * shares[d]:.0f} % of the mass in {d} (under 90 %) - "
+                                        "more modes in its modal case")
+        en = {"external_work": 0.0, "internal_work": 0.0, "damping_work": 0.0, "kinetic": 0.0, "error": 0.0, "max_abs_error": 0.0,
+              "_R": rN + K0 @ u, "_scale": 0.0, "_kinetic0": 0.5 * float(qv[~static] @ qv[~static])}
+
         def advance(t0, t1, state, depth=0):
             """The modal state at t1 from that at t0; with hinges, in halves where the forces do not converge."""
             q, qv, pN, Pk = state
@@ -1025,7 +1055,10 @@ class NonlinearRunner:
             cA, cB, cC, cD, cAp, cBp, cCp, cDp = coefficients(dt if depth == 0 else t1 - t0)
             q_r = cA * q + cB * qv + cC * Pk + cD * F1
             qv_r = cAp * q + cBp * qv + cCp * Pk + cDp * F1
-            scale = float(np.abs(norm * F1).max() + np.abs(norm * pN).max()) + 1e-300
+            # (23 Dec 2026, Codex P0-06) the structure's own elastic forces too: where the ground's acceleration passes zero
+            # there was nothing left to measure the unbalance by, and an elastic frame stopped there
+            scale = float(np.abs(norm * F1).max() + np.abs(norm * pN).max()
+                          + np.abs(norm * np.where(static, 1.0, om * om) * q).max()) + 1e-300
 
             def solve(downhill: bool):
                 """The hinges' and links' modal forces at the end of the step by Newton iteration; ``downhill``: a hinge that
@@ -1080,6 +1113,23 @@ class NonlinearRunner:
                 dom.revert()
                 tm = 0.5 * (t0 + t1)
                 return advance(tm, t1, advance(t0, tm, state, depth + 1), depth + 1)
+            if depth < min(EVENT_HALVINGS, int(case.max_subdivisions)) and dom.breaking():
+                # (23 Dec 2026, Codex P0-02) a force-controlled hinge breaks at the instant it reaches its strength
+                dom.revert()
+                tm = 0.5 * (t0 + t1)
+                mid = advance(t0, tm, state, depth + 1)
+                record(None)
+                return advance(tm, t1, mid, depth + 1)
+            du_, F0_ = un - dom.u, Pk + pN
+            en["external_work"] += 0.5 * float((F0_ + F1) @ (qn - q))
+            RN = rN + K0 @ un
+            en["internal_work"] += 0.5 * float((en["_R"] + RN) @ du_)
+            en["damping_work"] += float((z * om * (qv + qvn)) @ (qn - q))
+            en["kinetic"] = 0.5 * float(qvn[~static] @ qvn[~static])
+            en["_R"] = RN
+            err = en["kinetic"] - en["_kinetic0"] + en["internal_work"] + en["damping_work"] - en["external_work"]
+            en["_scale"] = max(en["_scale"], abs(en["external_work"]), abs(en["internal_work"]), en["kinetic"], abs(en["damping_work"]))
+            en["error"], en["max_abs_error"] = err, max(en["max_abs_error"], abs(err))
             q, qv, pN = qn, qvn, Phi.T @ rN
             Pk = F1 - pN
             dom.u = un
@@ -1106,12 +1156,15 @@ class NonlinearRunner:
                              "steps": "all", **drifts.as_dict(), **shl.as_dict()},
                 "hinges": dom.hinge_results(), "hinge_loops": np.array(loops) if loops else None, "failed": failed, "log": [],
                 "iterations": iters,
-                "fna": {"n_vectors": m, "n_eigen": n_eig, "n_static": int(static.sum()),
+                "fna": {"n_vectors": m, "n_eigen": n_eig, "n_static": int(static.sum()), "mass_share": shares,
+                        "n_hinges": n_hinges, "n_links": len(dom.links),
                         "periods": [float(2 * np.pi / x) if np.isfinite(x) and x > 1e-9 else None for x in om_all],
                         "damping_ratios": z.tolist()},
                 "links": {"names": [lk.name for lk in dom.links],
                           "deformation": np.array([[d for d, _ in row] for row in LK]) if dom.links else None,
                           "force": np.array([[f for _, f in row] for row in LK]) if dom.links else None},
+                "energy_balance": {**{k: v for k, v in en.items() if not k.startswith("_")},
+                                   "relative_error": en["max_abs_error"] / en["_scale"] if en["_scale"] > 0 else None},
                 "damping": {"modal_ratios": z.tolist()}}
         res = self._final_result(case, "NonlinearTimeHistory", dom, hist)
         res.diagnostics["method"] = "FNA"

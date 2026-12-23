@@ -38,6 +38,14 @@ class StepFailed(Exception):
     pass
 
 
+class _Event(Exception):
+    """A hinge changes within the time step in a way its length matters to: taken again in halves."""
+
+
+EVENT_HALVINGS = 6  # (a time step with such a change: down to 1/64 of it)
+DAMPING_JUMP = 0.02  # (of the largest force so far, by the share of the time step it acts over)
+
+
 def _norm(x: np.ndarray) -> float:
     """A scaled Euclidean norm avoids false convergence by underflow or overflow."""
     x = np.asarray(x, dtype=float).ravel()
@@ -763,6 +771,9 @@ class TransientAnalysis:
         # corrections), so a result can show that the named method was applied
         self.stats = {"line_search_evaluations": 0, "line_search_scaled": 0, "line_search_eta": [],
                       "anderson_corrections": 0, "anderson_max_change": 0.0}
+        self._follows = bool(self.damp.beta_k) and self.damp.stiffness in ("current", "mixed")  # (damping by the tangent)
+        self._Kt = self._fs = None  # (the tangent at the start of the step, the largest force so far)
+        self.events = 0  # (steps taken again in halves for a hinge's change)
         self._F_prev = self._external(0.0)
         self.energy = {"external_work": 0.0, "internal_work": 0.0, "damping_work": 0.0, "kinetic": 0.0,
                        "error": 0.0, "max_abs_error": 0.0, "_scale": 0.0, "_R": None, "_fd": None, "_kinetic0": 0.0}
@@ -909,6 +920,18 @@ class TransientAnalysis:
             Keff = Keff + al * c2 * Cel
         return Keff
 
+    on_substep = None  # (called at the end of every part of a step but the last)
+
+    def damping_force(self) -> np.ndarray:
+        """(23 Dec 2026) C v at the end of the last step, free coordinates: Rayleigh and modal damping."""
+        d = self.damp
+        K = self._Kt if self._Kt is not None else self.dom.resisting(self.u, self.v)[1] if self._follows else self._K0
+        f = self._damping_force_and_matrix(self.v, K)[0] if d.alpha_m or d.beta_k else np.zeros(self.dom.n)
+        if self._modal is not None:
+            MPhi, cd = self._modal
+            f = f + MPhi @ (cd * (MPhi.T @ self.v))
+        return f
+
     # ------------------------------------------------------------------ step
     def step(self, dt: float, t_end: Optional[float] = None) -> int:
         """Advance by dt.  ``t_end``: the exact time of the end of the step on the case's
@@ -924,8 +947,12 @@ class TransientAnalysis:
             for alg in self.algorithms:
                 try:
                     with np.errstate(over="raise", invalid="raise"):
-                        n_it += self._step(dt * frac, alg, target)
+                        n_it += self._step(dt * frac, alg, target, frac if level < min(EVENT_HALVINGS, self.max_sub) else None)
                     ok = True
+                    break
+                except _Event:
+                    self.events += 1
+                    self.dom.revert()
                     break
                 except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError,
                         OverflowError) as exc:
@@ -933,6 +960,8 @@ class TransientAnalysis:
                     self.dom.revert()
             if ok:
                 frac_left -= frac
+                if frac_left > 1e-12 and self.on_substep is not None:
+                    self.on_substep()
                 if level > 0:
                     frac = min(2 * frac, frac_left) if frac_left > 0 else frac
                     level -= 1
@@ -945,7 +974,22 @@ class TransientAnalysis:
         self.iterations.append(n_it)
         return n_it
 
-    def _step(self, dt: float, algorithm: str, target: Optional[float] = None) -> int:
+    def _event(self, frac: float, K, v, R) -> bool:
+        """(23 Dec 2026, Codex P0-01, P0-02) What the end of the step alone would misplace in time: a force-controlled hinge
+        that breaks in it, and the damping force that goes (or comes) with a hinge's tangent stiffness."""
+        if self.dom.breaking():
+            return True
+        if not self._follows:
+            return False
+        if self._Kt is None:
+            self._Kt = self.dom.resisting(self.u, self.v)[1]
+            self.dom.resisting(self._u_trial, v, tangent=False)  # (the elements at the trial state again)
+        self._fs = max(self._fs or 0.0, _norm(R), _norm(self._F_prev))
+        jump = _norm(self._damping_K(K) @ v - self._damping_K(self._Kt) @ v) * self.damp.beta_k
+        return jump * frac > DAMPING_JUMP * self._fs
+
+    def _step(self, dt: float, algorithm: str, target: Optional[float] = None, frac: Optional[float] = None) -> int:
+        """``frac``: the share of the case's time step this is, when it may be taken again in halves (``_event``)."""
         dom = self.dom
         g, b, al = self.gamma, self.beta, self.alpha
         un, vn, an = self.u, self.v, self.a
@@ -974,7 +1018,9 @@ class TransientAnalysis:
             v1 = vn + dt * ((1 - g) * an + g * a1)
             ua = un + al * (u - un)
             va = vn + al * (v1 - vn)
-            R, K, Cel = dom.resisting(ua, va, tangent=tangent)
+            # (23 Dec 2026) damping by the tangent needs it at every trial: the algorithms that keep a tangent, and the
+            # line search, took K0 for it
+            R, K, Cel = dom.resisting(ua, va, tangent=tangent or self._follows)
             fd, _ = self._damping_force_and_matrix(va, K if K is not None else self._K0)
             r = F - self.M @ a1 - fd - R
             if self._modal is not None:
@@ -986,9 +1032,7 @@ class TransientAnalysis:
             need_k = algorithm in ("Newton", "NewtonLineSearch") or fac0 is None
             r, R, K, Cel, a1, v1 = residual(u, need_k)
             if need_k:
-                if algorithm == "InitialNewton":
-                    K = self._K0
-                Keff = self._keff(K, al, c1, c2, Cel)
+                Keff = self._keff(self._K0 if algorithm == "InitialNewton" else K, al, c1, c2, Cel)
                 U = d = None
                 if self._modal is not None:
                     U, d = self._modal[0], al * c2 * self._modal[1]
@@ -1000,6 +1044,9 @@ class TransientAnalysis:
             if it > 1:
                 ok, _ = self.test.check(du, r, ref_f + _norm(R), _norm(u - un) + 1e-300)
                 if ok:
+                    self._u_trial = u
+                    if frac is not None and self._event(frac, K, v1, R):
+                        raise _Event
                     self._accept(u, v1, a1, t1, F1, K, R if al == 1.0 else None)
                     return it
             du = fac.solve(r)
@@ -1026,6 +1073,7 @@ class TransientAnalysis:
         if self.alpha != 1.0 or R is None:
             R = dom.resisting(u, v, tangent=False)[0]
         self._energy_step(u, v, F1, np.array(R, float), K)
+        self._Kt = K if self._follows else None
         dom.u = u
         dom.commit()
         self.u, self.v, self.a, self.t = u, v, a, t
