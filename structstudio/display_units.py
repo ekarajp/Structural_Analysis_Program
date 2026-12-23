@@ -261,7 +261,7 @@ class DisplayUnits:
         """The unit as it is printed (powers as superscripts: m², cm⁴)."""
         if item in self.chosen:
             return _pretty(self.chosen[item])
-        q = ITEM_QUANTITY.get(item, quantity)
+        q = ITEM_QUANTITY.get(item, quantity) or (item if item in CHOICES else None)  # (a plain "length")
         return _pretty(self.units.label(q)) if q else "-"
 
     def factor(self, item: Optional[str], quantity: Optional[str] = None) -> float:

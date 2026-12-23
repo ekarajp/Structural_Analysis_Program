@@ -479,7 +479,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         # snapping: toolbar toggles for the common snaps, the Snap Options form for all
         raw = self.qsettings.value("draw/snap", "") if self.qsettings is not None else ""
         from .snap import SnapOptions
-        st.snap = SnapOptions.from_json(raw if isinstance(raw, str) else "")
+        st.snap = SnapOptions.from_json(raw if isinstance(raw, str) else "", self.doc.model.units.factor("length"))
 
         def snap_toggle(key):
             def f(c):

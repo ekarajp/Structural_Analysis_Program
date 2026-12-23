@@ -124,11 +124,17 @@ class SnapOptions:
         for k in SNAP_KEYS:
             setattr(self, k, on)
 
-    def to_json(self) -> str:
-        return json.dumps(asdict(self))
+    def to_json(self, metres: Optional[float] = None) -> str:
+        """``metres``: the model's length unit, kept with the lengths (what the program remembers:
+        the next model may be in other units)."""
+        d = asdict(self)
+        if metres:
+            d["metres"] = float(metres)
+        return json.dumps(d)
 
     @classmethod
-    def from_json(cls, text: Optional[str]) -> "SnapOptions":
+    def from_json(cls, text: Optional[str], metres: Optional[float] = None) -> "SnapOptions":
+        """``metres``: the length unit of the model the options are for (see :meth:`to_json`)."""
         try:
             d = json.loads(text) if text else {}
         except (TypeError, ValueError):
@@ -148,6 +154,13 @@ class SnapOptions:
                         setattr(out, f.name, float(v))
                 except (TypeError, ValueError):
                     pass
+        try:
+            k = float(d["metres"]) / float(metres) if metres and d.get("metres") else 1.0
+        except (TypeError, ValueError):
+            k = 1.0
+        if k > 0 and k != 1.0:
+            out.fine_spacing = float(f"{out.fine_spacing * k:.9g}")
+            out.length_steps = [float(f"{v * k:.9g}") for v in out.length_steps]
         return out
 
     def copy(self) -> "SnapOptions":

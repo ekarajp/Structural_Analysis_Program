@@ -117,15 +117,13 @@ class ViewState(QtCore.QObject):
             self.frames, self.areas, self.points, self.panels = set(), set(), set(), set()
             self.strips = set()
             self._previous = (set(), set(), set())
+            self._follow_units()  # (a model in other units: its snap steps, offsets, load values)
             self.selection_changed.emit()
             self.update_hint()
             return
         if what in ("units", "model"):
             # the first listener: convert before any window redraws or re-plans the tool
-            u = self.doc.model.units
-            if u != self._session_units:
-                old, self._session_units = self._session_units, u
-                self.convert_units(old, u)
+            self._follow_units()
         if what == "replaced" or what == "model":
             keys = {((g.system or "G1"), g.name) for g in self.doc.model.grid_lines}
             if self.grid_sel - keys:
@@ -260,6 +258,12 @@ class ViewState(QtCore.QObject):
         mine = store.get(new, {})
         for k in TOOL_LOCAL_SETTINGS:
             setattr(self.settings, k, mine.get(k, getattr(defaults, k)))
+
+    def _follow_units(self):
+        u = self.doc.model.units
+        if u != self._session_units:
+            old, self._session_units = self._session_units, u
+            self.convert_units(old, u)
 
     def convert_units(self, old, new):
         """The model's units changed (Display Units, undo of it, a model in other units):

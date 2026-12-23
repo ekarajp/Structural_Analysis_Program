@@ -1698,18 +1698,18 @@ class MenuCommandsMixin:
                     ("curtains", "Curtains", str(r.curtains), {"choices": ["1", "2"]}),
                     ("-", "Web (each curtain)"),
                     ("size", "Vertical bar", r.size or sizes[0], {"choices": sizes}),
-                    ("spacing", "Vertical spacing", float(r.spacing), {"item": "length"}),
+                    ("spacing", "Vertical spacing", float(r.spacing), {"item": "section_dim"}),
                     ("h_size", "Horizontal bar", r.h_size or sizes[0], {"choices": sizes}),
-                    ("h_spacing", "Horizontal spacing", float(r.h_spacing), {"item": "length"}),
+                    ("h_spacing", "Horizontal spacing", float(r.h_spacing), {"item": "section_dim"}),
                     ("-", "Each end of the wall"),
                     ("boundary", "Boundary", BOUNDARY_TEXT.get(r.boundary, btext[0]), {"choices": btext}),
-                    ("be_length", "Boundary length", float(r.be_length), {"item": "length"}),
+                    ("be_length", "Boundary length", float(r.be_length), {"item": "section_dim"}),
                     ("be_bars", "Boundary bars (each end)", int(r.be_bars)),
                     ("be_size", "Boundary bar", r.be_size or sizes[0], {"choices": sizes}),
                     ("tie_size", "Tie / hoop", r.tie_size or sizes[0], {"choices": sizes}),
-                    ("tie_spacing", "Tie spacing", float(r.tie_spacing), {"item": "length"}),
+                    ("tie_spacing", "Tie spacing", float(r.tie_spacing), {"item": "section_dim"}),
                     ("tie_legs", "Legs across the thickness (0 = one per bar pair)", int(r.tie_legs)),
-                    ("cover", "Cover to ties (0 = project's column cover)", float(r.cover), {"item": "length"})]
+                    ("cover", "Cover to ties (0 = project's column cover)", float(r.cover), {"item": "section_dim"})]
 
         def apply(names, v):
             walls = self._of_kind(names, "Wall")
@@ -1741,7 +1741,7 @@ class MenuCommandsMixin:
                 return (f"Wall Rebar: assigned to {len(walls)} wall(s) - {len(warn)} detailing warning(s), first: "
                         f"{w}: {msg} (all: Analyze > Check Model)")
             return f"Wall Rebar: assigned to {len(walls)} wall(s) - no detailing warnings"
-        self.assign_form("wall.rebar", "Wall Rebar", ("area",), apply, fields=fields,
+        self.assign_form("wall.rebar", "Wall Rebar", ("area",), apply, fields=fields, of="Wall",
                          note="Checked to ACI 318-19 (Ch. 11; 18.10 when the project's seismic detailing is "
                               "Special). Boundary fields apply with a boundary.")
 
@@ -1899,7 +1899,7 @@ class MenuCommandsMixin:
         from .snap_dialog import SnapOptionsDialog
         d = getattr(self, "_snap_dialog", None)
         if d is None or not d.isVisible():
-            d = SnapOptionsDialog(self.state.snap, self)
+            d = SnapOptionsDialog(self.state.snap, self, unit=self.doc.model.units.label("length"))
             d.applied.connect(self.apply_snap_options)
             self._snap_dialog = d
         d.show()
@@ -1909,7 +1909,7 @@ class MenuCommandsMixin:
         self.state.set_snap_options(options)
         self._sync_snap_actions()
         if self.qsettings is not None:
-            self.qsettings.setValue("draw/snap", options.to_json())
+            self.qsettings.setValue("draw/snap", options.to_json(self.doc.model.units.factor("length")))
 
     def toggle_snap_only(self, on=None):
         o = self.state.snap

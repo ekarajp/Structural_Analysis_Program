@@ -15,7 +15,7 @@ class SnapOptionsDialog(QtWidgets.QDialog):
 
     applied = QtCore.Signal(object)
 
-    def __init__(self, options: SnapOptions, parent=None):
+    def __init__(self, options: SnapOptions, parent=None, unit: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Snap Options")
         self.options = options.copy()
@@ -55,7 +55,8 @@ class SnapOptionsDialog(QtWidgets.QDialog):
         self.lengths = QtWidgets.QLineEdit("; ".join(f"{v:g}" for v in self.options.length_steps))
         self.lengths.setToolTip("Length increments in model units, separated by ';' (e.g. 0.5; 0.25)")
         self.lengths.editingFinished.connect(self._lengths_changed)
-        form.addRow("Snap at length increments of", self.lengths)
+        of = f" [{unit}]" if unit else ""
+        form.addRow("Snap at length increments of" + of, self.lengths)
         self.angle = QtWidgets.QDoubleSpinBox()
         self.angle.setRange(0.1, 180.0)
         self.angle.setSuffix(" °")
@@ -73,7 +74,7 @@ class SnapOptionsDialog(QtWidgets.QDialog):
         self.fine.setDecimals(3)
         self.fine.setValue(self.options.fine_spacing)
         self.fine.valueChanged.connect(lambda v: setattr(self.options, "fine_spacing", float(v)))
-        form.addRow("Plan fine grid spacing", self.fine)
+        form.addRow("Plan fine grid spacing" + of, self.fine)
         self.tol = QtWidgets.QSpinBox()
         self.tol.setRange(2, 60)
         self.tol.setSuffix(" px")
