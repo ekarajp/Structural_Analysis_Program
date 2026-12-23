@@ -49,6 +49,53 @@ def scroll_page(content: QtWidgets.QWidget, horizontal: bool = True) -> QtWidget
     return area
 
 
+class WholeHeaders(QtCore.QObject):
+    """(23 Dec 2026, Codex P2-01) The columns of a small table share its width, each at least as wide as its header and what is
+    chosen in it; where that is more than there is, the table itself scrolls sideways.  (Stretched alone they were made equal
+    and "Scale [m/s2]" was cut on a small screen.)  Each header says itself when pointed at."""
+
+    def __init__(self, table: QtWidgets.QTableWidget):
+        super().__init__(table)
+        self.table = table
+        hh = table.horizontalHeader()
+        hh.setStretchLastSection(False)
+        hh.setSectionResizeMode(QtWidgets.QHeaderView.Fixed)
+        table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        table.viewport().installEventFilter(self)
+        self._soon = QtCore.QTimer(self)  # (once what a new row holds is in it)
+        self._soon.setSingleShot(True)
+        self._soon.timeout.connect(self.fit)
+        table.model().rowsInserted.connect(lambda *_: self._soon.start(0))
+        self.fit()
+
+    def needed(self) -> list:
+        t, hh = self.table, self.table.horizontalHeader()
+        fm, out = hh.fontMetrics(), []
+        for c in range(t.columnCount()):
+            it = t.horizontalHeaderItem(c)
+            text = it.text() if it is not None else ""
+            if it is not None and not it.toolTip():
+                it.setToolTip(text)
+            w = max([fm.horizontalAdvance(x) for x in text.split("\n")] + [0]) + 16
+            for r in range(min(t.rowCount(), 20)):
+                cell = t.cellWidget(r, c)
+                if cell is not None:
+                    w = max(w, min(cell.sizeHint().width(), 180))
+            out.append(w)
+        return out
+
+    def fit(self):
+        need = self.needed()
+        extra = max(self.table.viewport().width() - sum(need), 0)
+        for c, w in enumerate(need):
+            self.table.setColumnWidth(c, w + extra // len(need) + (extra % len(need) if c == len(need) - 1 else 0))
+
+    def eventFilter(self, obj, ev):  # noqa: N802 (Qt)
+        if ev.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show, QtCore.QEvent.FontChange):
+            self.fit()
+        return False
+
+
 def screen_of(widget: QtWidgets.QWidget) -> Optional[QtGui.QScreen]:
     parent = widget.parentWidget()
     for w in (widget, parent.window() if parent is not None else None):
@@ -155,8 +202,43 @@ class ScreenGuard(QtCore.QObject):
 
     LEAVE = (QtWidgets.QMessageBox, QtWidgets.QFileDialog, QtWidgets.QProgressDialog)
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._left = {}  # (how a window was left by who used it, by its kind, while the program runs)
+
+    @staticmethod
+    def _kind(dialog) -> str:
+        c = type(dialog)
+        return dialog.windowTitle() if c in (QtWidgets.QDialog, QtWidgets.QWidget) else f"{c.__module__}.{c.__qualname__}"
+
+    def _memory(self, obj, t):
+        """A window opens as large and where it was left, once somebody has moved or sized it (then made to fit the screen)."""
+        if t == QtCore.QEvent.Show:
+            was = self._left.get(self._kind(obj))
+            if was is not None and not getattr(obj, "_opened_at", None):
+                obj.resize(was.size())
+                obj.move(was.topLeft())
+            QtCore.QTimer.singleShot(0, lambda: self._opened(obj))
+        else:
+            at = getattr(obj, "_opened_at", None)
+            now = QtCore.QRect(obj.pos(), obj.size())
+            if at is not None and now != at and not obj.isMaximized() and not obj.isFullScreen():
+                self._left[self._kind(obj)] = now
+
+    @staticmethod
+    def _opened(dialog):
+        def note():
+            try:
+                dialog._opened_at = QtCore.QRect(dialog.pos(), dialog.size())
+            except RuntimeError:  # (deleted meanwhile)
+                pass
+        QtCore.QTimer.singleShot(0, note)  # (after it was made to fit)
+
     def eventFilter(self, obj, ev):  # noqa: N802 (Qt)
         t = ev.type()
+        if t in (QtCore.QEvent.Show, QtCore.QEvent.Hide) and isinstance(obj, QtWidgets.QDialog) and not isinstance(obj, self.LEAVE) \
+                and obj.isWindow() and not ev.spontaneous():
+            self._memory(obj, t)
         if t not in (QtCore.QEvent.Show, QtCore.QEvent.Type.DevicePixelRatioChange, QtCore.QEvent.Type.ScreenChangeInternal):
             return False
         if not isinstance(obj, QtWidgets.QDialog) or isinstance(obj, self.LEAVE) or not obj.isWindow() \

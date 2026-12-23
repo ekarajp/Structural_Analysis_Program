@@ -394,7 +394,8 @@ class ScaleTable(QtWidgets.QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         self.table = QtWidgets.QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["Name", "Scale factor"])
-        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        from .fit import WholeHeaders
+        self.heads = WholeHeaders(self.table)
         self.table.verticalHeader().setVisible(False)
         self.table.setMinimumHeight(120)
         lay.addWidget(self.table)
@@ -494,7 +495,8 @@ class ModeLoadTable(QtWidgets.QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         self.table = QtWidgets.QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Modal case", "Mode", "Scale factor"])
-        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        from .fit import WholeHeaders
+        WholeHeaders(self.table)
         self.table.verticalHeader().setVisible(False)
         self.table.setMinimumHeight(64)
         self.table.setMaximumHeight(120)
@@ -606,8 +608,8 @@ class TimeLoadTable(QtWidgets.QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         t = self.table = QtWidgets.QTableWidget(0, 5)
         t.setHorizontalHeaderLabels(["Type", "Name", "Function", f"Scale [{unit}]" if unit else "Scale", "Angle [deg]"])
-        t.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        t.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        from .fit import WholeHeaders
+        self.heads = WholeHeaders(t)
         t.verticalHeader().setVisible(False)
         t.setMinimumHeight(90)
         t.setMaximumHeight(150)
