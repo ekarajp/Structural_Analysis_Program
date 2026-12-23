@@ -189,6 +189,8 @@ def transform_in_place(doc: Document, frames: Sequence[str], areas: Sequence[str
                     ends = [getattr(o, "point_i", None), getattr(o, "point_j", None)]
                     if any(e in moved for e in ends) and not all(e in moved for e in ends if e):
                         spans.append((kind, o, ends))
+        from ..model.area_panels import floor_side, turn_floor_axes
+        sides = {n: floor_side(model, model.areas[n].points) for n in areas}
         for n in names:
             p = model.points[n]
             x, y, z = (float(v) for v in T(np.array(p.xyz, float)))
@@ -213,6 +215,9 @@ def transform_in_place(doc: Document, frames: Sequence[str], areas: Sequence[str
         if reverse_areas:
             for n in areas:
                 model.areas[n].points = model.areas[n].points[::-1]
+        if A is not None:
+            for n in areas:
+                turn_floor_axes(model, model.areas[n], sides[n], A)
         from ..model.area_panels import carry_panel
         for n in panels:  # drawn panels: the polygon, span and X / Y loads turn with them
             pl = model.panel_loads[n]

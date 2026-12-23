@@ -10,12 +10,12 @@ select tool the form is empty.
 from __future__ import annotations
 
 import math
-import re
 from typing import Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .document import Document
+from .find import _natural
 from .forms import display_units
 from .symbols import pretty, pretty_value
 from .state import ViewState
@@ -832,11 +832,6 @@ class AssignWindow(QtWidgets.QDialog):
             ev.accept()  # (owner's ask, 17 Dec 2026: Enter finishes a field, it does not press OK)
             return
         super().keyPressEvent(ev)
-
-
-def _natural(name: str) -> list:
-    """B2 before B10."""
-    return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"(\d+)", str(name)) if t]
 
 
 def _sec_text(model, name: Optional[str], du) -> str:

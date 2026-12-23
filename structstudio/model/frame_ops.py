@@ -20,6 +20,14 @@ _FLIP_SIGN = {"1": -1.0, "3": -1.0}
 _CARDINAL_MIRROR = {1: 3, 3: 1, 4: 6, 6: 4, 7: 9, 9: 7}
 
 
+def local_axis(direction) -> str:
+    """"1", "2" or "3" of a load along a local axis, however it is written - the load forms write
+    "Local 3", imported files "3" - else ""."""
+    t = str(direction).strip().lower()
+    t = t[5:].strip() if t.startswith("local") else t
+    return t if t in ("1", "2", "3") else ""
+
+
 def span(ld: FrameLoad, L: float) -> Tuple[float, float]:
     """(start, end) of a load in length units from end I."""
     if ld.kind in ("temperature", "gravity"):
@@ -54,7 +62,7 @@ def reversed_load(ld: FrameLoad, L: float) -> FrameLoad:
         return out
     if ld.kind == "gravity":
         return out
-    sign = _FLIP_SIGN.get(str(ld.direction), 1.0)
+    sign = _FLIP_SIGN.get(local_axis(ld.direction), 1.0)
     if ld.kind == "point":
         return _put(ld, L - xa, L - xa, sign * ld.value_a, sign * ld.value_a, L)
     return _put(ld, L - xb, L - xa, sign * ld.value_b, sign * ld.value_a, L)
@@ -179,14 +187,44 @@ __all__ = ["span", "reversed_load", "reverse_frame", "piece_loads", "joined_load
 
 
 # ---------------------------------------------------------- turning with a copy
-_GLOBAL_PLAN = {"X": (1.0, 0.0), "Y": (0.0, 1.0), "XProjected": (1.0, 0.0), "YProjected": (0.0, 1.0)}
+_GLOBAL_PLAN = {"x": (1.0, 0.0), "y": (0.0, 1.0), "-x": (-1.0, 0.0), "-y": (0.0, -1.0)}
+
+
+def in_plan(direction):
+    """((x, y), "Projected" or "") of a load in global X / Y, however it is written (X, -Y,
+    XProjected, Global X, vec:0.6,0.8,0); None: another direction (gravity, Z, local ...)."""
+    t = str(direction).strip().lower()
+    proj = "Projected" if t.endswith("projected") else ""
+    t = t[:-len("projected")].strip(" _-") if proj else t
+    t = t[6:].strip() if t.startswith("global") else t
+    if t.startswith("vec:"):
+        try:
+            v = [float(c) for c in t[4:].split(",")]
+        except ValueError:
+            return None
+        # (one with a part up or down is not split into X and Y: turned whole, see turned_vector)
+        return ((v[0], v[1]), proj) if len(v) == 3 and abs(v[2]) <= 1e-12 and any(v) else None
+    d = _GLOBAL_PLAN.get(t.lstrip("+"))
+    return (d, proj) if d is not None else None
+
+
+def turned_vector(direction, A):
+    """"vec:x,y,z" turned with the plan map A (None: not such a direction)."""
+    t = str(direction).strip().lower()
+    if not t.startswith("vec:"):
+        return None
+    proj = "Projected" if t.endswith("projected") else ""
+    v = [float(c) for c in (t[4:-len("projected")] if proj else t[4:]).split(",")]
+    x, y = A[0][0] * v[0] + A[0][1] * v[1], A[1][0] * v[0] + A[1][1] * v[1]
+    return f"vec:{x:.12g},{y:.12g},{v[2]:.12g}{proj}"
 
 
 def _turned_direction(direction: str, A):
     """[(new direction, factor)] of a load in global X / Y turned with the plan map A."""
     import numpy as np
-    proj = "Projected" if direction.endswith("Projected") else ""
-    d = np.asarray(A, float) @ np.array(_GLOBAL_PLAN[direction])
+    d, proj = in_plan(direction)
+    d = np.asarray(d, float) / float(np.linalg.norm(d))
+    d = np.asarray(A, float) @ d
     out = []
     for name, comp in (("X", d[0]), ("Y", d[1])):
         if abs(comp) > 1e-9:
@@ -206,7 +244,7 @@ def turn_loads(loads, A, kind: str = "frame"):
     for ld in loads:
         direction = str(getattr(ld, "direction", "Gravity"))
         moment = getattr(ld, "load_type", "Force") == "Moment"
-        if direction in _GLOBAL_PLAN:
+        if in_plan(direction) is not None:
             parts = _turned_direction(direction, A)
             for name, f in parts:
                 q = dataclasses.replace(ld, direction=name)
@@ -218,16 +256,24 @@ def turn_loads(loads, A, kind: str = "frame"):
                 out.append(q)
             continue
         q = dataclasses.replace(ld)
+        vec = turned_vector(direction, A)
+        if vec is not None:
+            q.direction = vec
+            if moment and det < 0:
+                q.value_a, q.value_b = -ld.value_a, -ld.value_b
+            out.append(q)
+            continue
         if det < 0:
-            flip = (direction in ("1", "2")) if moment else (direction == "3")
-            if direction == "Z" and moment:
+            ax = local_axis(direction)
+            flip = (ax in ("1", "2")) if moment else (ax == "3")
+            if moment and direction.strip().lower() in ("z", "+z", "global z", "-z", "gravity", "grav"):
                 flip = True
             if getattr(ld, "load_type", "") == "Gradient3":
                 flip = True
             if flip:
                 if kind == "frame":
                     q.value_a, q.value_b = -ld.value_a, -ld.value_b
-                elif kind == "area" and direction != "3":  # area pressure follows the reversed corners
+                elif kind == "area" and ax != "3":  # area pressure follows the reversed corners
                     q.value = -ld.value
         out.append(q)
     return out

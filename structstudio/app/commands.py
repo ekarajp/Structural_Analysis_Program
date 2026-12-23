@@ -822,7 +822,7 @@ def replicate_transform(doc: Document, frames: Sequence[str], areas: Sequence[st
         return created
 
     def mutate(model: Model):
-        from ..model.area_panels import receiver_ends
+        from ..model.area_panels import floor_side, receiver_ends, turn_floor_axes
         kept: List[str] = []
         turned = False  # a copy kept directional values as assigned (not a plan rotation / mirror)
         tilted: List[str] = []
@@ -877,6 +877,7 @@ def replicate_transform(doc: Document, frames: Sequence[str], areas: Sequence[st
                     b.loads = copy.deepcopy(a.loads)
                     if A is not None:
                         b.loads = turn_loads(b.loads, A, "area")
+                        turn_floor_axes(model, b, floor_side(model, a.points), A)
                     copy_area_panels(model, n, b.name, T, fmap, src_frames, notes)
                     created.append(b.name)
                 for n in panels:

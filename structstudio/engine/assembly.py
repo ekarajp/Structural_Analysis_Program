@@ -589,6 +589,12 @@ class Assembler:
         # full DOF is defined as a combination of other full DOFs, resolved below
         slave = np.zeros(n_full, dtype=bool)
         defs: Dict[int, List] = {}
+        # joints with local axes: in global axes where that says the same (springs, supports along
+        # X, Y, Z) - a floor's constraints are in global axes, and a spring turned 90 degrees on a
+        # diaphragm joint went on acting along X
+        for node in am.nodes:
+            if node.local_axes is not None:
+                node.to_global_axes()
         restrained_nodes = {node.id for node in am.nodes if np.any(node.restraints[:3])}
         for c in am.constraints:
             if not c.rigid:
@@ -643,7 +649,13 @@ class Assembler:
 
         def expand(dof: int, depth: int = 0) -> Dict[int, float]:
             if dof not in defs:
-                return {dof: 1.0}
+                nid, k = divmod(dof, 6)
+                R = am.nodes[nid].local_axes
+                if R is None or any(6 * nid + j in defs for j in range(6)):
+                    return {dof: 1.0}
+                # (a master with an inclined support: its own DOFs are along its local axes)
+                b = 6 * nid + 3 * (k // 3)
+                return {b + j: float(R[j][k % 3]) for j in range(3) if R[j][k % 3] != 0.0}
             if dof in memo:
                 return memo[dof]
             if depth > 50:
@@ -673,7 +685,8 @@ class Assembler:
             if node.local_axes is None:
                 continue
             if slave[6 * node.id:6 * node.id + 6].any():
-                am.warnings.append(f"Joint {node.point or node.id}: local axes ignored on a diaphragm joint")
+                am.warnings.append(f"Joint {node.point or node.id}: inclined support on a joint of a diaphragm or "
+                                   "rigid zone - its local axes are ignored")
                 node.local_axes = None
                 continue
             local_nodes.add(node.id)
@@ -953,6 +966,9 @@ class Assembler:
             dg = node.ground_disp.get(pattern)
             if dg is not None and np.any(node.springs):
                 F[6 * node.id:6 * node.id + 6] += node_transform(node).T @ (node.springs * dg)
+            kg = node.ground_force.get(pattern)
+            if kg is not None:
+                F[6 * node.id:6 * node.id + 6] += kg
         return F
 
     def prescribed_reduced(self, loads: Dict[str, float]) -> Optional[np.ndarray]:

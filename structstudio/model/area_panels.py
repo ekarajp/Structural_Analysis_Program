@@ -133,7 +133,7 @@ def carry_panel(model, panel: PanelLoad, T, fmap=None, src_frames=None, notes=No
     that receive the load are the copies of the original receivers, or the frames
     already where the copy lands (``src_frames``: name -> (end I, end J) xyz of the
     original receivers, for that look-up)."""
-    from ..model.frame_ops import _GLOBAL_PLAN, _turned_direction
+    from ..model.frame_ops import _turned_direction, in_plan, turned_vector
     from ..model.point_ops import plan_map
     at = panel.points[0] if panel.points else (0.0, 0.0, 0.0)
     lin = _linear(T, at)
@@ -149,7 +149,10 @@ def carry_panel(model, panel: PanelLoad, T, fmap=None, src_frames=None, notes=No
     if A is not None and not np.allclose(A, np.eye(2)):
         cases = []
         for c in panel.loads:
-            if str(c.direction) in _GLOBAL_PLAN:
+            vec = turned_vector(c.direction, A)
+            if vec is not None:
+                cases.append(dataclasses.replace(c, direction=vec))
+            elif in_plan(c.direction) is not None:
                 for name, f in _turned_direction(str(c.direction), A):
                     cases.append(dataclasses.replace(c, direction=name, value=c.value * f,
                                                      value_lower=c.value_lower * f, value_upper=c.value_upper * f))
@@ -213,3 +216,45 @@ def copy_area_panels(model, src: str, dst: str, T=None, fmap=None, src_frames=No
             q.points = area_polygon(model, model.areas[dst])
         made.append(q.name)
     return made
+
+
+def directional(model, area) -> bool:
+    """The floor carries load one way or has other stiffness each way: its local axis 1 says which
+    way, so it goes with the floor when the floor is turned."""
+    sec = model.shell_sections.get(area.section) if area.section else None
+    if sec is None:
+        return False
+    if area.angle or getattr(sec, "one_way_load", False) or getattr(sec, "deck", None) is not None:
+        return True
+
+    def uneven(m):
+        return m is not None and (m.f11 != m.f22 or m.m11 != m.m22 or m.v13 != m.v23)
+    return any(uneven(getattr(o, k, None)) for o in (sec, area) for k in ("modifiers", "lateral_modifiers"))
+
+
+def floor_side(model, points) -> int:
+    """+1 / -1: a horizontal shell with these joints has its local axis 3 up / down; 0: not horizontal."""
+    from ..mesh.geometry import polygon_normal
+    try:
+        n = polygon_normal(np.array([model.points[p].xyz for p in points], float))
+    except (KeyError, ValueError, ZeroDivisionError):
+        return 0
+    return (1 if n[2] > 0 else -1) if abs(n[2]) > 1.0 - 1e-6 else 0
+
+
+def turn_floor_axes(model, area, side: int, A) -> None:
+    """A floor moved / copied with the plan map ``A`` (``side``: :func:`floor_side` before): its
+    local axis 1 turns with it.  A horizontal shell's axis 1 starts from global X, not from its own
+    edges, so a one-way floor turned 90 degrees went on spanning along X - onto the other beams."""
+    now = floor_side(model, area.points)
+    if not side or not now or np.allclose(A, np.eye(2)) or not directional(model, area):
+        return
+    a = np.radians(area.angle or 0.0)
+    d = np.asarray(A, float) @ np.array([np.cos(a), side * np.sin(a)])
+    deg = float(np.degrees(np.arctan2(now * d[1], d[0])))
+    # (axis 1 and its opposite are the same span: the smaller angle, unless one was given)
+    if not area.angle and deg > 90.0 + 1e-9:
+        deg -= 180.0
+    elif not area.angle and deg <= -90.0 + 1e-9:
+        deg += 180.0
+    area.angle = 0.0 if abs(deg) < 1e-9 else round(deg, 9)

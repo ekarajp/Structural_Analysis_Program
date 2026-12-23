@@ -30,6 +30,39 @@ class Node:
     # springs defined in GLOBAL axes, full 6x6 (area springs normal to a sloping floor:
     # k n n^T couples the axes; line springs) - never turned by the joint's local axes
     spring_global: Optional[np.ndarray] = None
+    # pattern -> (6,) force of the springs in global axes whose ground end moves: k u_ground (global)
+    ground_force: Dict[str, np.ndarray] = field(default_factory=dict)
+
+    def to_global_axes(self) -> bool:
+        """The joint without local axes of its own, acting exactly as with them: its springs as a
+        stiffness in global axes, its supports as supports along X, Y, Z.  False, and nothing
+        changed, when a support is inclined to the global axes (it needs the joint's own)."""
+        if self.local_axes is None:
+            return True
+        R = np.asarray(self.local_axes, float)
+        held = np.asarray(self.restraints, bool)
+        flags = np.zeros(6, dtype=bool)
+        for b in (0, 3):
+            V = R[held[b:b + 3]]
+            P = V.T @ V  # projection on the directions held
+            on = np.diag(P) > 0.5
+            if np.abs(P - np.diag(on.astype(float))).max() > 1e-9:
+                return False
+            flags[b:b + 3] = on
+        T = np.zeros((6, 6))
+        T[:3, :3] = T[3:, 3:] = R
+        for pat, dg in self.ground_disp.items():
+            if np.any(self.springs):
+                self.ground_force[pat] = self.ground_force.get(pat, np.zeros(6)) + T.T @ (self.springs * dg)
+        self.ground_disp = {pat: T.T @ dg for pat, dg in self.ground_disp.items()}
+        for b in (0, 3):
+            k = np.diag(self.springs[b:b + 3])
+            if np.any(k):
+                self.add_global_spring(R.T @ k @ R, b)
+        self.springs = np.zeros(6)
+        self.restraints = flags
+        self.local_axes = None
+        return True
 
     def add_global_spring(self, K: np.ndarray, at: int = 0) -> None:
         """Add the 3x3 ``K`` (global) to the translational (at 0) or rotational (at 3) block."""

@@ -471,6 +471,9 @@ class Engine:
                 # spring reaction = -k (u - u_ground) (force the ground applies); springs in
                 # global axes (area / line springs): -K u, put in the joint's axes
                 g = Tn @ (-node.spring_global @ u_full[sl]) if node.spring_global is not None else np.zeros(6)
+                for pat, sf in pattern_loads.items():
+                    if pat in node.ground_force:
+                        g = g + sf * (Tn @ node.ground_force[pat])
                 for d in range(6):
                     if not node.restraints[d] and (node.springs[d] > 0 or g[d] != 0.0):
                         r[d] = (-node.springs[d] * (u_l[d] - dg[d]) if node.springs[d] > 0 else 0.0) + g[d]
