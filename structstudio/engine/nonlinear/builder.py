@@ -362,7 +362,10 @@ class NonlinearBuilder:
             if nm.name not in self._member_fiber_notes:
                 self._member_fiber_notes.add(nm.name)
                 self.warnings.append(f"Fiber hinge of {who}: {nm.notes}")
-        return make_material(nm.type, nm.si_params(U))
+        law = make_material(nm.type, nm.si_params(U))
+        law.label = getattr(mat, "name", "") or nm.name
+        law.curve = nm.name
+        return law
 
     def typed_fiber_section(self, prop, fe) -> S.FiberSection3D:
         """(23 Dec 2026) The section of the fibers typed in a hinge property."""
@@ -381,6 +384,7 @@ class NonlinearBuilder:
         for name, (y, z, a) in sets.items():
             if name in self.model.nonlinear_materials and name not in self.model.materials:
                 law = self.material(name)
+                law.label = name
             elif name in self.model.materials:
                 law = self._fiber_law(self.model.materials[name], prop.name)
             else:
@@ -785,7 +789,8 @@ class NonlinearBuilder:
                    "acceptance_neg": None if acc_n is None else tuple(map(float, acc_n)),
                    "force_sf": here.get("sf_f"), "force_sf_neg": here.get("sf_fn"),
                    "def_sf": here.get("sf_d"), "def_sf_neg": here.get("sf_dn"),
-                   "brittle": brittle, "force_unit": fq, "def_unit": dq, "pm": pm is not None}
+                   "brittle": brittle, "force_unit": fq, "def_unit": dq, "pm": pm is not None,
+                   "stiffness": float(np.max(fh.material.initial_tangent))}
         if limits_from is not None:
             fh.used.update(limits_from=limits_from, gravity_P=float(member_P))
         return fh

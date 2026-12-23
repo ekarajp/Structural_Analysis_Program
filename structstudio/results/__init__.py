@@ -948,6 +948,19 @@ class Results:
                         **extra})
         return out
 
+    def hinge_fibers(self, case: str) -> List[dict]:
+        """(23 Dec 2026) The fibers of the case's fiber hinges at its last step (model units, tension +): where, how large and what
+        each takes.  [] when it has none (or they were not kept)."""
+        L, f = self.U.factor("length"), self.U.factor("stress")
+        names, out = self._hinge_names(), []
+        for g in self._hist(case).get("fibers") or []:
+            ts = names.get((g["element"], g["end"], g["name"])) or [{"name": ""}]
+            for k, (y, z, a, eps, sig) in enumerate(np.asarray(g["rows"], float).tolist(), 1):
+                out.append({"Frame": self.am.frames[g["element"]].object, "Name": ts[0]["name"], "Hinge": g["name"], "End": g["end"],
+                            "Material": g["material"], "Fiber": k, "Coord2": y / L, "Coord3": z / L, "Area": a / L ** 2,
+                            "Strain": eps, "Stress": sig / f})
+        return out
+
     def hinge_loop(self, case: str, index: int):
         """(23 Dec 2026) (times s, deformations, forces) of a hinge over a time history, at its saved steps (model units);
         ``index``: its place in ``hinge_results``.  None when they were not kept."""

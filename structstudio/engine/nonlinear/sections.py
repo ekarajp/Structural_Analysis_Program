@@ -173,7 +173,9 @@ class FiberSection3D(Section3D):
         self.groups = []
         for mat, ys, zs, As in groups.values():
             y, z, A = np.concatenate(ys), np.concatenate(zs), np.concatenate(As)
-            self.groups.append((mat.clone(len(y)), y, z, A))
+            law = mat.clone(len(y))
+            law.label, law.curve = getattr(mat, "label", ""), getattr(mat, "curve", "")  # (the project's names of it, for whoever asks)
+            self.groups.append((law, y, z, A))
         self.e = np.zeros(4)
         self.s = np.zeros(4)
         # (23 Dec 2026, CSI "Fiber P-M3" hinge) EI about the section's y axis when only P and Mz come from the

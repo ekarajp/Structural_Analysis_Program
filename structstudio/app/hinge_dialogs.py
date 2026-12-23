@@ -36,7 +36,7 @@ DEGRADING_SIDE = (("f0", "Energy factor f0 (yield)", 0.0, 1.0, 1.0, "1 >= f0 >= 
                   ("a", "Accumulated weight a", 0.0, 1.0, 0.0, "0 <= a <= 1 (small or zero recommended)"))
 POINT_NAMES = ("B", "C", "D", "E")
 from . import hinge_colours as HC
-from .fit import FitsScreen, fit_content
+from .fit import FitsScreen, WholeHeaders, fit_content
 from .numbers import parse_number
 from .plot3d import CURVE_VIEWS, SURFACE_VIEWS, Plot3D, view_buttons
 
@@ -577,7 +577,7 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
         lu, au = U.label("length"), U.label("area")
         self.tab = QtWidgets.QTableWidget(0, 4)
         self.tab.setHorizontalHeaderLabels([f"Area [{au}]", f"Coord 3 [{lu}]", f"Coord 2 [{lu}]", "Material"])
-        self.tab.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        WholeHeaders(self.tab)
         self.tab.verticalHeader().setDefaultSectionSize(20)
         self.tab.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.tab.setItemDelegateForColumn(3, _PickCells(self.materials, self.tab))
@@ -592,7 +592,7 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
             b.setAutoDefault(False)
             b.clicked.connect(lambda _=False, f=slot: f())
             row.addWidget(b)
-        self.btn["paste"].setToolTip("Rows from a spreadsheet: area, coordinate 3, coordinate 2, material")
+        self.btn["paste"].setToolTip("Rows from a spreadsheet: area, coordinate 3, coordinate 2, material (Ctrl+Z takes it back)")
         left.addLayout(row)
         right = QtWidgets.QVBoxLayout()
         mid.addLayout(right, 2)
@@ -603,7 +603,7 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
         self.props.setVerticalHeaderLabels([f"Area [{au}]", f"Centroid 3 [{lu}]", f"Centroid 2 [{lu}]", f"I33 [{lu}^4]",
                                             f"I22 [{lu}^4]"])
         self.props.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.props.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        WholeHeaders(self.props)
         self.props.verticalHeader().setDefaultSectionSize(20)
         self.props.setFixedHeight(5 * 20 + 30)
         right.addWidget(self.props)
@@ -613,9 +613,15 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
         lay.addWidget(bb)
         self.fill_btn.setAutoDefault(False)
         self.fill_btn.setEnabled(self.source.count() > 0)
+        self._undo, self._redo, self._now = [], [], None  # (23 Dec 2026: steps to take back in the window)
         self.set_fibers(fibers)
         self.fill_btn.clicked.connect(self.fill)
+        self.tab.itemChanged.connect(self._typed)
         self.tab.itemChanged.connect(self._changed)
+        for keys, slot in ((QtGui.QKeySequence.Undo, self.undo), (QtGui.QKeySequence.Redo, self.redo)):
+            sc = QtGui.QShortcut(keys, self)
+            sc.setContext(QtCore.Qt.WindowShortcut)
+            sc.activated.connect(slot)
         self.tab.itemSelectionChanged.connect(self._draw)
         self.source.currentIndexChanged.connect(self._changed)
         for w in (self.overlay, self.gray):
@@ -623,15 +629,17 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
         self._changed()
         self.resize(860, 520)
 
-    def set_fibers(self, fibers):
+    def set_fibers(self, fibers, after: int = 0):
+        """The list; ``after``: put after that many rows, which stay as they are typed."""
         t = self.tab
         t.blockSignals(True)
-        t.setRowCount(len(fibers))
-        for i, (y, z, a, mat) in enumerate(fibers):
+        t.setRowCount(after + len(fibers))
+        for i, (y, z, a, mat) in enumerate(fibers, after):
             for c, v in enumerate((a, z, y)):
                 t.setItem(i, c, QtWidgets.QTableWidgetItem(_num(float(v), ".9g")))
             t.setItem(i, 3, QtWidgets.QTableWidgetItem(str(mat)))
         t.blockSignals(False)
+        self._now = self._texts()
 
     def fibers(self, strict: bool = False) -> List[list]:
         """[[coordinate 2, coordinate 3, area, material]]; ``strict``: ValueError names the first row that is not one."""
@@ -661,26 +669,33 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
         except ValueError as exc:
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), str(exc))
             return
+        self._keep()
         self.set_fibers(got)
         self._changed()
 
     def add(self):
         i = self.tab.rowCount()
         last = self.tab.item(i - 1, 3).text() if i and self.tab.item(i - 1, 3) else (self.materials or [""])[0]
+        self._keep()
         self.tab.blockSignals(True)
         self.tab.setRowCount(i + 1)
         for c, v in enumerate(("0", "0", "0", last)):
             self.tab.setItem(i, c, QtWidgets.QTableWidgetItem(v))
         self.tab.blockSignals(False)
         self.tab.setCurrentCell(i, 0)
+        self._now = self._texts()
         self._changed()
 
     def _rows(self):
         return sorted({x.row() for x in self.tab.selectedIndexes()})
 
     def delete(self):
+        if not self._rows():
+            return
+        self._keep()
         for i in reversed(self._rows()):
             self.tab.removeRow(i)
+        self._now = self._texts()
         self._changed()
 
     def copy_rows(self):
@@ -688,52 +703,121 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
         QtWidgets.QApplication.clipboard().setText("\n".join("\t".join(
             self.tab.item(i, c).text() for c in range(4)) for i in rows))
 
-    def paste(self):
-        self.take(QtWidgets.QApplication.clipboard().text())
+    MANY = 200  # (more rows pasted than this are shown before they are added)
 
-    def take(self, text: str):
-        """Rows of text (area, coordinate 3, coordinate 2[, material]) put after the others."""
-        default = (self.materials or [""])[0]
-        rows, bad, cells = [], 0, []
-        for line in text.splitlines():
-            if "\t" in line or ";" in line:
-                v = line.split("\t" if "\t" in line else ";")
-            else:  # (words, or a line of values with commas between them)
-                v = line.split()
-                v = line.replace(",", " ").split() if len(v) < 3 or any(x.endswith(",") for x in v[:3]) else v
-            v = [x.strip() for x in v]
-            if any(v):
-                cells.append(v)
-        # a sheet with the comma as its decimal sign: one number shows it (0,25), then 1,234 is not a thousand
-        nums = [x for v in cells for x in v[:3]]
-        comma = not any("." in x for x in nums) and any(re.fullmatch(r"[+-]?(0,\d+|\d+,(\d{1,2}|\d{4,}))", x) for x in nums)
-        for v in cells:
-            try:
-                a, z, y = (typed_number(x, "," if comma else ".") for x in v[:3])
-            except ValueError:
-                bad += 1
-                continue
-            rows.append([y, z, a, " ".join(v[3:]) or default])
+    def paste(self):
+        """Rows of the clipboard: a number that can be read two ways is asked about, many rows are shown first, rows already
+        there are asked about."""
+        from . import fiber_text as FT
+        text = QtWidgets.QApplication.clipboard().text()
+        got, dec = FT.read(text, self.materials, (self.materials or [""])[0]), None
+        if got.ambiguous:
+            x = got.ambiguous
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, self.windowTitle(), f"What is {x}?", parent=self)
+            a = box.addButton(x.replace(",", "."), QtWidgets.QMessageBox.AcceptRole)
+            b = box.addButton(x.replace(",", ""), QtWidgets.QMessageBox.AcceptRole)
+            box.addButton(QtWidgets.QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() not in (a, b):
+                return
+            dec = "," if box.clickedButton() is a else "."
+            got = FT.read(text, self.materials, (self.materials or [""])[0], dec)
+        if len(got.rows) > self.MANY:
+            au, lu = (self.tab.horizontalHeaderItem(c).text() for c in (0, 1))
+            first = "\n".join("   ".join([_num(f[2], ".6g"), _num(f[1], ".6g"), _num(f[0], ".6g"), f[3]]) for f in got.rows[:5])
+            if QtWidgets.QMessageBox.question(
+                    self, self.windowTitle(), f"Add {len(got.rows):,} fibers? Total area {_num(sum(f[2] for f in got.rows), '.6g')}\n\n"
+                    f"{au}, {lu}, coordinate 2, material:\n{first}\n...") != QtWidgets.QMessageBox.Yes:
+                return
+        again = FT.twice(got.rows, self.fibers())
+        skip = ()
+        if again:
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Question, self.windowTitle(),
+                                        f"{len(again):,} of {len(got.rows):,} fibers are already in the list.", parent=self)
+            new = box.addButton("Skip them", QtWidgets.QMessageBox.AcceptRole)
+            both = box.addButton("Add again", QtWidgets.QMessageBox.AcceptRole)
+            box.addButton(QtWidgets.QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() not in (new, both):
+                return
+            skip = set(again) if box.clickedButton() is new else ()
+        self.take(text, dec, skip)
+
+    def take(self, text: str, decimal: Optional[str] = None, skip=()):
+        """Rows of text (area, coordinate 3, coordinate 2[, material]) put after the others, as one step to undo."""
+        from . import fiber_text as FT
+        got = FT.read(text, self.materials, (self.materials or [""])[0], decimal)
+        rows = [f for i, f in enumerate(got.rows) if i not in skip]
         if rows:
-            self.set_fibers(self._raw() + rows)
+            self._keep()
+            self.set_fibers(rows, self.tab.rowCount())
             self._changed()
-        if bad or not rows:
-            QtWidgets.QMessageBox.warning(self, self.windowTitle(), f"{bad or 'All'} row(s) not read: area, coordinate 3, "
-                                          "coordinate 2, material.")
+        if got.problems or not got.rows:
+            QtWidgets.QMessageBox.warning(self, self.windowTitle(), FT.told(got.problems) if got.problems else
+                                          "Nothing to read: area, coordinate 3, coordinate 2, material.")
+
+    # ---- undo and redo in the window: what is typed, pasted, deleted, sorted, filled
+    def _texts(self):
+        return [[self.tab.item(i, c).text() if self.tab.item(i, c) else "" for c in range(4)] for i in range(self.tab.rowCount())]
+
+    def _put_texts(self, rows):
+        t = self.tab
+        t.blockSignals(True)
+        t.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for c, x in enumerate(r):
+                t.setItem(i, c, QtWidgets.QTableWidgetItem(x))
+        t.blockSignals(False)
+        self._now = [list(r) for r in rows]
+        self._changed()
+
+    def _keep(self):
+        """The list as it is, before a change."""
+        self._undo.append(self._texts())
+        del self._undo[:-50]
+        self._redo.clear()
+
+    def _typed(self, item):
+        """A cell typed into: the list before it kept (Qt tells after)."""
+        if self._now is not None and item is not None and item.row() < len(self._now):
+            was = [list(r) for r in self._now]
+            if was[item.row()][item.column()] != item.text():
+                self._undo.append(was)
+                self._redo.clear()
+        self._now = self._texts()
+
+    def undo(self):
+        if self._undo:
+            self._redo.append(self._texts())
+            self._put_texts(self._undo.pop())
+
+    def redo(self):
+        if self._redo:
+            self._undo.append(self._texts())
+            self._put_texts(self._redo.pop())
 
     def _raw(self):
         out = []
         for i in range(self.tab.rowCount()):
             v = [self.tab.item(i, c).text() if self.tab.item(i, c) else "" for c in range(4)]
             try:
-                out.append([float(v[2]), float(v[1]), float(v[0]), v[3]])
+                out.append([typed_number(v[2]), typed_number(v[1]), typed_number(v[0]), v[3]])
             except ValueError:
                 out.append([0.0, 0.0, 0.0, v[3]])
         return out
 
     def sort(self, key: int):
-        self.set_fibers(sorted(self._raw(), key=lambda f: (f[key], f[1 - key])))
-        self._changed()
+        """The rows moved as they are typed (a row that is no fiber yet to the end)."""
+        rows = self._texts()
+
+        def by(r):
+            try:
+                y, z = typed_number(r[2]), typed_number(r[1])
+            except ValueError:
+                return (1, 0.0, 0.0)
+            return (0, y, z) if key == 0 else (0, z, y)
+        self._keep()
+        self._put_texts(sorted(rows, key=by))
 
     def _loops(self):
         """(the outline of the section picked, its own properties)."""
@@ -807,7 +891,7 @@ class RuleValues(QtWidgets.QWidget):
         self.tab.setItemDelegate(_RuleCells(self.tab))
         self.tab.verticalHeader().setVisible(False)
         self.tab.verticalHeader().setDefaultSectionSize(21)
-        self.tab.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        WholeHeaders(self.tab)
         self.tab.setToolTip("Empty: the standard's. Type a number to set it for every member; clear it to go back")
         for r, n in enumerate(list(POINT_NAMES) + ["IO", "LS", "CP"]):
             it = QtWidgets.QTableWidgetItem(n)
@@ -1152,7 +1236,7 @@ class MemberCurve(QtWidgets.QWidget):
         self.tab.verticalHeader().setVisible(False)
         self.tab.verticalHeader().setDefaultSectionSize(20)
         self.tab.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.tab.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        WholeHeaders(self.tab)
         _fit_rows(self.tab)
         self.tab.setFixedHeight(self.tab.height() + 6)
         self.tab.setMinimumWidth(250)
@@ -1674,7 +1758,7 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         self.pts.verticalHeader().setVisible(False)
         self.pts.verticalHeader().setDefaultSectionSize(20)
         self.pts.setHorizontalHeaderLabels(["Point", "Moment/SF", "Rotation/SF"])
-        self.pts.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        WholeHeaders(self.pts)
         self.pts.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
         self.pts.setMinimumWidth(250)
         self.pts.itemChanged.connect(self._changed)
@@ -3593,7 +3677,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self._typed_only += [self.pick, copy_btn, view_btn]
         self.tab = QtWidgets.QTableWidget(4, 2)
         self.tab.setHorizontalHeaderLabels(["M / My", "Rotation / SF"])
-        self.tab.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        WholeHeaders(self.tab)
         self.tab.setVerticalHeaderLabels(list(POINT_NAMES))
         self.tab.verticalHeader().setDefaultSectionSize(20)
         self.tab.itemChanged.connect(self._read_curve)
@@ -5493,6 +5577,11 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
         self.graph.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         self.graph.currentIndexChanged.connect(self._param_plot)
         gv.addWidget(self.graph)
+        self.laws = QtWidgets.QComboBox()
+        self.laws.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
+        self.laws.currentIndexChanged.connect(self._law_plot)
+        self.laws.hide()
+        gv.addWidget(self.laws)
         self.plot = XYPlot(min_size=(320, 190))
         gv.addWidget(self.plot, 1)
         lh.addLayout(gv, 1)
@@ -5604,7 +5693,7 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
                         for side, x in ((" +", xp), (" -", xn)) if x is not None]
             else:
                 vals = [("Note", r.get("error") or r.get("note") or "", "", "")]
-            out += [dict(base, Item=n, Value=x, Unit=u, Source=src) for n, x, u, src in vals]
+            out += [dict(base, Item=n, Value=float(f"{x:.12g}") if isinstance(x, float) else x, Unit=u, Source=src) for n, x, u, src in vals]
         return out
 
     def export(self):
@@ -5626,6 +5715,18 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
                     it.setForeground(QtGui.QColor(178, 106, 0))
                 t.setItem(k, c, it)
         t.resizeColumnsToContents()
+        self.laws.setVisible(bool(r.get("laws")))
+        if r.get("laws"):  # (23 Dec 2026: a fiber hinge - the curves of its materials, as solved)
+            self.graph.setVisible(False)
+            self.laws.blockSignals(True)
+            keep = self.laws.currentText()
+            self.laws.clear()
+            self.laws.addItems([x[0] for x in r["laws"]])
+            self.laws.setCurrentIndex(max(self.laws.findText(keep), 0))
+            self.laws.blockSignals(False)
+            self._law_plot()
+            self.note.setText("Curves of the materials as the analysis takes them")
+            return
         par = "hinge" in r
         self.graph.setVisible(par or bool(r.get("curves")))
         for k in range(self.graph.count()):  # (an interacting hinge: its curves; its surface - Show Surface)
@@ -5634,6 +5735,17 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
             self.graph.setCurrentIndex(self.graph.findData("M2" if r["dof"] == "P-M2" else "M3"))
         self._param_plot()
         self.note.setText("P tension +, unless written compression +")
+
+    def _law_plot(self, *_):
+        i = self.table.currentRow()
+        r = self.rows[i] if 0 <= i < len(self.rows) else {}
+        k = self.laws.currentIndex()
+        if not r.get("laws") or k < 0:
+            return
+        name, eps, sig = r["laws"][k]
+        f, un = self._shown("stress", 1.0)
+        self.plot.set_data([(list(eps), [float(x) * f for x in sig], QtGui.QColor(30, 90, 200), "")], "Strain (tension +)",
+                           f"Stress ({un})", title=f"{name} in {r['name']}")
 
     def _curve_plot(self, r):
         """An interacting hinge's moment - rotation curve about the axis picked, M over its yield moment."""
@@ -5698,7 +5810,9 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
         acc, acc_n = u["acceptance"], u["acceptance_neg"] or u["acceptance"]
         sfd = u.get("def_sf") or None
         sfd_n = u.get("def_sf_neg") or sfd
-        lines = [("Force SF", fu, u.get("force_sf"), u.get("force_sf_neg"), fk),
+        lines = [("Place, from Start", self._lu, r["x"] / self.model.units.factor("length"), None, self._lk),
+                 ("Elastic stiffness", f"{fu}/{du_}", u.get("stiffness"), None, fk / dk),
+                 ("Force SF", fu, u.get("force_sf"), u.get("force_sf_neg"), fk),
                  ("Deformation SF", du_, sfd, sfd_n, dk),
                  ("Yield force B", fu, pos[0][1] if pos else None, neg[0][1] if neg else None, fk)]
         names = ("DL", "SD", "NC") if is_en_hinge(self.model, r["property"]) else ("IO", "LS", "CP")
@@ -5717,6 +5831,7 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
         i = self.table.currentRow()
         t = self.detail
         self.graph.setVisible(False)
+        self.laws.setVisible(False)
         if i < 0 or i >= len(self.rows):
             t.setRowCount(0)
             self.plot.set_data([], message="Pick a hinge")
@@ -7506,6 +7621,8 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
             t += f" ({n} steps of the case)"
         if h.get("failed"):
             t += f". Stopped early: {h['failed']}"
+        elif h.get("no_strength"):
+            t += f". No strength left from step {h['no_strength']['step']}"
         return t + "."
 
     def _draw(self):
@@ -7683,13 +7800,17 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         self.export_btn.setAutoDefault(False)
         self.export_btn.setToolTip("The rows listed, with the forces and limits of each step")
         self.export_btn.clicked.connect(self.export)
+        self.fibers_btn = bb.addButton("Export Fibers...", QtWidgets.QDialogButtonBox.ActionRole)
+        self.fibers_btn.setAutoDefault(False)
+        self.fibers_btn.setToolTip("Fiber hinges: every fiber's place, area, strain and stress at the case's last step")
+        self.fibers_btn.clicked.connect(self.export_fibers)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
         self.cur = None  # the hinge followed: _hinge_key
         self._hist: Dict[tuple, list] = {}
         self._hist_of = None
         chain = [self.case, self.step, self.scope, self.frame_f, self.hinge_f, self.only, self.colours, self.same,
-                 self.table, self.detail, self.check_btn, self.export_btn, bb.button(QtWidgets.QDialogButtonBox.Close)]
+                 self.table, self.detail, self.check_btn, self.export_btn, self.fibers_btn, bb.button(QtWidgets.QDialogButtonBox.Close)]
         for a, b in zip(chain, chain[1:]):
             QtWidgets.QWidget.setTabOrder(a, b)
         self.table.itemSelectionChanged.connect(self._picked)
@@ -7726,6 +7847,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
             self.summary.setText("No nonlinear results: run the analysis with a nonlinear case.")
             return
         n = self.n_steps()
+        self.fibers_btn.setVisible(bool(self.doc.results.cases[name].history.get("fibers")))
         from . import scene as _sc
         shown = (_sc.DISPLAY.get("nl_step") or {}).get(name)
         self.step.blockSignals(True)
@@ -8211,6 +8333,25 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         if not path:
             return None
         return _export(self, path, self.export_list(), "Hinge Results", self.case.currentText())
+
+    def export_fibers(self):
+        case = self.case.currentText()
+        rows = fiber_rows(self.doc, case) if case else []
+        if not rows:
+            return None
+        path, _f = QtWidgets.QFileDialog.getSaveFileName(self, "Export fibers", "hinge_fibers.csv", "CSV (*.csv);;Excel (*.xlsx)")
+        return _export(self, path, rows, "Hinge Fibers", case) if path else None
+
+
+def fiber_rows(doc, case: str) -> List[dict]:
+    """The fibers of a case's fiber hinges (display units, named in the headings)."""
+    du = _du() or doc.model.units
+    kL, kf = (du.factor(q) / doc.model.units.factor(q) for q in ("length", "stress"))
+    L, f = du.label("length"), du.label("stress")
+    return [{"Case": case, "Step": "end", "Frame": r["Frame"], "Name": r["Name"], "Property": r["Hinge"], "End": r["End"],
+             "Material": r["Material"], "Fiber": r["Fiber"], f"Coord 2 ({L})": r["Coord2"] * kL, f"Coord 3 ({L})": r["Coord3"] * kL,
+             f"Area ({L}^2)": r["Area"] * kL * kL, "Strain (tension +)": r["Strain"], f"Stress ({f}, tension +)": r["Stress"] * kf}
+            for r in doc.results.hinge_fibers(case)]
 
 
 def export_info(doc, title: str, case: str = "") -> dict:

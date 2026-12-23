@@ -296,6 +296,46 @@ def start_values_of(ch, prop) -> List[str]:
     return placeholders(ch.par, dsf)
 
 
+def _fiber_row(row: dict, b, prop, fe, fr, t) -> None:
+    """(23 Dec 2026, Codex's retest) What the solver takes for a fiber hinge: ``param`` [(name, quantity, SI value, from)], ``laws``
+    [(material, strains, stresses)] as its own material classes give them, ``fibers`` [(coordinate 2, coordinate 3, area, material)]."""
+    e = b._pmm_element(fe, [(prop, t["end"])], fr)
+    info, at = e.fiber_hinges[0], 0 if t["end"] == "I" else e.secs.n - 1
+    s = next(blk.template for blk, idx in e.secs.blocks if at in idx)
+    n, A = sum(len(y) for _m, y, _z, _A in s.groups), s.area
+    out = [("Place, from Start", "length", t["x"], "as solved"), ("Hinge length", "length", info["lp"], info["lp_note"] or "typed"),
+           ("Fibers", "", float(n), ""), ("Area of the fibers", "area", A, ""), ("Area of the member", "area", float(fe.el.A), "")]
+    laws, fibers, done = [], [], set()
+    for m, y, z, a in s.groups:
+        name = getattr(m, "label", "") or m.type_name
+        fibers += [(float(p), float(q), float(r), name) for p, q, r in zip(y, z, a)]
+        if name in done:
+            continue
+        done.add(name)
+        one = m.clone(1)
+        top = 0.02 if m.type_name.lower().startswith("concrete") else 0.05
+        eps, sig = [], []
+        for sign in (-1.0, 1.0):
+            one.reset()
+            x = np.linspace(0.0, sign * top, 1601)
+            f = [0.0]
+            for v in x[1:]:
+                f.append(one.response(float(v))[0])
+                one.commit()
+            eps, sig = (list(x[::-1]) + eps, f[::-1] + sig) if sign < 0 else (eps + list(x[1:]), sig + f[1:])
+        eps, sig = np.array(eps), np.array(sig)
+        laws.append((name, eps, sig))
+        src = getattr(m, "curve", "") or m.type_name
+        out.append((f"{name}: curve", "", m.type_name, src))
+        out.append((f"{name}: largest compression", "stress", -float(sig.min()), "of the curve"))
+        ft = float(sig.max())
+        if m.type_name.lower().startswith("concrete") and ft <= 1e-9 * max(-float(sig.min()), 1.0):
+            out.append((f"{name}: tension", "", "none", "of the curve"))
+        else:
+            out.append((f"{name}: largest tension", "stress", ft, "of the curve"))
+    row.update(param=out, laws=laws, fibers=fibers)
+
+
 def generated(model, am, asm) -> List[dict]:
     """The hinges the analysis builds, one per frame and assignment (ETABS's generated hinge
     properties): the place (targets) and what it is built with - ``used`` {points, points_neg:
@@ -323,6 +363,10 @@ def generated(model, am, asm) -> List[dict]:
                 row["note"] = "a fiber member: concentrated hinges not used"
             elif prop.is_pmm:
                 row["note"] = "fiber P-M2-M3: its curve comes from the fibers"
+                try:
+                    _fiber_row(row, b, prop, asm.frames[t["element"]], fr, t)
+                except Exception as exc:  # (the analysis would stop with this message)
+                    row["error"] = str(exc)
             elif getattr(prop, "is_interacting", False):
                 try:
                     ch = b.coupled_hinge(prop, asm.frames[t["element"]], t["end"], fr)
