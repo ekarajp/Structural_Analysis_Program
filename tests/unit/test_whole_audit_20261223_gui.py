@@ -298,3 +298,83 @@ def test_delete_supports_picked_on_their_own(win, app):
     win.state.select_all()
     _action(win, "Edit > Delete").trigger()
     assert not win.doc.model.points
+
+
+@gui
+def test_partial_fixity_in_the_releases_form(win, app):
+    from PySide6.QtTest import QTest
+    F = [n for n, f in win.doc.model.frames.items() if f.type == "Beam"][:2]
+    p = _open(win, app, "Assign > Frame > Releases/Partial Fixity...", frames=F)
+    form = p._form
+    spring = form._widgets["si5"]
+    spring.selectAll()
+    QTest.keyClicks(spring, "5000")
+    with _InDialog(app, lambda d: d.reject()):  # a spring needs the release
+        p.apply_button.click()
+    assert not any(win.doc.model.frames[F[0]].fixity_i_rot)
+    form._widgets["i5"].click()
+    p.apply_button.click()
+    for n in F:
+        f = win.doc.model.frames[n]
+        assert f.releases_i == (False,) * 5 + (True,) and tuple(f.fixity_i_rot) == (0.0, 0.0, 5000.0)
+    # the drop-down of Properties of Object: Pinned is pinned, without the spring
+    win.assign_window.close()
+    win.state.set_tool("select")
+    win.state.set_selection(frames=F)
+    app.processEvents()
+    from PySide6 import QtWidgets
+    box = next(b for b in win.findChildren(QtWidgets.QComboBox)
+               if b.isVisible() and b.findText("Pinned at start") >= 0 and b.findText("Continuous") >= 0)
+    assert box.currentText() == "(partial fixity)"
+    box.setCurrentText("Pinned")
+    f = win.doc.model.frames[F[0]]
+    assert all(f.releases_i[4:]) and not any(f.fixity_i_rot)
+
+
+@gui
+def test_help_opens_in_the_program(win, app):
+    _action(win, "Help > Structural Studio Help").trigger()
+    d = win._help_window
+    assert d.isVisible() and "New Model" in d.page.toPlainText()
+    d.open_topic("Keyboard shortcuts")
+    text = d.page.toPlainText()
+    assert "Run Analysis" in text and "Change Language" not in text  # (planned: its key does nothing)
+    d.close()
+
+
+@gui
+def test_a_modal_case_shows_its_first_mode_at_once(win, app):
+    from structstudio import analyze
+    win.doc.set_results(analyze(win.doc.model))
+    win.case_box.setCurrentText("Modal")
+    assert win.mode_box.value() == 1 and win.state.display_mode == 1
+    win.case_box.setCurrentText("Dead")
+    assert win.mode_box.value() == 0
+
+
+@gui
+def test_snap_steps_follow_the_units_of_the_model_opened(win, app):
+    from structstudio.app.snap import SnapOptions
+    from structstudio.app.templates import build_model
+    assert win.state.snap.fine_spacing == pytest.approx(0.5)
+    win.doc.set_new(build_model(structure="rc_frame").convert_units("kgf cm"))
+    assert win.state.snap.fine_spacing == pytest.approx(50.0)  # (stayed 0.5 - of a cm - until the first edit)
+    assert win.state.snap.length_steps == [pytest.approx(50.0)]
+    text = win.state.snap.to_json(win.doc.model.units.factor("length"))
+    assert SnapOptions.from_json(text, 1.0).fine_spacing == pytest.approx(0.5)  # the next start, a model in m
+    assert SnapOptions.from_json(SnapOptions().to_json(), 1.0).fine_spacing == 0.5  # an older setting
+
+
+@gui
+def test_dark_mode_changes_the_labels_made_before(win, app):
+    from PySide6 import QtGui
+    p = _open(win, app, "Assign > Frame > Property Modifiers...", frames=list(win.doc.model.frames)[:1])
+    try:
+        for name, dark in (("dark", True), ("light", False)):
+            win.set_theme(name)
+            app.processEvents()
+            for lab in (p.title, p.picked_label):
+                assert (lab.palette().color(QtGui.QPalette.WindowText).lightness() > 128) == dark, name
+    finally:
+        win.set_theme("light")
+    win.assign_window.close()

@@ -233,3 +233,52 @@ def test_ground_displacement_of_a_turned_spring():
     assert np.allclose(a[0], b[0], rtol=1e-9, atol=1e-15)
     assert np.allclose(a[1], b[1], atol=1e-9)
     assert np.abs(a[0][1]) > 1e-3
+
+
+# ---------------------------------------------------------------- result tables
+def _cells(kind, rows, model=None):
+    pytest.importorskip("PySide6.QtWidgets")
+    from PySide6 import QtCore
+    from structstudio.app.panels import _RowsModel, table_in_display_units, table_places
+    m = model or Model("t", "kN m")
+    t = _RowsModel()
+    t.places = table_places(m, kind)
+    t.set_rows(table_in_display_units(m, kind, rows))
+    head = [t.headerData(c, QtCore.Qt.Horizontal) for c in range(t.columnCount())]
+    return head, [[t.data(t.index(r, c)) for c in range(t.columnCount())] for r in range(t.rowCount())]
+
+
+def test_rounding_errors_are_shown_as_zero():
+    head, rows = _cells("Base reactions", [{"Case": "Live", "FX": -6e-12, "FY": 0.004, "FZ": 908.0, "MX": 4070.0,
+                                            "MY": -8172.0, "MZ": -4.9e-10}])
+    assert rows[0] == ["Live", "0.00", "0.004", "908.00", "4070.00", "-8172.00", "0.00"]
+    head, rows = _cells("Modal mass ratios", [{"Mode": 1, "Period": 0.0900229, "UX": 0.341362, "UY": 3.8e-25,
+                                               "SumUX": 0.341362, "SumUY": 3.8e-25}])
+    assert head[1] == "Period [s]" and rows[0][1:] == ["0.0900", "0.34136", "0.00000", "0.34136", "0.00000"]
+
+
+def test_small_displacements_and_drifts_keep_their_digits():
+    head, rows = _cells("Joint displacements", [{"Point": "P1", "Ux": 0.0, "Uz": -0.000123, "Rx": 1e-4}])
+    assert "[m]" in head[1] and "[rad]" in head[3]
+    assert rows[0] == ["P1", "0.00000", "-0.00012", "0.000100"]  # ("-0.0001")
+    _, rows = _cells("Story drifts", [{"Story": "S1", "Drift": 6.38e-19}, {"Story": "S2", "Drift": 0.001234}])
+    assert [r[1] for r in rows] == ["0.000000", "0.001234"]
+
+
+def test_partial_fixity_by_hand():
+    """A beam with rotational springs k at its ends under w: M = wL²/12 / (1 + 2EI / kL)."""
+    m = Model("t", "kN m")
+    m.add_material("C", E=25e6, nu=0.2, weight_density=0)
+    m.add_frame_section(FrameSection.rectangular("B", "C", depth=0.5, width=0.3))
+    m.options.frame_auto_end_offsets = False
+    a, b = m.add_point(0, 0, 0), m.add_point(6, 0, 0)
+    a.restraints = b.restraints = FIXED
+    f = m.add_frame(a, b, "B", type="Beam")
+    m.add_load_pattern("L", "Live")
+    m.add_frame_distributed_load(f.name, "L", 10.0)
+    m.add_linear_static_case("L")
+    f.releases_i = f.releases_j = (False,) * 5 + (True,)
+    k, EI = 20000.0, 25e6 * 0.3 * 0.5 ** 3 / 12
+    f.fixity_i_rot = f.fixity_j_rot = (0.0, 0.0, k)
+    M = analyze(m).frame_forces(f.name, "L").forces[0, 5]
+    assert M == pytest.approx(-10 * 36 / 12 / (1 + 2 * EI / (k * 6)), rel=1e-9)
