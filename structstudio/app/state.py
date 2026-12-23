@@ -532,7 +532,8 @@ class ViewState(QtCore.QObject):
                         return 0
         # one undo step; design strips alone: the analysis results stay
         from .tools import deleted_joint_users
-        users = deleted_joint_users(self.doc.model, self.frames, self.areas, self.points)
+        alone = not (self.frames or self.areas or self.panels or self.strips)
+        users = deleted_joint_users(self.doc.model, self.frames, self.areas, self.points, alone)
         with_users = True
         if users["line_springs"] or users["links"]:
             from PySide6 import QtWidgets
@@ -552,7 +553,12 @@ class ViewState(QtCore.QObject):
         self.frames, self.areas, self.points, self.panels = set(), set(), set(), set()
         self.strips = set()
         j = getattr(delete_objects, "last_joints", 0)
-        self.status.emit(f"Deleted {n} object(s)" + (f" and {j} joint(s)" if j else ""))
+        stay = getattr(delete_objects, "stayed", {})
+        self.status.emit(f"Deleted {n} object(s)" + (f" and {j} joint(s)" if j else "")
+                         + (f" - {stay['supports']} support / loaded joint(s) stay (select them alone to delete them)"
+                            if stay.get("supports") else "")
+                         + (f" - {stay['members']} joint(s) stay: members, shells or springs end on them"
+                            if alone and stay.get("members") else ""))
         self.selection_changed.emit()
         return n
 

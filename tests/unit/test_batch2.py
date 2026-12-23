@@ -940,7 +940,7 @@ def test_gui_insertion_shift_and_window_size(window, qapp, monkeypatch):
         return to_px(0.0, 1.0).x() - to_px(0.0, 0.0).x()
     assert scale(f.picture) == pytest.approx(scale(f.picture_j))  # one beam: the same section size at both ends
     f.mode.setCurrentIndex(0)  # back: End-I's dx / dy, and a note that End-J differed
-    assert f.dy.value() == pytest.approx(-0.2) and f.dx.value() == pytest.approx(0.1) and "End-J" in f.mode_note.text()
+    assert f.dy.value() == pytest.approx(-0.2) and f.dx.value() == pytest.approx(0.1) and "End had other offsets" in f.mode_note.text()
     f.mode.setCurrentIndex(1)
     f.offset_boxes[("End-J", 0)].setValue(0.3)
     f.transform.setChecked(True)  # (at the bottom: cardinal point and joint offsets in the analysis)

@@ -65,6 +65,9 @@ def section_pieces(model, section: Optional[str]):
     return pieces
 
 
+END_WORDS = {"End-I": "Start", "End-J": "End"}  # (the ends of a member as the program calls them)
+
+
 class SectionPicture(QtWidgets.QWidget):
     """The section (local 2 up, local 3 to the right) with its 11 cardinal points; the
     chosen one large and red.  A click picks the nearest point."""
@@ -184,7 +187,7 @@ class SectionPicture(QtWidgets.QWidget):
             f2.setBold(False)
             p.setFont(f2)
         p.drawText(self.rect().adjusted(40, 4, -4, -4), QtCore.Qt.AlignBottom | QtCore.Qt.AlignRight,
-                   "seen from End-I; red = cardinal point" if self.width() >= 250 else "red = cardinal pt")
+                   "seen from Start; red = cardinal point" if self.width() >= 250 else "red = cardinal pt")
         p.end()
 
     def mousePressEvent(self, ev):
@@ -214,7 +217,7 @@ class InsertionPointWidget(QtWidgets.QWidget):
         pieces = section_pieces(model, section)
         pics = QtWidgets.QHBoxLayout()
         self.picture = SectionPicture(pieces)  # dx, dy mode (both ends) / End-I
-        self.picture_j = SectionPicture(pieces, title="End-J")
+        self.picture_j = SectionPicture(pieces, title="End")
         pics.addWidget(self.picture, 1)
         pics.addWidget(self.picture_j, 1)
         lay.addLayout(pics, 1)
@@ -261,7 +264,7 @@ class InsertionPointWidget(QtWidgets.QWidget):
         for c, axis in enumerate("XYZ"):
             gg.addWidget(QtWidgets.QLabel(f"{axis} [{u}]"), 0, c + 1, QtCore.Qt.AlignHCenter)
         for r, (end, vals) in enumerate((("End-I", offset_i), ("End-J", offset_j))):
-            gg.addWidget(QtWidgets.QLabel(end), r + 1, 0)
+            gg.addWidget(QtWidgets.QLabel(END_WORDS[end]), r + 1, 0)
             for c in range(3):
                 sp = spin(vals[c])
                 gg.addWidget(sp, r + 1, c + 1)
@@ -341,7 +344,7 @@ class InsertionPointWidget(QtWidgets.QWidget):
                 sp.setValue(float(v))
                 sp.blockSignals(False)
             if not np.allclose(oi, oj, atol=1e-9):
-                note = "End-J had other offsets: dx, dy are those of End-I (both ends now)."
+                note = "End had other offsets: dx, dy are those of Start (both ends now)."
             if abs(loc[0]) > 1e-9:
                 note += (" " if note else "") + "The part along the member (local 1) is dropped."
         self._last_mode = idx
@@ -353,7 +356,7 @@ class InsertionPointWidget(QtWidgets.QWidget):
         self.local_box.setVisible(local)
         self.global_box.setVisible(not local)
         self.picture_j.setVisible(not local)
-        self.picture.title = "" if local else "End-I"
+        self.picture.title = "" if local else "Start"
         self._shift_changed()
         self.updateGeometry()
         self.size_changed.emit()

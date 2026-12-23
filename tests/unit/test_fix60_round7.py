@@ -667,7 +667,7 @@ def test_pf_the_largest_value_of_a_frame_diagram_is_traced_to_its_member_place_a
     assert abs(e["value"]) == pytest.approx(60.0, abs=1e-9) and e["chain"] == ["Env", "Q"] and e["two"]
     assert e["kind"].startswith("envelope") and e["value"] == pytest.approx(-2.0 * t["value"], abs=1e-9)  # (its sign kept)
     lines = scene.value_trace_lines(m, e)
-    assert lines[0] == f"M3 {e['value']:+.4g} kN-m at Long at 0 m from end I" and lines[1] == "Env > Q"
+    assert lines[0] == f"M3 {e['value']:+.4g} kN-m at Long at 0 m from Start" and lines[1] == "Env > Q"
     assert lines[0][3] in "+-"  # (the sign is in the figures)
     mm = m.convert_units("N-mm")
     t2 = analyze(mm).frame_trace("P", "M3")

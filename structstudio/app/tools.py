@@ -2136,9 +2136,10 @@ TOOLS: Dict[str, type] = {
 
 # ------------------------------------------------------------- selection ops
 def deleted_joint_users(model: Model, frames: Sequence[str] = (), areas: Sequence[str] = (),
-                        points: Sequence[str] = ()) -> Dict[str, List[str]]:
+                        points: Sequence[str] = (), alone: bool = False) -> Dict[str, List[str]]:
     """Line springs and links that end on a selected joint that Delete would remove
-    ({"line_springs": [...], "links": [...]}) - they would be left without an end."""
+    ({"line_springs": [...], "links": [...]}) - they would be left without an end.  ``alone``:
+    only joints are selected (supports go too)."""
     frames, areas = set(frames), set(areas)
     used = set()
     for f in model.frames.values():
@@ -2147,16 +2148,18 @@ def deleted_joint_users(model: Model, frames: Sequence[str] = (), areas: Sequenc
     for a in model.areas.values():
         if a.name not in areas:
             used |= set(a.points)
-    gone = {n for n in points if n in model.points and n not in used and _deletable_joint(model.points[n])}
+    gone = {n for n in points if n in model.points and n not in used and _deletable_joint(model.points[n], alone)}
     return {"line_springs": sorted(n for n, ls in getattr(model, "line_springs", {}).items()
                                    if ls.point_i in gone or ls.point_j in gone),
             "links": sorted(n for n, lk in getattr(model, "links", {}).items()
                             if lk.point_i in gone or lk.point_j in gone)}
 
 
-def _deletable_joint(p: Point) -> bool:
-    """A selected joint Delete removes: not a support and without loads (those stay)."""
-    return not any(p.restraints) and not p.loads
+def _deletable_joint(p: Point, given: bool = False) -> bool:
+    """A selected joint Delete removes: not a support and without loads (those stay when they
+    were selected along with members - a column deleted to be drawn again keeps its support);
+    ``given``: joints alone were selected - they are what the user wants gone."""
+    return given or (not any(p.restraints) and not p.loads)
 
 
 def delete_objects(doc: Document, frames: Sequence[str] = (), areas: Sequence[str] = (),
@@ -2176,11 +2179,13 @@ def delete_objects(doc: Document, frames: Sequence[str] = (), areas: Sequence[st
         doc.edit_design(lambda m: [m.design_strips.pop(n, None) for n in strips])
         return len(strips)
     count = [0]
+    alone = not (frames or areas or panels or strips)  # joints alone selected
+    stay = delete_objects.stayed = {"members": 0, "supports": 0}  # selected joints left in the model
 
     def mutate(model: Model):
         n0 = (len(model.frames), len(model.areas), len(model.points), len(model.panel_loads),
               len(model.design_strips), len(getattr(model, "line_springs", {})), len(getattr(model, "links", {})))
-        users = deleted_joint_users(model, frames, areas, points)
+        users = deleted_joint_users(model, frames, areas, points, alone)
         for n in panels:
             model.panel_loads.pop(n, None)
         for n in strips:
@@ -2200,8 +2205,14 @@ def delete_objects(doc: Document, frames: Sequence[str] = (), areas: Sequence[st
         used = _used_points(model)
         for n in points:
             p = model.points.get(n)
-            if p is not None and n not in used and _deletable_joint(p):
+            if p is None:
+                continue
+            if n in used:
+                stay["members"] += 1
+            elif _deletable_joint(p, alone):
                 model.points.pop(n)
+            else:
+                stay["supports"] += 1
         for g in model.groups.values():
             g.frames = [f for f in g.frames if f in model.frames]
             g.areas = [a for a in g.areas if a in model.areas]

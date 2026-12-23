@@ -1584,7 +1584,7 @@ class FrameSectionsDialog(QtWidgets.QDialog):
         hh = self.table.horizontalHeader()
         hh.setStretchLastSection(False)
         for j in range(len(self.COLUMNS)):
-            hh.setSectionResizeMode(j, QtWidgets.QHeaderView.Stretch if j == 3 else QtWidgets.QHeaderView.ResizeToContents)
+            hh.setSectionResizeMode(j, QtWidgets.QHeaderView.Stretch if j == 1 else QtWidgets.QHeaderView.ResizeToContents)
         hh.setSortIndicator(-1, QtCore.Qt.AscendingOrder)  # definition order until a header is clicked
         self.table.setSortingEnabled(True)
         self.table.itemSelectionChanged.connect(self._selected)
@@ -1592,7 +1592,7 @@ class FrameSectionsDialog(QtWidgets.QDialog):
         left.addWidget(self.table, 1)
         self.count = QtWidgets.QLabel("")
         left.addWidget(self.count)
-        lay.addLayout(left, 5)
+        lay.addLayout(left, 6)
         # --- buttons
         mid = QtWidgets.QVBoxLayout()
         box = QtWidgets.QGroupBox("Click to:")
@@ -1629,7 +1629,7 @@ class FrameSectionsDialog(QtWidgets.QDialog):
         right.addWidget(self.preview, 3)
         self.props = props_table()
         right.addWidget(self.props, 2)
-        lay.addLayout(right, 4)
+        lay.addLayout(right, 3)
         QtGui.QShortcut(QtGui.QKeySequence.Delete, self.table, activated=self.delete)
         QtGui.QShortcut(QtGui.QKeySequence("Ctrl+D"), self, activated=self.copy_section)
         QtGui.QShortcut(QtGui.QKeySequence.New, self, activated=self.add)

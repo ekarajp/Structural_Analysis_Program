@@ -1244,7 +1244,7 @@ class MenuCommandsMixin:
         views = getattr(self, "views", None)
         if views is not None and hasattr(views, "set_option_all"):
             views.set_option_all("frame_ends", True)
-        self._info(f"Reversed {n} frame(s) - Start / End shown (View > Set Display Options > Frame ends)")
+        self._info(f"Reversed {n} frame(s) - Start / End shown (View > Set Display Options > Frame Start / End)")
 
     def edit_divide_shells(self):
         """Edit > Edit Shells > Divide Shells: equal pieces n1 x n2, a largest piece size,
@@ -1864,14 +1864,18 @@ class MenuCommandsMixin:
             _, _, rep = panel_loads_to_members(m)
         except Exception as exc:
             return QtWidgets.QMessageBox.warning(self, "Load report", str(exc))
-        u = m.units.shown("force")
-        lines = [f"{'Panel':<8} {'On':<10} {'Distribution':<9} {'Pattern':<10} {'Applied':>12} {'Carried':>12}"]
+        from ..display_units import DisplayUnits
+        du = DisplayUnits.of(m)
+        k, u = du.factor("force"), du.label("force")
+        rep = {n: {pat: (app * k, car * k) for pat, (app, car) in per.items()} for n, per in rep.items()}
+        lines = [f"{'Panel':<8} {'On':<10} {'Distribution':<13} {'Pattern':<12} {f'Applied [{u}]':>14} "
+                 f"{f'Carried [{u}]':>14}"]
         totals = {}
         for name, per in rep.items():
             p = m.panel_loads[name]
             for pat, (app, car) in per.items():
-                lines.append(f"{name:<8} {(p.area or 'polygon'):<10} {p.distribution:<9} {pat:<10} "
-                             f"{app:>12.4g} {car:>12.4g}" + ("   <- not all carried" if abs(app - car) > 1e-3 * max(abs(app), 1e-9) else ""))
+                lines.append(f"{name:<8} {(p.area or 'polygon'):<10} {p.distribution:<13} {pat:<12} "
+                             f"{app:>14.4g} {car:>14.4g}" + ("   <- not all carried" if abs(app - car) > 1e-3 * max(abs(app), 1e-9) else ""))
                 t = totals.setdefault(pat, [0.0, 0.0])
                 t[0] += app
                 t[1] += car
@@ -2511,7 +2515,11 @@ class MenuCommandsMixin:
         o = self.doc.model.options
         attr = f"{which}_mesh_max_size"
         v = ask(self, f"Automatic Mesh Settings for {which.title()}s",
-                [("size", "Approximate maximum mesh size (blank = automatic from the geometry, refinement checked)", getattr(o, attr), {"optional": True})])
+                [("size", "Largest element size (blank = automatic)", getattr(o, attr),
+                  {"optional": True, "item": "coordinates"})])
+        if v and v["size"] is not None and v["size"] <= 0:
+            return QtWidgets.QMessageBox.warning(self, f"Automatic Mesh Settings for {which.title()}s",
+                                                 "The element size must be greater than zero (blank = automatic).")
         if v:
             self.doc.edit(lambda m: setattr(m.options, attr, v["size"]))
 

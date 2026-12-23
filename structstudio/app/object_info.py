@@ -17,7 +17,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..model import FIXED, PINNED
 from ..model.objects import Area, Frame, FrameLoad, Point, PointLoad
 from .document import Document
-from .symbols import pretty, rich
+from .symbols import pretty, pretty_value, rich
 from . import supports
 
 FREE6 = (False,) * 6
@@ -57,7 +57,7 @@ class _Grid(QtWidgets.QTableWidget):
         self.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         for r, (k, v) in enumerate(rows):
             self.setItem(r, 0, QtWidgets.QTableWidgetItem(pretty(k)))  # m², I₃₃, f′c, φ ...
-            self.setItem(r, 1, QtWidgets.QTableWidgetItem(pretty(v)))
+            self.setItem(r, 1, QtWidgets.QTableWidgetItem(pretty_value(v)))
         self.resizeRowsToContents()
 
 

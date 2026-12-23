@@ -1678,8 +1678,8 @@ def _is_vertical(model: Model, f) -> bool:
 
 def _frame_end_actors(model: Model, frames, view: Optional[str] = None,
                       letters: bool = True) -> List[vtk.vtkProp]:
-    """An arrow at mid length of each frame pointing from end i to end j, with "i"
-    (green) beside its tail and "j" (red) beside its head: the half of its shaft on the i side in
+    """An arrow at mid length of each frame pointing from end i to end j, with "S" (Start,
+    green) beside its tail and "E" (End, red) beside its head: the half of its shaft on the i side in
     the colour of "i", the half on the j side and the head in the colour of "j".
     ``view``: the axis a plan ("z") or an elevation ("x" / "y") looks along - each letter
     then sits off its member across that view (above a horizontal member, to the right of
@@ -1737,7 +1737,7 @@ def _frame_end_actors(model: Model, frames, view: Optional[str] = None,
         # (above it / to its right), so it never covers the member line
         off = 0.3 * L * perp
         spots += [tail + off, tip + off]
-        texts += ["i", "j"]
+        texts += ["S", "E"]
         gravs += [grav, grav]
         prio += [len(prio) // 2 * 7919 % 1009] * 2  # spread over the model, same for both ends
         hl = min(0.3 * h, 0.9 * L)  # head length
@@ -1779,16 +1779,17 @@ def _frame_end_actors(model: Model, frames, view: Optional[str] = None,
         # in; an i and a j of the same member share a priority, so they stay or go together
         size = max(9, int(round(gsize("local_axes_text")))) + 1
         justify = {"above": ("center", "bottom"), "right": ("left", "center")}
+        word = {"i": "S", "j": "E"}  # (the ends are Start / End for the user)
         for t in ("i", "j"):
             for g in ("above", "right"):
-                sel = [k for k, x in enumerate(texts) if x == t and gravs[k] == g]
+                sel = [k for k, x in enumerate(texts) if x == word[t] and gravs[k] == g]
                 if not sel:
                     continue
                 pri = vtk.vtkFloatArray()
                 pri.SetName("priority")
                 for k in sel:
                     pri.InsertNextValue(float(prio[k]))
-                out.append(_text_labels(_points_of([spots[k] for k in sel]), _strings([t] * len(sel)),
+                out.append(_text_labels(_points_of([spots[k] for k in sel]), _strings([word[t]] * len(sel)),
                                         col[t], size, background=True, bold=True, priority=pri,
                                         justify=justify[g]))
     return out
@@ -2976,7 +2977,7 @@ def value_trace_lines(model: Model, trace: dict) -> List[str]:
         where = (f"{trace['area']}, mesh node at (" + ", ".join(f"{v:.15g}" for v in trace["xyz"]) + f") {cu}")
     else:
         unit, k = du.label(trace["quantity"]), du.factor(trace["quantity"])
-        where = f"{trace['frame']} at {trace['station']:.4g} {cu} from end I"
+        where = f"{trace['frame']} at {trace['station']:.4g} {cu} from Start"
     lines = [f"{trace['component']} {trace['value'] * k + 0.0:+.4g} {unit} at {where}",  # (never "-0")
              " > ".join(trace["chain"]) + (f" (x {trace['scale']:g})" if abs(trace["scale"] - 1.0) > 1e-12 else ""),
              trace["kind"]]

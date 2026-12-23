@@ -148,7 +148,7 @@ class DivideFramesDialog(QtWidgets.QDialog):
         self.values.setPlaceholderText("1.5, 3.2  or  4@1.2")
         self.values.setMinimumWidth(150)
         self.end = QtWidgets.QComboBox()
-        self.end.addItems(["from I", "from J"])
+        self.end.addItems(["from Start", "from End"])
         self.rel = QtWidgets.QCheckBox("ratios 0-1")
         self.stack.addWidget(row(self.values, self.end, self.rel))
         # intersections

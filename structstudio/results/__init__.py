@@ -490,7 +490,7 @@ class Results:
             out["notes"].append("of its maximum and minimum, the one of larger size")
 
         if len(coincident) > 1:
-            out["notes"].append(f"At this station: value {occurrence + 1} of {len(coincident)} from end I")
+            out["notes"].append(f"At this station: value {occurrence + 1} of {len(coincident)} from Start")
 
         def value_of(item):
             ff = self.frame_forces(name, item)

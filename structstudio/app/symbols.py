@@ -43,6 +43,12 @@ def pretty(text: str) -> str:
     return s
 
 
+def pretty_value(text) -> str:
+    """The text of a value: powers and f'c only.  A value holds the names of objects - a floor F1,
+    a slab S12, a joint R1 - which read as symbols became F\u2081, S\u2081\u2082."""
+    return _FC_RE.sub("f\u2032c", pretty_unit(text))
+
+
 def rich(text: str) -> str:
     """Qt rich text: like :func:`pretty` with real subscripts (f′<sub>c</sub>, f<sub>y</sub>,
     E<sub>c</sub>, A<sub>s2</sub>)."""

@@ -10,13 +10,14 @@ select tool the form is empty.
 from __future__ import annotations
 
 import math
+import re
 from typing import Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .document import Document
 from .forms import display_units
-from .symbols import pretty
+from .symbols import pretty, pretty_value
 from .state import ViewState
 from .tools import TOOL_PROPERTIES
 from ..model.reinforcement import is_round  # (2026-12-16)
@@ -150,7 +151,8 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         short (the full list: right-click > Show Information and Properties).  False if nothing selected."""
         st = self.state
         try:
-            title, rows = selection_summary(self.doc.model, sorted(st.frames), sorted(st.areas), sorted(st.points))
+            title, rows = selection_summary(self.doc.model, *(sorted(x, key=_natural)
+                                                              for x in (st.frames, st.areas, st.points)))
         except Exception as exc:  # a summary must never break the panel
             title, rows = "Selection", [("Properties", f"not available ({exc})")]
         if not rows:
@@ -173,8 +175,8 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
                 self.table.setCellWidget(r, 1, edits[label])
                 self.editors["sel:" + label] = edits[label]
                 continue
-            v = QtWidgets.QTableWidgetItem(pretty(value))
-            v.setToolTip(pretty(value))
+            v = QtWidgets.QTableWidgetItem(pretty_value(value))
+            v.setToolTip(pretty_value(value))
             if label.startswith("  "):
                 it.setForeground(QtCore.Qt.gray)
             if value.startswith("!"):
@@ -830,6 +832,11 @@ class AssignWindow(QtWidgets.QDialog):
             ev.accept()  # (owner's ask, 17 Dec 2026: Enter finishes a field, it does not press OK)
             return
         super().keyPressEvent(ev)
+
+
+def _natural(name: str) -> list:
+    """B2 before B10."""
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"(\d+)", str(name)) if t]
 
 
 def _sec_text(model, name: Optional[str], du) -> str:

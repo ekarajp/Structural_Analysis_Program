@@ -1550,7 +1550,7 @@ class BeamScheduleDialog(_ScheduleDialog):
 
     def _len_text(self, v: float) -> str:
         """A length of the model shown in the display units."""
-        return f"{float(f'{v * self.du.factor(None, 'length'):.3g}'):g}"
+        return f"{float(format(v * self.du.factor(None, 'length'), '.3g')):g}"
 
     def show_mark(self, r: BeamReinforcement):
         lines = self._mark_lines(r.name)
