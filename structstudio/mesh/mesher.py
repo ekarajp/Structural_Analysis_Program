@@ -54,26 +54,34 @@ def _bilinear_weights(P: np.ndarray, x: np.ndarray, nrm: np.ndarray, tol: float)
     e2 = cross3(nrm, e1)
     Q = np.column_stack([(P - P[0]) @ e1, (P - P[0]) @ e2])
     q = np.array([(x - P[0]) @ e1, (x - P[0]) @ e2])
-    s = t = 0.0
-    for _ in range(30):
-        N = np.array([(1 - s) * (1 - t), s * (1 - t), s * t, (1 - s) * t])
-        dNs = np.array([-(1 - t), (1 - t), t, -t])
-        dNt = np.array([-(1 - s), -s, s, (1 - s)])
-        r = N @ Q - q
-        J = np.column_stack([dNs @ Q, dNt @ Q])
-        try:
-            d = np.linalg.solve(J, r)
-        except np.linalg.LinAlgError:
-            return None
-        s, t = s - d[0], t - d[1]
-        if np.linalg.norm(d) < 1e-12:
-            break
     size = max(np.linalg.norm(Q[2] - Q[0]), 1e-12)
     eps = tol / size
-    if not (-eps <= s <= 1 + eps and -eps <= t <= 1 + eps):
-        return None
-    s, t = min(max(s, 0.0), 1.0), min(max(t, 0.0), 1.0)
-    return np.array([(1 - s) * (1 - t), s * (1 - t), s * t, (1 - s) * t])
+    # (from the first corner; a skewed quad has a second solution outside it, or the iteration wanders -
+    # then from the middle and the other corners)
+    for s, t in ((0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (1.0, 0.0), (0.0, 1.0)):
+        for _ in range(30):
+            N = np.array([(1 - s) * (1 - t), s * (1 - t), s * t, (1 - s) * t])
+            dNs = np.array([-(1 - t), (1 - t), t, -t])
+            dNt = np.array([-(1 - s), -s, s, (1 - s)])
+            r = N @ Q - q
+            J = np.column_stack([dNs @ Q, dNt @ Q])
+            try:
+                d = np.linalg.solve(J, r)
+            except np.linalg.LinAlgError:
+                break
+            s, t = s - d[0], t - d[1]
+            if np.linalg.norm(d) < 1e-12:
+                break
+        if not (-eps <= s <= 1 + eps and -eps <= t <= 1 + eps):
+            continue
+        # it must be the place of the point: an iteration that did not end stops anywhere - inside the
+        # quad, too (nodes were tied to a place 40 mm away, and the moments were out of balance)
+        N = np.array([(1 - s) * (1 - t), s * (1 - t), s * t, (1 - s) * t])
+        if np.linalg.norm(N @ Q - q) > 1e-9 * max(1.0, np.abs(Q).max()):
+            continue
+        s, t = min(max(s, 0.0), 1.0), min(max(t, 0.0), 1.0)
+        return np.array([(1 - s) * (1 - t), s * (1 - t), s * t, (1 - s) * t])
+    return None
 
 
 @dataclass
