@@ -37,7 +37,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.17"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.18"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -70,6 +70,7 @@ SCHEMA_VERSION = "2.17"  # 2.1: area loads are load panels made from the areas (
 # 2.16: typed fibers and the lower-bound strength of a hinge (HingeProperty.fibers / lower_bound), force-controlled
 #   interacting hinges (an earlier program refuses such a file rather than read it without them)
 # 2.17: frame hinges in fast nonlinear analysis (AnalysisOptions.hinges_in_fna) - files before: linear there, as analysed
+# 2.18: nothing new in the file; the cases of files before whose results change are named when opened (nonlinear.read_older_solutions)
 
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
@@ -2398,6 +2399,9 @@ class Model:
                                           "Nonlinear Hinges makes them nonlinear")
             from .nonlinear import read_older_after_e
             m.older_hinges += read_older_after_e(m)
+        if _version_tuple(data.get("schema_version", "1.0")) < (2, 18):
+            from .nonlinear import read_older_solutions
+            m.older_hinges += read_older_solutions(m)
         m.migrated_rebar_sections = []
         if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
             from .reinforcement import migrate_beam_sections

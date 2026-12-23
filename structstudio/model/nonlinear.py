@@ -516,6 +516,43 @@ def read_older_after_e(model) -> List[str]:
             f"{', '.join(bad[:6])}" + (" ..." if len(bad) > 6 else "")] if bad else []
 
 
+def read_older_solutions(model) -> List[str]:
+    """A file of before schema 2.18 (23 Dec 2026, Codex's comparison): the cases whose results change though nothing in the
+    file does, to be told when it is opened."""
+    used = {}
+    for f in model.frames.values():
+        for h in f.hinges or ():
+            if h.property in model.hinge_properties:
+                used[h.property] = model.hinge_properties[h.property]
+
+    def names(x):
+        return ", ".join(x[:6]) + (" ..." if len(x) > 6 else "")
+    out = []
+    fibers = [n for n, p in used.items() if p.is_pmm]
+    if fibers:
+        out.append("Fiber hinges now act over their whole length and their members deform in shear too - run the analysis "
+                   f"again: {names(fibers)}")
+    round_ = [n for n, p in used.items() if (p.par or {}).get("surf_symmetry") == "circular" and p.pm_user_surface
+              and len({float(v) for v in (p.par or {}).get("surf_sf") or (1.0, 1.0, 1.0)}) > 1
+              and float(p.par["surf_sf"][1]) != float(p.par["surf_sf"][2])]
+    if round_:
+        out.append(f"Circular surfaces with unlike factors on M2 and M3 are ellipses now - run the analysis again: {names(round_)}")
+    brittle = any(p.behavior == "brittle" or p.lower_bound for p in used.values())
+    damping = getattr(model.options, "hinge_damping", "") or ""
+    th = [c.name for c in model.load_cases.values() if type(c).__name__ == "TimeHistoryCase" and used
+          and (c.nonlinear or "fna" in c.method.lower())
+          and (brittle or "fna" not in c.method.lower() and c.damping == "Rayleigh"
+               and (damping in ("tangent", "mixed") or not damping and c.rayleigh_stiffness != "initial"))]
+    if th:
+        out.append("Time histories now follow a hinge's change of stiffness and its break within the step - run the analysis "
+                   f"again: {names(th)}")
+    past = [c.name for c in model.load_cases.values() if isinstance(c, NonlinearStaticCase) and c.control == "Displacement"
+            and c.target_displacement and used]
+    if past:
+        out.append(f"Pushovers now end at their target displacement (some ran past it) - run the analysis again: {names(past)}")
+    return out
+
+
 @dataclass
 class FrameHingeAssignment:
     """A hinge on a frame (Assign > Frame > Hinges).  22 Dec 2026 (Codex's ETABS 21.1 check: ETABS

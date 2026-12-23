@@ -182,7 +182,7 @@ def test_a_file_of_before_says_which_of_its_force_controlled_hinges_were_wrong()
         m.hinge_properties[n] = HingeProperty(n, "V2", [(0.0, 1.0)], force_sf=1.0, max_force=40.0, behavior=b, hysteresis=h)
     m.frames["B0"].hinges = [FrameHingeAssignment(n, 0.0) for n in "ABCD"]  # (E is on no frame)
     d = m.to_dict()
-    assert d["schema_version"] == "2.17" and Model.from_dict(d).older_hinges == []
+    assert d["schema_version"] == "2.18" and Model.from_dict(d).older_hinges == []
     said = [t for t in Model.from_dict({**d, "schema_version": "2.15"}).older_hinges if "Force-controlled" in t]
     assert said == ["Force-controlled hinges were wrong in earlier versions - run the analysis again: A, D"]
     m.hinge_properties["B"].lose_at_max = True  # (reported as failed from the first step on)

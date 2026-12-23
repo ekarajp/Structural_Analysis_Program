@@ -82,8 +82,8 @@ Phase 5 targets this gap.
 |---|---|---|---|
 | Fiber force-based members | fiber hinges only (P-M2-M3 at a point) | yes | yes, identical to OpenSees |
 | Concentrated M3 / M2 / P hinges, ASCE 41 auto | yes | via zeroLength + material | yes (ASCE 41 RC and steel beams) |
-| P-M-M interaction hinges | yes | via fiber sections | fiber P-M2-M3 hinges (`HingeProperty(dof="PMM", fiber_section=...)`); interaction-surface hinges not yet |
-| Strength-drop handling | event-to-event + unloading methods | user scripts | vertical drops released at fixed displacement (static), regularised drops in time history (see §4) |
+| P-M-M interaction hinges | yes | via fiber sections | interaction-surface hinges (P-M2-M3, P-M2, P-M3, M2-M3) and fiber hinges (`HingeProperty(dof="PMM", ...)`) |
+| Strength-drop handling | event-to-event + unloading methods | user scripts | vertical drops released at fixed displacement (static), regularised drops and steps halved at the break in time history (see §4) |
 | Pushover: load / displacement / mode / acceleration | yes | yes (scripts) | yes |
 | Direct-integration NLTH, HHT, Rayleigh | yes | yes | yes |
 | FNA (fast nonlinear analysis) | yes | no | yes (links and frame hinges nonlinear) |
@@ -131,7 +131,22 @@ Phase 5 targets this gap.
 * **Fiber P-M2-M3 hinges.**  A PMM hinge turns the member into a force-based
   element with HingeRadau integration: the fiber section over the hinge length
   `lp` (default half the depth) at each hinged end, elastic in between; hinge
-  rotations reported are curvature × lp at the end sections.
+  rotations reported are curvature × lp at the end sections.  The fiber length
+  counts whole wherever the hinge is (23 Dec 2026; before, a hinge near a joint
+  was cut to 4 % of the short piece beside it, a long one on a short member
+  shortened): HingeRadau while 4 (lpI + lpJ) < 0.9 L, else Gauss points over
+  each lp and the middle (`sections.hinge_ends`, the same for linear moments).
+* **Events within a time step** (23 Dec 2026).  A step in which a
+  force-controlled hinge breaks, or the tangent-proportional damping force jumps
+  (over 2 % of the largest force x the step's share), is taken again in halves
+  down to 1/64 (`analysis.EVENT_HALVINGS`, `DAMPING_JUMP`): the break and the change
+  of damping are at their time, not at the step's end.  Largest values within
+  a step are kept with the envelopes.
+* **Base reaction of a time history**: the structure's own forces
+  (`history["base"]`); the damping's share is `base_damping`, their sum
+  `base_total` (equal to the inertia forces).
+* **A pushover ends at its target**: every step aims at start + (k + 1) du and
+  the last one lands on it.
 * **Hinge location.**  A hinge acts where it is assigned (22 Dec 2026): the
   member gets a joint of its own there, or the hinge is a row of the element's
   section forces at its place (at a face, or near a joint).
@@ -141,8 +156,9 @@ Phase 5 targets this gap.
   are not supported on fiber members (the member stays elastic, with a
   warning).
 * **Shear deformation** is included in elastic and hinged members (Timoshenko)
-  but not in fiber members (Euler-Bernoulli sections, as OpenSees fiber
-  sections without a shear aggregator).
+  and, elastic, in members with fiber hinges (23 Dec 2026; As2 = As3 = 0: none);
+  not in members that are fiber sections all along (Euler-Bernoulli, as OpenSees
+  fiber sections without a shear aggregator).
 * **Damping in time history.**  Default Rayleigh damping on the initial
   stiffness, ζ at T1 and at the period where 90 % of the lateral mass
   participates (from an eigen solution of the initial stiffness); explicit
