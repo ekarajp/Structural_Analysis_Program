@@ -55,6 +55,8 @@ def _windows(doc):
                                                         "acceptance": (0.01, 0.015, 0.02)}], "circular", ["B", "C"], "R", 0,
                                                 doc.model.units)
     yield "analysis model", lambda: HG.HingeAnalysisDialog(doc)
+    from structstudio.app.nl_summary_dialog import NonlinearSummaryDialog
+    yield "nonlinear summary", lambda: NonlinearSummaryDialog(doc)  # (23 Dec 2026)
     yield "assign", lambda: HG.AssignHingesDialog(doc, ["C0", "C6"])
     yield "values", lambda: HG.HingeValuesDialog(None, doc, P["Concrete Beam"], ["B0"], {})
 

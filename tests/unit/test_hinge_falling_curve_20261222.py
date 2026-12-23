@@ -196,7 +196,7 @@ def test_an_older_file_is_read_as_it_was():
     m = _curved(offsets=(0.3, 0.3, 0.0))
     m.frames["F"].hinges[0].relative_distance = 0.4
     d = json.loads(m.to_json())
-    assert d["schema_version"] == "2.17"
+    assert d["schema_version"] == "2.18"
     new = Model.from_json(json.dumps(d))
     assert new.hinge_properties["H"].curve_length_of == "clear" and not new.older_hinges
     d["schema_version"] = "2.14"

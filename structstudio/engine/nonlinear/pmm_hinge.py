@@ -92,15 +92,16 @@ CIRCLE = 36  # (the corners a circular surface is made of: 0.4 % inside the circ
 
 def user_points(curves, symmetry: str = "", scale: Sequence[float] = (1.0, 1.0, 1.0)) -> List[Tuple[float, float, float]]:
     """The points (P, M2, M3) of a typed surface: times the scale factors of P, M2, M3; ``symmetry`` "double" - the curves
-    of the quadrant +M2, +M3 stand for all four; "circular" - each curve turned about the P axis (M = |M2, M3|)."""
+    of the quadrant +M2, +M3 stand for all four; "circular" - each curve turned about the P axis (M = |M2, M3|) as typed,
+    then scaled: with other factors of M2 and M3 an ellipse (23 Dec 2026: scaled first, one of the two was lost)."""
     sf = [float(v) for v in scale]
-    pts = [(float(a) * sf[0], float(b) * sf[1], float(c) * sf[2]) for cv in curves for a, b, c in cv]
+    pts = [(float(a), float(b), float(c)) for cv in curves for a, b, c in cv]
     if symmetry == "double":
         pts = [(a, s2 * abs(b), s3 * abs(c)) for a, b, c in pts for s2 in (1.0, -1.0) for s3 in (1.0, -1.0)]
     elif symmetry == "circular":
         pts = [(a, math.hypot(b, c) * math.cos(t), math.hypot(b, c) * math.sin(t)) for a, b, c in pts
                for t in (2.0 * math.pi * k / CIRCLE for k in range(CIRCLE))]
-    return sorted(set(pts))
+    return sorted({(a * sf[0], b * sf[1], c * sf[2]) for a, b, c in pts})
 
 
 # ------------------------------------------------------------------ surfaces by formula
@@ -646,6 +647,12 @@ class CoupledHinge:
         return self.T["yield"] is not None and (self.T["s"] < 1.0 or self.level > 0.0)
 
     @property
+    def breaking(self) -> bool:
+        """The trial state loses its strength for good at this step's end (force controlled, time histories)."""
+        return self.brittle is not None and self.brittle["lose"] and self.fall_k is None \
+            and self.drop_mode != "redistribute" and self.T["yield"] is not None and not self.broken
+
+    @property
     def broken(self) -> bool:
         """(23 Dec 2026) Force controlled, its strength lost in an earlier step: no force any more, either way."""
         return self.brittle is not None and self.C["yield"] is not None and (
@@ -689,8 +696,7 @@ class CoupledHinge:
             # (22 Dec 2026, Codex P0-04) a part that falls over some rotation, passed whole within the step
             self.fell_through = any(F[k] < F[k - 1] - 1e-9 and x[k] > x[k - 1] * (1 + 1e-9) + 1e-12 and a <= x[k - 1]
                                     and b >= x[k] for k in range(1, len(x)))
-        if self.brittle is not None and self.brittle["lose"] and self.fall_k is None and self.drop_mode != "redistribute" \
-                and self.T["yield"] is not None:
+        if self.breaking or (self.broken and self.drop_mode != "redistribute"):
             self.T["s"] = self.FLOOR
         self.C = dict(self.T)
         r = self.rotation()[0]

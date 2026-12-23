@@ -182,7 +182,8 @@ def main(argv=None) -> int:
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_DontCreateNativeWidgetSiblings, True)
     app = QtWidgets.QApplication(argv)
     app.setApplicationName("Structural Studio")
-    from . import enter_guard
+    from . import enter_guard, fit
+    fit.install_guard(app)  # (every window on its screen, its buttons in sight)
     enter_guard.install(app)  # (Enter finishes a field; it never presses a window's OK)
     _log(f"start {' '.join(argv)}")
     _log(version_line())
@@ -200,7 +201,37 @@ def main(argv=None) -> int:
         from .start_page import StartDialog
         if StartDialog.show_at_startup(settings):
             QtCore.QTimer.singleShot(0, win.show_start_page)
-    return app.exec()
+    rc = app.exec()
+    del doc
+    windows = [win]
+    del win
+    shut_down(app, windows)
+    return rc
+
+
+def shut_down(app, windows: list) -> None:
+    """(23 Dec 2026, Codex P1-04) The windows go before the application, while Python runs and its event loop is there: left to
+    the interpreter's own end they went in no set order - forms after the application they were made in.  ``windows``: the
+    caller's list, emptied here."""
+    import gc
+
+    from PySide6 import QtCore, QtWidgets
+
+    from . import dialog_release
+    for name in ("_enter_guard", "_screen_guard"):
+        guard = getattr(app, name, None)
+        if guard is not None:
+            app.removeEventFilter(guard)
+    dialog_release._pending.clear()
+    for w in QtWidgets.QApplication.topLevelWidgets():
+        if w.parent() is None:
+            w.hide()
+            w.deleteLater()
+    windows.clear()
+    app.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    app.processEvents()
+    app.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    gc.collect()
 
 
 if __name__ == "__main__":

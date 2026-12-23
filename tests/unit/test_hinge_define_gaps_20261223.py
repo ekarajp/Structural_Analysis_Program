@@ -182,7 +182,7 @@ def test_a_file_of_before_says_which_of_its_force_controlled_hinges_were_wrong()
         m.hinge_properties[n] = HingeProperty(n, "V2", [(0.0, 1.0)], force_sf=1.0, max_force=40.0, behavior=b, hysteresis=h)
     m.frames["B0"].hinges = [FrameHingeAssignment(n, 0.0) for n in "ABCD"]  # (E is on no frame)
     d = m.to_dict()
-    assert d["schema_version"] == "2.17" and Model.from_dict(d).older_hinges == []
+    assert d["schema_version"] == "2.18" and Model.from_dict(d).older_hinges == []
     said = [t for t in Model.from_dict({**d, "schema_version": "2.15"}).older_hinges if "Force-controlled" in t]
     assert said == ["Force-controlled hinges were wrong in earlier versions - run the analysis again: A, D"]
     m.hinge_properties["B"].lose_at_max = True  # (reported as failed from the first step on)
@@ -618,7 +618,7 @@ def _shaken(prop, amp=8.0, My=60.0):
 @pytest.mark.parametrize("dof", ["M3", "IPMM", "P-M3"])
 @pytest.mark.parametrize("lose", [True, False])
 def test_a_force_controlled_hinge_in_a_time_history(dof, lose):
-    """60 kN m at 3 m: at 20 kN to the end of the step that would pass it, and no force after it, either way (before: down a slope and
+    """60 kN m at 3 m: up to 20 kN, and no force after it, either way (before: down a slope and
     whole again on the other side; the interacting one stopped the run).  Staying elastic: as the column with no hinge, the
     demand / capacity the largest of the record."""
     kw = dict(behavior="brittle", lose_at_max=lose, acceptance=(0.5, 0.8, 1.0))
@@ -630,7 +630,9 @@ def test_a_force_controlled_hinge_in_a_time_history(dof, lose):
     k = int(np.argmax(F0 > 20.0))
     assert len(F) == len(F0) == 601 and F[:k] == pytest.approx(F0[:k], abs=0.02)
     if lose:
-        assert F[k] == pytest.approx(20.0, rel=1e-3) and F[k + 1:].max() < 1e-3
+        # (23 Dec 2026, Codex P0-02, on purpose: lost at the instant its strength is reached - before, held at 20 kN to the end of
+        # that step; when, and what follows: test_time_history_independent_20261223)
+        assert F[k] <= 20.0 * (1 + 1e-3) and F[k + 1:].max() < 1e-3
         assert (h["State"], h["Performance"], h["Demand/Capacity"]) == (">E", ">CP", 1.0)
     else:
         assert F == pytest.approx(F0, abs=0.01 * F0.max())

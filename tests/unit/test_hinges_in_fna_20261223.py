@@ -61,8 +61,11 @@ def test_the_two_methods_agree(kind):
     (x,), (y,) = r.hinge_results("DI"), r.hinge_results("FNA")
     assert (y["State"], y["Performance"]) == (x["State"], x["Performance"])
     assert y["MaxDeformation"] - y["MinDeformation"] == pytest.approx(x["MaxDeformation"] - x["MinDeformation"], rel=0.01)
-    if kind in ("elastic-plastic", "force controlled"):  # (statics: 60 kN m at 3 m, a mass of 20 t)
-        assert 19.5 < 20.0 * np.abs(a).max() <= 20.0 * 1.005
+    # (statics: 60 kN m at 3 m, a mass of 20 t.  23 Dec 2026, Codex P0-02, on purpose: a hinge that breaks does so within the
+    # step - its peak is in the envelope, not at a saved step)
+    e = r.base_reaction_envelope("FNA")
+    assert 19.5 < max(abs(e.max[0]), abs(e.min[0])) <= 20.0 * 1.005 or kind not in ("elastic-plastic", "force controlled")
+    assert 20.0 * np.abs(a).max() <= 20.0 * 1.005 or kind not in ("elastic-plastic", "force controlled")
 
 
 def test_linear_when_asked_as_before():

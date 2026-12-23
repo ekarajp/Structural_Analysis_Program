@@ -456,6 +456,18 @@ def hinge_radau(lpI: float, lpJ: float, L: float) -> BeamIntegration:
     return bi
 
 
+def hinge_ends(lpI: float, lpJ: float, L: float) -> BeamIntegration:
+    """(23 Dec 2026, Codex P0-04) Hinge sections over lpI and lpJ at the ends, any length the member has room for: the
+    elastic member (4 Gauss points) less its flexibility over those lengths, taken at the ends as the hinges' is.  For a
+    moment that varies in a line the same as ``hinge_radau``, which needs 4 (lpI + lpJ) <= L."""
+    g = legendre(4)
+    xi = [0.0, 0.0, *g.xi, 1.0, 1.0]
+    w = [lpI / L, -lpI / L, *g.w, -lpJ / L, lpJ / L]
+    bi = BeamIntegration(xi, w, ["hinge_i", *["interior"] * 6, "hinge_j"])
+    bi.name = "HingeEnds"
+    return bi
+
+
 def make_integration(kind: str, n: int = 5, lpI: float = 0.0, lpJ: float = 0.0, L: float = 1.0) -> BeamIntegration:
     k = kind.lower()
     if k == "lobatto":

@@ -9,7 +9,9 @@ Two schemes, never mixed:
 * by state - the point of its force-deformation curve it has passed, B, C, D, E (the
   "State").
 
-A hinge still on A to B (elastic) has no colour and is not drawn on the deformed shape.
+A hinge still on A to B (elastic) has no colour and is not drawn on the deformed shape - by performance a force-controlled
+one has, from IO on: it stays on A to B whatever it carries (23 Dec 2026, Codex P1-02: past its strength with its force
+kept it was grey and counted as elastic).
 Colours: RGB 0-255, readable on white and on dark backgrounds (no yellow)."""
 from __future__ import annotations
 
@@ -51,14 +53,15 @@ MEANING = {
 }
 
 
-def elastic(state: Optional[str]) -> bool:
-    return (state or "").strip() in ("", "A to B")
+def elastic(state: Optional[str], performance: Optional[str] = None) -> bool:
+    """On A to B - and, given its performance, under IO."""
+    return (state or "").strip() in ("", "A to B") and (performance or "") in ("", "<IO")
 
 
 def category(scheme: str, state: Optional[str], performance: Optional[str]) -> Optional[str]:
     """The legend label of a hinge in ``scheme`` ("performance" / "state"); None while elastic
     (A to B) or when the scheme is off."""
-    if scheme not in SCHEMES or elastic(state):
+    if scheme not in SCHEMES or elastic(state, performance if scheme == "performance" else None):
         return None
     col = (performance or "") if scheme == "performance" else (state or "").strip()
     for lab, value, _c in SCHEMES[scheme]:
@@ -91,7 +94,7 @@ def counts(scheme: str, rows) -> Dict[str, int]:
     "A to B" for the elastic ones."""
     out: Dict[str, int] = {}
     for r in rows:
-        if elastic(r.get("State")):
+        if elastic(r.get("State"), r.get("Performance") if scheme == "performance" else None):
             out["A to B"] = out.get("A to B", 0) + 1
             continue
         lab = category(scheme, r.get("State"), r.get("Performance"))

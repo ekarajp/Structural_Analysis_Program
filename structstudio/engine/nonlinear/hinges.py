@@ -119,6 +119,19 @@ def yield_and_ultimate(mc: Dict[str, np.ndarray]) -> Dict[str, float]:
     return {"My": My, "phi_y": My / K0 if K0 else 0.0, "Mu": Mu, "phi_u": ku, "EI_eff": K0}
 
 
+def curve_problem(points) -> str:
+    """(23 Dec 2026, Codex P3-03) What is wrong with a typed curve [(deformation, force)] from B on; "" when nothing is.
+    (Before: a deformation going back was moved forward without a word, no yield force stopped the case unexplained.)"""
+    d = [abs(float(p[0])) for p in points]
+    f = [abs(float(p[1])) for p in points]
+    if not f or f[0] <= 0.0:
+        return "its yield force (point B) must be over 0"
+    for k in range(1, len(d)):
+        if d[k] < d[k - 1] - 1e-9 * max(d):
+            return f"the deformation of point {k + 1} from B is less than that of the one before ({points[k][0]:g} after {points[k - 1][0]:g})"
+    return ""
+
+
 HINGE_LENGTH_RULES = {"": "Typed", "REL": "Part of the member's length", "PP1992": "Paulay & Priestley 1992, Eq. 3.60",
                       "PCK2007": "Priestley, Calvi & Kowalsky 2007, Eq. 4.30-4.31"}
 

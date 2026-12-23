@@ -451,6 +451,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Plot Functions...", "display.plot_functions", "F12"),
         ("Static Pushover Curve...", "display.pushover"),
         ("Hinge Results...", "display.hinges"),
+        ("Nonlinear Case Summary...", "display.nl_summary"),
         "-",
         ("Save Named Display...", "display.save_named"),
         ("Show Named Display...", "display.show_named"),

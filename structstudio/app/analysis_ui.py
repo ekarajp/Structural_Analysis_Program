@@ -152,7 +152,8 @@ class AnalysisProgressDialog(QtWidgets.QDialog):
             return
         super().reject()
 
-    def finish(self, ok: bool, text: str, n_problems: int = 0, cancelled: bool = False):
+    def finish(self, ok: bool, text: str, n_problems: int = 0, cancelled: bool = False, stopped=()):
+        """``stopped``: the nonlinear cases that ended before their target."""
         self._t_end = time.time()  # the clock stops: the time shown is the run time
         self._state = "done" if ok else "failed"
         self.cancel_btn.setVisible(False)
@@ -162,15 +163,21 @@ class AnalysisProgressDialog(QtWidgets.QDialog):
         self.close_btn.setFocus()
         if ok:
             self.set_progress(100.0, text)
-            self.percent.setText("Finished \u2713")
-            self.add_log("Finished")
-            self.setWindowTitle("Run Analysis - Finished")
+            if stopped:
+                names = ", ".join(stopped[:4]) + (" ..." if len(stopped) > 4 else "")
+                self.percent.setText(f"Stopped early: {names}")
+                self.add_log(f"Stopped early: {names} (Display > Nonlinear Case Summary)")
+                self.setWindowTitle("Run Analysis - Stopped early")
+            else:
+                self.percent.setText("Finished \u2713")
+                self.add_log("Finished")
+                self.setWindowTitle("Run Analysis - Finished")
         else:
             self.step.setText(text)
             self.add_log(text)
             self.percent.setText("Cancelled" if cancelled else "Failed")
             self.setWindowTitle("Run Analysis - " + ("Cancelled" if cancelled else "Failed"))
-        self.step.setStyleSheet(f"font-weight: 600; color: {GREEN_DARK if ok else '#c62828'};")
+        self.step.setStyleSheet(f"font-weight: 600; color: {'#c62828' if not ok else '#b26a00' if stopped else GREEN_DARK};")
         self.summary.setText(f"{n_problems} problem(s) to look at" if n_problems else ("no problems" if ok else ""))
         self.issues_btn.setVisible(n_problems > 0)
         self.close_btn.setText("Finish")

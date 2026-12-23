@@ -110,14 +110,18 @@ def relative_clear(asg, Lc: float, length_factor: float) -> Tuple[float, Optiona
     return (r if loc == "from_i" else 1.0 - r), bad
 
 
-def _element_at(els, L: float, x: float, oi: float):
+def _element_at(els, L: float, x: float, oi: float, longest: bool = False):
     """(element, the end of it nearest, ``xi`` along its flexible length or None at that end, the place the hinge acts)
-    of the place ``x`` (m from the I joint) of a member with the elements ``els``."""
+    of the place ``x`` (m from the I joint) of a member with the elements ``els``.  ``longest``: at a joint within the
+    member, on the longer of the two pieces - a fiber hinge, whose length has to fit there (23 Dec 2026, Codex P0-04: at
+    0.02 L it was put on the short piece and its length cut to that piece's)."""
     tol = 1e-9 * max(L, 1.0)
     has = [e for e in els if e.rel_start * L - tol <= x <= e.rel_end * L + tol] or [els[0] if x <= 0 else els[-1]]
     el = has[0]
     if len(has) > 1 and x <= oi + tol:  # (a joint at the I face: the member's side of it, not the offset's)
         el = has[-1]
+    elif longest and len(has) > 1:
+        el = max(has, key=lambda e: (e.rel_end - e.rel_start) * L - float(e.rigid_i) - float(e.rigid_j))
     a, b = el.rel_start * L + float(el.rigid_i), el.rel_end * L - float(el.rigid_j)
     if x <= a + tol or b - a <= tol:
         return el, "I", None, a
@@ -149,7 +153,7 @@ def targets(model, am, frame: str, hinges=None) -> List[dict]:
     for k, asg in enumerate(hinges):
         rd, bad = relative_clear(asg, Lc, Lf)
         x = oi + rd * Lc
-        el, end, xi, pos = _element_at(els, L, x, oi)
+        el, end, xi, pos = _element_at(els, L, x, oi, bool(getattr(model.hinge_properties.get(asg.property), "is_pmm", False)))
         out.append({"index": k, "name": generated_name(frame, k), "frame": frame, "property": asg.property,
                     "location": getattr(asg, "location", "relative") or "relative",
                     "distance": float(getattr(asg, "distance", 0.0)), "rd": rd, "x": x, "clear": Lc,

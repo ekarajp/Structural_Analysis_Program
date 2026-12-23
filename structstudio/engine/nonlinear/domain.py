@@ -466,6 +466,11 @@ class NonlinearDomain:
         """[(material, point, key, level)] for drops passed and not yet released."""
         return [(m, pt, key, lev) for m in self.hinge_materials() for pt, key, lev in m.pending_drops()]
 
+    def breaking(self) -> bool:
+        """(23 Dec 2026) A force-controlled hinge reaches its strength in the trial state: its loss belongs at that instant, not
+        at the end of the time step."""
+        return any(getattr(m, "breaking", False) for m in self.hinge_materials())
+
     def wall_results(self) -> List[dict]:
         """(22 Dec 2026) the nonlinear walls' element states (wall.NLWallShell.result)."""
         return [w.result() for w in self.walls]

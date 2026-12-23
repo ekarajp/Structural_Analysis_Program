@@ -38,6 +38,14 @@ class StepFailed(Exception):
     pass
 
 
+class _Event(Exception):
+    """A hinge changes within the time step in a way its length matters to: taken again in halves."""
+
+
+EVENT_HALVINGS = 6  # (a time step with such a change: down to 1/64 of it)
+DAMPING_JUMP = 0.02  # (of the largest force so far, by the share of the time step it acts over)
+
+
 def _norm(x: np.ndarray) -> float:
     """A scaled Euclidean norm avoids false convergence by underflow or overflow."""
     x = np.asarray(x, dtype=float).ravel()
@@ -233,6 +241,7 @@ class StaticAnalysis:
         self.lam = 0.0
         self.ref_vector = ref_vector  # extra reference load (free coords), e.g. modal / acceleration pushover
         self.iterations: List[int] = []
+        self.halvings = 0  # (increments taken again in halves: no balance found over the whole)
         self.log: List[str] = []
 
     def _factors(self, lam: float) -> Dict[str, float]:
@@ -349,10 +358,12 @@ class StaticAnalysis:
         last = getattr(self, "_last_du", None)
         dl = _norm(last) if last is not None and np.any(last) else 1e-3
         dl0 = dl
-        prev_dir = last.copy() if last is not None else None
+        prev_dir = last.copy() if last is not None else sign * np.asarray(c, float)  # (no step before: towards the target -
+        # along the load alone, a push the other way set out from it)
         n_it = 0
+        near = 1e-9 * max(abs(target - float(c @ u_before)), 1e-12)
         for _ in range(max_steps):
-            if sign * (float(c @ dom.u) - target) >= 0.0:
+            if sign * (float(c @ dom.u) - target) >= -near:
                 self.log.append("arc-length: control displacement recovered")
                 return n_it
             done = False
@@ -379,9 +390,12 @@ class StaticAnalysis:
                         self.lam = lam0
                         self._set_lambda(lam0)
                 if done:
+                    if sign * (float(c @ dom.u) - target) > near:  # (23 Dec 2026, Codex P1-01: it went on past the target)
+                        k, du = self._land(c, target, u0, lam0, dl, prev_dir, alg, near)
+                        n_it += k
                     break
                 dl *= 0.5
-            frozen = self._freeze(False)
+            self._freeze(False)
             if not done:
                 raise ModelError("NONCONVERGENCE", "Arc-length continuation failed after a strength drop")
             dom.commit()
@@ -391,6 +405,49 @@ class StaticAnalysis:
                 self.on_substep()
             dl = min(dl * 1.5, 4.0 * dl0)
         raise ModelError("NONCONVERGENCE", "Arc-length continuation did not recover the control displacement")
+
+    def _land(self, c, target, u0, lam0, dl, prev_dir, alg, near):
+        """The last arc-length step of ``_arc_until``, whose end lies past the control displacement, taken again to end at
+        it: a state of balance there on the same path - by displacement control over what is left, else by the length
+        of the step.  Neither converging, the step as it was.  Returns (iterations, displacement increment)."""
+        dom, n = self.dom, 0
+
+        def back():
+            dom.revert()
+            self.lam = lam0
+            self._set_lambda(lam0)
+        errors = (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError, OverflowError, ModelError)
+        past, left = float(c @ dom.u) - target, float(c @ u0) - target
+        for a in ("Newton", "AcceleratedNewton"):
+            back()
+            try:
+                with np.errstate(over="raise", invalid="raise"):
+                    n += self._disp_increment(c, target - float(c @ u0), a)
+                du = dom.u - u0
+                if _norm(du) <= 1.05 * dl and (prev_dir is None or float(du @ prev_dir) > 0.0):
+                    return n, du
+            except errors as exc:
+                self.log.append(f"arc-length, to the target with {a}: {exc}")
+        lo, hi, flo, fhi, best = 0.0, dl, left, past, None
+        for k in range(40):  # (regula falsi with halving: the end moves with the length in one way over so short a step)
+            x = 0.5 * (lo + hi) if k % 3 == 2 else lo + (hi - lo) * flo / (flo - fhi)
+            back()
+            try:
+                with np.errstate(over="raise", invalid="raise"):
+                    i, du = self._arc_increment(x, prev_dir, alg)
+            except errors:
+                break
+            n += i
+            f = float(c @ dom.u) - target
+            if abs(f) <= near:
+                return n, du
+            if f * flo > 0:
+                lo, flo = x, f
+            else:
+                hi, fhi, best = x, f, x
+        back()
+        i, du = self._arc_increment(best or dl, prev_dir, alg)
+        return n + i, du
 
     def _freeze(self, on: bool) -> bool:
         any_ = False
@@ -555,6 +612,7 @@ class StaticAnalysis:
                     level -= 1
             else:
                 level += 1
+                self.halvings += 1
                 if level > max_sub:
                     raise ModelError("NONCONVERGENCE", "Nonlinear static step did not converge after "
                                                        f"{max_sub} subdivisions: " + "".join(self.log[-4:]))
@@ -715,6 +773,11 @@ class TransientAnalysis:
         # corrections), so a result can show that the named method was applied
         self.stats = {"line_search_evaluations": 0, "line_search_scaled": 0, "line_search_eta": [],
                       "anderson_corrections": 0, "anderson_max_change": 0.0}
+        self._follows = bool(self.damp.beta_k) and self.damp.stiffness in ("current", "mixed")  # (damping by the tangent)
+        # (steps are halved for it where there are hinges: they change at an instant, members of fibers all along by degrees)
+        self._hinged = self._follows and len(getattr(dom, "hinge_results", list)()) > 0
+        self._Kt = self._fs = None  # (the tangent at the start of the step, the largest force so far)
+        self.events = self.halvings = 0  # (steps taken again in halves: for a hinge's change, where no balance was found)
         self._F_prev = self._external(0.0)
         self.energy = {"external_work": 0.0, "internal_work": 0.0, "damping_work": 0.0, "kinetic": 0.0,
                        "error": 0.0, "max_abs_error": 0.0, "_scale": 0.0, "_R": None, "_fd": None, "_kinetic0": 0.0}
@@ -861,6 +924,18 @@ class TransientAnalysis:
             Keff = Keff + al * c2 * Cel
         return Keff
 
+    on_substep = None  # (called at the end of every part of a step but the last)
+
+    def damping_force(self) -> np.ndarray:
+        """(23 Dec 2026) C v at the end of the last step, free coordinates: Rayleigh and modal damping."""
+        d = self.damp
+        K = self._Kt if self._Kt is not None else self.dom.resisting(self.u, self.v)[1] if self._follows else self._K0
+        f = self._damping_force_and_matrix(self.v, K)[0] if d.alpha_m or d.beta_k else np.zeros(self.dom.n)
+        if self._modal is not None:
+            MPhi, cd = self._modal
+            f = f + MPhi @ (cd * (MPhi.T @ self.v))
+        return f
+
     # ------------------------------------------------------------------ step
     def step(self, dt: float, t_end: Optional[float] = None) -> int:
         """Advance by dt.  ``t_end``: the exact time of the end of the step on the case's
@@ -876,8 +951,13 @@ class TransientAnalysis:
             for alg in self.algorithms:
                 try:
                     with np.errstate(over="raise", invalid="raise"):
-                        n_it += self._step(dt * frac, alg, target)
+                        n_it += self._step(dt * frac, alg, target, frac if level < min(EVENT_HALVINGS, self.max_sub) else None)
                     ok = True
+                    break
+                except _Event:
+                    self.events += 1
+                    self.halvings -= 1
+                    self.dom.revert()
                     break
                 except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError,
                         OverflowError) as exc:
@@ -885,11 +965,14 @@ class TransientAnalysis:
                     self.dom.revert()
             if ok:
                 frac_left -= frac
+                if frac_left > 1e-12 and self.on_substep is not None:
+                    self.on_substep()
                 if level > 0:
                     frac = min(2 * frac, frac_left) if frac_left > 0 else frac
                     level -= 1
             else:
                 level += 1
+                self.halvings += 1
                 if level > self.max_sub:
                     raise ModelError("NONCONVERGENCE", f"Time step at t={self.t:.5f} s did not converge after "
                                                        f"{self.max_sub} subdivisions. Last trial: {self.log[-1]}")
@@ -897,7 +980,23 @@ class TransientAnalysis:
         self.iterations.append(n_it)
         return n_it
 
-    def _step(self, dt: float, algorithm: str, target: Optional[float] = None) -> int:
+    def _event(self, frac: float, K, v, R) -> bool:
+        """(23 Dec 2026, Codex P0-01, P0-02) What the end of the step alone would misplace in time: a force-controlled hinge
+        that breaks in it, and the damping force that goes (or comes) with a hinge's tangent stiffness."""
+        breaking = getattr(self.dom, "breaking", None)
+        if breaking is not None and breaking():
+            return True
+        if not self._hinged:
+            return False
+        if self._Kt is None:
+            self._Kt = self.dom.resisting(self.u, self.v)[1]
+            self.dom.resisting(self._u_trial, v, tangent=False)  # (the elements at the trial state again)
+        self._fs = max(self._fs or 0.0, _norm(R), _norm(self._F_prev))
+        jump = _norm(self._damping_K(K) @ v - self._damping_K(self._Kt) @ v) * self.damp.beta_k
+        return jump * frac > DAMPING_JUMP * self._fs
+
+    def _step(self, dt: float, algorithm: str, target: Optional[float] = None, frac: Optional[float] = None) -> int:
+        """``frac``: the share of the case's time step this is, when it may be taken again in halves (``_event``)."""
         dom = self.dom
         g, b, al = self.gamma, self.beta, self.alpha
         un, vn, an = self.u, self.v, self.a
@@ -926,7 +1025,9 @@ class TransientAnalysis:
             v1 = vn + dt * ((1 - g) * an + g * a1)
             ua = un + al * (u - un)
             va = vn + al * (v1 - vn)
-            R, K, Cel = dom.resisting(ua, va, tangent=tangent)
+            # (23 Dec 2026) damping by the tangent needs it at every trial: the algorithms that keep a tangent, and the
+            # line search, took K0 for it
+            R, K, Cel = dom.resisting(ua, va, tangent=tangent or self._follows)
             fd, _ = self._damping_force_and_matrix(va, K if K is not None else self._K0)
             r = F - self.M @ a1 - fd - R
             if self._modal is not None:
@@ -938,9 +1039,7 @@ class TransientAnalysis:
             need_k = algorithm in ("Newton", "NewtonLineSearch") or fac0 is None
             r, R, K, Cel, a1, v1 = residual(u, need_k)
             if need_k:
-                if algorithm == "InitialNewton":
-                    K = self._K0
-                Keff = self._keff(K, al, c1, c2, Cel)
+                Keff = self._keff(self._K0 if algorithm == "InitialNewton" else K, al, c1, c2, Cel)
                 U = d = None
                 if self._modal is not None:
                     U, d = self._modal[0], al * c2 * self._modal[1]
@@ -952,6 +1051,9 @@ class TransientAnalysis:
             if it > 1:
                 ok, _ = self.test.check(du, r, ref_f + _norm(R), _norm(u - un) + 1e-300)
                 if ok:
+                    self._u_trial = u
+                    if frac is not None and self._event(frac, K, v1, R):
+                        raise _Event
                     self._accept(u, v1, a1, t1, F1, K, R if al == 1.0 else None)
                     return it
             du = fac.solve(r)
@@ -978,6 +1080,7 @@ class TransientAnalysis:
         if self.alpha != 1.0 or R is None:
             R = dom.resisting(u, v, tangent=False)[0]
         self._energy_step(u, v, F1, np.array(R, float), K)
+        self._Kt = K if self._follows else None
         dom.u = u
         dom.commit()
         self.u, self.v, self.a, self.t = u, v, a, t

@@ -287,13 +287,19 @@ class NonlinearBuilder:
             lp[end] = lpe
             info.append({"end": end, "name": prop.name, "acceptance": prop.acceptance, "lp_note": info_note,
                          "dof": "FPM3" if prop.dof.upper() == "FPM3" else "PMM"})
-        if 4.0 * (lp["I"] + lp["J"]) >= 0.9 * Lf:
-            f = 0.9 * Lf / (4.0 * (lp["I"] + lp["J"]))
-            self.warnings.append(f"Frame {frame_obj.name if frame_obj else el.object}: fiber hinge lengths reduced "
-                                 f"by {f:.2f} to fit the member")
+        if lp["I"] + lp["J"] > Lf * (1.0 + 1e-9):  # (nothing left to take it: said with the lengths)
+            f = Lf / (lp["I"] + lp["J"])
+            u = f" {self.U.length}"
+            self.warnings.append(f"Frame {frame_obj.name if frame_obj else el.object}: its fiber hinges are "
+                                 f"{(lp['I'] + lp['J']) / L:.3g}{u} long and the piece they are on {Lf / L:.3g}{u} - cut to it: "
+                                 "too stiff and too brittle, do not use the result (shorter hinges, or fewer joints on the member)")
             lp = {k: v * f for k, v in lp.items()}
-        bi = S.hinge_radau(lp["I"], lp["J"], Lf)
-        e = ForceBeamColumn(fe, [sec["I"], secE, secE, secE, secE, sec["J"]], bi)
+        if 4.0 * (lp["I"] + lp["J"]) >= 0.9 * Lf:
+            bi = S.hinge_ends(lp["I"], lp["J"], Lf)
+        else:
+            bi = S.hinge_radau(lp["I"], lp["J"], Lf)
+        # (23 Dec 2026, Codex P0-04) with the member's shear deformation, as the linear analysis and the other hinges have it
+        e = ForceBeamColumn(fe, [sec["I"], *[secE] * (bi.n - 2), sec["J"]], bi, shear=(el.G * el.As2, el.G * el.As3))
         for h in info:
             h["lp"] = lp[h["end"]]
             h["max"] = 0.0
@@ -368,6 +374,9 @@ class NonlinearBuilder:
             row = sets.setdefault(str(mat), [[], [], []])
             for r, v in zip(row, (float(y) * L, float(z) * L, float(a) * L * L)):
                 r.append(v)
+        same = len(prop.fibers) - len({(round(float(f[0]), 9), round(float(f[1]), 9), str(f[3])) for f in prop.fibers})
+        if same:  # (23 Dec 2026: a list pasted twice)
+            self._warn_once(f"Hinge {prop.name}: {same} of its fibers are at the place of another of the same material")
         out = []
         for name, (y, z, a) in sets.items():
             if name in self.model.nonlinear_materials and name not in self.model.materials:
@@ -595,6 +604,10 @@ class NonlinearBuilder:
             else:
                 if not prop.points:
                     raise ModelError("HINGE_POINTS", f"Hinge {prop.name}: no backbone points")
+                for side, typed in (("", prop.points), ("negative side: ", prop.points_neg or ())):
+                    wrong = H.curve_problem(typed) if typed and not getattr(prop, "yield_from_member", False) else ""
+                    if wrong:
+                        raise ModelError("HINGE_POINTS", f"Hinge {prop.name}: {side}{wrong}")
                 pts = [(d * sf_d, f * sf_f) for d, f in prop.points]
                 if prop.points_neg is not None:
                     pts_n = [(abs(d) * sf_dn, abs(f) * sf_fn) for d, f in prop.points_neg]
@@ -883,6 +896,9 @@ class NonlinearBuilder:
             surf = PH.Surface(pts, ref, PH.COMP, "ACI 318 (phi 1)")
         elif kind.startswith("USER"):
             par = prop.par or {}
+            sf = [float(v) for v in par.get("surf_sf") or (1.0, 1.0, 1.0)]
+            if min(sf) <= 0.0:
+                raise ModelError("HINGE_INTERACTING", f"Hinge {name}: the scale factors of its surface (P, M2, M3) must be over 0")
             pts = [(a * F, b * M, c * M) for a, b, c in PH.user_points(prop.pm_user_surface, par.get("surf_symmetry", ""),
                                                                        par.get("surf_sf") or (1.0, 1.0, 1.0))]
             if len(pts) < 4:
@@ -936,6 +952,12 @@ class NonlinearBuilder:
                        "points": [(float(r) * dsf, float(f)) for r, f in prop.points],
                        "acceptance": None if prop.acceptance is None else tuple(float(a) * dsf
                                                                                for a in prop.acceptance)}]
+        if own is None and getattr(prop, "behavior", "") != "brittle":
+            for c in curves:
+                wrong = H.curve_problem(c["points"])
+                if wrong:
+                    raise ModelError("HINGE_POINTS", f"Hinge {name}: the curve at {float(c.get('angle') or 0.0):g} deg, P {float(c.get('P') or 0.0):g}: "
+                                                     f"{wrong}")
         shapes, yield_rot = [], None
         if own is None and not curved and getattr(prop, "use_yield_deformation", False):
             shapes = curves
@@ -1915,22 +1937,7 @@ class WallFiberMember(ForceBeamColumn):
     kind = "WallFiberMember"
 
     def __init__(self, fe, sections, integration, GAv: float):
-        self._fv = 1.0 / (GAv * fe.kin.Lf) if GAv > 0 else 0.0
-        super().__init__(fe, sections, integration)
-
-    def _flex(self, fs):
-        F = super()._flex(fs)
-        if self._fv:
-            F = F.copy()
-            F[1:3, 1:3] += self._fv
-        return F
-
-    def _v_extra(self, q):
-        if not self._fv:
-            return 0.0
-        v = np.zeros(6)
-        v[1] = v[2] = self._fv * (q[1] + q[2])
-        return v
+        super().__init__(fe, sections, integration, shear=(GAv, 0.0))
 
 
 def _note(nm, text):

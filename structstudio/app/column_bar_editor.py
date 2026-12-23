@@ -26,6 +26,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..model.column_rebar import ColumnRebar, FreeBar, FreeTie
 from ..model.reinforcement import (TIE_ON_BAR, clear_need, column_layout_problems, column_steel_area,
                                    column_unheld_bars, outline_clearance, section_shape, steel_clearance)
+from .numbers import parse_number
 from .reinforcement_dialogs import sizes_by_diameter
 from .reinforcement_views import draw_hand_ties
 
@@ -979,7 +980,7 @@ class ColumnBarEditor(QtWidgets.QDialog):
         if col == 0 or i >= len(self.canvas.bars):
             return
         try:
-            v = float(it.text().replace(",", "")) / self.k
+            v = parse_number(it.text(), ".") / self.k
         except ValueError:
             self._refresh()
             return
