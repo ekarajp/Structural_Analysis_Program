@@ -282,3 +282,29 @@ def test_partial_fixity_by_hand():
     f.fixity_i_rot = f.fixity_j_rot = (0.0, 0.0, k)
     M = analyze(m).frame_forces(f.name, "L").forces[0, 5]
     assert M == pytest.approx(-10 * 36 / 12 / (1 + 2 * EI / (k * 6)), rel=1e-9)
+
+
+@pytest.mark.parametrize("gap", [0.1, 0.15])
+def test_columns_inside_each_others_section(gap):
+    """Two 0.4 m columns 0.1 m apart (one drawn beside the other by mistake, or a pair): each slab rigid
+    zone held the other's joint - "Constraint loop at node P2".  Analysed, and said."""
+    m = Model("t", "kN m")
+    m.add_material("C", E=25e6, nu=0.2, weight_density=24)
+    m.add_frame_section(FrameSection.rectangular("C40", "C", depth=0.4, width=0.4))
+    from structstudio.model.properties import ShellSection
+    m.add_shell_section(ShellSection("S", "C", thickness=0.2, model_type="ShellThick"))
+    m.set_stories([("S1", 3.0)])
+    top = []
+    for x, y in ((0, 0), (6, 0), (6, 6), (0, 6), (gap, 0)):
+        a, b = m.add_point(x, y, 0), m.add_point(x, y, 3)
+        a.restraints, b.story = FIXED, "S1"
+        m.add_frame(a, b, "C40", type="Column")
+        top.append(b.name)
+    floor = m.add_area(top[:4], "S")
+    floor.type, floor.story = "Floor", "S1"
+    m.add_load_pattern("L", "Live")
+    m.add_linear_static_case("L")
+    m.add_area_load(floor.name, "L", 5.0)
+    r = analyze(m)
+    assert np.allclose(r.base_reactions("L")[:3], (0, 0, 180), atol=1e-6)
+    assert any("inside the section" in w for w in r.am.warnings)

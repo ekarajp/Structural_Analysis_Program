@@ -631,11 +631,21 @@ class Assembler:
                 if dof in defs or node.restraints[k]:
                     continue  # already constrained (diaphragm) / a support wins
                 defs[dof] = [(6 * m + k, float(w)) for m, w in tie.masters]
+        up: Dict[int, int] = {}  # node -> the column its slab rigid zone hangs it on
         for body in getattr(am, "bodies", []):
             xm = am.nodes[body.master].xyz
             m6 = 6 * body.master
+            above, top = {body.master}, body.master
+            while top in up:
+                top = up[top]
+                above.add(top)
             for nid in body.nodes:
                 node = am.nodes[nid]
+                if nid in above:  # (two columns inside each other's section: one holds the other, not both)
+                    am.warnings.append(f"Column at {am.nodes[body.master].point or body.master} stands inside the section "
+                                       f"of the column at {node.point or nid}: check that both are meant")
+                    continue
+                up[nid] = body.master
                 d = node.xyz - xm
                 for k, terms in ((2, [(m6 + 2, 1.0), (m6 + 3, d[1]), (m6 + 4, -d[0])]),
                                  (3, [(m6 + 3, 1.0)]), (4, [(m6 + 4, 1.0)])):
