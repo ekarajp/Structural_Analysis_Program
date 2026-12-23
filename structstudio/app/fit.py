@@ -147,6 +147,48 @@ def install(dialog: QtWidgets.QWidget, grow: bool = True) -> FitToScreen:
     return FitToScreen(dialog, grow)
 
 
+class ScreenGuard(QtCore.QObject):
+    """(23 Dec 2026, Codex P2-01: Load Cases, 820 x 520 on a screen with 911 x 485) An application-wide event filter: every
+    window of the program opens no larger than the free area of its screen, its frame counted, and fully on it - its content
+    scrolling, its buttons in sight, where it needs more; again when it comes to a screen of another scale.  Windows that
+    see to it themselves (FitsScreen, FitToScreen), messages and file dialogs are left alone but for their place."""
+
+    LEAVE = (QtWidgets.QMessageBox, QtWidgets.QFileDialog, QtWidgets.QProgressDialog)
+
+    def eventFilter(self, obj, ev):  # noqa: N802 (Qt)
+        t = ev.type()
+        if t not in (QtCore.QEvent.Show, QtCore.QEvent.Type.DevicePixelRatioChange, QtCore.QEvent.Type.ScreenChangeInternal):
+            return False
+        if not isinstance(obj, QtWidgets.QDialog) or isinstance(obj, self.LEAVE) or not obj.isWindow() \
+                or getattr(obj, "_fit_to_screen", None) is not None:
+            return False
+        if t == QtCore.QEvent.Show and not isinstance(obj, FitsScreen):
+            room, need = available_rect(obj), obj.minimumSizeHint().expandedTo(obj.minimumSize())
+            if max(obj.width(), need.width()) > room.width() or max(obj.height(), need.height()) > room.height():
+                if obj.minimumWidth() > room.width() or obj.minimumHeight() > room.height():
+                    obj.setMinimumSize(0, 0)
+                fit_content(obj, obj.width(), obj.height())
+        QtCore.QTimer.singleShot(0, lambda: self._place(obj))  # (its frame and its place are known then)
+        return False
+
+    @staticmethod
+    def _place(dialog):
+        try:
+            if dialog.isVisible() and not dialog.isMaximized() and not dialog.isFullScreen():
+                fit_to_screen(dialog)
+        except RuntimeError:  # (deleted meanwhile)
+            pass
+
+
+def install_guard(app: QtWidgets.QApplication) -> ScreenGuard:
+    """Once on ``app`` (kept on it)."""
+    guard = getattr(app, "_screen_guard", None)
+    if guard is None:
+        guard = app._screen_guard = ScreenGuard(app)
+        app.installEventFilter(guard)
+    return guard
+
+
 # ------------------------------------------------------------------ windows made to their content
 class FitsScreen:
     """A dialog (first base class, before QDialog) that opens as large as it needs where the screen has the room and,

@@ -12,6 +12,7 @@ from ..model import FIXED, FrameSection, Model, ModelError, PINNED, ShellSection
 from ..model.loads import LinearStaticCase, LoadCombination, LoadPattern, ModalCase
 from ..model.objects import GridLine, Story
 from .document import Document
+from .fit import FitsScreen
 from .panels import _parse
 from .templates import new_building
 
@@ -184,7 +185,7 @@ class DataclassForm(QtWidgets.QWidget):
 
 
 # ------------------------------------------------------------ define dialog
-class DefineDialog(QtWidgets.QDialog):
+class DefineDialog(FitsScreen, QtWidgets.QDialog):
     """List + form editor for one of the model's definition tables
     (materials, sections, load patterns, cases, combinations ...)."""
 

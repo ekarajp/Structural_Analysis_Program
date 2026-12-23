@@ -182,7 +182,8 @@ def main(argv=None) -> int:
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_DontCreateNativeWidgetSiblings, True)
     app = QtWidgets.QApplication(argv)
     app.setApplicationName("Structural Studio")
-    from . import enter_guard
+    from . import enter_guard, fit
+    fit.install_guard(app)  # (every window on its screen, its buttons in sight)
     enter_guard.install(app)  # (Enter finishes a field; it never presses a window's OK)
     _log(f"start {' '.join(argv)}")
     _log(version_line())
