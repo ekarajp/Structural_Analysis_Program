@@ -287,13 +287,19 @@ class NonlinearBuilder:
             lp[end] = lpe
             info.append({"end": end, "name": prop.name, "acceptance": prop.acceptance, "lp_note": info_note,
                          "dof": "FPM3" if prop.dof.upper() == "FPM3" else "PMM"})
-        if 4.0 * (lp["I"] + lp["J"]) >= 0.9 * Lf:
-            f = 0.9 * Lf / (4.0 * (lp["I"] + lp["J"]))
-            self.warnings.append(f"Frame {frame_obj.name if frame_obj else el.object}: fiber hinge lengths reduced "
-                                 f"by {f:.2f} to fit the member")
+        if lp["I"] + lp["J"] > Lf * (1.0 + 1e-9):  # (nothing left to take it: said with the lengths)
+            f = Lf / (lp["I"] + lp["J"])
+            u = f" {self.U.length}"
+            self.warnings.append(f"Frame {frame_obj.name if frame_obj else el.object}: its fiber hinges are "
+                                 f"{(lp['I'] + lp['J']) / L:.3g}{u} long and the piece they are on {Lf / L:.3g}{u} - cut to it: "
+                                 "too stiff and too brittle, do not use the result (shorter hinges, or fewer joints on the member)")
             lp = {k: v * f for k, v in lp.items()}
-        bi = S.hinge_radau(lp["I"], lp["J"], Lf)
-        e = ForceBeamColumn(fe, [sec["I"], secE, secE, secE, secE, sec["J"]], bi)
+        if 4.0 * (lp["I"] + lp["J"]) >= 0.9 * Lf:
+            bi = S.hinge_ends(lp["I"], lp["J"], Lf)
+        else:
+            bi = S.hinge_radau(lp["I"], lp["J"], Lf)
+        # (23 Dec 2026, Codex P0-04) with the member's shear deformation, as the linear analysis and the other hinges have it
+        e = ForceBeamColumn(fe, [sec["I"], *[secE] * (bi.n - 2), sec["J"]], bi, shear=(el.G * el.As2, el.G * el.As3))
         for h in info:
             h["lp"] = lp[h["end"]]
             h["max"] = 0.0
@@ -1915,22 +1921,7 @@ class WallFiberMember(ForceBeamColumn):
     kind = "WallFiberMember"
 
     def __init__(self, fe, sections, integration, GAv: float):
-        self._fv = 1.0 / (GAv * fe.kin.Lf) if GAv > 0 else 0.0
-        super().__init__(fe, sections, integration)
-
-    def _flex(self, fs):
-        F = super()._flex(fs)
-        if self._fv:
-            F = F.copy()
-            F[1:3, 1:3] += self._fv
-        return F
-
-    def _v_extra(self, q):
-        if not self._fv:
-            return 0.0
-        v = np.zeros(6)
-        v[1] = v[2] = self._fv * (q[1] + q[2])
-        return v
+        super().__init__(fe, sections, integration, shear=(GAv, 0.0))
 
 
 def _note(nm, text):

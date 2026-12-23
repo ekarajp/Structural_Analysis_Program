@@ -330,8 +330,11 @@ class ForceBeamColumn(NLFrame):
     kind = "ForceBeamColumn"
 
     def __init__(self, fe: FrameFormulation, sections, integration: BeamIntegration,
-                 geom: str = "Linear", max_iters: int = 10, tol: float = 1e-12, max_subdivisions: int = 10):
+                 geom: str = "Linear", max_iters: int = 10, tol: float = 1e-12, max_subdivisions: int = 10,
+                 shear: Tuple[float, float] = (0.0, 0.0)):
+        """``shear``: G As of the bending about z and about y (0: no shear deformation)."""
         super().__init__(fe, geom)
+        self.fv = tuple(1.0 / (g * self.L) if g > 0 else 0.0 for g in shear)
         self.secs = _as_sections(sections, integration.n)
         self.bi = integration
         self.max_iters, self.tol, self.max_sub = max_iters, tol, max_subdivisions
@@ -344,12 +347,23 @@ class ForceBeamColumn(NLFrame):
         self._sp_used = np.zeros((n, 4))
         self._init_state()
 
+    fv = (0.0, 0.0)  # elastic shear flexibility 1 / (G As L) of the bending about z and y (0: none, as OpenSees)
+
     def _flex(self, fs):
-        return np.einsum("n,nki,nkl,nlj->ij", self.wL, self.b, fs, self.b)
+        F = np.einsum("n,nki,nkl,nlj->ij", self.wL, self.b, fs, self.b)
+        for k, f in zip((1, 3), self.fv):
+            if f:
+                F[k:k + 2, k:k + 2] += f
+        return F
 
     def _v_extra(self, q):
-        """Basic deformations not from the sections (none here; a wall's shear, WallFiberMember)."""
-        return 0.0
+        """Basic deformations not from the sections: of the shear, the constant (Mi + Mj) / L of the end moments."""
+        if not any(self.fv):
+            return 0.0
+        v = np.zeros(6)
+        for k, f in zip((1, 3), self.fv):
+            v[k] = v[k + 1] = f * (q[k] + q[k + 1])
+        return v
 
     def _init_state(self):
         n = self.bi.n

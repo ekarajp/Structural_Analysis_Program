@@ -337,6 +337,9 @@ def _rc_column(P_kN: float, hinge: str):
     m = Model("pmm", "kN m")
     m.add_material("C", E=27e6, nu=0.2, fc=30e3)
     m.add_frame_section(FrameSection.rectangular("C50", "C", depth=0.5, width=0.5))
+    # (23 Dec 2026, Codex P0-04, on purpose: a member with fiber hinges has its shear deformation now, the fiber member it is
+    # held against has none, as OpenSees's - here neither)
+    m.frame_sections["C50"].As2 = m.frame_sections["C50"].As3 = 0.0
     a = m.add_point(0, 0, 0, restraints=FIXED)
     b = m.add_point(0, 0, 3.0)
     m.add_frame(a, b, "C50", name="COL")
