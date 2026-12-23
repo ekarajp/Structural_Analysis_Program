@@ -836,7 +836,9 @@ class ElasticHingeFrame(NLFrame):
             else:
                 rows[len(kept) + n, idx] = 1.0
         self.Bh = rows
-        self.csgn = np.array([sg for _i, sg in crow])
+        # (by the row: 1 for the scalar hinges before them.  23 Dec 2026, Codex's retest: without those a P-M2-M3 hinge beside a
+        # shear or torsion hinge read the signs of other rows - compression taken for tension, or the analysis broke off)
+        self.csgn = np.array([1.0] * len(kept) + [sg for _i, sg in crow])
         self.ch = np.zeros(len(rows))
         self.idx = np.array([h.index if h.index is not None else -1 for h in self.hinges], dtype=int)
         self.sgn = np.array([1.0 if getattr(h, "xi", None) is not None and h.dof in ("M2", "M3") else h.sign
