@@ -2,7 +2,7 @@
 
 Written by `scripts/feature_status.py` from the menus of the program itself (an empty model open). The same list is in the program: Help > Feature Status.
 
-Commands: 566 - available 347, by context 2, planned 217
+Commands: 567 - available 348, by context 2, planned 217
 
 - **Available**: works in this build.
 - **By context**: there, but off until there is something for it (counted with an empty model open: Undo and Redo).
@@ -255,7 +255,7 @@ Commands: 566 - available 347, by context 2, planned 217
 - Edit > Undo  `Ctrl+Z`
 - Edit > Redo  `Ctrl+Y`
 
-## Available (347)
+## Available (348)
 
 - File > New Model...  `Ctrl+N`
 - File > Open...  `Ctrl+O`
@@ -540,6 +540,7 @@ Commands: 566 - available 347, by context 2, planned 217
 - Display > Force/Stress Diagrams > Shell Stresses/Forces...  `F9`
 - Display > Static Pushover Curve...
 - Display > Hinge Results...
+- Display > Nonlinear Case Summary...
 - Display > Show Tables...  `Ctrl+T`
 - Design > Concrete Frame Design > View/Revise Preferences...
 - Design > Concrete Frame Design > Interaction Diagram...

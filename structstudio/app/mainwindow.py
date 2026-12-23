@@ -3578,14 +3578,18 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         for i in issues:
             self.logger.log(i.text())
         problems = [i for i in issues if i.severity in ("error", "warning")]
+        # (23 Dec 2026, Codex P1-02) a nonlinear case that came to its end before its target is not a finished one
+        stopped = [n for n, c in results.cases.items() if isinstance(c.history, dict) and c.history.get("failed")]
+        for n in stopped:
+            self.logger.log(f"Case {n} stopped early (Display > Nonlinear Case Summary)")
         dlg = getattr(self, "_progress_dlg", None)
         if dlg is not None:
             for i in problems:
                 dlg.add_log(i.text())
-            dlg.finish(True, f"Analysis complete: {s['nodes']} nodes, {s['shell_elements']} shells, "
-                             f"{len(results.cases)} cases", len(problems))
+            dlg.finish(True, f"Analysis {'ended' if stopped else 'complete'}: {s['nodes']} nodes, {s['shell_elements']} shells, "
+                             f"{len(results.cases)} cases", len(problems), stopped=stopped)
         self.statusBar().showMessage(
-            "Analysis complete" + (f" - {len(problems)} warning(s): see Analyze > Last Analysis Problems"
+            (f"Stopped early: {', '.join(stopped[:4])}" if stopped else "Analysis complete") + (f" - {len(problems)} warning(s): see Analyze > Last Analysis Problems"
                                    if problems else " - press Tables (Ctrl+T) for the result tables"), 10000)
         if problems:
             self.show_analysis_issues()

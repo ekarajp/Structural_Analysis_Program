@@ -141,6 +141,7 @@ class MenuCommandsMixin:
             "assign.auto_hinges": self.assign_auto_hinges,
             "display.pushover": self.display_pushover,
             "display.hinges": self.display_hinge_results,
+            "display.nl_summary": self.display_nl_summary,
             "assign.openings": self.assign_openings,
             "assign.slab_openings": lambda: self.assign_openings("Slab"),
             "assign.wall_openings": lambda: self.assign_openings("Wall"),
@@ -1763,6 +1764,12 @@ class MenuCommandsMixin:
         if not self._need_results():
             return
         PushoverCurveDialog(self.doc, self).exec()
+
+    def display_nl_summary(self):
+        """Display > Nonlinear Case Summary (23 Dec 2026): what each nonlinear case was asked for and came to."""
+        from .nl_summary_dialog import NonlinearSummaryDialog
+        if self._need_results():
+            NonlinearSummaryDialog(self.doc, self).exec()
 
     def display_hinge_results(self):
         from .hinge_dialogs import HingeResultsDialog

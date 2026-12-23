@@ -319,7 +319,8 @@ def test_pm_every_command_is_available_by_context_or_planned_and_says_so(app, wi
     # (2026-12-22, on purpose: 566 / 219 with Detailing > Add/Edit Wall Rebar - available)
     # (2026-12-22, on purpose: 218 planned since Assign > Frame > Hinge Overwrites was built)
     # (2026-12-23, on purpose: 217 planned since Analyze > Analysis Model for Nonlinear Hinges was built)
-    assert s[fs.PLANNED] == 217 and s["commands"] == 566
+    # (2026-12-23, on purpose: 567 with Display > Nonlinear Case Summary - available)
+    assert s[fs.PLANNED] == 217 and s["commands"] == 567
     assert s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == s["commands"]
     paths = [r["path"] for r in rows]
     assert "Analyze > Equilibrium Check..." in paths and "Help > Feature Status..." in paths

@@ -288,6 +288,10 @@ class NonlinearRunner:
         failed = None
         failure = None
         n = max(int(case.n_steps), 1)
+        # (23 Dec 2026, Codex P1-01) what the case asked for, kept with what it came to
+        disp = case.control.lower().startswith("disp")
+        asked = {"control": "displacement" if disp else "load", "steps": n, "target": float(case.target_displacement) if disp else 1.0,
+                 "start": float(ctrl_c @ dom.u) if ctrl_c is not None else None}
         mon = dom.monitor = MON.Monitor(case.name, n, self.live)
 
         held = [0]
@@ -409,7 +413,13 @@ class NonlinearRunner:
                    "push_pattern": push_pattern,
                    "monitored_point": case.monitored_point, "failed": failed, "failure": failure, "log": sa.log[-20:],
                    "iterations": sa.iterations, "hinge_unloading": "Redistribute" if redistribute else "Regularised",
-                   "drop_substeps": n_released[0]}
+                   "drop_substeps": n_released[0], "asked": asked, "tolerance": case.tolerance, "halvings": sa.halvings,
+                   "arc_steps": sum("arc-length: control" in x for x in sa.log)}
+        try:  # (the unbalance of the last state, over the forces in it)
+            R = dom.resisting(dom.u, tangent=False)[0]
+            history["unbalance"] = float(np.linalg.norm(sa._F - R) / max(np.linalg.norm(sa._F) + np.linalg.norm(R), 1e-300))
+        except Exception:  # noqa: BLE001 (a state it cannot give)
+            history["unbalance"] = None
         if disps:
             history["displacements"] = np.array(disps)
         res = self._final_result(case, "NonlinearStatic", dom, history)
@@ -641,7 +651,7 @@ class NonlinearRunner:
         every = max(int(case.save_every), 1)
         loops, n_hinges = [], len(dom.hinge_points())  # (each hinge's force and deformation at the saved steps)
         keep_loops = 0 < n_hinges * (int(case.n_steps) // every + 1) <= LOOP_POINTS
-        failed = None
+        failed = failure = None
 
         rigid = self._rigid_modes(dom) if damp.alpha_m or damp.beta_k or damp.modal_shapes is not None else None
         BD, dpk = [], {}
@@ -691,7 +701,7 @@ class NonlinearRunner:
                 try:
                     ta.step(dt, k * dt)
                 except ModelError as exc:
-                    failed = exc.message
+                    failed, failure = exc.message, MON.failure_in_time(dom, ta.t, exc.message)
                     self.failures[case.name] = f"t = {ta.t:.4g} s"
                     break
                 record(k)
@@ -705,7 +715,7 @@ class NonlinearRunner:
                              "base_max": bpk.get("max"), "base_min": bpk.get("min"), "steps": "all",
                              **drifts.as_dict(), **shl.as_dict()},
                 "hinges": dom.hinge_results(), "hinge_loops": np.array(loops) if loops else None,
-                "walls": dom.wall_results(), "failed": failed, "log": ta.log[-20:],
+                "walls": dom.wall_results(), "failed": failed, "failure": failure, "log": ta.log[-20:],
                 "iterations": ta.iterations,
                 "damping": {"alpha_m": damp.alpha_m, "beta_k": damp.beta_k, "stiffness": damp.stiffness,
                             "modal_ratio": damp.modal_ratio},
@@ -714,7 +724,8 @@ class NonlinearRunner:
                 "algorithm_stats": {k: (len(v) if isinstance(v, list) else v) for k, v in ta.stats.items()},
                 "equilibrium": "converged at every step" if not failed else "stopped (not converged)",
                 "energy_balance": ta.energy_balance(),
-                "base_damping": np.array(BD) if BD else None, "base_total": dpk or None, "halved": ta.events,
+                "base_damping": np.array(BD) if BD else None, "base_total": dpk or None, "halved": ta.events, "halvings": ta.halvings,
+                "asked": {"control": "time", "steps": int(case.n_steps), "dt": dt}, "tolerance": case.tolerance,
                 "temporal_check": {"status": "not checked (set dt_check to compare with dt/2)"}}
         kind = "NonlinearTimeHistory" if case.nonlinear else "LinearTimeHistory"
         res = self._final_result(case, kind, dom, hist)
@@ -1002,7 +1013,7 @@ class NonlinearRunner:
         loops, n_hinges = [], len(dom.hinge_points())  # (each hinge's force and deformation at the saved steps)
         keep_loops = 0 < n_hinges * (int(case.n_steps) // every + 1) <= LOOP_POINTS
         iters = []
-        failed = None
+        failed = failure = None
 
         def record(k):
             uf, react = self._state(dom)
@@ -1144,7 +1155,8 @@ class NonlinearRunner:
             try:
                 state = advance((k - 1) * dt, k * dt, state)
             except (ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError) as exc:
-                failed = str(exc)
+                failed, failure = str(exc), MON.failure_in_time(dom, ta.t, str(exc))
+                self.failures[case.name] = f"t = {ta.t:.4g} s"
                 break
             record(k)
         hist = {"kind": "TimeHistory", "time": np.array(times), "monitor_nodes": mon.tolist(),
@@ -1154,7 +1166,7 @@ class NonlinearRunner:
                              "frame_min": env["frame_min"], "react_max": rmax, "react_min": rmin,
                              "stations": sta.as_dict(), "base_max": bpk.get("max"), "base_min": bpk.get("min"),
                              "steps": "all", **drifts.as_dict(), **shl.as_dict()},
-                "hinges": dom.hinge_results(), "hinge_loops": np.array(loops) if loops else None, "failed": failed, "log": [],
+                "hinges": dom.hinge_results(), "hinge_loops": np.array(loops) if loops else None, "failed": failed, "failure": failure, "log": [],
                 "iterations": iters,
                 "fna": {"n_vectors": m, "n_eigen": n_eig, "n_static": int(static.sum()), "mass_share": shares,
                         "n_hinges": n_hinges, "n_links": len(dom.links),
@@ -1163,6 +1175,7 @@ class NonlinearRunner:
                 "links": {"names": [lk.name for lk in dom.links],
                           "deformation": np.array([[d for d, _ in row] for row in LK]) if dom.links else None,
                           "force": np.array([[f for _, f in row] for row in LK]) if dom.links else None},
+                "asked": {"control": "time", "steps": int(case.n_steps), "dt": dt}, "tolerance": tol,
                 "energy_balance": {**{k: v for k, v in en.items() if not k.startswith("_")},
                                    "relative_error": en["max_abs_error"] / en["_scale"] if en["_scale"] > 0 else None},
                 "damping": {"modal_ratios": z.tolist()}}

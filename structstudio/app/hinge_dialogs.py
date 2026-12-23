@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import math
+import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -7568,6 +7569,15 @@ def _hinge_key(r) -> tuple:
     return r["Element"], r["Hinge"], r["DOF"], r["End"], r.get("Name", "")
 
 
+COLUMN_TIPS = {
+    "State": "Where on its curve: B yields, C peak, D residual, past E failed. A force-controlled hinge has no curve: A to B until it "
+             "is lost",
+    "Status": "Against its limits IO, LS, CP: by deformation, or by demand / capacity when force controlled. >CP: over the limit - "
+              "it may still carry its force",
+    "D/C": "Demand / capacity of a force-controlled hinge",
+    "Strength": "Holds; Exceeded, carries: over its strength with its force kept (Drops Load off); Lost: no force any more"}
+
+
 class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
     """Display > Hinge Results: each hinge's deformation, force, State and Status at a step - or
     at every step (step by step) - and the picked hinge's force against its deformation.
@@ -7899,7 +7909,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         else:
             rows = here
         if self.only.isChecked():
-            rows = [r for r in rows if not HC.elastic(r["State"])]
+            rows = [r for r in rows if not HC.elastic(r["State"], r["Performance"])]
         self.rows = rows
         rotl = ("M2", "M3", "T", "PMM", "FPM3") + INTERACTING_DOFS
         kinds = {("rot" if r["DOF"] in rotl else "len") for r in rows}
@@ -7927,12 +7937,18 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         pclcols = any("P/PCL" in r for r in rows)
         if pclcols:  # (22 Dec 2026) steel columns: P/PCL, force controlled at 0.5 or more (ASCE 41-13 9.4.2.4.3)
             cols += ["P/PCL", "ASCE 41"]
+        fccols = any("Strength" in r for r in rows)
+        if fccols:  # (23 Dec 2026, Codex P1-02) force controlled: demand / capacity, and whether it still carries
+            cols += ["D/C", "Strength"]
         t = self.table
         was = t.blockSignals(True)
         t.clear()
         t.setColumnCount(len(cols))
         t.setRowCount(len(rows))
         t.setHorizontalHeaderLabels(cols)
+        for k, c in enumerate(cols):
+            if c in COLUMN_TIPS:
+                t.horizontalHeaderItem(k).setToolTip(COLUMN_TIPS[c])
         for i, r in enumerate(rows):
             d_u, f_u, fk = self._units(r["DOF"])
             vals = ([str(r["Step"])] if "Step" in r else []) + [
@@ -7956,15 +7972,20 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
                     vals += [_num(r["P/PCL"]), "Force-controlled" if r["ForceControlled"] else ""]
                 else:
                     vals += ["", ""]
+            if fccols:
+                vals += [_num(r["Demand/Capacity"]), r["Strength"]] if "Strength" in r else ["", ""]
             yielded = not HC.elastic(r["State"])
+            judged = not HC.elastic(r["State"], r["Performance"])
             for k, x in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(str(x))
                 it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
                 if k == ist:  # State
                     it.setForeground(STATE_COLOURS.get(r["State"] or "", ELASTIC_COLOUR) if yielded else ELASTIC_COLOUR)
                 elif k == ist + 1:  # Status: coloured once yielded (elastic: grey)
-                    it.setForeground(PERF_COLOURS.get(r["Performance"] or "", ELASTIC_COLOUR) if yielded
+                    it.setForeground(PERF_COLOURS.get(r["Performance"] or "", ELASTIC_COLOUR) if judged
                                      else ELASTIC_COLOUR)
+                elif fccols and k == len(vals) - 1 and x and x != "Holds":
+                    it.setForeground(PERF_COLOURS[">CP"])
                 elif k == ifc and x:
                     it.setForeground(QtGui.QColor(200, 0, 0))
                     it.setToolTip("P >= 0.5 PCL: force controlled, ASCE 41-13 9.4.2.4.3 item 2 (Table 9-6 note b) - "
@@ -8006,7 +8027,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
             return "No hinges."
         st = HC.counts("state", rows)
         pf = HC.counts("performance", rows)
-        n_el = st.get("A to B", 0)
+        n_el = pf.get("A to B", 0)
         places = len({(r.get("Element"), r.get("End")) for r in rows})
         parts = [f"{len(rows)} hinge" + ("s" if len(rows) != 1 else "") + (f" at {places} places" if places != len(rows) else ""),
                  f"elastic (A to B) {n_el}"]
@@ -8014,8 +8035,13 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         yp = ", ".join(f"{k} {pf[k]}" for k in HC.order("performance") if pf.get(k))
         if ys:
             parts.append(f"yielded by state: {ys}")
+        lost = [r.get("Name") or r["Frame"] for r in rows if r.get("Strength") == "Lost"]
+        over = [r.get("Name") or r["Frame"] for r in rows if r.get("Strength") == "Exceeded, carries"]
         if yp:
-            parts.append(f"yielded by status: {yp}")
+            parts.append(f"{'' if any('Strength' in r for r in rows) else 'yielded '}by status: {yp}")
+        for lst, words in ((over, "strength exceeded, still carrying"), (lost, "strength lost")):
+            if lst:
+                parts.append(f"{words} {len(lst)}: {', '.join(lst[:4])}" + (" ..." if len(lst) > 4 else ""))
         fc = [r.get("Name") or r["Frame"] for r in rows if r.get("ForceControlled")]
         if fc:  # (22 Dec 2026) ASCE 41-13 9.4.2.4.3 item 2
             parts.append(f"force-controlled (P >= 0.5 PCL) {len(fc)}: {', '.join(fc[:4])}" + (" ..." if len(fc) > 4 else ""))
@@ -8077,7 +8103,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
             return
         self._details(at)
         scheme = self.colours.currentData()
-        if HC.elastic(at["State"]):
+        if HC.elastic(at["State"], None if scheme == "state" else at["Performance"]):
             col = ELASTIC_COLOUR
         elif scheme == "state":
             col = STATE_COLOURS.get(at["State"] or "", ELASTIC_COLOUR)
@@ -8136,7 +8162,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
             if r.get("ZoneV"):
                 out += [("Limits by |V|", "", self._place(r["ShareV"], r["ZoneV"], "V"))]
         if "Demand/Capacity" in r:
-            out += [("Demand / capacity", "", r["Demand/Capacity"])]
+            out += [("Demand / capacity", "", r["Demand/Capacity"]), ("Strength", "", r["Strength"])]
         if "P/PCL" in r:
             out += [("PCL", fu, r["PCL"] * ff), ("P/PCL", "", r["P/PCL"])]
             if r["ForceControlled"]:
@@ -8184,16 +8210,33 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
                                                          "CSV (*.csv);;Excel (*.xlsx)")
         if not path:
             return None
-        return _export(self, path, self.export_list(), "Hinge Results")
+        return _export(self, path, self.export_list(), "Hinge Results", self.case.currentText())
 
 
-def _export(parent, path: str, rows: List[dict], title: str):
+def export_info(doc, title: str, case: str = "") -> dict:
+    """(23 Dec 2026, Codex P3-03) What an export of nonlinear results is traced back by: build, model, units, the results'
+    warnings, and the case's and the hinges' analysis settings."""
+    from ..provenance import provenance
+    m = doc.model
+    info = provenance(m, doc.results, path=getattr(doc, "path", None), table=title, case=case,
+                      status=doc.results_status()[0] if hasattr(doc, "results_status") else "")
+    c = m.load_cases.get(case)
+    if c is not None:
+        info["case_settings"] = {k: v for k, v in dataclasses.asdict(c).items()
+                                 if isinstance(v, (str, int, float, bool, list, tuple, dict))}
+        o = m.options
+        info["hinge_settings"] = {"hinges_in_fna": o.hinges_in_fna, "damping_stiffness": o.hinge_damping or "as the case",
+                                  "f0": o.hinge_damping_f0}
+    return info
+
+
+def _export(parent, path: str, rows: List[dict], title: str, case: str = ""):
     from . import file_guard
     from .panels import export_rows
     if file_guard.refuse(parent, path, title):  # (never over the open project)
         return None
     try:
-        export_rows(rows, path)
+        export_rows(rows, path, info=export_info(parent.doc, title, case) if getattr(parent, "doc", None) else None)  # (traced back: build, model, units, settings)
     except OSError as exc:
         QtWidgets.QMessageBox.warning(parent, title, str(exc))
         return None

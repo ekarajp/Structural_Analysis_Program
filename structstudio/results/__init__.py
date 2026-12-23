@@ -914,6 +914,8 @@ class Results:
                          "AxialLimit": x.get("pm_beyond", False)}
             if "share" in x:  # (23 Dec 2026) force controlled: the share of its strength
                 extra["Demand/Capacity"] = x["share"]
+                # (23 Dec 2026, Codex P1-02) whether it still carries: apart from State (its curve) and Status (IO, LS, CP)
+                extra["Strength"] = "Lost" if x["state"] == ">E" else "Exceeded, carries" if x["share"] > 1.0 + 1e-6 else "Holds"
             # (22 Dec 2026) the generated name (frame + H + number, as ETABS) and the place along the member
             key = (x["element"], x["end"], x["name"])
             k = used.get(key, 0)

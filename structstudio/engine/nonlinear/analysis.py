@@ -241,6 +241,7 @@ class StaticAnalysis:
         self.lam = 0.0
         self.ref_vector = ref_vector  # extra reference load (free coords), e.g. modal / acceleration pushover
         self.iterations: List[int] = []
+        self.halvings = 0  # (increments taken again in halves: no balance found over the whole)
         self.log: List[str] = []
 
     def _factors(self, lam: float) -> Dict[str, float]:
@@ -611,6 +612,7 @@ class StaticAnalysis:
                     level -= 1
             else:
                 level += 1
+                self.halvings += 1
                 if level > max_sub:
                     raise ModelError("NONCONVERGENCE", "Nonlinear static step did not converge after "
                                                        f"{max_sub} subdivisions: " + "".join(self.log[-4:]))
@@ -773,7 +775,7 @@ class TransientAnalysis:
                       "anderson_corrections": 0, "anderson_max_change": 0.0}
         self._follows = bool(self.damp.beta_k) and self.damp.stiffness in ("current", "mixed")  # (damping by the tangent)
         self._Kt = self._fs = None  # (the tangent at the start of the step, the largest force so far)
-        self.events = 0  # (steps taken again in halves for a hinge's change)
+        self.events = self.halvings = 0  # (steps taken again in halves: for a hinge's change, where no balance was found)
         self._F_prev = self._external(0.0)
         self.energy = {"external_work": 0.0, "internal_work": 0.0, "damping_work": 0.0, "kinetic": 0.0,
                        "error": 0.0, "max_abs_error": 0.0, "_scale": 0.0, "_R": None, "_fd": None, "_kinetic0": 0.0}
@@ -952,6 +954,7 @@ class TransientAnalysis:
                     break
                 except _Event:
                     self.events += 1
+                    self.halvings -= 1
                     self.dom.revert()
                     break
                 except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError,
@@ -967,6 +970,7 @@ class TransientAnalysis:
                     level -= 1
             else:
                 level += 1
+                self.halvings += 1
                 if level > self.max_sub:
                     raise ModelError("NONCONVERGENCE", f"Time step at t={self.t:.5f} s did not converge after "
                                                        f"{self.max_sub} subdivisions. Last trial: {self.log[-1]}")

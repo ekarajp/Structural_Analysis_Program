@@ -105,6 +105,41 @@ def softening(dom, P: np.ndarray) -> Optional[float]:
     return c0 / c1
 
 
+NOTHING_LEFT = 0.01  # (the share of the initial stiffness under which nothing holds; a broken hinge keeps a small one, for the solution)
+
+
+def least_stiffness(dom, lost_only: bool = False) -> Optional[float]:
+    """The least stiffness left in any direction, as a share of the initial one there: the smallest eigenvalue of
+    Kt x = s K0 x (0 or less: unstable in that direction).  ``lost_only``: the members with no hinge that lost its strength for
+    good at their initial stiffness, as if nothing had yielded - a mechanism then is one whatever the rest does.  None where
+    it cannot be had."""
+    from scipy.sparse.linalg import LinearOperator, eigsh, splu
+    try:
+        _R, Kt, _c = dom.resisting(dom.u)
+        K0 = dom.initial_stiffness().tocsc()
+        if lost_only:
+            gone = {x["element"] for x in dom.hinge_results() if (x.get("state") or "") == ">E"}
+            keep = [dom.nl_frames[i] for i in gone if i in dom.nl_frames]
+            data = np.zeros_like(dom._K_lin_data)
+            for e in dom.elements:
+                if not any(e is k for k in keep):
+                    data[e._pos] += (e._E.T @ (e.initial_stiffness_global() - e.k) @ e._E).ravel()
+            Kt = Kt + dom._csr(data)
+        if K0.shape[0] < 60:
+            from scipy.linalg import eigh
+            sym = [0.5 * (K + K.T) for K in (Kt.toarray(), K0.toarray())]
+            s = float(eigh(*sym, eigvals_only=True, subset_by_index=[0, 0])[0])
+        else:
+            lu = splu(K0)
+            inv = LinearOperator(K0.shape, matvec=lu.solve)
+            s = 1.0 - float(eigsh((K0 - Kt).tocsc(), k=1, M=K0, Minv=inv, which="LA", return_eigenvectors=False, tol=1e-6)[0])
+        return s if math.isfinite(s) else None
+    except Exception:  # noqa: BLE001 (a state or a stiffness it cannot give)
+        return None
+    finally:
+        dom.revert()
+
+
 def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optional[float], target: Optional[float],
             iterations: int, tolerance: float, P: Optional[np.ndarray], reason: str) -> Dict:
     """Why a static case stopped (see the module)."""
@@ -153,6 +188,32 @@ def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optio
          "subdivisions": mon.level, "stiffness_ratio": k, "cause": cause, "text": text, "advice": advice,
          "hinges": hs[:20], "solver": reason}
     return d
+
+
+# (23 Dec 2026, Codex P0-02, P1-02) what kind of end it is: the structure's, or the solution's
+KINDS = {"undecided": "No convergence after a strength loss (not decided)", "hinge failed": "Collapse (physical)", "axial capacity": "Collapse (physical)", "mechanism": "Mechanism (physical)",
+         "limit point": "Past the largest load (physical)", "strength loss": "Strength loss, not followed (physical)",
+         "iterations": "No convergence (numerical)"}
+
+
+def failure_in_time(dom, t: float, reason: str) -> Dict:
+    """Why a time history stopped.  A collapse only when hinges have lost their strength for good and nothing holds the
+    structure any more (least_stiffness); hinges lost and stiffness left: not decided; else no convergence alone."""
+    lost = [h for h in stressed_hinges(dom, 0) if h["state"] == ">E"]
+    if lost:
+        names = ", ".join(f"{h['hinge']} ({h['frame']} {h['end']})" for h in lost[:4])
+        names += f" +{len(lost) - 4} more" if len(lost) > 4 else ""
+        s = least_stiffness(dom, lost_only=True)
+        if s is not None and s < NOTHING_LEFT:
+            return {"cause": "hinge failed", "time": float(t), "solver": reason, "stiffness_ratio": s,
+                    "text": f"{names} lost the strength before it: without them nothing holds the structure",
+                    "advice": ["The structure has collapsed: its motion from here is not followed"]}
+        left = "" if s is None else f", {100.0 * s:.2g} % of the stiffness left without them, in its weakest direction"
+        return {"cause": "undecided", "time": float(t), "solver": reason, "stiffness_ratio": s,
+                "text": f"the iterations did not converge; {names} lost the strength before it{left}",
+                "advice": ["Smaller time step: a collapse is not shown", "Check the hinges' curves (steep drops)"]}
+    return {"cause": "iterations", "time": float(t), "solver": reason, "text": "the iterations did not converge",
+            "advice": ["Smaller time step", "Check the hinges' curves (steep drops)"]}
 
 
 def message(d: Dict, units=None) -> str:
