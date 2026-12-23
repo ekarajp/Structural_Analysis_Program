@@ -981,7 +981,8 @@ class TransientAnalysis:
     def _event(self, frac: float, K, v, R) -> bool:
         """(23 Dec 2026, Codex P0-01, P0-02) What the end of the step alone would misplace in time: a force-controlled hinge
         that breaks in it, and the damping force that goes (or comes) with a hinge's tangent stiffness."""
-        if self.dom.breaking():
+        breaking = getattr(self.dom, "breaking", None)
+        if breaking is not None and breaking():
             return True
         if not self._follows:
             return False

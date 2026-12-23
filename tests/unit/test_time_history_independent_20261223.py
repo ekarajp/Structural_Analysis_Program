@@ -70,12 +70,14 @@ def column(beta, share, brittle=False, sign=1.0, dt=5e-5, tend=6.0):
             phi = _free_top(u, thp, q, gone)
         R, d, w, Mh = state(u, v, phi, thp)
         if i % every == 0:
-            out.append((i * dt, u, -(R + d), Mh))
+            out.append([i * dt, u, 0.0, Mh])
         a = g[2 * i] - (R + d) / MASS
         um, vm, pm = u + 0.5 * dt * v, v + 0.5 * dt * a, phi + 0.5 * dt * w
         if beta <= 0:
             pm = _free_top(um, thp, q, gone)
         R, d, w, _m = state(um, vm, pm, thp)
+        if i % every == 0:
+            out[-1][2] = -(R + d)  # (what moves the mass over this step: at its start, on the strength to the last digit, the state is not told)
         u, v, phi = u + dt * vm, v + dt * (g[2 * i + 1] - (R + d) / MASS), phi + dt * w
         if beta <= 0:
             phi = _free_top(u, thp, q, gone)
@@ -130,6 +132,13 @@ def _brittle(dof="M3"):
 
 def _off(u, ref):
     return np.abs(u - ref).max() / np.abs(ref).max()
+
+
+def _apart(F, ref, share):
+    """How many samples of the force differ by more than ``share`` of its largest.  (Not peak to peak: with tangent damping the
+    force falls the instant the hinge yields - its peak is what the last sample before that happens to meet, and a sample at
+    that instant is on one side or the other.)"""
+    return int((np.abs(np.abs(F) - np.abs(ref[:, 2])) > share * np.abs(ref[:, 2]).max()).sum())
 
 
 KINDS = [("tangent", 0.0), ("mixed", 0.25), ("mixed", 0.5), ("mixed", 0.75), ("initial", 1.0)]
@@ -188,7 +197,8 @@ def test_a_yielding_column_with_each_damping(kind, share, zeta):
     """At the record's own step.  (Before: the damping that goes with a yielding hinge's stiffness changed at the ends of the
     steps only - up to 11 % off, 14 % in the displacement at the end.)"""
     ref = column(2 * zeta / W, share)
-    r, u, _F = studio(kind, zeta, share=share)
+    r, u, F = studio(kind, zeta, share=share)
+    assert _apart(F, ref, 0.02) <= 10  # (of 601: spring and damping together, at the mass)
     assert _off(u, ref[:, 1]) < 0.012 and u[-1] == pytest.approx(ref[-1, 1], rel=0.02)
     assert np.abs(ref[:, 3]).max() == pytest.approx(MY) and abs(r.hinge_results("TH")[0]["Force"]) <= MY * (1 + 1e-6)
 
@@ -196,8 +206,10 @@ def test_a_yielding_column_with_each_damping(kind, share, zeta):
 @pytest.mark.parametrize("kind,share", [KINDS[0], KINDS[2], KINDS[4]])
 def test_it_converges_with_the_step(kind, share):
     ref = column(0.1 / W, share, dt=1e-5)
-    e = [_off(studio(kind, 0.05, dt=dt, share=share)[1], ref[:, 1]) for dt in (0.01, 0.002)]
+    got = [studio(kind, 0.05, dt=dt, share=share)[1:] for dt in (0.01, 0.002)]
+    e = [_off(u, ref[:, 1]) for u, _F in got]
     assert e[0] < 0.01 and e[1] < 0.003
+    assert _apart(got[1][1], ref, 0.005) <= 2
 
 
 def test_no_part_and_all_of_k0_are_kt_and_k0():
