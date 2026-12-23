@@ -35,7 +35,8 @@ DIMENSIONLESS = {
     "AnalysisOptions": {"floor_mesh_max_size", "wall_mesh_max_size", "merge_tolerance", "gravity",  # Model.convert_units
                         "rigid_zone_factor_concrete", "rigid_zone_factor_steel", "rigid_zone_factor_other",
                         "mesh_refine_tolerance", "active_dofs", "fine_mesh_factor",
-                        "fine_mesh_size_min", "fine_mesh_size_max"},  # (sizes: Model.convert_units)
+                        "fine_mesh_size_min", "fine_mesh_size_max",  # (sizes: Model.convert_units)
+                        "hinge_damping_f0"},  # (a share of K0)
     "Area": {"angle", "mesh_divisions", "edge_releases"},
     "BeamReinforcement": {"end_zone", "support_zone"},  # fractions of the span
     "ColumnReinforcement": {"spiral_end_turns"},  # extra turns of a spiral: a count of turns

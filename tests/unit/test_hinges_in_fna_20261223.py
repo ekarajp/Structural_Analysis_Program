@@ -143,6 +143,13 @@ def test_files_of_before_stay_linear_and_say_so():
     assert not old.options.hinges_in_fna and any("Analysis Model for Nonlinear Hinges" in t for t in old.older_hinges)
 
 
+def test_an_older_file_with_no_hinge_is_as_a_new_model():
+    m, _top = _cantilever(60.0)
+    d = {**_no_hinges(m).to_dict(), "schema_version": "2.16"}
+    old = Model.from_dict(d)
+    assert old.options == m.options and old.older_hinges == []
+
+
 def test_older_direct_integration_keeps_its_damping_and_says_so():
     m, _top = _cantilever(60.0)
     n = _motion(m, 8.0)

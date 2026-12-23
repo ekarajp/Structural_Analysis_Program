@@ -2386,18 +2386,18 @@ class Model:
             from .nonlinear import read_older_force_hinges
             m.older_hinges += read_older_force_hinges(m)
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 17):
-            m.options.hinges_in_fna, m.options.hinge_damping = False, ""  # (as they were analysed)
-            if any(f.hinges for f in m.frames.values()) and any(
-                    isinstance(c, TimeHistoryCase) and c.nonlinear and c.method == "DirectIntegration" and c.damping == "Rayleigh"
-                    and c.rayleigh_stiffness == "initial" for c in m.load_cases.values()):
-                m.older_hinges.append("Damping by the initial stiffness restrains yielded hinges: Analyze > Analysis Model for "
-                                      "Nonlinear Hinges, tangent stiffness, as new models have")
+            if any(f.hinges for f in m.frames.values()):  # (as they were analysed; a file with no hinge: as a new model)
+                m.options.hinges_in_fna, m.options.hinge_damping = False, ""
+                th = [c for c in m.load_cases.values() if isinstance(c, TimeHistoryCase)]
+                if any(c.nonlinear and c.method == "DirectIntegration" and c.damping == "Rayleigh"
+                       and c.rayleigh_stiffness == "initial" for c in th):
+                    m.older_hinges.append("Damping by the initial stiffness restrains yielded hinges: Analyze > Analysis Model "
+                                          "for Nonlinear Hinges, tangent stiffness, as new models have")
+                if any("fna" in c.method.lower() for c in th):
+                    m.older_hinges.append("Frame hinges are linear in the FNA cases of this file: Analyze > Analysis Model for "
+                                          "Nonlinear Hinges makes them nonlinear")
             from .nonlinear import read_older_after_e
             m.older_hinges += read_older_after_e(m)
-            if any(f.hinges for f in m.frames.values()) and any(
-                    isinstance(c, TimeHistoryCase) and "fna" in c.method.lower() for c in m.load_cases.values()):
-                m.older_hinges.append("Frame hinges are linear in the FNA cases of this file: Analyze > Analysis Model for "
-                                      "Nonlinear Hinges makes them nonlinear")
         m.migrated_rebar_sections = []
         if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
             from .reinforcement import migrate_beam_sections
