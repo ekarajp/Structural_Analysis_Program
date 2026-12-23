@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import pickle
+import sys
 import weakref
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -65,6 +66,12 @@ def _mark_identities(model, source=None) -> None:
 def _copy_ref(r):
     import copy
     return copy.deepcopy(r)
+
+
+def _deleted(owner) -> bool:
+    """A window that Qt has deleted (closed) while something still holds its Python side."""
+    shiboken = sys.modules.get("shiboken6")
+    return shiboken is not None and isinstance(owner, shiboken.Object) and not shiboken.isValid(owner)
 
 
 class Document:
@@ -362,7 +369,7 @@ class Document:
 
             def call(what):
                 cb = ref()
-                if cb is None:
+                if cb is None or _deleted(cb.__self__):
                     if call in self._listeners:
                         self._listeners.remove(call)
                 else:

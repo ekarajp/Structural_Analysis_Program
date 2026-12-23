@@ -3141,6 +3141,10 @@ class AssignFormTool(LoadPickTool):
             raise ModelError("BAD_VALUE", f"{self.title}: {exc}") from None
         from .forms import VARIES
         kept = [k for k, v in values.items() if v is VARIES] if isinstance(values, dict) else []
+        if kept:
+            shown = {f[0]: f[2] for f in self.fields if f[0] != "-" and len(f) > 2}
+            if all(k in kept or v == shown.get(k, v) for k, v in values.items()):
+                return f"{self.title}: nothing changed"  # (nothing touched: no undo step, the results stay)
         if not kept:
             msg = self.spec.apply(list(names), values)
         else:  # fields left at "varies": each object with its own value there, one undo step

@@ -1,0 +1,235 @@
+"""Whole-program audit of 2026-12-23 (model and analysis side).
+
+* rename a definition with everything that names it;
+* loads and one-way floors turn with the member / floor (Reverse, Mirror, Rotate);
+* springs along a joint's local axes on a joint of a rigid diaphragm;
+* results of a building do not change when the whole building is turned."""
+import dataclasses
+
+import numpy as np
+import pytest
+
+from structstudio import analyze
+from structstudio.model import FIXED, Model
+from structstudio.model import rename
+from structstudio.model.base import ModelError
+from structstudio.model.objects import FrameLoad, PointLoad
+from structstudio.model.properties import FrameSection
+
+
+def _names(obj, out, path=""):
+    """Every string in the model with where it is."""
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        for f in dataclasses.fields(obj):
+            _names(getattr(obj, f.name), out, f"{path}.{type(obj).__name__}.{f.name}")
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            _names(k, out, path + "<key>")
+            _names(v, out, path)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            _names(v, out, path)
+    elif isinstance(obj, str):
+        out.append((path, obj))
+    return out
+
+
+def _all_names(m):
+    out = []
+    for attr in ("materials", "frame_sections", "shell_sections", "diaphragms", "groups", "load_patterns", "load_cases",
+                 "load_combinations", "mass_sources", "points", "frames", "areas", "panel_loads", "design",
+                 "hinge_properties", "tendons"):
+        _names(getattr(m, attr, None), out, attr)
+    return out
+
+
+def _full_model():
+    from structstudio.app.templates import new_building
+    m = new_building(x_spacings=(6, 6), y_spacings=(5,), story_heights=(3.5, 3.5), grid_only=False)
+    a = next(a.name for a in m.areas.values() if a.type == "Floor")
+    f = next(iter(m.frames))
+    m.add_area_load(a, "Live", 2.0)
+    m.add_frame_distributed_load(f, "Live", 3.0)
+    m.points[next(iter(m.points))].loads.append(PointLoad("Live", (1, 0, 0)))
+    if not m.diaphragms:
+        m.add_diaphragm("D1")
+    m.areas[a].diaphragm = next(iter(m.diaphragms))
+    return m
+
+
+@pytest.mark.parametrize("kind", ["materials", "shell_sections", "load_patterns", "load_cases", "load_combinations",
+                                  "diaphragms"])
+def test_a_renamed_definition_leaves_no_old_name_behind(kind):
+    m = _full_model()
+    table = getattr(m, kind)
+    if not table:
+        pytest.skip("none in this model")
+    order = list(table)
+    before = Model.from_json(m.to_json())
+    for old in order:
+        new = f"new {kind} {old}"
+        rename.rename(m, kind, old, new)
+        assert not [e for e in m.validate()], [str(e) for e in m.validate()][:3]
+    assert [f"new {kind} {o}" for o in order] == list(getattr(m, kind))  # (their order kept)
+    if kind in ("materials", "shell_sections", "diaphragms"):  # (cases are named like their patterns)
+        left = [(p, s) for p, s in _all_names(m) if s in order and not p.endswith((".grade", ".kind", ".type"))]
+        assert not left, left[:5]
+    # and back: the model is the one it was
+    for old in order:
+        rename.rename(m, kind, f"new {kind} {old}", old)
+    assert m.to_json() == before.to_json()
+
+
+def test_renamed_pattern_and_case_give_the_same_results():
+    m = _full_model()
+    r0 = analyze(Model.from_json(m.to_json()))
+    rename.rename(m, "load_patterns", "Live", "LL")
+    rename.rename(m, "load_cases", "Live", "LL case")
+    rename.rename(m, "materials", next(iter(m.materials)), "concrete of ours")
+    r1 = analyze(m)
+    assert np.allclose(r0.base_reactions("Live"), r1.base_reactions("LL case"))
+    for c in m.load_combinations:
+        assert np.allclose(r0.base_reactions(c), r1.base_reactions(c))
+
+
+def test_rename_refuses_a_used_or_empty_name():
+    m = _full_model()
+    with pytest.raises(ModelError):
+        rename.rename(m, "load_patterns", "Live", "Dead")
+    with pytest.raises(ModelError):
+        rename.rename(m, "load_patterns", "Live", "  ")
+    if m.load_combinations:  # results are asked for by name: a case cannot have the name of a combination
+        with pytest.raises(ModelError):
+            rename.rename(m, "load_cases", "Live", next(iter(m.load_combinations)))
+    assert "Live" in m.load_patterns
+
+
+# ---------------------------------------------------------------- reversed / turned members
+def _member(ld, vertical, angle):
+    m = Model("t", "kN m")
+    m.add_material("C", E=27e6, nu=0.2, weight_density=24)
+    m.add_frame_section(FrameSection.rectangular("B", "C", depth=0.6, width=0.3))
+    m.options.frame_auto_end_offsets = False
+    a = m.add_point(0, 0, 0)
+    b = m.add_point(*((0, 0, 4) if vertical else (3, 4, 0)))
+    a.restraints = FIXED
+    f = m.add_frame(a, b, "B", type="Column" if vertical else "Beam")
+    f.angle = angle
+    m.add_load_pattern("L", "Live")
+    f.loads.append(ld)
+    m.add_linear_static_case("L")
+    m.set_stories([("S", 4.0)])
+    return m, f.name, b.name
+
+
+DIRECTIONS = ["Local 1", "Local 2", "Local 3", "X", "-X", "Y", "-Y", "Z", "Gravity", "vec:0.6,0.8,0"]
+
+
+@pytest.mark.parametrize("vertical,angle", [(True, 0), (True, 30), (False, 0), (False, 30)])
+def test_reverse_keeps_what_every_load_does(vertical, angle):
+    from structstudio.app import commands
+    from structstudio.app.document import Document
+    for d in DIRECTIONS:
+        for kw in (dict(kind="distributed", value_a=5, value_b=8, rel_a=0.1, rel_b=0.6),
+                   dict(kind="point", value_a=5, rel_a=0.3),
+                   dict(kind="point", load_type="Moment", value_a=5, rel_a=0.3)):
+            m, f, tip = _member(FrameLoad(pattern="L", direction=d, **kw), vertical, angle)
+            u0 = np.array(analyze(m).joint_displacement(tip, "L"))
+            doc = Document(m)
+            commands.reverse_frames(doc, [f])
+            u1 = np.array(analyze(doc.model).joint_displacement(tip, "L"))
+            assert np.abs(u0 - u1).max() <= 1e-9 * max(np.abs(u0).max(), 1e-12), (d, kw)
+
+
+def _turned(m, angle=90.0):
+    from structstudio.app import modify
+    from structstudio.app.document import Document
+    doc = Document(Model.from_json(m.to_json()))
+    q = doc.model
+    T = modify.rotation((3.0, 4.0, 0.0), (0, 0, 1), angle)
+    modify.transform_in_place(doc, list(q.frames), list(q.areas), list(q.points), T, merge=False)
+    return doc.model
+
+
+@pytest.mark.parametrize("d", DIRECTIONS)
+def test_loads_turn_with_a_rotated_member(d):
+    m, f, tip = _member(FrameLoad(pattern="L", kind="distributed", direction=d, value_a=5, value_b=8), False, 30)
+    u0 = np.array(analyze(m).joint_displacement(tip, "L"))
+    u1 = np.array(analyze(_turned(m)).joint_displacement(tip, "L"))
+    R = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1.0]])
+    want = np.concatenate([R @ u0[:3], R @ u0[3:]])
+    assert np.abs(want - u1).max() <= 1e-9 * np.abs(u0).max()
+
+
+def test_a_one_way_floor_turns_with_the_building():
+    """The span of a one-way slab is along its local axis 1: turned 90 degrees, it still goes to
+    the same beams."""
+    from structstudio.app.templates import new_building
+    m = new_building(x_spacings=(6,), y_spacings=(4,), story_heights=(3.5,), grid_only=False)
+    for s in m.shell_sections.values():
+        if any(a.section == s.name and a.type == "Floor" for a in m.areas.values()):
+            s.model_type, s.one_way_load = "Membrane", True
+    for a in [a.name for a in m.areas.values() if a.type == "Floor"]:
+        m.add_area_load(a, "Live", 3.0)
+    r0, r1 = analyze(m), analyze(_turned(m))
+    for f in m.frames.values():
+        if f.type != "Beam":
+            continue
+        a, b = r0.frame_forces(f.name, "Live"), r1.frame_forces(f.name, "Live")
+        assert np.isclose(a.max_abs("M3"), b.max_abs("M3"), rtol=1e-6, atol=1e-9), f.name
+
+
+# ---------------------------------------------------------------- joint axes on a diaphragm
+def _portal(diaphragm, springs=(0, 0, 0), axes=None, rot=(0, 0, 0), restraints=None, ground=None):
+    m = Model("t", "kN m")
+    m.add_material("C", E=27e6, nu=0.2, weight_density=24)
+    m.add_frame_section(FrameSection.rectangular("B", "C", depth=0.4, width=0.4))
+    m.set_stories([("S", 4.0)])
+    a, b, c, e = m.add_point(0, 0, 0), m.add_point(0, 0, 4), m.add_point(3, 0, 0), m.add_point(3, 0, 4)
+    a.restraints = c.restraints = FIXED
+    b.springs, b.rotational_springs, b.local_axes = springs, rot, axes
+    if restraints:
+        b.restraints = restraints
+    m.add_load_pattern("L", "Live")
+    if ground is not None:
+        from structstudio.model.objects import GroundDisplacement
+        b.ground_displacements.append(GroundDisplacement("L", ground, (0, 0, 0)))
+    b.story = e.story = "S"
+    if diaphragm:
+        m.add_diaphragm("D1")
+        b.diaphragm = e.diaphragm = "D1"
+    m.add_frame(a, b, "B", type="Column")
+    m.add_frame(c, e, "B", type="Column")
+    b.loads.append(PointLoad("L", (10, 7, 0)))
+    m.add_linear_static_case("L")
+    r = analyze(m)
+    return (np.array(r.joint_displacement(b.name, "L")), np.array(r.base_reactions("L")),
+            np.array(r.joint_reaction(b.name, "L")) if hasattr(r, "joint_reaction") else None)
+
+
+@pytest.mark.parametrize("diaphragm", [False, True])
+def test_springs_act_along_the_joints_axes_on_a_diaphragm_too(diaphragm):
+    """A spring along local 1 of a joint turned 90 degrees is a spring along Y (on a joint of a
+    rigid diaphragm the axes were dropped and it went on acting along X)."""
+    y = _portal(diaphragm, (0, 5000, 0))
+    turned = _portal(diaphragm, (5000, 0, 0), (90, 0, 0))
+    x = _portal(diaphragm, (5000, 0, 0))
+    assert np.allclose(turned[0], y[0], rtol=1e-9, atol=1e-15)
+    assert np.allclose(turned[1], y[1], atol=1e-9)
+    assert not np.allclose(turned[0], x[0], rtol=1e-3)
+    assert np.allclose(_portal(diaphragm, rot=(5000, 0, 0), axes=(90, 0, 0))[0],
+                       _portal(diaphragm, rot=(0, 5000, 0))[0], rtol=1e-9, atol=1e-15)
+    # 5000 along both axes of the plan is the same spring whichever way the joint is turned
+    assert np.allclose(_portal(diaphragm, (5000, 5000, 0), (30, 0, 0))[0], _portal(diaphragm, (5000, 5000, 0))[0],
+                       rtol=1e-9, atol=1e-15)
+    # the reactions balance the 10, 7 kN load
+    assert np.allclose(_portal(diaphragm, (5000, 0, 0), (30, 0, 0))[1][:3], (-10, -7, 0), atol=1e-8)
+
+
+def test_ground_displacement_of_a_turned_spring():
+    """(the ground moves 10 mm along the spring, whichever way that is written)"""
+    a = _portal(True, (0, 5000, 0), ground=(0, 0.01, 0))
+    b = _portal(True, (5000, 0, 0), (90, 0, 0), ground=(0, 0.01, 0))
+    assert np.allclose(a[0], b[0], rtol=1e-9, atol=1e-15)
+    assert np.allclose(a[1], b[1], atol=1e-9)
+    assert np.abs(a[0][1]) > 1e-3
