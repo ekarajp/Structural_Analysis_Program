@@ -36,6 +36,7 @@ DEGRADING_SIDE = (("f0", "Energy factor f0 (yield)", 0.0, 1.0, 1.0, "1 >= f0 >= 
 POINT_NAMES = ("B", "C", "D", "E")
 from . import hinge_colours as HC
 from .fit import FitsScreen, fit_content
+from .numbers import parse_number
 from .plot3d import CURVE_VIEWS, SURFACE_VIEWS, Plot3D, view_buttons
 
 # (21 Dec 2026, QA H04) one colour table for the model window, the tables and the graphs
@@ -59,6 +60,12 @@ def is_en_hinge(model, name: str) -> bool:
 def range_label(model, name: str, perf: str) -> str:
     """The range as the hinge's standard names it."""
     return EN_RANGE.get(perf, perf) if is_en_hinge(model, name) else perf
+
+
+def typed_number(text: str, decimal: str = ".") -> float:
+    """A number typed or pasted in a hinge window, where numbers are shown with a point (23 Dec 2026, Codex P2-02: the commas
+    were left out - 0,001 was read as 1, 12,5 as 125 - and nan taken for a number).  ValueError when it is none."""
+    return parse_number(text, decimal)
 
 
 def _num(x, fmt=".4g") -> str:
@@ -630,7 +637,7 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
         out = []
         for i in range(self.tab.rowCount()):
             try:
-                a, z, y = (float(self.tab.item(i, c).text().replace(",", "")) for c in range(3))
+                a, z, y = (typed_number(self.tab.item(i, c).text()) for c in range(3))
                 mat = self.tab.item(i, 3).text()
                 if not a > 0:
                     raise ValueError("area")
@@ -686,13 +693,22 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
     def take(self, text: str):
         """Rows of text (area, coordinate 3, coordinate 2[, material]) put after the others."""
         default = (self.materials or [""])[0]
-        rows, bad = [], 0
+        rows, bad, cells = [], 0, []
         for line in text.splitlines():
-            v = [x.strip() for x in (line.split("\t") if "\t" in line else line.replace(",", " ").split())]
-            if not any(v):
-                continue
+            if "\t" in line or ";" in line:
+                v = line.split("\t" if "\t" in line else ";")
+            else:  # (words, or a line of values with commas between them)
+                v = line.split()
+                v = line.replace(",", " ").split() if len(v) < 3 or any(x.endswith(",") for x in v[:3]) else v
+            v = [x.strip() for x in v]
+            if any(v):
+                cells.append(v)
+        # a sheet with the comma as its decimal sign: one number shows it (0,25), then 1,234 is not a thousand
+        nums = [x for v in cells for x in v[:3]]
+        comma = not any("." in x for x in nums) and any(re.fullmatch(r"[+-]?(0,\d+|\d+,(\d{1,2}|\d{4,}))", x) for x in nums)
+        for v in cells:
             try:
-                a, z, y = (float(x.replace(",", "")) for x in v[:3])
+                a, z, y = (typed_number(x, "," if comma else ".") for x in v[:3])
             except ValueError:
                 bad += 1
                 continue
@@ -904,7 +920,7 @@ class RuleValues(QtWidgets.QWidget):
             d = {}
             for (r, c), key in self.CELLS.items():
                 try:
-                    d[key] = float(self.tab.item(r, 1 + 2 * n + c).text())
+                    d[key] = typed_number(self.tab.item(r, 1 + 2 * n + c).text())
                 except ValueError:
                     pass
             for k in ("my", "rot"):
@@ -1054,7 +1070,7 @@ class _Input(QtWidgets.QWidget):
         if d is None or self.edit is None or d != "typed":
             return d
         try:
-            return float(self.edit.text().replace(",", "")) / self.factor
+            return typed_number(self.edit.text()) / self.factor
         except ValueError:
             return None
 
@@ -2574,8 +2590,8 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         for lab in labels:
             r = rows.index((lab, side))
             try:
-                f = float(self.pts.item(r, 1).text().replace(",", ""))
-                d = float(self.pts.item(r, 2).text().replace(",", ""))
+                f = typed_number(self.pts.item(r, 1).text())
+                d = typed_number(self.pts.item(r, 2).text())
             except (AttributeError, ValueError):
                 d = f = 0.0
             out.append((abs(d), abs(f)) if side < 0 else (d, f))
@@ -3867,8 +3883,8 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         pts = []
         for r in range(self.tab.rowCount()):
             try:
-                f = float(self.tab.item(r, 0).text())
-                rot = float(self.tab.item(r, 1).text())
+                f = typed_number(self.tab.item(r, 0).text())
+                rot = typed_number(self.tab.item(r, 1).text())
             except (AttributeError, ValueError):
                 return
             pts.append((rot, f))
@@ -4713,7 +4729,7 @@ class UserSurfaceDialog(FitsScreen, QtWidgets.QDialog):
             vals = []
             for c in range(3):
                 it = self.tab.item(r, c + 1)
-                vals.append(float(it.text()) if it is not None and it.text().strip() else 0.0)
+                vals.append(typed_number(it.text()) if it is not None and it.text().strip() else 0.0)
             out.setdefault(k, []).append(tuple(vals))
         return [out[k] for k in sorted(out)]
 
