@@ -405,3 +405,29 @@ def test_the_direction_shown_is_the_one_used(win, app):
     p = _open(win, app, "Load > Area Load (Floors / Walls)", areas=[floor])
     assert box(p, "Normal").currentText() == "-X"
     win.state.set_tool("select")
+
+
+@gui
+def test_a_refused_division_keeps_the_selection(win, app, monkeypatch):
+    """Divide Shells on a locked model, "No" to unlocking it: said "divided into 0 piece(s)", let go of
+    the selection and warned once more."""
+    from PySide6 import QtWidgets
+    from structstudio.app.divide_dialog import DivideShellsDialog
+    slab = next(n for n, a in win.doc.model.areas.items() if a.type == "Floor")
+    boxes, said = [], []
+    monkeypatch.setattr(DivideShellsDialog, "exec", lambda self: 1)
+    monkeypatch.setattr(DivideShellsDialog, "choice", lambda self: ("equal", {"n1": 2, "n2": 2}))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a, **k: boxes.append(a))
+    monkeypatch.setattr(win, "_info", lambda t, *a: said.append(t))
+    monkeypatch.setattr(win.doc, "ask_unlock", lambda: False)
+    n = len(win.doc.model.areas)
+    win.state.set_selection(areas=[slab])
+    win.doc.lock()
+    try:
+        win.edit_divide_shells()
+        assert len(win.doc.model.areas) == n and list(win.state.areas) == [slab]
+        assert not boxes and not said
+    finally:
+        win.doc.unlock()
+    win.edit_divide_shells()
+    assert len(win.doc.model.areas) == n + 3 and "4 piece" in said[-1]
