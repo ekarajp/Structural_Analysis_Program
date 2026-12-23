@@ -349,10 +349,12 @@ class StaticAnalysis:
         last = getattr(self, "_last_du", None)
         dl = _norm(last) if last is not None and np.any(last) else 1e-3
         dl0 = dl
-        prev_dir = last.copy() if last is not None else None
+        prev_dir = last.copy() if last is not None else sign * np.asarray(c, float)  # (no step before: towards the target -
+        # along the load alone, a push the other way set out from it)
         n_it = 0
+        near = 1e-9 * max(abs(target - float(c @ u_before)), 1e-12)
         for _ in range(max_steps):
-            if sign * (float(c @ dom.u) - target) >= 0.0:
+            if sign * (float(c @ dom.u) - target) >= -near:
                 self.log.append("arc-length: control displacement recovered")
                 return n_it
             done = False
@@ -379,9 +381,12 @@ class StaticAnalysis:
                         self.lam = lam0
                         self._set_lambda(lam0)
                 if done:
+                    if sign * (float(c @ dom.u) - target) > near:  # (23 Dec 2026, Codex P1-01: it went on past the target)
+                        k, du = self._land(c, target, u0, lam0, dl, prev_dir, alg, near)
+                        n_it += k
                     break
                 dl *= 0.5
-            frozen = self._freeze(False)
+            self._freeze(False)
             if not done:
                 raise ModelError("NONCONVERGENCE", "Arc-length continuation failed after a strength drop")
             dom.commit()
@@ -391,6 +396,49 @@ class StaticAnalysis:
                 self.on_substep()
             dl = min(dl * 1.5, 4.0 * dl0)
         raise ModelError("NONCONVERGENCE", "Arc-length continuation did not recover the control displacement")
+
+    def _land(self, c, target, u0, lam0, dl, prev_dir, alg, near):
+        """The last arc-length step of ``_arc_until``, whose end lies past the control displacement, taken again to end at
+        it: a state of balance there on the same path - by displacement control over what is left, else by the length
+        of the step.  Neither converging, the step as it was.  Returns (iterations, displacement increment)."""
+        dom, n = self.dom, 0
+
+        def back():
+            dom.revert()
+            self.lam = lam0
+            self._set_lambda(lam0)
+        errors = (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError, OverflowError, ModelError)
+        past, left = float(c @ dom.u) - target, float(c @ u0) - target
+        for a in ("Newton", "AcceleratedNewton"):
+            back()
+            try:
+                with np.errstate(over="raise", invalid="raise"):
+                    n += self._disp_increment(c, target - float(c @ u0), a)
+                du = dom.u - u0
+                if _norm(du) <= 1.05 * dl and (prev_dir is None or float(du @ prev_dir) > 0.0):
+                    return n, du
+            except errors as exc:
+                self.log.append(f"arc-length, to the target with {a}: {exc}")
+        lo, hi, flo, fhi, best = 0.0, dl, left, past, None
+        for k in range(40):  # (regula falsi with halving: the end moves with the length in one way over so short a step)
+            x = 0.5 * (lo + hi) if k % 3 == 2 else lo + (hi - lo) * flo / (flo - fhi)
+            back()
+            try:
+                with np.errstate(over="raise", invalid="raise"):
+                    i, du = self._arc_increment(x, prev_dir, alg)
+            except errors:
+                break
+            n += i
+            f = float(c @ dom.u) - target
+            if abs(f) <= near:
+                return n, du
+            if f * flo > 0:
+                lo, flo = x, f
+            else:
+                hi, fhi, best = x, f, x
+        back()
+        i, du = self._arc_increment(best or dl, prev_dir, alg)
+        return n + i, du
 
     def _freeze(self, on: bool) -> bool:
         any_ = False

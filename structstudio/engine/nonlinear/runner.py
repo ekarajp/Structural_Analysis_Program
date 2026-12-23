@@ -362,7 +362,12 @@ class NonlinearRunner:
                 for k_step in range(n):
                     mon.step = k_step + 1
                     before = len(steps)
-                    sa.disp_step(ctrl_c, du)
+                    # (23 Dec 2026, Codex P1-01) to the step's own displacement: where the last one had to stop past its
+                    # own (arc-length), every later step, the target too, was past it by as much
+                    left = start + (k_step + 1) * du - float(ctrl_c @ dom.u)
+                    if left * du <= 1e-9 * du * du:
+                        continue
+                    sa.disp_step(ctrl_c, du if abs(left - du) <= 1e-9 * abs(du) else left)
                     if len(steps) == before or abs(float(ctrl_c @ dom.u) - steps[-1]["control"]) > 1e-12:
                         record()
                     release_drops(True)
