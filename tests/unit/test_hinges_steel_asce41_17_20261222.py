@@ -560,3 +560,48 @@ def test_braced_frame_compression_drops_to_the_residual():
     s = S.i_section(m, m.frame_sections["HSS"], m.materials["S275"])
     Pc = _pn(s, 1.10 * 275e6, math.hypot(6.0, 3.5))
     assert row["State"] in ("C to D", "D to E") and -row["Force"] * 1e3 == pytest.approx(0.3 * Pc, rel=2e-3)
+
+
+def test_a_brb_of_a_plate_core_hardens_more_in_compression():
+    """(23 Dec 2026.  Before: a plate core refused, and with equal B the compression side lost its beta.)  ASCE 41 9.5.4.3.3:
+    C at omega QCE in tension, beta omega QCE in compression; pushed both ways the brace gives them."""
+    import numpy as np
+    from structstudio import Model, analyze
+    from structstudio.design import hinges_dpt1303 as HD
+    from structstudio.model import FrameSection
+    from structstudio.model.nonlinear import NonlinearStaticCase
+    m = Model("brb", "kN m")
+    m.add_material("ST", E=200e6, nu=0.3)
+    m.materials["ST"].type, m.materials["ST"].fy, m.materials["ST"].fu = "Steel", 345e3, 450e3
+    s = FrameSection("CORE", material="ST", shape="Rectangle", t3=0.06, t2=0.05)
+    s.update_properties()
+    m.add_frame_section(s)
+    m.add_point(0, 0, 0, restraints=[True] * 6, name="A")
+    m.add_point(4, 0, 0, name="B", restraints=[False, True, True, True, True, True])
+    m.add_frame("A", "B", "CORE", name="BR")
+    m.frames["BR"].type = "Brace"
+    o = HD.AutoOptions(standard="ASCE 41-17", brb=True, brb_beta=1.1, brb_omega=1.35, brb_tested=True, brace_ry=1.2)
+    r = HD.auto_hinges(m, ["BR"], o)
+    assert r.skipped == []
+    HD.apply(m, r, o)
+    p = m.hinge_properties[m.frames["BR"].hinges[0].property]
+    Q = 0.003 * 345e3 * 1.2
+    dy = Q * 4.0 / (200e6 * 0.003)
+    assert p.force_sf == pytest.approx(Q) and p.hysteresis == "Kinematic"
+    a = min(13.3 * dy, 0.025 * 4.0 - dy)
+    assert p.points[1] == pytest.approx((a, 1.35)) and p.points_neg[1] == pytest.approx((a, 1.35 * 1.1))
+    m.add_load_pattern("L", "Other", 0.0)
+    m.add_point_load("B", "L", force=(1.0, 0, 0))
+    peak = {}
+    for name, d in (("T", 0.6 * a + dy), ("C", -(0.6 * a + dy))):
+        m.load_cases[name] = NonlinearStaticCase(name, loads={"L": 1.0}, control="Displacement", monitored_point="B",
+                                                 monitored_dof="UX", target_displacement=d, n_steps=20, geometric_nonlinearity="None")
+    res = analyze(m, ["T", "C"])
+    for name, h in (("T", 0.35), ("C", 0.485)):
+        q = res.pushover_curve(name)[-1]
+        F, u = abs(q["BaseForce"]), abs(q["Displacement"])  # (F / k + the plastic part on B - C)
+        k = 200e6 * 0.003 / 4.0
+        peak[name] = Q * (1 + h * (u - F / k) / a)
+        assert F == pytest.approx(peak[name], rel=2e-3)
+    assert peak["C"] > 1.03 * peak["T"]
+    assert not any("positive side" in w for w in res.am.warnings)

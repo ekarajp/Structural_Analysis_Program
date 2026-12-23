@@ -41,6 +41,7 @@ import math
 import dataclasses
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from types import SimpleNamespace
 
 SOURCE = "DPT 1303-57"
 
@@ -1336,6 +1337,13 @@ def _steel_hinges(model, frames, opt, std, grav, rep):
         mat = model.materials.get(sec.material) if sec is not None else None
         if fr.type == "Brace":  # (23 Dec 2026: I, box, pipe, single and double angle - steel_axial)
             from .steel_axial import AxialRefused, axial_section
+            if getattr(opt, "brb", False):  # (23 Dec 2026: its core by the area alone - a plate was refused)
+                if not (sec.A and mat.E and mat.fy):
+                    rep.skipped.append((f, "steel: a BRB needs its core's area, E and fy"))
+                    continue
+                s = SimpleNamespace(A=sec.A * Lf ** 2, E=mat.E * U.factor("stress"), fy=mat.fy * U.factor("stress"))
+                _brace_hinge(model, f, s, s.fy * opt.steel_factor, _length(model, f) * Lf, opt, std, rep)
+                continue
             try:
                 s = axial_section(model, sec, mat)
             except AxialRefused as exc:
@@ -1548,14 +1556,16 @@ def make_property(model, h: AutoHinge, opt: Optional[AutoOptions] = None):
     pts = curve(h.params, h.my_pos, 0)
     pts_n = None
     acc_n = None
-    if h.params_neg is not None and (h.params_neg != h.params or abs(h.my_neg - h.my_pos) > 1e-6 * max(h.my_pos, 1)):
+    if h.params_neg is not None and (h.params_neg != h.params or abs(h.my_neg - h.my_pos) > 1e-6 * max(h.my_pos, 1)
+                                     or h.hardening is not None and h.hardening[0] != h.hardening[1]):
         ion, lsn, cpn = h.params_neg[3:]
         k = h.my_neg / h.my_pos if h.my_pos > 0 else 1.0
         pts_n = [(d, k * f) for d, f in curve(h.params_neg, h.my_neg, 1)]
         acc_n = (ion, lsn, cpn)
     note = (f"Auto ({h.source}): {lab}+ {h.my_pos / 1e3:.1f} {un}" + (f", {lab}- {h.my_neg / 1e3:.1f} {un}" if pts_n
                                                                          else "") + text)
-    if pts_n is not None and steel:
+    is_brb = h.info.get("member") == "steel brb"
+    if pts_n is not None and steel and not is_brb:
         note += ("; hysteresis Takeda: the engine's Kinematic is symmetric (built on the + side) and would ignore "
                  "this - side")
     pm = h.p_gravity is not None and h.dof in ("M2", "M3")
@@ -1565,7 +1575,8 @@ def make_property(model, h: AutoHinge, opt: Optional[AutoOptions] = None):
     more["hyst_params"] = dict(opt.hyst_params.get("steel" if steel else "concrete", {})) if hyst else {}
     return HingeProperty(h.name, dof=h.dof, points=pts, points_neg=pts_n, force_sf=h.my_pos / fM,
                          deformation_sf=1.0, acceptance=(io, ls, cp), acceptance_neg=acc_n,
-                         hysteresis=hyst or ("Kinematic" if steel and pts_n is None else "Takeda"), generated=note,
+                         # (a BRB: Kinematic, its two sides paired by the engine - the loops of a yielding core)
+                         hysteresis=hyst or ("Kinematic" if steel and (pts_n is None or is_brb) else "Takeda"), generated=note,
                          pm_interaction=pm, pm_p_ref=(h.p_gravity / model.units.factor("force")) if pm else 0.0,
                          pm_strength=tuple(h.strength) if pm else (1.0, 1.0), **more)
 
