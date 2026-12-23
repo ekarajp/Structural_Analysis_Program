@@ -492,13 +492,14 @@ def read_older_hinges(model) -> List[str]:
 def read_older_force_hinges(model) -> List[str]:
     """A file of before schema 2.16 (23 Dec 2026): its force-controlled hinges whose results were wrong, to be told when it
     is opened - with Isotropic and Takeda they failed in the first step (Takeda, staying elastic: far over the strength),
-    with Pivot at half the strength."""
+    with Pivot at half the strength; with any that loses its force: reported as failed (>E, >CP) from the first step on, and in a time history
+    one side held again after the other had failed."""
     used = {h.property for f in model.frames.values() for h in f.hinges or ()}
     bad = [p.name for p in model.hinge_properties.values() if p.name in used and p.behavior == "brittle" and not p.auto and
-           (p.hysteresis or "").lower() in ("isotropic", "takeda", "pivot")]
+           ((p.hysteresis or "").lower() in ("isotropic", "takeda", "pivot") or p.lose_at_max)]
     if not bad:
         return []
-    return [f"Force-controlled hinges failed too early in earlier versions - run the analysis again: {', '.join(bad[:6])}"
+    return [f"Force-controlled hinges were wrong in earlier versions - run the analysis again: {', '.join(bad[:6])}"
             + (" ..." if len(bad) > 6 else "")]
 
 

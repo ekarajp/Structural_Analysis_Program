@@ -877,10 +877,13 @@ class Results:
 
     def hinge_results(self, case: str, step: int = -1) -> List[dict]:
         """Hinge deformations / forces / states of a nonlinear case (model units).
-        ``step``: pushover step (1-based, -1 = last); time histories report the end
-        state with the maximum and minimum deformations over the record."""
+        ``step``: pushover step (0 the first after the start, -1 the last); time histories report the forces and deformations at
+        the end, the maximum and minimum deformations and the worst state, performance level and
+        demand / capacity over the record (23 Dec 2026; before: those at the end of it)."""
         h = self._hist(case)
-        hs = h["steps"][step]["hinges"] if h.get("kind") == "NonlinearStatic" else h.get("hinges", [])
+        hs = h["steps"][step]["hinges"] if h.get("kind") == "NonlinearStatic" else [
+            dict(x, state=x["worst"][0], performance=x["worst"][1], **({"share": x["peak_share"]} if "peak_share" in x else {}))
+            if "worst" in x else x for x in h.get("hinges", [])]
         out = []
         names = self._hinge_names()
         used: Dict[tuple, int] = {}

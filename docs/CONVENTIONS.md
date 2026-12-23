@@ -917,10 +917,16 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   demand: with a plastic hinge at the same place Vc may be less - ACI 318 Chapter 18 - to be checked by hand).
 - Force-controlled hinges have no loops: rigid until the strength whatever the hysteresis stored (23 Dec 2026; before, with
   Isotropic or Takeda they lost their force in the first step, with Pivot at half the strength; files before schema 2.16 with
-  such hinges say so when opened). Interacting ones: the surface x the capacity factor;
-  Demand / capacity: the share of it with all components grown together; lost: every component (a thousandth stays).
+  such hinges say so when opened). Broken is broken both ways and for good (`materials._FusePoint`, `CoupledHinge.broken`):
+  static cases release the force in stages, time histories at once, with a limiting negative stiffness down that slope.
+  Its state: A to B until strength is lost (before: >E, >CP and demand / capacity 1 from the first step on), then >E.
+- Time histories report the worst state, performance level and demand / capacity of the record (23 Dec 2026; before, those at
+  its end); the force and the deformation are the last ones, with the largest and smallest deformation beside them. Interacting ones: the surface x the capacity factor;
+  Demand / capacity: the share of it with all components grown together; lost: every component.
 - Surfaces "ASCE 41-17 Eq 9-7" (about each axis; straight between the axes at each P, Eq. 9-10 and 9-11 with m 1) and "By
   material" (concrete ACI 318 phi 1, steel AISC 342-22 C3-4, each member's own strengths).
+- A fiber hinge from the member: a steel member's section too (24 x 24 cells, its Fye when given; 23 Dec 2026).  A hinge
+  past E is >CP whatever its rotation.
 - Typed fibers (`HingeProperty.fibers`: coordinate 2, coordinate 3, area, material; from the member's axis): the materials'
   nonlinear curves, else as a fiber hinge from the member. `engine/nonlinear/fiber_fill.py` cuts any outline by a grid, each
   fiber its exact area at its centroid.

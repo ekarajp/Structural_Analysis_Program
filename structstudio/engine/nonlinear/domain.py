@@ -446,6 +446,7 @@ class NonlinearDomain:
             for hg in getattr(e, "hinges", []):
                 if getattr(hg.material, "vertical", None) is not None:
                     out.append(hg.material)
+            out += [c for c in getattr(e, "chinges", ()) if getattr(c, "brittle", None) and c.brittle["lose"] and c.fall_k is None]
         return out
 
     def start_case(self) -> int:

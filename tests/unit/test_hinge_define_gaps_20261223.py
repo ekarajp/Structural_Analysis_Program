@@ -184,7 +184,10 @@ def test_a_file_of_before_says_which_of_its_force_controlled_hinges_were_wrong()
     d = m.to_dict()
     assert d["schema_version"] == "2.16" and Model.from_dict(d).older_hinges == []
     said = [t for t in Model.from_dict({**d, "schema_version": "2.15"}).older_hinges if "Force-controlled" in t]
-    assert said == ["Force-controlled hinges failed too early in earlier versions - run the analysis again: A, D"]
+    assert said == ["Force-controlled hinges were wrong in earlier versions - run the analysis again: A, D"]
+    m.hinge_properties["B"].lose_at_max = True  # (reported as failed from the first step on)
+    said = [t for t in Model.from_dict({**m.to_dict(), "schema_version": "2.15"}).older_hinges if "Force-controlled" in t]
+    assert len(said) == 1 and said[0].endswith("A, B, D")
 
 
 def test_the_window_keeps_a_strength_from_the_member(app):
@@ -447,6 +450,21 @@ def test_the_members_fibers_typed_push_as_the_members():
     assert np.array(cb) == pytest.approx(np.array(ca), rel=1e-6, abs=1e-6)
 
 
+def test_a_fiber_hinge_from_a_steel_member():
+    """(Before: refused - "no column bars".)  The push of the same fibers typed; the moment that of Z fy and the hardening."""
+    out = []
+    for fibers in ([], None):
+        p = HingeProperty("H", "PMM", [], hinge_length_rule="REL", curve_length_rel=0.05, acceptance=(0.003, 0.012, 0.015))
+        m = _model(prop=p, dof="M3", geometric="None", target=0.25)
+        p.fiber_from_member = fibers is not None
+        if fibers is None:
+            p.fibers = FF.fibers_of_section(m, "WS", 24)
+        out.append([abs(q["BaseForce"]) * 6.0 for q in analyze(m, ["PU"]).pushover_curve("PU")])
+    assert out[0] == pytest.approx(out[1], rel=1e-6)
+    Z = 0.2 * 0.016 * (0.3 - 0.016) + 0.010 * (0.3 - 0.032) ** 2 / 4
+    assert 0.97 * Z * 345e3 < max(out[0]) < 1.25 * Z * 345e3
+
+
 def test_steel_fibers_reach_the_plastic_moment():
     """An I section of 30 x 30 cells with 1 % hardening: the moment at 0.05 rad over 0.3 m by the fibers' own sum."""
     m = _model(geometric="None", target=0.30)
@@ -577,3 +595,120 @@ def test_fibers_take_their_materials_to_another_model():
     take = next(getattr(C, n) for n in ("copy_selection", "make_clip", "copy_objects") if hasattr(C, n))
     clip = take(m, points=[], frames=["F"], areas=[])
     assert {"C28", "SD40"} <= set(clip.definitions["materials"])
+
+
+# ------------------------------------------------------------------ force controlled in time histories and on reversal
+def _shaken(prop, amp=8.0, My=60.0):
+    """A mass of 20 t on a cantilever of 3 m, 4000 kN/m, no damping: the force of the column is m |absolute acceleration|."""
+    from structstudio.model.nonlinear import TimeHistoryLoad
+    from test_time_history_hinges_20261222 import _cantilever, _motion, _no_hinges
+    m, top = _cantilever(My)
+    n = _motion(m, amp)
+    if prop is None:
+        _no_hinges(m)
+    else:
+        m.hinge_properties["H"] = prop
+    m.add_time_history_case("TH", [TimeHistoryLoad("Acceleration", "UX", "GM", 1.0)], n_steps=n, dt=0.01, damping="None",
+                            geometric_nonlinearity="None", monitor_points=[top.name])
+    r = analyze(m, ["TH"])
+    _t, a = r.time_history("TH", top.name, "UX", "absolute_acceleration")
+    return 20.0 * np.abs(np.asarray(a)), (r.hinge_results("TH") or [None])[0]
+
+
+@pytest.mark.parametrize("dof", ["M3", "IPMM", "P-M3"])
+@pytest.mark.parametrize("lose", [True, False])
+def test_a_force_controlled_hinge_in_a_time_history(dof, lose):
+    """60 kN m at 3 m: at 20 kN to the end of the step that would pass it, and no force after it, either way (before: down a slope and
+    whole again on the other side; the interacting one stopped the run).  Staying elastic: as the column with no hinge, the
+    demand / capacity the largest of the record."""
+    kw = dict(behavior="brittle", lose_at_max=lose, acceptance=(0.5, 0.8, 1.0))
+    p = HingeProperty("H", "M3", [(0.0, 1.0)], force_sf=1.0, max_force=60.0, **kw) if dof == "M3" else HingeProperty(
+        "H", dof, [(0.0, 1.0), (0.05, 1.0)], force_sf=0.0, deformation_sf=1.0, pm_surface="User",
+        pm_user_surface=_box(1000.0, 60.0), max_force_ratio=1.0, **kw)
+    F0, _h = _shaken(None)
+    F, h = _shaken(p)
+    k = int(np.argmax(F0 > 20.0))
+    assert len(F) == len(F0) == 601 and F[:k] == pytest.approx(F0[:k], abs=0.02)
+    if lose:
+        assert F[k] == pytest.approx(20.0, rel=1e-3) and F[k + 1:].max() < 1e-3
+        assert (h["State"], h["Performance"], h["Demand/Capacity"]) == (">E", ">CP", 1.0)
+    else:
+        assert F == pytest.approx(F0, abs=0.01 * F0.max())
+        assert (h["State"], h["Performance"]) == ("A to B", ">CP")
+        assert h["Demand/Capacity"] == pytest.approx(F.max() / 20.0, rel=0.01)
+
+
+@pytest.mark.parametrize("dof", ["V2", "P-M3"])
+def test_below_its_strength_a_force_controlled_hinge_is_not_failed(dof):
+    """(Before: >E and >CP from the first step on.)  The level by the share of the strength at each step."""
+    kw = dict(behavior="brittle", lose_at_max=True, acceptance=(0.5, 0.8, 1.0))
+    p = HingeProperty("H", "V2", [(0.0, 1.0)], force_sf=1.0, max_force=40.0, **kw) if dof == "V2" else HingeProperty(
+        "H", dof, [(0.0, 1.0), (0.05, 1.0)], force_sf=0.0, deformation_sf=1.0, pm_surface="User",
+        pm_user_surface=_box(2000.0, 240.0), max_force_ratio=1.0, **kw)
+    m = _model(prop=p, dof=dof, geometric="None", target=0.2)
+    m.frames["F"].hinge_no_drop = False
+    r = analyze(m, ["PU"])
+    seen = set()
+    for i, q in enumerate(r.pushover_curve("PU")[1:]):  # (its first row: the start)
+        h, F = r.hinge_results("PU", i)[0], abs(q["BaseForce"]) / 40.0
+        if h["State"] == ">E":
+            assert h["Performance"] == ">CP" and seen == {"<IO", "IO to LS", "LS to CP"}
+            break
+        seen.add(h["Performance"])
+        assert h["State"] == "A to B" and h["Demand/Capacity"] == pytest.approx(F, abs=1e-3)
+        assert h["Performance"] == ("<IO" if F <= 0.5 else "IO to LS" if F <= 0.8 else "LS to CP")
+    else:
+        raise AssertionError("it never failed")
+
+
+@pytest.mark.parametrize("dof", ["V2", "P-M3"])
+def test_a_broken_hinge_does_not_hold_the_other_way(dof):
+    from structstudio.model.nonlinear import NonlinearStaticCase
+    kw = dict(behavior="brittle", lose_at_max=True, acceptance=(0.5, 0.8, 1.0))
+    p = HingeProperty("H", "V2", [(0.0, 1.0)], force_sf=1.0, max_force=40.0, **kw) if dof == "V2" else HingeProperty(
+        "H", dof, [(0.0, 1.0), (0.05, 1.0)], force_sf=0.0, deformation_sf=1.0, pm_surface="User",
+        pm_user_surface=_box(2000.0, 240.0), max_force_ratio=1.0, **kw)
+    m = _model(prop=p, dof=dof, geometric="None", target=0.15)
+    m.frames["F"].hinge_no_drop = False
+    c = m.load_cases["PU"]
+    m.load_cases["BACK"] = NonlinearStaticCase("BACK", loads={"LAT": 1.0}, control="Displacement", monitored_point="Z",
+                                               monitored_dof=c.monitored_dof, target_displacement=-0.4, n_steps=20,
+                                               initial_case="PU", geometric_nonlinearity="None")
+    r = analyze(m, ["PU", "BACK"])
+    top = max(abs(q["BaseForce"]) for q in r.pushover_curve("PU"))
+    assert 38.0 < top <= 40.0 * (1 + 1e-6)
+    back = r.pushover_curve("BACK")
+    assert min(q["Displacement"] for q in back) < -0.1
+    assert max(abs(q["BaseForce"]) for q in back) < 0.05
+
+
+def test_a_limited_fall_is_the_same_in_both_kinds():
+    """Hinge Overwrites, limiting negative stiffness 0.1: the force goes down over a displacement, not at once."""
+    out = []
+    kw = dict(behavior="brittle", lose_at_max=True, acceptance=(0.5, 0.8, 1.0))
+    for p in (HingeProperty("H", "M3", [(0.0, 1.0)], force_sf=1.0, max_force=60.0, **kw),
+              HingeProperty("H", "P-M3", [(0.0, 1.0), (0.05, 1.0)], force_sf=0.0, deformation_sf=1.0, pm_surface="User",
+                            pm_user_surface=_box(1e6, 60.0), max_force_ratio=1.0, **kw)):
+        m = _model(prop=p, dof="M3", geometric="None", target=0.3)
+        m.frames["F"].hinge_no_drop, m.frames["F"].hinge_negative_stiffness = False, 0.1
+        c = analyze(m, ["PU"]).pushover_curve("PU")
+        out.append(np.array([abs(q["BaseForce"]) for q in c]))
+        d = np.array([abs(q["Displacement"]) for q in c])
+        k = 3 * 200e6 * 1.4522682666666666e-4 / 6.0 ** 3
+        s = 0.1 * 4 * 200e6 * 1.4522682666666666e-4 / 6.0  # (0.1 x 4 E I / L, moment per plastic rotation)
+        want = np.minimum(k * d, 10.0 - (d - 10.0 / k) / (6.0 / (s / 6.0) - 1.0 / k))
+        assert out[-1] == pytest.approx(np.maximum(want, 0.0), abs=0.1)
+    assert out[0] == pytest.approx(out[1], abs=0.05)
+
+
+def test_a_time_history_reports_the_worst_of_the_record():
+    """An elastic-plastic hinge that rotates back: its level is of the largest rotation, not of the last one."""
+    def run(*acc):
+        return _shaken(HingeProperty("H", "M3", [(0.0, 60.0), (0.5, 60.0)], hysteresis="Kinematic", drop_after_e=False,
+                                     acceptance=acc))[1]
+    h = run(0.1, 0.2, 0.3)
+    top, last = max(h["MaxDeformation"], -h["MinDeformation"]), abs(h["PlasticDeformation"])
+    assert h["Performance"] == "<IO" and h["State"] == "B to C" and top > 1.05 * last
+    mid = 0.5 * (top + last)
+    h = run(0.1 * mid, mid, 2.0 * top)
+    assert h["Performance"] == "LS to CP"  # (of the last rotation: IO to LS)

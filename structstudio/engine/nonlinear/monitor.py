@@ -80,7 +80,7 @@ def stressed_hinges(dom, limit: int = 8) -> List[dict]:
             st = "at strength"
         if st in rank or full or (pr is not None and pr >= 0.999):
             out.append({"frame": dom.am.frames[x["element"]].object, "hinge": x["name"], "dof": x["dof"],
-                        "end": x["end"], "state": st, "axial_ratio": pr, "performance": x.get("performance", "")})
+                        "end": x["end"], "state": st, "loses": bool(x.get("loses")), "axial_ratio": pr, "performance": x.get("performance", "")})
     out.sort(key=lambda h: (-(h["axial_ratio"] or 0.0) if (h["axial_ratio"] or 0.0) >= 0.999 else 0.0,
                             rank.get(h["state"], 9)))
     return out[:limit] if limit else out
@@ -126,7 +126,9 @@ def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optio
         advice = ["The structure cannot carry its load without these hinges: a collapse at this step",
                   "Strengthen these members"]
     elif failed:
-        cause, text = "hinge failed", f"{names(failed)} past point E"
+        fc = [h for h in failed if h.get("loses")]
+        cause = "hinge failed"
+        text = f"{names(fc)} lost the strength, force controlled" if fc else f"{names(failed)} past point E"
         advice = ["The structure cannot carry its load without these hinges: a collapse at this step",
                   "Check points C, D, E of the hinge"]
     elif axial:

@@ -13,7 +13,7 @@ increase the radius of any points which are pushed in" - the hull does that, and
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.optimize import brentq
@@ -310,6 +310,10 @@ def closest_point(N, d, x, planes=()):
     return (x, act, u) if done else None
 
 
+STATES = ("", "A to B", "B to C", "C to D", "D to E", ">E")  # (from the least to the worst)
+LEVELS = ("", "<IO", "IO to LS", "LS to CP", ">CP")
+
+
 class CoupledHinge:
     """An interacting hinge in an ElasticHingeFrame: components ``dims`` (subset of P, M2, M3) at ``end``.
 
@@ -326,6 +330,9 @@ class CoupledHinge:
              ("M2", "I"): (3, 1.0), ("M2", "J"): (4, -1.0)}
     FLOOR = 0.02
     _planes: List[int] = []  # (_project: the planes of the last closest point)
+    drop_mode, level = "regularise", 0.0  # (force controlled, static cases: the share of its strength released)
+    max_share = 0.0  # (force controlled: the largest share of the strength reached)
+    worst = ("A to B", "")  # (the worst state and performance reached: what a time history reports)
     brittle: Optional[dict] = None  # force controlled: {"lose": bool, "acceptance": (IO, LS, CP) as shares of the strength}
     eq_tol = 1e-6  # (the relative accuracy the hinge's forces are known to: the case's equilibrium tolerance)
 
@@ -368,6 +375,11 @@ class CoupledHinge:
         """The forces' share of the surface at its first size (1: on it), all of them grown together."""
         G, b = self._G(1.0)
         return float(np.max(G @ np.asarray(q, float) / b))
+
+    def held_share(self, q) -> float:
+        """``share``, not over 1 for a hinge that is held at its strength (round-off)."""
+        r = self.share(q)
+        return min(r, 1.0) if self.brittle["lose"] else r
 
     def yield_rotation(self, theta: float) -> float:
         """The yield rotation at the moment angle ``theta`` (deg) with ``yield_rot`` about axes 2 and 3: the ellipse
@@ -534,6 +546,14 @@ class CoupledHinge:
         s = C["s"]
         if self.brittle is not None and not self.brittle["lose"]:  # (force controlled, elastic: judged only)
             return np.array(qtr, float), np.zeros(self.n), {}, np.diag(kh)
+        if self.brittle is not None and self.fall_k is None:
+            # (23 Dec 2026) held at the strength: released in stages by a static case, gone with the step's end in a time
+            # history - lost within the step, the structure can unload the hinge by it and no state is in balance
+            s = max(1.0 - self.level, self.FLOOR)
+            q, Kt, plastic = self._project(qtr, s, kh)
+            if not plastic:
+                return q, np.zeros(self.n), {}, Kt
+            return q, (qtr - q) / kh, {"yield": y or self._first_yield(q), "s": s}, Kt
         q, Kt, plastic = self._project(qtr, s, kh)
         if not plastic:
             return q, np.zeros(self.n), {}, Kt
@@ -570,9 +590,33 @@ class CoupledHinge:
             _sn, W, q, Kt = step(s)
         return q, (qtr - q) / kh, {"W": W, "yield": y, "s": s}, Kt
 
+    # ---- the loss of a force-controlled hinge in static cases (as HingeMaterial's vertical drops)
+    def pending_drops(self):
+        if self.drop_mode != "redistribute" or self.brittle is None or not self.brittle["lose"] or self.fall_k is not None \
+                or self.C["yield"] is None or self.broken:
+            return []
+        return [(self, "s", self.level)]
+
+    def set_level(self, _pt, _key, level):
+        self.level = float(level)
+
+    @property
+    def gone(self) -> bool:
+        """Its strength, or a part of it, is lost."""
+        return self.T["yield"] is not None and (self.T["s"] < 1.0 or self.level > 0.0)
+
+    @property
+    def broken(self) -> bool:
+        """(23 Dec 2026) Force controlled, its strength lost in an earlier step: no force any more, either way."""
+        return self.brittle is not None and self.C["yield"] is not None and (
+            self.level >= 1.0 or self.C["s"] <= self.FLOOR * (1.0 + 1e-9))
+
     def set_trial(self, x):
         C = self.C
         x = np.asarray(x, float)
+        if self.broken:
+            self.T = dict(C, x=x, q=np.zeros(self.n), ep=x.copy(), K=None)
+            return np.zeros(self.n), 1e-6 * np.diag(self.kh)
         q, dep, ch, Kt = self._return(self.kh * (x - C["ep"]), self.kh)
         self.T = dict(C, x=x, q=q, ep=C["ep"] + dep, **ch)
         self.T["K"] = Kt if ch else None
@@ -591,6 +635,8 @@ class CoupledHinge:
         kh = self.series_k()
         ep = self.C["ep"]
         Kb = np.maximum(np.asarray(Kb, float), 1e-14 * kh)
+        if self.broken:
+            return np.asarray(qv, float) / Kb
         t = (np.asarray(qv, float) - Kb * ep) / (1.0 + Kb / kh)
         q, dep, _ch, _Kt = self._return(t, kh * Kb / (kh + Kb))
         return ep + dep + q / kh
@@ -603,9 +649,20 @@ class CoupledHinge:
             # (22 Dec 2026, Codex P0-04) a part that falls over some rotation, passed whole within the step
             self.fell_through = any(F[k] < F[k - 1] - 1e-9 and x[k] > x[k - 1] * (1 + 1e-9) + 1e-12 and a <= x[k - 1]
                                     and b >= x[k] for k in range(1, len(x)))
+        if self.brittle is not None and self.brittle["lose"] and self.fall_k is None and self.drop_mode != "redistribute" \
+                and self.T["yield"] is not None:
+            self.T["s"] = self.FLOOR
         self.C = dict(self.T)
         r = self.rotation()[0]
         self.max_def, self.min_def = max(self.max_def, r), min(self.min_def, r)
+        if self.brittle is not None:
+            self.max_share = max(self.max_share, self.held_share(self.C["q"]))
+        if self.brittle is not None or self.C["yield"] is not None:
+            self._note_worst()
+
+    def _note_worst(self):
+        self.worst = tuple(max(a, b, key=RANK.index) for a, b, RANK in zip(self.worst, self.state_and_performance(),
+                                                                            (STATES, LEVELS)))
 
     def revert(self):
         self.T = dict(self.C)
@@ -614,7 +671,8 @@ class CoupledHinge:
         self.C = {"ep": np.zeros(self.n), "W": 0.0, "yield": None, "x": np.zeros(self.n), "q": np.zeros(self.n),
                   "s": 1.0}
         self.T = dict(self.C)
-        self.max_def = self.min_def = 0.0
+        self.max_def = self.min_def = self.max_share = self.level = 0.0
+        self.worst = ("A to B", "")
 
     @property
     def initial_k(self):
@@ -649,7 +707,7 @@ class CoupledHinge:
         R, Rp, M = self.rotation(T)
         y = T["yield"]
         if self.brittle is not None:
-            if y is not None:
+            if self.gone:
                 return ">E", ">CP"
             acc = self.brittle["acceptance"]
             r = self.share(T["q"])
@@ -672,6 +730,8 @@ class CoupledHinge:
         if y["acc"] is not None:
             io, ls, cp = (float(v) for v in y["acc"])
             perf = "<IO" if r <= io else "IO to LS" if r <= ls else "LS to CP" if r <= cp else ">CP"
+            if state == ">E":  # (23 Dec 2026: its strength is gone, the axial force's work counted - the rotation alone
+                perf = ">CP"  # said IO to LS of a hinge that carries no moment any more)
         return state, perf
 
 
@@ -1082,6 +1142,7 @@ class ParametricHinge(CoupledHinge):
                   "dc": self.par["dc"]}
         self.T = dict(self.C)
         self.max_def = self.min_def = 0.0
+        self.worst = ("A to B", "")
 
     def _dU(self, ep_dir):
         p, d = self.par, self.dsf
@@ -1260,6 +1321,7 @@ class ParametricHinge(CoupledHinge):
         self.T = dict(T)
         r = self.rotation()[0]
         self.max_def, self.min_def = max(self.max_def, r), min(self.min_def, r)
+        self._note_worst()
 
     def _cyc_defs(self, axis: str):
         """The bending deformations / SF of points B, 1, 2, 3, E of the energy degradation about ``axis`` (never

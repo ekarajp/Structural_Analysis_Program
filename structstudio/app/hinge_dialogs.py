@@ -1787,11 +1787,11 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         fg = self.fgroup = QtWidgets.QGroupBox("Fibers")
         fl = QtWidgets.QGridLayout(fg)
         self.f_sec = QtWidgets.QComboBox()
-        self.f_sec.addItem("From the member (its concrete and bars)", "")
+        self.f_sec.addItem("From the member", "")
         self.f_sec.addItem("Typed fibers", TYPED_FIBERS)
         for n in sorted(getattr(doc.model, "fiber_sections", {}) or {}):
             self.f_sec.addItem(n, n)
-        self.f_sec.setToolTip("From the member: each column's own section and bars (concrete and bar curves of their "
+        self.f_sec.setToolTip("From the member: a steel member's section, a concrete column's section and bars (concrete and bar curves of their "
                               "materials, else unconfined concrete and Menegotto-Pinto steel)")
         self.f_lp = QtWidgets.QDoubleSpinBox()
         self.f_lp.setRange(0.0, 1e6)

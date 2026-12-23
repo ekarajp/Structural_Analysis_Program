@@ -432,7 +432,8 @@ class ForceBeamColumn(NLFrame):
         self.secs.commit()
         self.C = {k: v.copy() for k, v in self.T.items()}
         for h in getattr(self, "fiber_hinges", None) or []:
-            h["max"] = max(h["max"], self._fiber_hinge_state(h)["deformation"])
+            st = self._fiber_hinge_state(h)
+            h["max"], h["max_pl"] = max(h["max"], st["deformation"]), max(h.get("max_pl", 0.0), st["plastic"])
 
     def _fiber_hinge_state(self, h):
         k = 0 if h["end"] == "I" else self.bi.n - 1
@@ -450,17 +451,19 @@ class ForceBeamColumn(NLFrame):
         out = []
         for h in getattr(self, "fiber_hinges", None) or []:
             st = self._fiber_hinge_state(h)
-            perf = ""
-            if h["acceptance"]:
+
+            def level(pl):
+                if not h["acceptance"]:
+                    return ""
                 io, ls, cp = h["acceptance"]
-                pl = st["plastic"]
-                perf = "<IO" if pl <= io else "IO to LS" if pl <= ls else "LS to CP" if pl <= cp else ">CP"
+                return "<IO" if pl <= io else "IO to LS" if pl <= ls else "LS to CP" if pl <= cp else ">CP"
+            perf, top = level(st["plastic"]), max(h.get("max_pl", 0.0), st["plastic"])
             out.append({"element": self.id, "dof": h.get("dof", "PMM"), "end": h["end"], "name": h["name"],
                         "deformation": st["deformation"], "force": float(np.hypot(st["M3"], st["M2"])),
                         "plastic_deformation": st["plastic"], "state": "B to C" if st["plastic"] > 1e-5 else "A to B",
                         "performance": perf, "max_deformation": max(h["max"], st["deformation"]), "min_deformation": 0.0,
                         "P": st["P"], "M2": st["M2"], "M3": st["M3"], "R2": st["R2"], "R3": st["R3"],
-                        "lp": h["lp"]})
+                        "lp": h["lp"], "worst": ("B to C" if top > 1e-5 else "A to B", level(top))})
         pcl = getattr(self, "pcl", None)
         if pcl:  # (22 Dec 2026) ASCE 41-13 9.4.2.4.3 - the axial force at the hinge's section
             for row in out:
@@ -597,6 +600,7 @@ class FrameHinge:
         self.xi: Optional[float] = None
         self.max_def = 0.0
         self.min_def = 0.0
+        self.max_share = 0.0  # (force controlled: the largest share of the strength reached)
         self._c_ext = (0.0, 0.0)
 
     PM_FLOOR = 0.02  # (the ratio kept above this: at the axial capacity the moment tends to 0)
@@ -628,8 +632,8 @@ class FrameHinge:
 
     def state_label(self, d: float) -> str:
         """CSI hinge state (A-B, B-C, C-D, D-E, >E) from the backbone points."""
-        if self.brittle is not None:  # (rigid up to the maximum force; lost: beyond E)
-            return ">E" if abs(d) > self._brittle_tol() else "A to B"
+        if self.brittle is not None:  # (rigid up to the maximum force; lost: beyond E; staying elastic: A to B)
+            return ">E" if self.lost else "A to B"
         if not self.backbone_points:
             return ""
         m, a = self.material, abs(d)
@@ -658,13 +662,17 @@ class FrameHinge:
                 return lab
         return ">E"
 
-    def _brittle_tol(self) -> float:
-        return 1e-6 * max(abs(self.yield_deformation), 1e-9) + 1e-12
+    @property
+    def lost(self) -> bool:
+        """Force controlled: its strength, or a part of it, is gone (23 Dec 2026; before: any deformation at all, the elastic
+        one of a hinge at a twentieth of its strength too)."""
+        return self.brittle is not None and any(
+            getattr(p, "Tc", 1.0) < 1.0 or any(v > 0.0 for v in p.levels.values()) for p in self.material._pts)
 
     def performance_force(self, d: float, F: float) -> str:
         """Force-controlled hinge: |F| / Fmax against IO / LS / CP (lost: >CP)."""
         b = self.brittle
-        if abs(d) > self._brittle_tol() and b.get("lose"):
+        if self.lost:
             return ">CP"
         acc = self.acceptance_neg if (F < 0 and self.acceptance_neg) else self.acceptance
         fmax = b["fmax_neg"] if (F < 0 and b.get("fmax_neg")) else b["fmax"]
@@ -679,6 +687,22 @@ class FrameHinge:
         if r <= cp:
             return "LS to CP"
         return ">CP"
+
+    def share(self, F: float) -> float:
+        """Force controlled: the force over the strength of its side."""
+        b = self.brittle
+        return abs(F) / (b["fmax_neg"] if F < 0 and b.get("fmax_neg") else b["fmax"])
+
+    def worst(self) -> Tuple[str, str]:
+        """(23 Dec 2026) The worst (state, performance) of the deformations reached: what a time history reports."""
+        from .pmm_hinge import LEVELS, STATES
+        ds = (self.max_def, self.min_def)
+        if self.brittle is not None:
+            st = max((self.state_label(d) for d in ds), key=STATES.index)
+            r, acc = self.max_share, self.acceptance
+            return st, ">CP" if st == ">E" else "" if not acc else next(
+                (p for a, p in zip(acc, LEVELS[1:]) if r <= a * (1.0 + 1e-9)), ">CP")
+        return (max((self.state_label(d) for d in ds), key=STATES.index), max((self.performance(d) for d in ds), key=LEVELS.index))
 
     def performance(self, d: float) -> str:
         acc, yd = self.acceptance, self.yield_deformation
@@ -1206,6 +1230,8 @@ class ElasticHingeFrame(NLFrame):
             d = s * h
             hg.max_def = max(hg.max_def, d)
             hg.min_def = min(hg.min_def, d)
+            if hg.brittle is not None:
+                hg.max_share = max(hg.max_share, hg.share(float(hg.material.stress[0])))
         pl = getattr(self, "pl", None)
         for ch_, sl in zip(self.chinges, self._cslices):
             ch_.set_trial(self.csgn[sl] * self.Th[sl])
@@ -1229,7 +1255,7 @@ class ElasticHingeFrame(NLFrame):
     def reset(self):
         for hg in self.hinges:
             hg.material.reset()
-            hg.max_def = hg.min_def = 0.0
+            hg.max_def = hg.min_def = hg.max_share = 0.0
         for ch_ in self.chinges:
             ch_.reset()
         self.Th = np.zeros(len(self.Bh))
@@ -1247,8 +1273,9 @@ class ElasticHingeFrame(NLFrame):
                    "state": hg.state_label(d), "performance": perf,
                    "max_deformation": hg.max_def, "min_deformation": hg.min_def}
             if hg.brittle is not None:  # (force controlled: the share of the strength used)
-                top = hg.brittle["fmax_neg"] if F < 0 and hg.brittle.get("fmax_neg") else hg.brittle["fmax"]
-                row["share"], row["loses"] = 1.0 if row["state"] == ">E" else abs(F) / top, bool(hg.brittle.get("lose"))
+                row["share"], row["loses"] = 1.0 if row["state"] == ">E" else hg.share(F), bool(hg.brittle.get("lose"))
+                row["peak_share"] = max(hg.max_share, row["share"])
+            row["worst"] = hg.worst()
             if hg.pm is not None:
                 Pc, r = hg.pm_state
                 row.update(force=F * r, pm_axial=-Pc, pm_ratio=r, pm_beyond=bool(hg.pm_beyond(Pc)))
@@ -1268,8 +1295,10 @@ class ElasticHingeFrame(NLFrame):
                         "U1p": float(T["ep"][ch_.dims.index("P")]) if "P" in ch_.dims else 0.0,
                         "angle": ch_._angle(T), "size": float(T["s"]), "interacting": True})
             if getattr(ch_, "brittle", None):  # (force controlled: the share of the strength used)
-                out[-1]["share"] = ch_.share(T["q"]) if T["yield"] is None else 1.0
+                out[-1]["share"] = 1.0 if ch_.gone else ch_.held_share(T["q"])
                 out[-1]["loses"] = ch_.brittle["lose"]
+                out[-1]["peak_share"] = max(ch_.max_share, out[-1]["share"])
+            out[-1]["worst"] = ch_.worst
             if getattr(ch_, "fell_through", False):
                 out[-1]["fell"] = True
             pl = getattr(self, "pl", None)

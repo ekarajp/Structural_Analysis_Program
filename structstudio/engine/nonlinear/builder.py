@@ -362,13 +362,24 @@ class NonlinearBuilder:
         return S.FiberSection3D(out, el.G * el.J, f"{prop.name} (typed fibers)")
 
     def member_fiber_section(self, frame_obj, fe, n: int = 24) -> S.FiberSection3D:
-        """(21 Dec 2026) the fiber section of a concrete column from its own section and bars:
+        """(21 Dec 2026) the fiber section of a steel member from its section, or of a concrete column from its own section and bars:
         the concrete outline cut into about n x n fibers (less the bars' area), a fiber at each bar.
         Materials: the concrete's and the bars' nonlinear curves when they have one; otherwise
         unconfined concrete (Kent-Park, f'c at 2 f'c / E, 0.2 f'c at 0.005 - the program's
         "unconfined" curve) and Menegotto-Pinto steel (b = 0.01) - no confinement of the core."""
         if frame_obj is None:
             raise ModelError("PMM_HINGE", "a fiber hinge from the member needs its frame")
+        sec = self.model.frame_sections.get(frame_obj.section)
+        mat = self.model.materials.get(sec.material) if sec is not None else None
+        if (getattr(mat, "type", "") or "").lower() == "steel":  # (23 Dec 2026: only concrete columns before)
+            from .fiber_fill import fibers_of_section
+            try:
+                f = np.array([r[:3] for r in fibers_of_section(self.model, sec.name, n)], float)
+            except ValueError as exc:
+                raise ModelError("PMM_HINGE", f"Frame {frame_obj.name}: fiber hinge from the member: {exc}") from None
+            L = self.U.factor("length")
+            return S.FiberSection3D([S.FiberSet(self._fiber_law(mat, frame_obj.name), f[:, 0] * L, f[:, 1] * L, f[:, 2] * L * L)],
+                                    fe.el.G * fe.el.J, f"{frame_obj.name} (member)")
         try:
             cmat, smat, (ys, zs, a_c), bars = member_fibers(self.model, frame_obj, n)
         except ValueError as exc:
@@ -673,9 +684,9 @@ class NonlinearBuilder:
             hp.setdefault("d_sf_pos", sf_d)
             hp.setdefault("d_sf_neg", sf_dn)
         try:
-            # (23 Dec 2026: a force-controlled hinge is rigid until it fails - no loops; with the Isotropic or Takeda rules
-            # it lost its force in the first step)
-            mat = HingeMaterial(pos, neg, prop.hysteresis if brittle is None else "Kinematic", drop=False, vertical=vertical,
+            # (23 Dec 2026: a force-controlled hinge is rigid until it fails - no loops, whatever the hysteresis stored)
+            rule = prop.hysteresis if brittle is None else "Fuse" if brittle["lose"] else "Kinematic"
+            mat = HingeMaterial(pos, neg, rule, drop=False, vertical=vertical,
                                 hparams=hp if brittle is None else {})
         except ValueError as exc:
             raise ModelError("HINGE_HYSTERESIS", f"Hinge {prop.name}: {exc}") from None
@@ -853,7 +864,7 @@ class NonlinearBuilder:
         else:
             raise ModelError("HINGE_INTERACTING", f"Hinge {name}: unknown interaction surface {prop.pm_surface!r}")
         if getattr(prop, "behavior", "ductile") == "brittle":
-            return self._brittle_coupled(prop, PH, surf, dims, fixed, fe, end)
+            return self._brittle_coupled(prop, PH, surf, dims, fixed, fe, end, self._negative_limit(prop, frame_obj))
         dsf = float(prop.deformation_sf or 1.0)
         par = prop.par or {}
         # (22 Dec 2026, owner: no fewer choices than ETABS's form) Moment - Curvature: x the hinge length
@@ -922,7 +933,7 @@ class NonlinearBuilder:
             h.own, h.gravity_P = own, own_P
         return h
 
-    def _brittle_coupled(self, prop, PH, surf, dims, fixed, fe, end):
+    def _brittle_coupled(self, prop, PH, surf, dims, fixed, fe, end, limit=None):
         """(23 Dec 2026) A force-controlled interacting hinge: rigid up to the surface x the capacity factor; there it loses
         all its force (``lose_at_max``: every component), else it stays elastic - judged only."""
         phi = float(prop.max_force_ratio or 0.0)
@@ -936,7 +947,9 @@ class NonlinearBuilder:
                                                "acceptance": None}],
                             [prop.rigid_factor * kmap[c] for c in dims], name=prop.name, axial_hardening=True,
                             residual=0.0, fixed_angle=fixed, label=prop.dof, names=("B", "E"), P=P)
-        h.FLOOR = 0.001  # (all but a thousandth of its strength lost)
+        h.FLOOR = 0.001  # (at a thousandth of its strength it is broken: no force after that step)
+        if limit is not None:  # (Hinge Overwrites)
+            h.fall_k = (limit * kmap["M2"] * 4.0 / 6.0, limit * kmap["M3"] * 4.0 / 6.0)
         h.brittle = {"lose": bool(prop.lose_at_max),
                      "acceptance": None if prop.acceptance is None else tuple(float(a) for a in prop.acceptance)}
         if P:

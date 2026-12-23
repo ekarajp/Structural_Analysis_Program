@@ -1689,6 +1689,8 @@ class HingeMaterial(_ScalarGroup):
             return _TakedaPoint(self)
         if h == "elastic":
             return _ElasticNLPoint(self)
+        if h == "fuse":
+            return _FusePoint(self)
         if h == "isotropic":
             return _IsotropicPoint(self)
         if h == "brb hardening":
@@ -1704,6 +1706,62 @@ class HingeMaterial(_ScalarGroup):
     @property
     def initial_tangent(self):
         return np.full(self.n, self.backbone.k0p)
+
+
+class _FusePoint:
+    """(23 Dec 2026) A force-controlled hinge that loses its force: elastic up to the strength of the side loaded; what
+    is lost is lost both ways (a broken member does not hold again on reversal).  Static cases (vertical drops): held at
+    the strength until the solver releases it in stages; time histories: at the strength to the end of the step that reaches
+    it, then nothing (a loss within the step has no state of balance when the structure unloads the hinge by it); with a
+    limiting negative stiffness (no vertical drops) down that slope - the share of the strength left is of both sides."""
+
+    def __init__(self, m):
+        self.m = m
+        self.levels = {}
+        bb = m.backbone
+        self.sides = {1.0: (bb.k0p, abs(bb.pf[1]), abs(bb.pd[2] - bb.pd[1])),
+                      -1.0: (bb.k0n, abs(bb.nf[1]), abs(bb.nd[2] - bb.nd[1]))}  # (stiffness, strength, width of the fall)
+        self.Cc, self.Cp = 1.0, 0.0  # (share of the strength left, deformation at no force)
+        self.CdMax = self.CdMin = self.Cstrain = self.Cstress = 0.0
+        self.Ctangent = bb.k0p
+        self.revert()
+
+    def revert(self):
+        self.Tc, self.Tp, self.Tbreak = self.Cc, self.Cp, False
+        self.TdMax, self.TdMin = self.CdMax, self.CdMin
+        self.Tstrain, self.Tstress, self.Ttangent = self.Cstrain, self.Cstress, self.Ctangent
+
+    def commit(self):
+        if self.Tbreak:
+            self.Tc = 0.0
+        self.Cc, self.Cp = self.Tc, self.Tp
+        self.CdMax, self.CdMin = self.TdMax, self.TdMin
+        self.Cstrain, self.Cstress, self.Ctangent = self.Tstrain, self.Tstress, self.Ttangent
+        if self.Cc <= 0.0 and self.m.vertical is not None:  # (nothing left for a static case to release)
+            for sgn, key in ((1.0, "drops_pos"), (-1.0, "drops_neg")):
+                self.levels.update({(sgn, i): 1.0 for i in range(len(self.m.vertical[key]))})
+
+    def set_trial(self, d, rate=0.0):
+        m = self.m
+        self.Tstrain, self.Tc, self.Tp, self.Tbreak = d, self.Cc, self.Cp, False
+        self.TdMax, self.TdMin = max(self.CdMax, d), min(self.CdMin, d)
+        sgn = 1.0 if d >= self.Cp else -1.0
+        k, top, width = self.sides[sgn]
+        hold = m.vertical is not None and m.drop_mode == "redistribute"
+        left = min(self.Cc, 1.0 - max(self.levels.values(), default=0.0))
+        a, cap = abs(d - self.Cp), left * top
+        F, kt = k * a, k
+        if left <= 0.0 or F > cap:
+            kt = 1e-6 * k
+            if m.vertical is not None or left <= 0.0:
+                F = cap
+                self.Tc, self.Tbreak = left, not hold
+            else:
+                F = max(cap - top / width * (a - cap / k), 0.0)
+                kt = -top / width if F > 0.0 else kt
+                self.Tc = F / top
+            self.Tp = d - sgn * F / k
+        self.Tstress, self.Ttangent = sgn * F, kt
 
 
 class _ElasticNLPoint:
