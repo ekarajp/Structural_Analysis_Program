@@ -432,7 +432,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         ("Last Analysis Problems...", "analyze.problems"),
         ("Equilibrium Check...", "analyze.equilibrium"),
         ("Lock/Unlock Model", "analyze.lock"),
-        ("Analysis Model for Nonlinear Hinges", "analyze.hinge_model"),
+        ("Analysis Model for Nonlinear Hinges...", "analyze.hinge_model"),
     ]),
     ("Dis&play", [
         ("Undeformed Shape", "display.undeformed", "F4"),

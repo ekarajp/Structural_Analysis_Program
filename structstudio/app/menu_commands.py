@@ -182,6 +182,7 @@ class MenuCommandsMixin:
             "analyze.check": self.validate_model,
             "analyze.dof": self.analyze_dof,
             "analyze.model_defaults": self.analyze_model_defaults,
+            "analyze.hinge_model": self.analyze_hinge_model,
             "analyze.floor_mesh": lambda: self.analyze_mesh("floor"),
             "analyze.wall_mesh": lambda: self.analyze_mesh("wall"),
             "analyze.log": self.show_log,
@@ -2162,6 +2163,11 @@ class MenuCommandsMixin:
                          note="Rigid-zone factor: the fraction of each end offset taken as rigid for bending and "
                               "shear (recommended: 0.5 for concrete frames; steel 0, or 1.0 only together with "
                               "panel zones).")
+
+    def analyze_hinge_model(self):
+        """Analyze > Analysis Model for Nonlinear Hinges (23 Dec 2026)."""
+        from .hinge_dialogs import HingeAnalysisDialog
+        HingeAnalysisDialog(self.doc, self).exec()
 
     def analyze_model_defaults(self):
         """Analyze > Analysis Model Defaults: what frames and slabs get unless the

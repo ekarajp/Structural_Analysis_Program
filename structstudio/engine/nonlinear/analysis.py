@@ -610,7 +610,8 @@ class Damping:
 
     alpha_m: float = 0.0
     beta_k: float = 0.0
-    stiffness: str = "initial"  # initial | committed | current
+    stiffness: str = "initial"  # initial | committed | current | mixed (mix x initial + (1 - mix) x current)
+    mix: float = 0.5
     modal_ratio: Optional[float] = None  # constant modal damping ratio (applied to modal_shapes)
     modal_shapes: Optional[np.ndarray] = None  # (n_free, m) mass normalised
     modal_omegas: Optional[np.ndarray] = None
@@ -814,6 +815,15 @@ class TransientAnalysis:
         out["relative_error"] = rel  # None: no energy in the system (N/A)
         return out
 
+    def _damping_K(self, K_tan):
+        """The stiffness of the stiffness-proportional damping."""
+        d = self.damp
+        if d.stiffness == "mixed":
+            if K_tan.nnz == self._K0.nnz == len(self.dom.M_data):  # (the domain's own pattern kept)
+                return self.dom._csr(d.mix * self._K0.data + (1.0 - d.mix) * K_tan.data)
+            return d.mix * self._K0 + (1.0 - d.mix) * K_tan
+        return {"initial": self._K0, "committed": self._Kc if self._Kc is not None else self._K0, "current": K_tan}[d.stiffness]
+
     def _damping_force_and_matrix(self, v, K_tan):
         d = self.damp
         C = None
@@ -822,8 +832,7 @@ class TransientAnalysis:
             f += d.alpha_m * (self.M @ v)
             C = d.alpha_m * self.M
         if d.beta_k:
-            Kd = {"initial": self._K0, "committed": self._Kc if self._Kc is not None else self._K0,
-                  "current": K_tan}[d.stiffness]
+            Kd = self._damping_K(K_tan)
             f += d.beta_k * (Kd @ v)
             C = d.beta_k * Kd if C is None else C + d.beta_k * Kd
         return f, C
@@ -839,8 +848,7 @@ class TransientAnalysis:
             if d.alpha_m:
                 data = data + cd * d.alpha_m * dom.M_data
             if d.beta_k:
-                Kd = {"initial": self._K0, "committed": self._Kc if self._Kc is not None else self._K0,
-                      "current": K}[d.stiffness]
+                Kd = self._damping_K(K)
                 data = data + cd * d.beta_k * Kd.data
             if Cel is not None:
                 data = data + cd * Cel.data

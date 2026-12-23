@@ -532,7 +532,7 @@ class NonlinearRunner:
             keep = om > 0
             return Damping(modal_ratio=z, modal_shapes=phi[:, keep], modal_omegas=om[keep])
         if case.mass_coefficient is not None or case.stiffness_coefficient is not None:
-            return Damping(case.mass_coefficient or 0.0, case.stiffness_coefficient or 0.0, case.rayleigh_stiffness)
+            return Damping(case.mass_coefficient or 0.0, case.stiffness_coefficient or 0.0, *self._damping_stiffness(case))
         if case.damping_periods:
             T1, T2 = case.damping_periods
         else:
@@ -558,7 +558,17 @@ class NonlinearRunner:
                 self._damping_note = f"Case {case.name}: {why}"
                 if self._damping_note not in self.am.warnings:
                     self.am.warnings.append(self._damping_note)
-        return Damping.rayleigh_from_periods(z, T1, z, T2, case.rayleigh_stiffness)
+        d = Damping.rayleigh_from_periods(z, T1, z, T2)
+        d.stiffness, d.mix = self._damping_stiffness(case)
+        return d
+
+    def _damping_stiffness(self, case) -> Tuple[str, float]:
+        """The stiffness of the stiffness-proportional damping: the case's, or - with frame hinges - the model's (Analysis
+        Model for Nonlinear Hinges, 23 Dec 2026)."""
+        o = self.model.options
+        kind = getattr(o, "hinge_damping", "") if any(f.hinges for f in self.model.frames.values()) else ""
+        return {"initial": "initial", "tangent": "current", "mixed": "mixed"}.get(kind, case.rayleigh_stiffness), float(
+            getattr(o, "hinge_damping_f0", 0.5))
 
     def time_history(self, case) -> CaseResult:
         meth = case.method.lower().replace(" ", "").replace("-", "")
@@ -787,39 +797,112 @@ class NonlinearRunner:
         Phi = Psi @ Y
         return np.sqrt(np.maximum(w2, 0.0)), Phi, int(phi.shape[1])
 
+    def _fna_basis_hinges(self, dom: NonlinearDomain, K0, n_modes: int, ground, patterns, dt: float):
+        """(23 Dec 2026) The basis with frame hinges: eigenvectors, the static response to a unit deformation of every
+        hinge and link DOF, to the ground inertia and to the load patterns - all of it kept: a Rayleigh-Ritz solution
+        gives vectors with a period, and those with (almost) no mass, whose response is static at every step (a hinge at a
+        joint without mass turns without moving one: left out, it could not yield).  (circular frequencies - inf: static -,
+        vectors - normalised by the mass, the static ones by the stiffness -, number of eigenvectors)."""
+        from scipy.sparse.linalg import splu
+        om, phi = self._modes(dom, n_modes)
+        try:
+            lu = splu(sparse.csc_matrix(K0))
+        except RuntimeError as exc:
+            raise ModelError("UNSTABLE", f"FNA: the structure is not stable ({exc})") from None
+        loads = []
+
+        def add(e, p):
+            f = np.zeros(dom.n)
+            np.add.at(f, e._cols, e._E.T @ p)
+            if np.any(f):
+                loads.append(f)
+        for e in dom.links:
+            for i in e.dofs_used:
+                add(e, e.Tg[i])
+        for e in dom.nl_frames.values():
+            for p in (e.hinge_loads() if hasattr(e, "hinge_loads") else ()):
+                add(e, p)
+        for g in ground:
+            loads.append(dom.M @ dom.influence(g.direction))
+        for p in patterns:
+            dom._pattern_vector(p)
+            if np.any(dom._total_cache[p]):
+                loads.append(dom._total_cache[p])
+        X = phi
+        if loads:
+            S = lu.solve(np.array(loads).T)
+            X = np.hstack([phi, S if S.ndim == 2 else S[:, None]])
+        KX = K0 @ X
+        X = X / np.sqrt(np.maximum(np.einsum("ij,ij->j", X, KX), 1e-300))[None, :]
+        Kr = X.T @ (K0 @ X)
+        w, V = np.linalg.eigh(0.5 * (Kr + Kr.T))
+        ok = w > 1e-10 * w.max()  # (the same vector twice: once)
+        Psi = X @ (V[:, ok] / np.sqrt(w[ok])[None, :])
+        Mr = Psi.T @ (dom.M @ Psi)
+        lam, Y = np.linalg.eigh(0.5 * (Mr + Mr.T))
+        lam, Y = np.maximum(lam[::-1], 0.0), Y[:, ::-1]
+        Phi = Psi @ Y
+        dyn = np.sqrt(lam) * 2 * np.pi > dt / 20.0  # (periods under a twentieth of the step: static)
+        om = np.where(dyn, 1.0 / np.sqrt(np.where(dyn, lam, 1.0)), np.inf)
+        return om, Phi * np.where(dyn, om, 1.0)[None, :], int(phi.shape[1])
+
     def fna_time_history(self, case) -> CaseResult:
         """Fast nonlinear analysis (Wilson; CSI "FNA"): the structure is linear
-        except for the links; the equations are projected on a load-dependent
+        except for the links and the frame hinges (23 Dec 2026; Analysis Model for Nonlinear Hinges); the equations are projected on a load-dependent
         basis, each modal equation is integrated exactly for piecewise linear
         loads, and the link forces are found at every step by Newton iteration
         on the modal link forces (Jacobian I + Phi^T (Kt - K0) Phi D)."""
         from .analysis import Damping, TransientAnalysis
-        if case.initial_case:
+        hinged = bool(self.model.options.hinges_in_fna) and any(f.hinges for f in self.model.frames.values())
+        if case.initial_case and not hinged:
             st = self.states.get(case.initial_case)
             if st is None or not getattr(st, "fna", False):
                 raise ModelError("CASE_ORDER", f"Case {case.name!r}: an FNA case can only continue from another FNA "
                                                "case (apply gravity as a ramped load in the FNA case)")
-        b = NonlinearBuilder(self.model, self.am, self.asm)
-        links = b.links()
-        if case.initial_case:
-            self._check_initial(case)
-            dom = self.states[case.initial_case].dom.snapshot()
+        const = {}
+        if hinged:
+            # the domain of the direct integration: every nonlinear frame, P-Delta, started from any nonlinear case
+            geom = case.geometric_nonlinearity
+            if _is_corot(geom):
+                self.am.warnings.append(f"Case {case.name}: FNA has no large displacements - P-Delta used")
+                geom = "PDelta"
+            dom, const, ref0 = self._start(case, geom)
+            if ref0 is not None and np.any(ref0):
+                raise ModelError("CASE_ORDER", f"Case {case.name!r}: an FNA case cannot start from a push by modes or "
+                                               "accelerations")
+            dom.set_drop_mode("regularise")
+            if dom.walls:
+                self.am.warnings.append(f"Case {case.name}: FNA with wall hinges is approximate - direct integration is not")
         else:
-            dom = NonlinearDomain(self.asm, {}, links, geometry="None")
-        if any(getattr(f, "hinges", None) or getattr(f, "nonlinear", None) for f in self.model.frames.values()):
-            self.am.warnings.append(f"Case {case.name}: FNA treats frame hinges and fiber members as linear "
-                                    "(only links are nonlinear)")
-        if not dom.links:
+            links = NonlinearBuilder(self.model, self.am, self.asm).links()
+            if case.initial_case:
+                self._check_initial(case)
+                dom = self.states[case.initial_case].dom.snapshot()
+                const = dict(self.states[case.initial_case].factors)
+            else:
+                dom = NonlinearDomain(self.asm, {}, links, geometry="None")
+            if any(f.hinges for f in self.model.frames.values()):
+                self.am.warnings.append(f"Case {case.name}: frame hinges are linear in FNA (Analyze > Analysis Model for "
+                                        "Nonlinear Hinges)")
+            if any(getattr(f, "nonlinear", None) for f in self.model.frames.values()) or any(
+                    getattr(a, "wall_hinge", None) for a in self.model.areas.values()):
+                self.am.warnings.append(f"Case {case.name}: FNA treats fiber members and wall hinges as linear")
+        if not dom.links and not hinged:
             self.am.warnings.append(f"Case {case.name}: FNA without nonlinear links is a linear modal time history")
         ground, tloads = self._ground_and_loads(case)
-        const = dict(self.states[case.initial_case].factors) if case.initial_case else {}
         ta = TransientAnalysis(dom, const, ground, tloads, Damping())
         K0 = dom.initial_stiffness()
         nm = 12
         if case.modal_case and case.modal_case in self.model.load_cases:
             nm = int(getattr(self.model.load_cases[case.modal_case], "max_modes", 12))
         nm = max(1, min(nm, dom.n - 1))
-        om, Phi, n_eig = self._fna_basis(dom, K0, nm, ground)
+        dt = float(case.dt)
+        if hinged:
+            om, Phi, n_eig = self._fna_basis_hinges(dom, K0, nm, ground, sorted({tl.pattern for tl in tloads} | set(const)), dt)
+        else:
+            om, Phi, n_eig = self._fna_basis(dom, K0, nm, ground)
+        static = ~np.isfinite(om)  # (vectors without mass: static at every step)
+        om_all, om = om, np.where(static, 1.0, om)
         m = Phi.shape[1]
         kind = (case.damping or "None").lower()
         if kind == "none":
@@ -830,16 +913,21 @@ class NonlinearRunner:
             if case.mass_coefficient is not None or case.stiffness_coefficient is not None:
                 a0, a1 = case.mass_coefficient or 0.0, case.stiffness_coefficient or 0.0
             else:
-                pos = om[om > 1e-9]
+                pos = np.sort(om[(om > 1e-9) & ~static])
                 T = 2 * np.pi / pos if len(pos) else np.array([1.0])
                 T1, T2 = case.damping_periods or self._auto_pair(case, T, 2)
                 d = Damping.rayleigh_from_periods(case.damping_ratio, T1, case.damping_ratio, T2)
                 a0, a1 = d.alpha_m, d.beta_k
             z = a0 / (2 * np.maximum(om, 1e-12)) + a1 * om / 2
+        z = np.where(static, 0.0, z)
         _check_modal_damping(case.name, z)
-        dt = float(case.dt)
-        # exact for under-, critically and over-damped modes (no cap on the damping)
-        cA, cB, cC, cD, cAp, cBp, cCp, cDp = _modal_step_coefficients(om, z, dt)
+        coef = {}
+
+        def coefficients(h):
+            """Exact for under-, critically and over-damped modes (no cap on the damping); a static vector follows its load."""
+            if h not in coef:
+                coef[h] = [np.where(static, float(k == 3), c) for k, c in enumerate(_modal_step_coefficients(om, z, h))]
+            return coef[h]
         rigid = om <= 1e-9
         tol, max_it = float(case.tolerance), max(int(case.max_iterations), 4) * 2
 
@@ -848,14 +936,14 @@ class NonlinearRunner:
             return R - K0 @ u, K, C
 
         u = dom.u.copy()
-        q = Phi.T @ (dom.M @ u)
+        q = np.where(static, Phi.T @ (K0 @ u), Phi.T @ (dom.M @ u))
         qv = Phi.T @ (dom.M @ (getattr(dom, "v_fna", np.zeros(dom.n))))
+        F0 = Phi.T @ ta._external(0.0)  # (first: it sets the loads within the members with hinges)
         rN, _, _ = link_force(u, Phi @ qv, tangent=False)
         pN = Phi.T @ rN
-        F0 = Phi.T @ ta._external(0.0)
         ta.t = 0.0
         ta.v = Phi @ qv
-        ta.a = Phi @ (F0 - pN - 2 * z * om * qv - om * om * q)
+        ta.a = Phi @ np.where(static, 0.0, F0 - pN - 2 * z * om * qv - om * om * q)
         dom.u = u
         dom.commit()
         mon = []
@@ -911,35 +999,52 @@ class NonlinearRunner:
 
         record(0)
         Pk = F0 - pN
-        for k in range(1, int(case.n_steps) + 1):
-            t1 = k * dt
+        norm = np.where(static | rigid, 1.0, 1.0 / np.maximum(om, 1e-12)) if hinged else np.ones(m)  # (energy, not force)
+
+        def advance(t0, t1, state, depth=0):
+            """The modal state at t1 from that at t0; with hinges, in halves where the forces do not converge."""
+            q, qv, pN, Pk = state
             F1 = Phi.T @ ta._external(t1)
+            cA, cB, cC, cD, cAp, cBp, cCp, cDp = coefficients(dt if depth == 0 else t1 - t0)
             q_r = cA * q + cB * qv + cC * Pk + cD * F1
             qv_r = cAp * q + cBp * qv + cCp * Pk + cDp * F1
             p_hat = pN.copy()
-            ok = False
-            scale = float(np.abs(F1).max() + np.abs(pN).max()) + 1e-300
-            for it in range(1, max_it + 1):
-                qn = np.where(rigid, 0.0, q_r - cD * p_hat)
-                qvn = np.where(rigid, 0.0, qv_r - cDp * p_hat)
-                un, vn = Phi @ qn, Phi @ qvn
-                rN, Kt, Ct = link_force(un, vn)
-                g = p_hat - Phi.T @ rN
-                if np.abs(g).max() <= tol * max(scale, float(np.abs(p_hat).max())) and it > 1:
-                    ok = True
-                    break
-                dK = Kt - K0
-                J = np.eye(m) + (Phi.T @ (dK @ Phi)) * cD[None, :]
-                if Ct is not None:
-                    J += (Phi.T @ (Ct @ Phi)) * cDp[None, :]
-                try:
-                    p_hat = p_hat - np.linalg.solve(J, g)
-                except np.linalg.LinAlgError:
-                    p_hat = Phi.T @ rN
+            ok, last, p_last, cut = False, np.inf, pN, 0
+            scale = float(np.abs(norm * F1).max() + np.abs(norm * pN).max()) + 1e-300
+            try:
+                for it in range(1, max_it + 1):
+                    qn = np.where(rigid, 0.0, q_r - cD * p_hat)
+                    qvn = np.where(rigid, 0.0, qv_r - cDp * p_hat)
+                    un, vn = Phi @ qn, Phi @ qvn
+                    rN, Kt, Ct = link_force(un, vn)
+                    g = p_hat - Phi.T @ rN
+                    e = float(np.abs(norm * g).max())
+                    if e <= tol * max(scale, float(np.abs(norm * p_hat).max())) and it > 1:
+                        ok = True
+                        break
+                    if hinged and e > 0.99 * last and cut < 6:  # (hinges between two branches: half the step back)
+                        cut += 1
+                        p_hat = 0.5 * (p_hat + p_last)
+                        continue
+                    last, p_last, cut = e, p_hat, 0
+                    dK = Kt - K0
+                    J = np.eye(m) + (Phi.T @ (dK @ Phi)) * cD[None, :]
+                    if Ct is not None:
+                        J += (Phi.T @ (Ct @ Phi)) * cDp[None, :]
+                    try:
+                        p_hat = p_hat - np.linalg.solve(J, g)
+                    except np.linalg.LinAlgError:
+                        p_hat = Phi.T @ rN
+            except ElementNonConvergence:
+                if not hinged:
+                    raise
             iters.append(it)
             if not ok:
-                failed = f"FNA iteration did not converge at t = {t1:.4f} s"
-                break
+                if not hinged or depth >= max(int(case.max_subdivisions), 0):
+                    raise ElementNonConvergence(f"FNA iteration did not converge at t = {t1:.4f} s")
+                dom.revert()
+                tm = 0.5 * (t0 + t1)
+                return advance(tm, t1, advance(t0, tm, state, depth + 1), depth + 1)
             q, qv, pN = qn, qvn, Phi.T @ rN
             Pk = F1 - pN
             dom.u = un
@@ -947,7 +1052,15 @@ class NonlinearRunner:
             dom.commit()
             ta.t = t1
             ta.v = vn
-            ta.a = Phi @ np.where(rigid, 0.0, Pk - 2 * z * om * qv - om * om * q)
+            ta.a = Phi @ np.where(rigid | static, 0.0, Pk - 2 * z * om * qv - om * om * q)
+            return q, qv, pN, Pk
+        state = (q, qv, pN, Pk)
+        for k in range(1, int(case.n_steps) + 1):
+            try:
+                state = advance((k - 1) * dt, k * dt, state)
+            except (ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError) as exc:
+                failed = str(exc)
+                break
             record(k)
         hist = {"kind": "TimeHistory", "time": np.array(times), "monitor_nodes": mon.tolist(),
                 "displacements": np.array(D), "velocities": np.array(V), "accelerations": np.array(A),
@@ -956,9 +1069,10 @@ class NonlinearRunner:
                              "frame_min": env["frame_min"], "react_max": rmax, "react_min": rmin,
                              "stations": sta.as_dict(), "base_max": bpk.get("max"), "base_min": bpk.get("min"),
                              "steps": "all", **drifts.as_dict(), **shl.as_dict()},
-                "hinges": [], "failed": failed, "log": [], "iterations": iters,
-                "fna": {"n_vectors": m, "n_eigen": n_eig, "periods": [float(2 * np.pi / x) if x > 1e-9 else None
-                                                                       for x in om], "damping_ratios": z.tolist()},
+                "hinges": dom.hinge_results(), "failed": failed, "log": [], "iterations": iters,
+                "fna": {"n_vectors": m, "n_eigen": n_eig, "n_static": int(static.sum()),
+                        "periods": [float(2 * np.pi / x) if np.isfinite(x) and x > 1e-9 else None for x in om_all],
+                        "damping_ratios": z.tolist()},
                 "links": {"names": [lk.name for lk in dom.links],
                           "deformation": np.array([[d for d, _ in row] for row in LK]) if dom.links else None,
                           "force": np.array([[f for _, f in row] for row in LK]) if dom.links else None},

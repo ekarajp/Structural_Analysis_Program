@@ -653,7 +653,8 @@ def load_pattern_factory(name: str, model: Model):
     return LoadPattern(name, "Other", 0.0)
 
 
-CASE_KINDS = ("Linear Static", "Modal", "Nonlinear Static (gravity)", "Nonlinear Static (pushover)")
+CASE_KINDS = ("Linear Static", "Modal", "Nonlinear Static (gravity)", "Nonlinear Static (pushover)",
+              "Time History (direct integration)", "Time History (FNA)")  # (23 Dec 2026: the last two)
 
 
 def static_case_factory(name: str, model: Model, kind: Optional[str] = None, tables: Optional[dict] = None):
@@ -682,6 +683,19 @@ def static_case_factory(name: str, model: Model, kind: Optional[str] = None, tab
         return NonlinearStaticCase(name, {}, mode_loads=[(modal, 0, 1.0)] if modal else [], initial_case=grav,
                                    control="Displacement", monitored_point=cp, monitored_dof="UX",
                                    target_displacement=0.04 * H, n_steps=60)
+    if kind and kind.startswith("Time History"):
+        from ..model.loads import TimeHistoryFunction
+        from ..model.nonlinear import TimeHistoryCase, TimeHistoryLoad
+        modal = next((n for n, c in cases.items() if isinstance(c, ModalCase)), None)
+        grav = next((n for n, c in cases.items() if isinstance(c, NonlinearStaticCase)
+                     and not str(c.control).lower().startswith("disp")), None)
+        fn = next((f for f in model.functions.values() if isinstance(f, TimeHistoryFunction) and len(f.times) > 1), None)
+        case = TimeHistoryCase(name, method="FNA" if "FNA" in kind else "DirectIntegration", modal_case=modal, initial_case=grav)
+        if fn is not None:  # (a record in g along X, at its own time step)
+            case.loads = [TimeHistoryLoad("Acceleration", "UX", fn.name, 9.80665 / model.units.factor("acceleration"))]
+            case.dt = float(f"{min(b - a for a, b in zip(fn.times, fn.times[1:]) if b > a):.10g}")
+            case.n_steps = max(int(round((fn.times[-1] - fn.times[0]) / case.dt)), 1)
+        return case
     pat = next(iter(model.load_patterns), None)
     return LinearStaticCase(name, {pat: 1.0} if pat else {})
 

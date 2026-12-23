@@ -37,7 +37,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.16"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.17"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -69,6 +69,7 @@ SCHEMA_VERSION = "2.16"  # 2.1: area loads are load panels made from the areas (
 #   time histories) - files before kept 0.1, which static cases did not use
 # 2.16: typed fibers and the lower-bound strength of a hinge (HingeProperty.fibers / lower_bound), force-controlled
 #   interacting hinges (an earlier program refuses such a file rather than read it without them)
+# 2.17: frame hinges in fast nonlinear analysis (AnalysisOptions.hinges_in_fna) - files before: linear there, as analysed
 
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
@@ -296,6 +297,12 @@ class AnalysisOptions:
     # lines.  In "xyz" mode the Z grid lines are the levels and the stories mirror them, so
     # diaphragms, story drifts and all story based tools keep working.
     grid_mode: str = "story"
+    # Analyze > Analysis Model for Nonlinear Hinges (23 Dec 2026): frame hinges nonlinear in FNA (else linear there), and the
+    # stiffness-proportional damping of direct integration with hinges - "": as each case; "initial" K0, "tangent" KT,
+    # "mixed" F0 K0 + (1 - F0) KT
+    hinges_in_fna: bool = True
+    hinge_damping: str = ""
+    hinge_damping_f0: float = 0.5
 
 
 @dataclass
@@ -2378,6 +2385,12 @@ class Model:
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 16):
             from .nonlinear import read_older_force_hinges
             m.older_hinges += read_older_force_hinges(m)
+        if _version_tuple(data.get("schema_version", "1.0")) < (2, 17):
+            m.options.hinges_in_fna = False  # (as they were analysed)
+            if any(f.hinges for f in m.frames.values()) and any(
+                    isinstance(c, TimeHistoryCase) and "fna" in c.method.lower() for c in m.load_cases.values()):
+                m.older_hinges.append("Frame hinges are linear in the FNA cases of this file: Analyze > Analysis Model for "
+                                      "Nonlinear Hinges makes them nonlinear")
         m.migrated_rebar_sections = []
         if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
             from .reinforcement import migrate_beam_sections

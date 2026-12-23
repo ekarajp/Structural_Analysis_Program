@@ -683,6 +683,9 @@ class TimeHistoryLoad:
         return self
 
 
+_DI = ("method", ("DirectIntegration",))  # (the rows of direct integration)
+
+
 @dataclass
 class TimeHistoryCase:
     """Linear or nonlinear time history.
@@ -692,40 +695,49 @@ class TimeHistoryCase:
     needs ``modal_case``) or FNA (fast nonlinear analysis, Wilson: linear
     structure + nonlinear links on a basis of ``max_modes`` eigenvectors of
     ``modal_case`` (12 without one) plus load-dependent Ritz vectors of the
-    link deformations and ground loads; frame hinges are linear in FNA).  Damping: ``damping`` = Rayleigh (``damping_ratio``
+    link and hinge deformations, the loads and the ground motion; frame hinges nonlinear unless Analyze > Analysis
+    Model for Nonlinear Hinges says linear).  Damping: ``damping`` = Rayleigh (``damping_ratio``
     at ``damping_periods``, or explicit ``mass_coefficient`` /
     ``stiffness_coefficient``), Modal (constant ``damping_ratio`` on the modes
     of ``modal_case``) or None."""
 
+    # (23 Dec 2026: edited in Define > Load Cases - lists of what there is, and only the rows the method uses)
     name: str
     loads: List[TimeHistoryLoad] = field(default_factory=list)
-    method: str = "DirectIntegration"
-    nonlinear: bool = True
-    n_steps: int = 100
-    dt: float = 0.01
-    initial_case: Optional[str] = None
-    modal_case: Optional[str] = None
-    damping: str = "Rayleigh"
-    damping_ratio: float = 0.05
-    damping_periods: Optional[Tuple[float, float]] = None
-    mass_coefficient: Optional[float] = None
-    stiffness_coefficient: Optional[float] = None
-    rayleigh_stiffness: str = "initial"
-    integrator: str = "Newmark"
-    gamma: float = 0.5
-    beta: float = 0.25
-    alpha: float = 1.0
-    geometric_nonlinearity: str = "PDelta"
-    max_iterations: int = 25
-    tolerance: float = 1e-6
-    max_subdivisions: int = 8
-    monitor_points: List[str] = field(default_factory=list)
-    save_every: int = 1
+    method: str = field(default="DirectIntegration", metadata={"choices": ("DirectIntegration", "Modal", "FNA")})
+    nonlinear: bool = field(default=True, metadata={"show_if": _DI})
+    n_steps: int = field(default=100, metadata={"label": "Steps"})
+    dt: float = field(default=0.01, metadata={"label": "Time step (s)"})
+    initial_case: Optional[str] = field(default=None, metadata={"choices_from": "load_cases", "optional": True,
+                                                                "label": "Start from case",
+                                                                "choices_types": ("NonlinearStatic", "TimeHistory"),
+                                                                "show_if": ("method", ("DirectIntegration", "FNA"))})
+    modal_case: Optional[str] = field(default=None, metadata={"choices_from": "load_cases", "optional": True,
+                                                              "choices_types": ("Modal",)})
+    damping: str = field(default="Rayleigh", metadata={"choices": ("Rayleigh", "Modal", "None")})
+    damping_ratio: float = field(default=0.05, metadata={"show_if": ("damping", ("Rayleigh", "Modal"))})
+    damping_periods: Optional[Tuple[float, float]] = field(default=None, metadata={
+        "pair": True, "label": "Damping periods T1, T2 (s)", "auto": "first two of the modes", "show_if": ("damping", ("Rayleigh",))})
+    mass_coefficient: Optional[float] = field(default=None, metadata={"show_if": ("damping", ("Rayleigh",))})
+    stiffness_coefficient: Optional[float] = field(default=None, metadata={"show_if": ("damping", ("Rayleigh",))})
+    rayleigh_stiffness: str = field(default="initial", metadata={"choices": ("initial", "committed", "current"),
+                                                                 "show_if": (_DI, ("damping", ("Rayleigh",)))})
+    integrator: str = field(default="Newmark", metadata={"choices": ("Newmark", "HHT"), "show_if": _DI})
+    gamma: float = field(default=0.5, metadata={"label": "Newmark gamma", "show_if": (_DI, ("integrator", ("Newmark",)))})
+    beta: float = field(default=0.25, metadata={"label": "Newmark beta", "show_if": (_DI, ("integrator", ("Newmark",)))})
+    alpha: float = field(default=1.0, metadata={"label": "HHT alpha (2/3 to 1)", "show_if": (_DI, ("integrator", ("HHT",)))})
+    geometric_nonlinearity: str = field(default="PDelta", metadata={"choices": ("None", "PDelta", "Corotational"),
+                                                                    "show_if": ("method", ("DirectIntegration", "FNA"))})
+    max_iterations: int = field(default=25, metadata={"show_if": ("method", ("DirectIntegration", "FNA"))})
+    tolerance: float = field(default=1e-6, metadata={"show_if": ("method", ("DirectIntegration", "FNA"))})
+    max_subdivisions: int = field(default=8, metadata={"show_if": ("method", ("DirectIntegration", "FNA"))})
+    monitor_points: List[str] = field(default_factory=list, metadata={"form": False})
+    save_every: int = field(default=1, metadata={"label": "Save every (steps)"})
     # time step accuracy (direct integration): also run with dt/2 and report the difference of
     # the monitored displacements - converged equilibrium says nothing about the time step error
-    dt_check: bool = False
-    dt_check_tolerance: float = 0.01
-    type: str = "TimeHistory"
+    dt_check: bool = field(default=False, metadata={"label": "Check with half the time step", "show_if": _DI})
+    dt_check_tolerance: float = field(default=0.01, metadata={"show_if": (_DI, ("dt_check", (True,)))})
+    type: str = field(default="TimeHistory", metadata={"form": False})
 
 
 INTEGRATORS = ("Newmark", "HHT")

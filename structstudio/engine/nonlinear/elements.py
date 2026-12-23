@@ -435,6 +435,13 @@ class ForceBeamColumn(NLFrame):
             st = self._fiber_hinge_state(h)
             h["max"], h["max_pl"] = max(h["max"], st["deformation"]), max(h.get("max_pl", 0.0), st["plastic"])
 
+    def hinge_loads(self) -> List[np.ndarray]:
+        """As ElasticHingeFrame.hinge_loads: unit rotations at the ends with a fiber hinge (a fiber member: both), and the
+        elongation."""
+        kb = self.basic_initial_stiffness()
+        idx = sorted({i for h in getattr(self, "fiber_hinges", None) or [{"end": "I"}, {"end": "J"}] for i in ((0, 1, 3) if h["end"] == "I" else (0, 2, 4))})
+        return [self.A.T @ (self.B.T @ kb[:, i]) for i in idx]
+
     def _fiber_hinge_state(self, h):
         k = 0 if h["end"] == "I" else self.bi.n - 1
         e = self.T["e"][k]
@@ -1223,6 +1230,11 @@ class ElasticHingeFrame(NLFrame):
             J = self._kmat(kh) + Bh @ K @ Bh.T
             Kt = Kt + K @ Bh.T @ np.linalg.solve(J, Fv)
         return q, Kt
+
+    def hinge_loads(self) -> List[np.ndarray]:
+        """(23 Dec 2026) The end forces (global) of the member held at its joints for a unit deformation of each hinge:
+        what the Ritz vectors of a fast nonlinear analysis start from."""
+        return [self.A.T @ (self.B.T @ (self.kel @ b)) for b in self.Bh]
 
     def commit(self):
         for hg, s, h in zip(self.hinges, self.sgn, self.Th):

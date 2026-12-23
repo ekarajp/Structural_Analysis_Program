@@ -256,7 +256,9 @@ def test_h03_a_pushover_from_the_menus_alone_runs(app):
     HD.apply(m, HD.auto_hinges(m, list(m.frames), HD.AutoOptions(), grav), HD.AutoOptions())
     doc = Document(m)
     d = DefineDialog(doc, "load_cases", "Load Cases", static_case_factory)
-    assert CASE_KINDS == ("Linear Static", "Modal", "Nonlinear Static (gravity)", "Nonlinear Static (pushover)")
+    # (changed on purpose 23 Dec 2026: the time histories added)
+    assert CASE_KINDS == ("Linear Static", "Modal", "Nonlinear Static (gravity)", "Nonlinear Static (pushover)",
+                          "Time History (direct integration)", "Time History (FNA)")
     assert d.add_named("MOD", "Modal") and d.add_named("GRAV", "Nonlinear Static (gravity)")
     assert d.add_named("PUSH", "Nonlinear Static (pushover)")
     p = d.table["PUSH"]

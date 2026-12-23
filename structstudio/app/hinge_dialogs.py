@@ -4780,6 +4780,67 @@ class HingeDefaultsDialog(FitsScreen, QtWidgets.QDialog):
         super().accept()
 
 
+class HingeAnalysisDialog(FitsScreen, QtWidgets.QDialog):
+    """(23 Dec 2026) Analyze > Analysis Model for Nonlinear Hinges: the frame hinges in fast nonlinear analysis, and the
+    stiffness their damping follows in direct integration."""
+
+    DAMPING = (("As each load case", ""), ("Initial stiffness K0", "initial"), ("Tangent stiffness KT", "tangent"),
+               ("F0 x K0 + (1 - F0) x KT", "mixed"))
+
+    def __init__(self, doc, parent=None):
+        super().__init__(parent)
+        self.doc = doc
+        o = doc.model.options
+        self.setWindowTitle("Analysis Model for Nonlinear Hinges")
+        v = QtWidgets.QVBoxLayout(self)
+        g = QtWidgets.QGroupBox("Frame hinges in FNA")
+        gl = QtWidgets.QVBoxLayout(g)
+        self.fna = QtWidgets.QRadioButton("Nonlinear")
+        self.lin = QtWidgets.QRadioButton("Linear")
+        self.fna.setToolTip("Every hinge adds its own vectors to the modes; P-Delta as the load case says")
+        (self.fna if o.hinges_in_fna else self.lin).setChecked(True)
+        gl.addWidget(self.fna)
+        gl.addWidget(self.lin)
+        v.addWidget(g)
+        g = QtWidgets.QGroupBox("Stiffness-proportional damping with hinges (direct integration)")
+        gl = QtWidgets.QVBoxLayout(g)
+        self.damp = {}
+        for text, key in self.DAMPING:
+            r = self.damp[key] = QtWidgets.QRadioButton(text)
+            r.setChecked(key == (o.hinge_damping or ""))
+            r.toggled.connect(self._sync)
+            gl.addWidget(r)
+        self.damp["initial"].setToolTip("Damping forces in hinges that have yielded may be too large")
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("F0"))
+        self.f0 = QtWidgets.QDoubleSpinBox()
+        self.f0.setRange(0.0, 1.0)
+        self.f0.setDecimals(3)
+        self.f0.setSingleStep(0.1)
+        self.f0.setValue(float(o.hinge_damping_f0))
+        row.addWidget(self.f0)
+        row.addStretch(1)
+        gl.addLayout(row)
+        v.addWidget(g)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self._sync()
+
+    def _sync(self, *_):
+        self.f0.setEnabled(self.damp["mixed"].isChecked())
+
+    def accept(self):
+        new = (self.fna.isChecked(), next(k for k, r in self.damp.items() if r.isChecked()), float(self.f0.value()))
+        o = self.doc.model.options
+        if new != (bool(o.hinges_in_fna), o.hinge_damping or "", float(o.hinge_damping_f0)):
+            def apply(m):
+                m.options.hinges_in_fna, m.options.hinge_damping, m.options.hinge_damping_f0 = new
+            self.doc.edit(apply)
+        super().accept()
+
+
 class HingeListDialog(FitsScreen, QtWidgets.QDialog):
     """Define > Nonlinear Hinges > Frame Hinges (23 Dec 2026, as ETABS 21's Define Frame/Wall Hinge Properties,
     Codex's screens 04 and 17a): Defined Hinge Props (All Hinge Props with Show Generated Props) with Name, and

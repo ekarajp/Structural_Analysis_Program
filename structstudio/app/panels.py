@@ -579,6 +579,133 @@ class ModeLoadTable(QtWidgets.QWidget):
         return ""
 
 
+class PairEdit(QtWidgets.QLineEdit):
+    """Two numbers "a, b", or nothing."""
+
+    def value(self):
+        from .numbers import parse_number
+        t = [p.strip() for p in self.text().replace(";", ",").split(",") if p.strip()]
+        if not t:
+            return None
+        if len(t) != 2:
+            raise ValueError("give two numbers, a comma between them, or leave it empty")
+        return parse_number(t[0]), parse_number(t[1])
+
+
+class TimeLoadTable(QtWidgets.QWidget):
+    """(23 Dec 2026) The loads of a time history: ground accelerations by direction and load patterns, each by a time
+    function.  Every row checked on OK."""
+
+    DIRS = ("U1", "U2", "U3", "UX", "UY", "UZ")
+
+    def __init__(self, rows, patterns, functions, unit: str = "", parent=None):
+        super().__init__(parent)
+        from .numbers import format_number
+        self.patterns, self.functions = list(patterns), list(functions)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        t = self.table = QtWidgets.QTableWidget(0, 5)
+        t.setHorizontalHeaderLabels(["Type", "Name", "Function", f"Scale [{unit}]" if unit else "Scale", "Angle [deg]"])
+        t.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        t.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        t.verticalHeader().setVisible(False)
+        t.setMinimumHeight(90)
+        t.setMaximumHeight(150)
+        t.setToolTip("Acceleration: a function in g takes the scale g (9.807 m/s2). Load: a plain multiplier.")
+        lay.addWidget(t)
+        row = QtWidgets.QHBoxLayout()
+        for text, slot in (("Add", lambda: self.add_row()), ("Delete", self.delete_row)):
+            b = QtWidgets.QPushButton(text)
+            b.setAutoDefault(False)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.g = 1.0
+        for ld in rows or []:
+            r = self.add_row(ld.type, ld.name, ld.function, format_number(float(ld.scale), ".10g"),
+                             format_number(float(ld.angle), ".10g"))
+            for c, v in ((3, ld.scale), (4, ld.angle)):
+                self.table.item(r, c).setData(QtCore.Qt.UserRole, (self.table.item(r, c).text(), float(v)))
+
+    def add_row(self, kind: str = "Acceleration", name: str = "", function: str = "", scale: Optional[str] = None,
+                angle: str = "0"):
+        from .numbers import format_number
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        k = QtWidgets.QComboBox()
+        k.addItems(["Acceleration", "Load"])
+        k.setCurrentIndex(0 if kind.lower().startswith("acc") else 1)
+        n, f = QtWidgets.QComboBox(), QtWidgets.QComboBox()
+        f.addItems(self.functions)
+        if function and function not in self.functions:
+            f.addItem(function)  # (shown as it is, refused on OK)
+        f.setCurrentText(function or (self.functions[0] if self.functions else ""))
+
+        def names(*_):
+            n.clear()
+            n.addItems(self.DIRS if k.currentIndex() == 0 else self.patterns)
+        names()
+        if name and n.findText(name) < 0:
+            n.addItem(name)
+        if name:
+            n.setCurrentText(name)
+        k.currentIndexChanged.connect(names)
+        for c, w in enumerate((k, n, f)):
+            self.table.setCellWidget(r, c, w)
+        if scale is None:
+            scale = format_number(self.g, ".6g") if k.currentIndex() == 0 else "1"
+        self.table.setItem(r, 3, QtWidgets.QTableWidgetItem(scale))
+        self.table.setItem(r, 4, QtWidgets.QTableWidgetItem(angle))
+        return r
+
+    def delete_row(self):
+        r = self.table.currentRow()
+        if r >= 0:
+            self.table.removeRow(r)
+
+    def _fail(self, r: int, c: int, msg: str):
+        self.table.setCurrentCell(r, c)
+        (self.table.cellWidget(r, c) or self.table).setFocus()
+        raise ValueError(msg)
+
+    def rows(self):
+        from ..model.nonlinear import TimeHistoryLoad
+        from .numbers import parse_number
+        out = []
+        for r in range(self.table.rowCount()):
+            k, n, f = (self.table.cellWidget(r, c).currentText().strip() for c in range(3))
+            if n not in (self.DIRS if k == "Acceleration" else self.patterns):
+                self._fail(r, 1, f"Load {r + 1}: {n!r} is not a {'direction' if k == 'Acceleration' else 'load pattern'}")
+            if f not in self.functions:
+                self._fail(r, 2, f"Load {r + 1}: " + (f"the function {f!r} is not defined" if f else
+                                                      "no function - Define > Functions > Time History"))
+            num = []
+            for c in (3, 4):
+                it = self.table.item(r, c)
+                t = (it.text() if it else "").strip()
+                orig = it.data(QtCore.Qt.UserRole) if it is not None else None
+                try:
+                    num.append(orig[1] if orig and orig[0].strip() == t else float(parse_number(t)))
+                except ValueError as exc:
+                    self._fail(r, c, f"Load {r + 1}: {t!r} is not a number ({exc})")
+            out.append(TimeHistoryLoad(k, n, f, num[0], num[1]))
+        return out
+
+    def text(self) -> str:
+        return ""
+
+
+def make_time_load_editor(model, value, tables=None) -> TimeLoadTable:
+    from ..model.loads import TimeHistoryFunction
+    fns = (tables or {}).get("functions") or model.functions
+    pats = (tables or {}).get("load_patterns") or model.load_patterns
+    t = TimeLoadTable(value, list(pats), [n for n, f in fns.items() if isinstance(f, TimeHistoryFunction)],
+                      f"{model.units.length}/s2")
+    t.g = 9.80665 / model.units.factor("acceleration")
+    return t
+
+
 def make_mode_load_editor(model, obj, value, tables=None) -> ModeLoadTable:
     from ..model.loads import ModalCase
     table = (tables or {}).get("load_cases") or getattr(model, "load_cases", {}) or {}
@@ -925,6 +1052,11 @@ def field_editor(obj, f, value, k: float, model=None, tables=None):
         return e
     if model is not None and f.name == "mode_loads" and isinstance(value, (list, tuple)):
         return make_mode_load_editor(model, obj, value, tables)
+    if model is not None and f.name == "loads" and type(obj).__name__ == "TimeHistoryCase":
+        return make_time_load_editor(model, value, tables)
+    if f.metadata.get("pair"):
+        e = PairEdit("" if value is None else ", ".join(f"{float(v):.10g}" for v in value))
+        return e
     if model is not None and is_scale_field(obj, f.name, value):
         return make_scale_editor(model, obj, f.name, value, tables)
     if f.metadata.get("choices") and isinstance(value, str):
@@ -1017,6 +1149,11 @@ def _parse(editor, old):
         if data == NO_CHOICE:
             return None
         return data if data is not None else editor.currentText()  # (kept as read: Check Model names it)
+    if isinstance(editor, PairEdit):
+        return editor.value()
+    if isinstance(editor, TimeLoadTable):
+        rows = editor.rows()
+        return old if old is not None and list(old) == rows else rows
     if isinstance(editor, ModeLoadTable):
         rows = [tuple(r) for r in editor.rows()]
         try:  # (as it was: kept as it was - OK on a case only looked at changes nothing)
