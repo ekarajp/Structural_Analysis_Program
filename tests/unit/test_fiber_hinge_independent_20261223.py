@@ -2,6 +2,7 @@
 against a section analysis of its own (strain compatibility, the material curves written out here) and statics; a push ends at
 its target."""
 import dataclasses
+import functools
 import math
 
 import numpy as np
@@ -59,11 +60,19 @@ class Section:
         return self.forces(e, k)[1]
 
 
+@functools.lru_cache(maxsize=None)
+def _moments(P, kmax, n):
+    """(curvatures, moments) of the section under P: the same for every length and place of the hinge."""
+    k = np.linspace(0.0, 1.0, n + 1)[1:] ** 2 * kmax
+    s = Section(P)
+    return k, np.array([s.moment(x) for x in k])
+
+
 def _curve(section, lp, place=0.0, length=6.0, b=0.4, h=0.4, kmax=0.3, n=1500):
     """(u, V) of the cantilever: elastic but for the length lp at the hinge, whose curvature is the fibers', and with shear."""
     arm, EI, GA = length * (1 - place), EC * b * h ** 3 / 12, EC / 2.4 * b * h / 1.2
-    k = np.linspace(0.0, 1.0, n + 1)[1:] ** 2 * kmax
-    V = np.array([section.moment(x) for x in k]) / arm
+    k, M = _moments(section.P, kmax, n)
+    V = M / arm
     u = V * (length ** 3 / 3 / EI + length / GA - lp * arm ** 2 / EI) + k * lp * arm
     up = np.concatenate([[True], np.diff(u) > 0])
     return np.concatenate([[0.0], u[up]]), np.concatenate([[0.0], V[up]])

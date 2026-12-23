@@ -137,7 +137,7 @@ Phase 5 targets this gap.
   shortened): HingeRadau while 4 (lpI + lpJ) < 0.9 L, else Gauss points over
   each lp and the middle (`sections.hinge_ends`, the same for linear moments).
 * **Events within a time step** (23 Dec 2026).  A step in which a
-  force-controlled hinge breaks, or the tangent-proportional damping force jumps
+  force-controlled hinge breaks, or, in a model with hinges, the tangent-proportional damping force jumps
   (over 2 % of the largest force x the step's share), is taken again in halves
   down to 1/64 (`analysis.EVENT_HALVINGS`, `DAMPING_JUMP`): the break and the change
   of damping are at their time, not at the step's end.  Largest values within

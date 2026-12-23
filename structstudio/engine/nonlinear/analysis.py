@@ -774,6 +774,8 @@ class TransientAnalysis:
         self.stats = {"line_search_evaluations": 0, "line_search_scaled": 0, "line_search_eta": [],
                       "anderson_corrections": 0, "anderson_max_change": 0.0}
         self._follows = bool(self.damp.beta_k) and self.damp.stiffness in ("current", "mixed")  # (damping by the tangent)
+        # (steps are halved for it where there are hinges: they change at an instant, members of fibers all along by degrees)
+        self._hinged = self._follows and len(getattr(dom, "hinge_results", list)()) > 0
         self._Kt = self._fs = None  # (the tangent at the start of the step, the largest force so far)
         self.events = self.halvings = 0  # (steps taken again in halves: for a hinge's change, where no balance was found)
         self._F_prev = self._external(0.0)
@@ -984,7 +986,7 @@ class TransientAnalysis:
         breaking = getattr(self.dom, "breaking", None)
         if breaking is not None and breaking():
             return True
-        if not self._follows:
+        if not self._hinged:
             return False
         if self._Kt is None:
             self._Kt = self.dom.resisting(self.u, self.v)[1]
