@@ -43,6 +43,7 @@ class _Event(Exception):
 
 
 EVENT_HALVINGS = 6  # (a time step with such a change: down to 1/64 of it)
+DROP_SHARE = 1.0 / 64.0  # a static step in which a hinge comes to a drop of its strength is halved down to this share of it
 DAMPING_JUMP = 0.02  # (of the largest force so far, by the share of the time step it acts over)
 
 
@@ -345,12 +346,16 @@ class StaticAnalysis:
             self._last_du = self.dom.u - u_before
             return n
         except ModelError as exc:
-            if exc.code != "NONCONVERGENCE" or not self.arc_length:
+            if exc.code != "NONCONVERGENCE" or not self.arc_length or getattr(exc, "final", False):
                 raise
         return self._arc_until(c, target, u_before)
 
     arc_length = True
     on_substep = None
+    # (23 Dec 2026, Codex's retest) called where a hinge has come to a drop of its strength within a step: it lets it go there,
+    # and the step goes on from what is left.  Without it the hinge held on to the end of the step: a structure with another
+    # path for the load carried up to a step more than it can, and one that falls was said to have come to the step's end.
+    on_drop = None
 
     def _arc_until(self, c, target, u_before, max_steps: int = 400) -> int:
         dom = self.dom
@@ -586,8 +591,10 @@ class StaticAnalysis:
         level = 0
         frac = 1.0
         mon = getattr(dom, "monitor", None)
+        dropping = getattr(dom, "dropping", None) if self.on_drop is not None else None
         while frac_left > 1e-12:
             frac = min(frac, frac_left)
+            event = False
             if mon is not None:
                 mon.level, mon.left = level, frac_left
             ok = False
@@ -597,6 +604,11 @@ class StaticAnalysis:
                     with np.errstate(over="raise", invalid="raise"):
                         n_iter += increment(frac, alg)
                     ok = True
+                    if dropping is not None and frac > DROP_SHARE and dropping():
+                        event = True  # (taken again in halves, to where the drop is)
+                        dom.revert()
+                        self.lam = lam0
+                        self._set_lambda(self.lam)
                     break
                 except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError,
                         OverflowError) as exc:
@@ -604,12 +616,17 @@ class StaticAnalysis:
                     dom.revert()
                     self.lam = lam0
                     self._set_lambda(self.lam)
-            if ok:
+            if event:
+                frac /= 2.0
+            elif ok:
                 dom.commit()
                 frac_left -= frac
-                if level > 0 and frac_left > 1e-12:
-                    frac = min(frac * 2.0, frac_left)
-                    level -= 1
+                if frac_left > 1e-12:
+                    if dropping is not None and dom.pending_drops():
+                        self.on_drop()
+                    if level > 0 or frac < 1.0:
+                        frac = min(frac * 2.0, frac_left)
+                        level = max(level - 1, 0)
             else:
                 level += 1
                 self.halvings += 1

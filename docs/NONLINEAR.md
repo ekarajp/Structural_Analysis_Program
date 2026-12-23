@@ -108,9 +108,11 @@ Phase 5 targets this gap.
   curve.  The curve therefore shows vertical steps as in ETABS, and the other
   hinges pick up the released load.  Under load control a drop that the
   structure cannot redistribute stops the case (mechanism) with a warning.
-  The drop is triggered at the end of the step in which the hinge passed point
-  C, so a coarse step can overshoot C along the plateau; use enough steps
-  (ETABS stops exactly at the event).  Time history cannot hold time still, so
+  A step in which a hinge passes a drop is taken again in halves, down to 1/64
+  of it (`analysis.DROP_SHARE`), the drop released there and the step carried on
+  (23 Dec 2026, schema 2.19; before, it was released at the end of the step: a
+  redundant frame carried up to a step more than it can, and one that falls was
+  said to have come to the step's end).  Time history cannot hold time still, so
   drops keep a finite slope `k_member / drop_regularisation` (default 10, the
   force drops over a plastic rotation of 10 ΔF / (4EI/L)); the same applies to
   static cases with `hinge_unloading="Regularised"` (the previous behaviour).

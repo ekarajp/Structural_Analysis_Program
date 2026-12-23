@@ -642,6 +642,12 @@ class CoupledHinge:
         self.level = float(level)
 
     @property
+    def dropping(self) -> bool:
+        """(23 Dec 2026) The trial state comes to the strength it will lose (static cases)."""
+        return self.drop_mode == "redistribute" and self.brittle is not None and self.brittle["lose"] and self.fall_k is None \
+            and self.C["yield"] is None and self.T["yield"] is not None
+
+    @property
     def gone(self) -> bool:
         """Its strength, or a part of it, is lost."""
         return self.T["yield"] is not None and (self.T["s"] < 1.0 or self.level > 0.0)

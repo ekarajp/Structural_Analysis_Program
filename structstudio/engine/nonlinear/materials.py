@@ -1682,6 +1682,18 @@ class HingeMaterial(_ScalarGroup):
         pt._dirty = True
 
     @property
+    def dropping(self) -> bool:
+        """(23 Dec 2026) The trial state passes a drop the committed one had not come to (static cases, vertical drops)."""
+        if self.vertical is None or self.drop_mode != "redistribute":
+            return False
+        for pt in self._pts:
+            for sgn, key in ((1.0, "drops_pos"), (-1.0, "drops_neg")):
+                t, c = (getattr(pt, "TdMax", pt.CdMax), pt.CdMax) if sgn > 0 else (-getattr(pt, "TdMin", pt.CdMin), -pt.CdMin)
+                if any(t >= d[0] > c and pt.levels.get((sgn, i), 0.0) < 1.0 for i, d in enumerate(self.vertical[key])):
+                    return True
+        return False
+
+    @property
     def breaking(self) -> bool:
         """The trial state loses its strength for good at this step's end (force controlled, time histories)."""
         return any(getattr(p, "Tbreak", False) and p.Cc > 0.0 for p in getattr(self, "_pts", ()))

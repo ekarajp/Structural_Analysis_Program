@@ -91,7 +91,7 @@ def test_kept_with_the_model():
     m2 = Model.from_dict(m.to_dict())
     assert m2.design.project.concrete_frame == "C35" and m2.design.project.seismic_code == "DPT 1301/1302-61"
     assert m2.design.concrete_frame.slab_cover == pytest.approx(0.025)
-    assert m.to_dict()["schema_version"] == "2.18"
+    assert m.to_dict()["schema_version"] == "2.19"
     # a file of before: the settings as new
     d = m.to_dict()
     d["design"].pop("project", None)

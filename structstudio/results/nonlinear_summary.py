@@ -14,6 +14,55 @@ def nonlinear_cases(results) -> List[str]:
     return [n for n, c in results.cases.items() if isinstance(c.history, dict) and c.history.get("asked")]
 
 
+def _when(hi, lo, t_hi, t_lo, k):
+    """The time of the larger of the two peaks of component k (None: not kept, results of before)."""
+    if t_hi is None or t_lo is None:
+        return None
+    return float(t_hi[k] if abs(hi[k]) >= abs(lo[k]) else t_lo[k])
+
+
+def series(results, case: str) -> List[Tuple[str, str, List[float]]]:
+    """(23 Dec 2026, Codex's retest) A time history at its kept steps, for a check of one's own: [(name, unit, values)] - the
+    ground, the base force in its parts, the energies and the motion of the highest joint kept (relative to the ground).  The
+    structure's and the damping's base force together are minus the inertia force."""
+    h, U = results._hist(case), results.U
+    if h.get("kind") != "TimeHistory":
+        return []
+    fF, fL = U.factor("force"), U.factor("length")
+    out = [("Time", "s", np.asarray(h["time"], float))]
+    n = len(out[0][2])
+    ag, br, bd = (None if h.get(k) is None else np.asarray(h[k], float) for k in ("ground_acceleration", "base_reaction", "base_damping"))
+    for k, d in enumerate("XYZ"):
+        if ag is not None and len(ag) == n and np.any(ag[:, k]):
+            out.append((f"Ground acceleration {d}", f"{U.length}/s2", ag[:, k] / fL))
+    for k, d in enumerate("XYZ"):
+        if br is None or len(br) != n:
+            continue
+        damp = bd[:, k] if bd is not None and len(bd) == n else None
+        if not np.any(np.abs(br[:, k]) > 1e-9 * fF) and (damp is None or not np.any(np.abs(damp) > 1e-9 * fF)):
+            continue
+        out.append((f"Base F{d}, structure", U.force, br[:, k] / fF))
+        if damp is not None:
+            out += [(f"Base F{d}, damping", U.force, damp / fF), (f"Base F{d}, with the damping", U.force, (br[:, k] + damp) / fF)]
+    en = h.get("energies")
+    if en is not None and len(en) == n:
+        for k, name in enumerate(("Input", "Strain and hysteretic", "Damping", "Kinetic")):
+            out.append((f"Energy, {name.lower()}", f"{U.force} {U.length}", np.asarray(en, float)[:, k] / fF / fL))
+    mon = list(h.get("monitor_nodes") or [])
+    names = {i: p for p, i in results.am.point_to_node.items()}
+    tops = [i for i in mon if i in names]
+    if tops:
+        i = max(tops, key=lambda j: (float(results.am.nodes[j].xyz[2]), -j))
+        k = mon.index(i)
+        for key, q, u in (("displacements", "displacement", U.length), ("velocities", "velocity", f"{U.length}/s"),
+                          ("accelerations", "acceleration", f"{U.length}/s2")):
+            for c, d in enumerate("XYZ"):
+                v = np.asarray(h[key], float)[:, k, c]
+                if np.any(v):
+                    out.append((f"Joint {names[i]} {d}, {q}", u, v / fL))
+    return out
+
+
 def summary(results, case: str) -> List[Tuple[str, str, object, str]]:
     h = results._hist(case)
     U, out = results.U, []
@@ -27,7 +76,8 @@ def summary(results, case: str) -> List[Tuple[str, str, object, str]]:
     static = h.get("kind") == "NonlinearStatic"
     why = h.get("failure") or {}
     g = "Completion"
-    row(g, "Result", "Stopped early" if failed else "Complete")
+    gone = h.get("no_strength") if static else None
+    row(g, "Result", "Stopped early" if failed else "Collapsed on the way" if gone else "Complete")
     if failed:
         from ..engine.nonlinear.monitor import KINDS
         row(g, "Kind", KINDS.get(why.get("cause")))
@@ -44,6 +94,8 @@ def summary(results, case: str) -> List[Tuple[str, str, object, str]]:
         else:
             row(g, "Asked, share of the load", 1.0)
             row(g, "Reached", last.get("lambda"))
+        if gone and gone.get("control") is not None and asked.get("control") == "displacement":
+            row(g, "No strength from", gone["control"] / k, u)
         row(g, "Steps asked", n)
         done = min(int(why.get("step") or n) - 1, n) if failed and why else n if not failed else None
         row(g, "Steps completed", done)
@@ -100,9 +152,22 @@ def summary(results, case: str) -> List[Tuple[str, str, object, str]]:
             a = max(abs(env["base_max"][k]), abs(env["base_min"][k])) / fF
             if a < 1e-9:
                 continue
+            # (23 Dec 2026, Codex's retest) each with its time, and beside it the largest of the steps kept: a series read or
+            # exported holds those only, the peak may lie between two of them or within a step
+            kept, bd = np.asarray(h.get("base_reaction") if h.get("base_reaction") is not None else []), h.get("base_damping")
+            kept = kept[:, k] if kept.ndim == 2 and len(kept) else None
             row(g, f"Largest base {name}, structure", a, U.force)
+            row(g, f"Largest base {name}, structure: time", _when(env["base_max"], env["base_min"], env.get("base_t_max"), env.get("base_t_min"), k), "s")
+            row(g, f"Largest base {name}, structure: of the steps kept", None if kept is None else float(np.abs(kept).max()) / fF, U.force)
+            c = h.get("base_damping_peaks")
+            if c and max(abs(c["max"][k]), abs(c["min"][k])) > 0:
+                row(g, f"Largest base {name}, damping", max(abs(c["max"][k]), abs(c["min"][k])) / fF, U.force)
+                row(g, f"Largest base {name}, damping: time", _when(c["max"], c["min"], c["t_max"], c["t_min"], k), "s")
             if tot:
                 row(g, f"Largest base {name}, with the damping", max(abs(tot["max"][k]), abs(tot["min"][k])) / fF, U.force)
+                row(g, f"Largest base {name}, with the damping: time", _when(tot["max"], tot["min"], tot.get("t_max"), tot.get("t_min"), k), "s")
+                if kept is not None and bd is not None and len(bd) == len(kept):
+                    row(g, f"Largest base {name}, with the damping: of the steps kept", float(np.abs(kept + np.asarray(bd)[:, k]).max()) / fF, U.force)
     f = h.get("fna")
     if f:
         g = "FNA vectors"
@@ -113,6 +178,8 @@ def summary(results, case: str) -> List[Tuple[str, str, object, str]]:
         row(g, "Links", f.get("n_links"))
         for k, v in (f.get("mass_share") or {}).items():
             row(g, f"Mass moved, {k}", 100.0 * v, "%")
+        oob = f.get("out_of_balance")
+        row(g, "Forces out of balance, of the largest", None if oob is None else 100.0 * oob, "%")
     hs = results.hinge_results(case)
     if hs:
         g = "Hinges" if static else "Hinges (worst of the record)"

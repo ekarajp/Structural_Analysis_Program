@@ -466,6 +466,10 @@ class NonlinearDomain:
         """[(material, point, key, level)] for drops passed and not yet released."""
         return [(m, pt, key, lev) for m in self.hinge_materials() for pt, key, lev in m.pending_drops()]
 
+    def dropping(self) -> bool:
+        """(23 Dec 2026) A hinge passes a drop of its strength in the trial state (static cases)."""
+        return any(getattr(m, "dropping", False) for m in self.hinge_materials())
+
     def breaking(self) -> bool:
         """(23 Dec 2026) A force-controlled hinge reaches its strength in the trial state: its loss belongs at that instant, not
         at the end of the time step."""
@@ -480,6 +484,22 @@ class NonlinearDomain:
         time history keeps of each saved step."""
         out = [p for e in self.nl_frames.values() if hasattr(e, "hinge_points") for p in e.hinge_points()]
         return np.array(out, np.float32).reshape(-1, 2)
+
+    FIBERS_KEPT = 200_000
+
+    def fiber_states(self) -> List[dict]:
+        """(23 Dec 2026) The fibers of every fiber hinge at the committed state: {element, end, name, material, rows (coordinate 2,
+        coordinate 3, area, strain, stress; SI)}, tension +.  None kept where there are more than FIBERS_KEPT."""
+        out, n = [], 0
+        for e in self.nl_frames.values():
+            for h in getattr(e, "fiber_hinges", None) or []:
+                at = 0 if h["end"] == "I" else e.secs.n - 1
+                sec = next(blk.template for blk, idx in e.secs.blocks if at in idx)
+                for (law, y, z, A), (_t, _y, _z, eps, sig) in zip(sec.groups, e.secs.fiber_states(at)):
+                    n += len(y)
+                    out.append({"element": e.id, "end": h["end"], "name": h["name"], "material": getattr(law, "label", "") or law.type_name,
+                                "rows": np.column_stack([y, z, A, eps, sig])})
+        return out if n <= self.FIBERS_KEPT else []
 
     def hinge_results(self) -> List[dict]:
         out = []

@@ -553,6 +553,33 @@ def read_older_solutions(model) -> List[str]:
     return out
 
 
+def read_older_drops(model) -> List[str]:
+    """A file of before schema 2.19 (23 Dec 2026, Codex's retest): the members whose interacting hinge stood beside a hinge of one
+    component (its signs were read wrong: compression could be taken for tension), and the static cases whose hinges drop in
+    strength - let go now where they come to the drop, before at the end of the step."""
+    P, out = model.hinge_properties, []
+    beside = [n for n, f in model.frames.items()
+              if {P[h.property].is_interacting for h in f.hinges or () if h.property in P and not P[h.property].is_pmm} == {True, False}]
+    if beside:
+        out.append("Interacting P-M hinges beside a shear, torsion or other hinge of the same member could take compression for tension - "
+                   f"run the analysis again: {', '.join(beside[:6])}" + (" ..." if len(beside) > 6 else ""))
+
+    def drops(p) -> bool:
+        if p.is_pmm:
+            return False
+        if p.behavior == "brittle":
+            return bool(p.lose_at_max)
+        pts = [list(p.points or ())] + [list(getattr(p, "points_neg", None) or ())]
+        return not pts[0] or bool(p.table) or any(abs(b[1]) < abs(a[1]) for c in pts for a, b in zip(c, c[1:]))
+    if not any(h.property in model.hinge_properties and drops(model.hinge_properties[h.property])
+               for f in model.frames.values() for h in f.hinges or ()):
+        return out
+    n = [c.name for c in model.load_cases.values() if isinstance(c, NonlinearStaticCase)
+         and str(c.hinge_unloading or "").lower().startswith("redis")]
+    return out + (["Pushovers now let a hinge's strength go where it drops, not at the end of the step - run the analysis again: "
+            + ", ".join(n[:6]) + (" ..." if len(n) > 6 else "")] if n else [])
+
+
 @dataclass
 class FrameHingeAssignment:
     """A hinge on a frame (Assign > Frame > Hinges).  22 Dec 2026 (Codex's ETABS 21.1 check: ETABS
