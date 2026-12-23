@@ -106,6 +106,16 @@ class MeshOptions:
 PLANE_GROUPS = "plane"
 
 
+# a stiffness modifier of 0 is taken as this: with f11 = 0 (a slab that is to carry nothing in its plane)
+# the nodes inside the slab had no stiffness that way and the analysis stopped - "Singular matrix"
+LEAST_SHELL_MODIFIER = 1e-6
+
+
+def _shell_stiffness_modifiers(mods) -> np.ndarray:
+    v = np.array([mods.f11, mods.f22, mods.f12, mods.m11, mods.m22, mods.m12, mods.v13, mods.v23], dtype=float)
+    return np.where(v == 0.0, LEAST_SHELL_MODIFIER, v)
+
+
 class Mesher:
     def __init__(self, model: Model, options: Optional[MeshOptions] = None):
         self.model = model
@@ -1613,12 +1623,12 @@ class Mesher:
         if membrane_floor:  # carried to the frames as loads (panel_loads.membrane_floors)
             weight_pa = 0.0
         own_loads = [] if membrane_floor else list(a.loads)
-        modarr = np.array([mods.f11, mods.f22, mods.f12, mods.m11, mods.m22, mods.m12, mods.v13, mods.v23])
+        modarr = _shell_stiffness_modifiers(mods)
         modarr_lat = None
         if sec.lateral_modifiers is not None or a.lateral_modifiers is not None:
             lm = (sec.lateral_modifiers or sec.modifiers).combined(
                 a.lateral_modifiers if a.lateral_modifiers is not None else a.modifiers)
-            modarr_lat = np.array([lm.f11, lm.f22, lm.f12, lm.m11, lm.m22, lm.m12, lm.v13, lm.v23])
+            modarr_lat = _shell_stiffness_modifiers(lm)
             if np.allclose(modarr_lat, modarr):
                 modarr_lat = None
         # a membrane floor on auto mesh carries nothing out of its plane (its loads went to

@@ -157,6 +157,15 @@ def rebar_mass(size: "RebarSize", units) -> Tuple[float, bool]:
     return size.area * units.factor("area") * REBAR_DENSITY, False
 
 
+def negative_modifiers(mods) -> list:
+    """The names of the modifiers below zero (none for None)."""
+    import dataclasses
+    if mods is None:
+        return []
+    return [f.name for f in dataclasses.fields(mods) if isinstance(getattr(mods, f.name), (int, float))
+            and getattr(mods, f.name) < 0]
+
+
 @dataclass
 class FrameModifiers:
     """Stiffness/mass/weight multipliers of a frame section or object."""

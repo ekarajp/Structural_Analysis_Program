@@ -1794,6 +1794,17 @@ class Model:
             if s.A <= 0 and s.I33 <= 0 and s.I22 <= 0 and name in used_frame_sections:
                 err("INVALID_SECTION", f"Frame section {name!r} has no stiffness", f"frame_sections.{name}")
         used_shell_sections = {a.section for a in self.areas.values() if a.section}
+        from .properties import negative_modifiers
+        for what, path, objs in (("Frame section", "frame_sections", [self.frame_sections[n] for n in used_frame_sections
+                                                                      if n in self.frame_sections]),
+                                 ("Slab / wall section", "shell_sections", [self.shell_sections[n] for n in
+                                                                            used_shell_sections if n in self.shell_sections]),
+                                 ("Frame", "frames", self.frames.values()), ("Shell", "areas", self.areas.values())):
+            for o in objs:
+                for mods in (o.modifiers, getattr(o, "lateral_modifiers", None)):
+                    if mods is not None and negative_modifiers(mods):
+                        err("NEGATIVE_MODIFIER", f"{what} {o.name}: modifiers cannot be negative "
+                            f"({', '.join(negative_modifiers(mods))})", f"{path}.{o.name}")
         for name, s in self.shell_sections.items():
             if name not in used_shell_sections:
                 continue

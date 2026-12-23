@@ -79,6 +79,30 @@ def _own_callbacks(d, first) -> int:
             return False
         return True
 
+    def functions_connected(tup, seen) -> bool:
+        """``tup``: a closure, or the default values, of functions that only signals call."""
+        for fn in holders(tup):
+            if not isinstance(fn, types.FunctionType):
+                return False
+            for h in holders(fn):
+                if h is tup or id(h) in seen:
+                    continue
+                if not isinstance(h, types.CellType) or not only_connected(h, seen):
+                    return False  # in a list, a dict ...: somebody else calls it
+        return True
+
+    def only_connected(cell, seen) -> bool:
+        """The functions made over ``cell`` are kept by signal connections only - or by a
+        cell of another function of which that is true (a slot that calls the form's ``edit``:
+        the beam and column bar windows stayed in memory, 8 MB each)."""
+        seen.add(id(cell))
+        for tup in holders(cell):  # the closure tuples
+            if not isinstance(tup, tuple):
+                return False
+            if not functions_connected(tup, seen):
+                return False
+        return True
+
     for r in first:
         if isinstance(r, dict):  # the attributes of one of the form's own widgets / helpers
             who = holders(r)
@@ -90,20 +114,14 @@ def _own_callbacks(d, first) -> int:
                 n += 1
             continue
         if isinstance(r, types.MethodType) and r.__self__ is d:
-            if holders(r):
-                return -1
+            for h in holders(r):  # ``lambda _=False, f=self.add: f()``: the default of a slot
+                if not isinstance(h, tuple) or not functions_connected(h, set()):
+                    return -1
             n += 1
         elif isinstance(r, types.CellType):
             n += 1
-            for tup in holders(r):  # the closure tuples of the functions made over it
-                if not isinstance(tup, tuple):
-                    return -1
-                for fn in holders(tup):
-                    if not isinstance(fn, types.FunctionType):
-                        return -1
-                    for h in holders(fn):
-                        if h is not tup:
-                            return -1  # in a list, a dict, another closure ...: somebody else calls it
+            if not only_connected(r, set()):
+                return -1
         elif not isinstance(r, (types.FrameType, type)) and part_of_form(r):
             n += 1  # a helper object of the form that points back at it
     return n

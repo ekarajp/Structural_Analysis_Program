@@ -1898,7 +1898,9 @@ class MenuCommandsMixin:
         lay.addWidget(txt)
         box.resize(760, 420)
         box.show()
-        self._load_report_dialog = box
+        old, self._load_report_dialog = getattr(self, "_load_report_dialog", None), box
+        if old is not None:
+            old.deleteLater()  # (one report at a time: the last one's window goes)
 
     # --------------------------------------------------------------- Draw
     def draw_snap_options(self):
@@ -1906,6 +1908,8 @@ class MenuCommandsMixin:
         from .snap_dialog import SnapOptionsDialog
         d = getattr(self, "_snap_dialog", None)
         if d is None or not d.isVisible():
+            if d is not None:
+                d.deleteLater()  # (the one closed before)
             d = SnapOptionsDialog(self.state.snap, self, unit=self.doc.model.units.label("length"))
             d.applied.connect(self.apply_snap_options)
             self._snap_dialog = d

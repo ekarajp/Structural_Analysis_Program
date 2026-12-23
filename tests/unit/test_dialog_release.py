@@ -87,3 +87,42 @@ def test_a_form_whose_own_parts_point_back_at_it_is_deleted_too():
     assert ref() is None or not shiboken6.isValid(ref())
     assert not parent.findChildren(_Form)
     parent.deleteLater()
+
+
+class _Nested(QtWidgets.QDialog):
+    """As the beam / column bar windows and the grid window connect their buttons."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        b, c = QtWidgets.QPushButton(self), QtWidgets.QPushButton(self)
+
+        def edit(value):
+            self.setWindowTitle(str(value))
+        b.clicked.connect(lambda: edit(1))  # a slot that calls a function of the form
+        for f in (self.again,):
+            c.clicked.connect(lambda _=False, f=f: f())  # a method as the default of a slot
+        self.edit_one = b
+
+    def again(self):
+        self.setWindowTitle("again")
+
+
+def test_a_form_with_slots_that_call_its_functions_is_deleted():
+    """(23 Dec 2026) Every opening of Add/Edit Beam Rebar stayed in memory: 8 MB each."""
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dialog_release.install()
+    parent = QtWidgets.QWidget()
+    _run(_Nested(parent))
+    _settle(app)
+    assert not parent.findChildren(_Nested)
+    holder = []
+
+    def open_and_keep_its_method():
+        f = _Nested(parent)
+        holder.append(f.again)  # (a list of callbacks of somebody else: in use)
+        _run(f)
+    open_and_keep_its_method()
+    _settle(app)
+    assert len(parent.findChildren(_Nested)) == 1
+    holder[0]()
+    parent.deleteLater()

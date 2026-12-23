@@ -2327,8 +2327,32 @@ def change_labels(doc: Document, kind: str, labels: Dict[str, str]) -> int:
 
 
 # ----------------------------------------------------------- assign helpers
+# assignments that cannot be negative, and what they are called
+_NOT_NEGATIVE = {"mass_per_length": "Additional mass", "mass_per_area": "Additional mass", "mass": "Additional mass",
+                 "rotational_mass": "Additional mass", "max_mesh_size": "The mesh size",
+                 "max_station_spacing": "The station spacing"}
+
+
+def refuse_impossible(kind: str, values: dict) -> None:
+    """ModelError for a value no object can have (a negative stiffness modifier or mass), before
+    anything is changed - it came out as a failed analysis."""
+    from ..model.properties import negative_modifiers
+    for k, v in values.items():
+        if k in ("modifiers", "lateral_modifiers"):
+            bad = negative_modifiers(v)
+            if bad:
+                raise ModelError("NEGATIVE_MODIFIER", f"Modifiers cannot be negative: {', '.join(bad)}.")
+        elif k in _NOT_NEGATIVE or (k, kind) == ("spring", "area"):
+            nums = v if isinstance(v, (list, tuple)) else [v]
+            if any(isinstance(x, (int, float)) and x < 0 for x in nums):
+                raise ModelError("NEGATIVE_VALUE", f"{_NOT_NEGATIVE.get(k, 'The subgrade modulus')} cannot be negative.")
+        elif k == "rigid_factor" and v is not None and not 0.0 <= float(v) <= 1.0:
+            raise ModelError("RIGID_FACTOR", "The rigid-zone factor is between 0 and 1.")
+
+
 def assign(doc: Document, kind: str, names: Sequence[str], **values) -> int:
     """Set attributes on selected objects (``kind``: point | frame | area)."""
+    refuse_impossible(kind, values)
     table = {"point": "points", "frame": "frames", "area": "areas"}[kind]
     names = [n for n in names if n in getattr(doc.model, table)]
     if not names or not values:

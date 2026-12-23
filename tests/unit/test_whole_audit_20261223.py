@@ -308,3 +308,53 @@ def test_columns_inside_each_others_section(gap):
     r = analyze(m)
     assert np.allclose(r.base_reactions("L")[:3], (0, 0, 180), atol=1e-6)
     assert any("inside the section" in w for w in r.am.warnings)
+
+
+@pytest.mark.parametrize("zero", [("f11",), ("f22",), ("f11", "f12"), ("f11", "f22", "f12"), ("m11", "m22", "m12")])
+def test_a_slab_modifier_of_zero_is_analysed(zero):
+    """f11 = 0 (nothing carried in the plane of the slab that way) stopped the analysis: "Singular matrix"."""
+    from structstudio.model.properties import ShellModifiers, ShellSection
+    m = Model("t", "kN m")
+    m.add_material("C", E=25e6, nu=0.2, weight_density=24)
+    m.add_frame_section(FrameSection.rectangular("B", "C", depth=0.5, width=0.3))
+    m.add_shell_section(ShellSection("S", "C", thickness=0.2, model_type="ShellThick"))
+    m.set_stories([("S1", 3.0)])
+    top = []
+    for x, y in ((0, 0), (6, 0), (6, 6), (0, 6)):
+        a, b = m.add_point(x, y, 0), m.add_point(x, y, 3)
+        a.restraints, b.story = FIXED, "S1"
+        m.add_frame(a, b, "B", type="Column")
+        top.append(b.name)
+    for i in range(4):
+        m.add_frame(top[i], top[(i + 1) % 4], "B", type="Beam")
+    floor = m.add_area(top, "S")
+    floor.type, floor.story = "Floor", "S1"
+    m.add_load_pattern("L", "Live")
+    m.add_linear_static_case("L")
+    m.add_area_load(floor.name, "L", 5.0)
+    m.points[top[0]].loads.append(PointLoad("L", (50, 20, 0)))
+    floor.modifiers = ShellModifiers(**{k: 0.0 for k in zero})
+    r = analyze(m)
+    assert np.allclose(r.base_reactions("L")[:3], (-50, -20, 180), atol=1e-5)
+    u0 = np.array(r.joint_displacement(top[0], "L"))
+    floor.modifiers = ShellModifiers(**{k: 1e-5 for k in zero})  # the limit it goes to
+    u1 = np.array(analyze(m).joint_displacement(top[0], "L"))
+    assert np.abs(u0 - u1).max() <= 2e-2 * np.abs(u1).max()
+
+
+def test_negative_modifiers_and_masses_are_refused():
+    from structstudio.app import commands
+    from structstudio.app.document import Document
+    from structstudio.model.properties import FrameModifiers, ShellModifiers
+    doc = Document(_full_model())
+    f, a = next(iter(doc.model.frames)), next(iter(doc.model.areas))
+    text = doc.model.to_json()
+    for kind, name, values in (("frame", f, dict(modifiers=FrameModifiers(I33=-0.35))),
+                               ("area", a, dict(modifiers=ShellModifiers(f12=-1.0))),
+                               ("frame", f, dict(mass_per_length=-1.0)), ("area", a, dict(mass_per_area=-1.0)),
+                               ("area", a, dict(spring=-5.0)), ("frame", f, dict(rigid_factor=1.5))):
+        with pytest.raises(ModelError):
+            commands.assign(doc, kind, [name], **values)
+    assert doc.model.to_json() == text and not doc._undo
+    doc.model.frames[f].modifiers = FrameModifiers(A=-1.0)
+    assert any("cannot be negative" in str(e) for e in doc.model.validate())
