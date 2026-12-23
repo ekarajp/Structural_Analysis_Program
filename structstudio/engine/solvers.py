@@ -475,7 +475,9 @@ class Engine:
                     if pat in node.ground_force:
                         g = g + sf * (Tn @ node.ground_force[pat])
                 for d in range(6):
-                    if not node.restraints[d] and (node.springs[d] > 0 or g[d] != 0.0):
+                    if node.restraints[d]:
+                        r[d] += g[d]  # (a support that settles into the soil under a slab: the soil pushes too)
+                    elif node.springs[d] > 0 or g[d] != 0.0:
                         r[d] = (-node.springs[d] * (u_l[d] - dg[d]) if node.springs[d] > 0 else 0.0) + g[d]
                 reactions[node.id] = Tn.T @ r  # global
         for lk in self.asm.links:  # a grounded link is a support: its force is a reaction

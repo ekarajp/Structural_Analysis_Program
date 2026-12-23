@@ -119,12 +119,25 @@ class FrameFormulation:
         if L <= 0.0:
             raise ValueError(f"frame element {el.id} has zero length")
         axes = el.axes
+        off_i, off_j = np.asarray(el.offset_i, float), np.asarray(el.offset_j, float)
+        along = float((pb - pa) @ axes[0])
+        self._shorter = 1.0  # (length of the piece in the analysis / between its ends)
+        if along > 0.5 * L and L - along > 1e-13 * L:
+            # the pieces of a member all have the member's axes; the line between the ends of one may be a
+            # little off them (a joint offset at one end only, nodes merged within the tolerance).  The
+            # piece lies along its axis, its ends held by rigid links that much longer: without them its
+            # end forces were not in line and the moments of the building did not balance
+            self._shorter = along / L
+            mid = 0.5 * (pa + pb)
+            pa, pb, L = mid - 0.5 * along * axes[0], mid + 0.5 * along * axes[0], along
+            off_i, off_j = pa - self.xi, pb - self.xj
+        self.offset_j = off_j  # (from the node to the end of the element, as it is in the analysis)
         R = np.zeros((12, 12))
         for b in range(4):
             R[3 * b:3 * b + 3, 3 * b:3 * b + 3] = axes
         # rigid links from node to element end (global): u_end = u_node + theta x r
         T = np.eye(12)
-        for end, r in ((0, el.offset_i), (1, el.offset_j)):
+        for end, r in ((0, off_i), (1, off_j)):
             if np.any(r):
                 T[6 * end:6 * end + 3, 6 * end + 3:6 * end + 6] = -skew(r)  # (theta x r) = -skew(r) theta
         Lf = L - el.rigid_i - el.rigid_j
@@ -318,6 +331,12 @@ class FrameFormulation:
         """Loads of ``pattern`` on this element in local axes, including self
         weight when ``self_weight`` (pattern multiplier) is non-zero."""
         loads = [ld for ld in self.el.loads if ld.pattern == pattern]
+        s = self._shorter
+        if loads and s != 1.0:  # the whole load of the piece on its length along the axis
+            loads = [ld if ld.kind not in ("distributed", "point") else ElementLoad(
+                ld.pattern, ld.kind, ld.load_type, s * ld.x_a, s * ld.x_b,
+                *((ld.value_a / s, ld.value_b / s) if ld.kind == "distributed" else (ld.value_a, ld.value_b)))
+                for ld in loads]
         if self_weight and self.el.weight_per_length:
             w = -self.el.weight_per_length * self_weight  # global -Z
             vec = self.kin.axes @ np.array([0.0, 0.0, w])
@@ -626,24 +645,34 @@ class FrameFormulation:
         u_end = self.element_end_displacements(u_global, loads)
         F, M = self._foundation_resultant_left(u_end, self.kin.L)  # about the end J station
         Fg = self.kin.axes.T @ F
-        pb = self.xj + self.el.offset_j
+        pb = self.xj + self.offset_j
         return np.concatenate([Fg, self.kin.axes.T @ M + np.cross(pb, Fg)])
 
     def _foundation_resultant_left(self, u_end: np.ndarray, x: float) -> Tuple[np.ndarray, np.ndarray]:
-        """Resultant (about station x) of the foundation reaction between end I and x."""
+        """Resultant (about station x) of the foundation reaction between end I and x: that of the
+        stiffness (:meth:`local_stiffness_unreleased`) - along the member on its whole length, across
+        it on the flexible span, with the deflected shape between the FACES of the rigid zones.
+        (With rigid zones the end displacements were taken for those of the faces: the forces along
+        a footing beam and the sum of the soil reactions did not balance.)"""
         k = self.kin
         kf = self.el.foundation
         xg, wg = np.polynomial.legendre.leggauss(8)
-        s = 0.5 * x * (xg + 1.0)
-        w = 0.5 * x * wg
-        N2, _, N3, _, Na = self._flex_shapes(s)
-        ua = Na @ u_end[[0, 6]]
-        v = N2 @ u_end[_PLANE12]
-        ww = N3 @ (_SIGN13 * u_end[_PLANE13])
-        q = -np.stack([kf[0] * ua, kf[1] * v, kf[2] * ww], axis=-1)  # (n, 3) local force per length
-        F = (q * w[:, None]).sum(axis=0)
-        r = np.stack([s - x, np.zeros_like(s), np.zeros_like(s)], axis=-1)
-        M = (np.cross(r, q) * w[:, None]).sum(axis=0)
+        F, M = np.zeros(3), np.zeros(3)
+        if kf[0]:  # linear along the member: exact with two points
+            s, w = 0.5 * x * (xg + 1.0), 0.5 * x * wg
+            ua = np.stack([1 - s / k.L, s / k.L], axis=-1) @ u_end[[0, 6]]
+            F[0] = -kf[0] * float(ua @ w)
+        lo, hi = self.el.rigid_i, min(x, self.el.rigid_i + k.Lf)
+        if hi > lo and (kf[1] or kf[2]):
+            uf = k.T_rigid @ u_end if (self.el.rigid_i or self.el.rigid_j) else u_end
+            s, w = lo + 0.5 * (hi - lo) * (xg + 1.0), 0.5 * (hi - lo) * wg
+            N2, _, N3, _, _ = self._flex_shapes(s)
+            q = np.zeros((len(s), 3))
+            q[:, 1] = -kf[1] * (N2 @ uf[_PLANE12])
+            q[:, 2] = -kf[2] * (N3 @ (_SIGN13 * uf[_PLANE13]))
+            r = np.stack([s - x, np.zeros_like(s), np.zeros_like(s)], axis=-1)
+            F = F + (q * w[:, None]).sum(axis=0)
+            M = M + (np.cross(r, q) * w[:, None]).sum(axis=0)
         return F, M
 
     # ------------------------------------------------------------ geometric

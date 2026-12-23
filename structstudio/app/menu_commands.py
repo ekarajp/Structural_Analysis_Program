@@ -384,7 +384,10 @@ class MenuCommandsMixin:
         try:
             return fn()
         except (ModelError, ValueError, KeyError) as exc:
-            QtWidgets.QMessageBox.warning(self, title, str(exc))
+            if getattr(exc, "code", None) in ("MODEL_LOCKED", "ANALYSIS_RUNNING"):  # (the user has just been asked)
+                self.statusBar().showMessage(getattr(exc, "message", str(exc)), 6000)
+            else:
+                QtWidgets.QMessageBox.warning(self, title, str(exc))
             return None
 
     def add_from_template(self, plane: bool):
@@ -1271,7 +1274,9 @@ class MenuCommandsMixin:
                 self, "Divide Shells", "Nothing to divide: no cut runs right across the selected shells"
                 + (" (a frame cuts a shell only where it lies on the shell and runs across it)."
                    if kind == "cross" and v["frames"] else "."))
-        made = self._try("Divide Shells", lambda: SD.divide(self.doc, pieces)) or []
+        made = self._try("Divide Shells", lambda: SD.divide(self.doc, pieces))
+        if made is None:  # (refused - it said "divided into 0 pieces" and let go of the selection)
+            return
         self.state.set_selection(areas=[n for n in made if n in self.doc.model.areas])
         self._info(f"Divide Shells: {n_div} shell(s) divided into {len(made)} piece(s)")
 

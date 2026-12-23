@@ -196,6 +196,11 @@ def skew(v: np.ndarray) -> np.ndarray:
 def polygon_polar_inertia(pts: np.ndarray, about: np.ndarray) -> float:
     """Polar second moment of area (per unit thickness) of a planar polygon
     about the axis normal to its plane through point ``about``."""
+    pts = np.asarray(pts, float)
+    size = float(np.ptp(pts, axis=0).max()) if len(pts) else 0.0
+    pts = np.array([p for i, p in enumerate(pts) if np.linalg.norm(p - pts[i - 1]) > 1e-9 * size])  # (a piece
+    if len(pts) < 3 or polygon_area(pts) <= 1e-12 * size * size:  # cut by a line through a corner has that
+        return 0.0  # corner twice, or is a sliver of no area: "zero-length vector" stopped the analysis)
     normal = polygon_normal(pts)
     e1 = unit(pts[1] - pts[0])
     e2 = cross3(normal, e1)

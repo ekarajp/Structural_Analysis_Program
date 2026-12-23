@@ -308,19 +308,38 @@ def mechanism(model, am, asm=None, fac=None, limit: int = 8) -> List[Issue]:
     keep = np.where(dofs.reduced_of_full >= 0)[0]
     free = list(getattr(fac, "unstable", None) or [])
     pairs: List[Tuple[int, int]] = []
+    def shapes(k):
+        """The lowest eigenvalues and shapes of the stiffness (the mechanism)."""
+        from scipy.sparse.linalg import eigsh
+        K = asm.stiffness_reduced()
+        f = dofs.free
+        Kf = K[f][:, f].tocsc()
+        d = np.abs(Kf.diagonal())
+        top = float(d.max() if d.size else 1.0)
+        w, v = eigsh(Kf, k=k, sigma=-1e-8 * top, which="LM")
+        return f, w / top, v
     if free:
         for j in free:
             red = int(dofs.free[j])
             pairs.append(divmod(int(keep[red]), 6))
+        if len(free) <= 6 and 20 < len(dofs.free) <= 60000:
+            # the pivot that vanished last may be in a direction that does not move at all (row pivoting: a
+            # frame free to fall over sideways was told "can move freely in UX"): then the shape says it
+            try:
+                f, w, v = shapes(min(len(free) + 2, 8))
+                own = v[:, np.abs(w) < 1e-9]
+                moves = np.linalg.norm(own, axis=1) if own.shape[1] else None
+                if moves is not None and any(moves[j] < 1e-6 * moves.max() for j in free):
+                    pairs = []
+                    for j in np.argsort(moves)[::-1][: 4 * limit]:
+                        if moves[j] < 0.2 * moves.max():
+                            break
+                        pairs.append(divmod(int(keep[int(f[j])]), 6))
+            except Exception:
+                pass
     else:
         try:
-            from scipy.sparse.linalg import eigsh
-            K = asm.stiffness_reduced()
-            f = dofs.free
-            Kf = K[f][:, f].tocsc()
-            d = np.abs(Kf.diagonal())
-            s = -1e-8 * float(d.max() if d.size else 1.0)
-            w, v = eigsh(Kf, k=1, sigma=s, which="LM")
+            f, _w, v = shapes(1)
             phi = np.abs(v[:, 0])
             for j in np.argsort(phi)[::-1][: 4 * limit]:
                 if phi[j] < 0.2 * phi.max():

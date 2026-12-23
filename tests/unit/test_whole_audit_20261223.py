@@ -443,3 +443,173 @@ def test_a_mechanism_only_a_tiny_stiffness_holds_is_said():
     r = analyze(_membrane_floor(True))
     text = [i.text() for i in r.issues if i.severity == "warning"]
     assert any("Mechanism" in t and "not usable" in t for t in text), text
+
+
+# --------------------------------------------------------------- balance: soil, offsets, odd meshes
+def _on_soil(held=True, **frame):
+    """A two-bay frame whose ground beams lie on soil, with column sections deep enough for end zones."""
+    m = Model("t", "kN m")
+    m.add_material("C", E=25e6, nu=0.2, weight_density=24)
+    m.add_frame_section(FrameSection.rectangular("B", "C", depth=0.6, width=0.3))
+    m.add_frame_section(FrameSection.rectangular("K", "C", depth=0.8, width=0.8))
+    m.set_stories([("S1", 3.0)])
+    lo = [m.add_point(x, 0, 0) for x in (0.0, 5.0, 11.0)]
+    hi = [m.add_point(x, 0, 3) for x in (0.0, 5.0, 11.0)]
+    for a, b in zip(lo, hi):
+        m.add_frame(a, b, "K", type="Column")
+        a.springs = (1e4, 1e4, 2e3)
+    lo[0].restraints = (True, True, False, held, False, True)
+    ground = [m.add_frame(a, b, "B", type="Beam") for a, b in zip(lo, lo[1:])]
+    for a, b in zip(hi, hi[1:]):
+        m.add_frame(a, b, "B", type="Beam")
+    m.add_load_pattern("Live", "Live")
+    for g in ground:
+        g.foundation = (500.0, 2e3, 8e3)
+        g.loads.append(FrameLoad(pattern="Live", kind="distributed", load_type="Force", direction="Gravity",
+                                 value_a=20, value_b=35))
+        for k, v in frame.items():
+            setattr(g, k, v)
+    hi[1].loads.append(PointLoad("Live", (30, 5, -100), (0, 0, 0)))
+    if "Live" not in m.load_cases:
+        m.add_linear_static_case("Live")
+    return m
+
+
+@pytest.mark.parametrize("frame", [{}, {"releases_i": (False,) * 5 + (True,)},
+                                   {"joint_offset_i": (0.05, 0.0, 0.15), "offsets_in_analysis": True}])
+def test_a_beam_on_soil_with_rigid_ends_balances(frame):
+    """The soil's reactions were taken with the joints' displacements for those of the faces of the
+    columns, and on the rigid ends too: the supports did not add up to the load."""
+    from structstudio.results import equilibrium as eq
+    r = analyze(_on_soil(**frame))
+    assert any(f.rigid_i or f.rigid_j for f in r.am.frames)
+    for case in ("Dead", "Live"):
+        if case in r.model.load_cases:
+            e = eq.equilibrium(r, case)
+            assert e["ok"], (case, e["difference"], e["limit"])
+
+
+def _piece(**kw):
+    """A frame element 5 m along X with the rest of its properties set."""
+    from structstudio.mesh.analysis_model import FrameElement
+    v = dict(id=0, object="B1", node_i=0, node_j=1, E=25e9, G=10e9, A=0.18, As2=0.15, As3=0.15, J=4e-3, I22=1.35e-3,
+             I33=5.4e-3, mass_per_length=0.0, weight_per_length=0.0, axes=np.eye(3))
+    v.update(kw)
+    return FrameElement(**v)
+
+
+def test_the_forces_along_a_beam_on_soil_follow_from_the_end_forces():
+    """The bending moment diagram of a ground beam with rigid ends did not end at the end moment."""
+    from structstudio.engine.elements.frame import FrameFormulation
+    fe = FrameFormulation(_piece(rigid_i=0.4, rigid_j=0.3, foundation=np.array([5e5, 2e6, 8e6])),
+                          np.zeros(3), np.array([5.0, 0, 0]))
+    u = np.random.default_rng(3).normal(scale=1e-3, size=12)
+    F = fe.end_forces_local(u, [])
+    N = fe.internal_forces(u, [], np.array([fe.kin.L]))[0]
+    assert np.allclose(np.abs(N), np.abs(F[6:]), rtol=0, atol=1e-6 * np.abs(F).max())
+
+
+def test_a_piece_a_little_off_the_axis_of_its_member_has_forces_in_balance():
+    """An offset at one end only / nodes merged within the tolerance: the pieces keep the member's
+    axes, their end forces were not in line and the moments of the building did not add up; the load
+    on such a piece stays whole."""
+    from structstudio.engine.elements.frame import FrameFormulation
+    from structstudio.mesh.analysis_model import ElementLoad
+    xi, xj = np.zeros(3), np.array([0.9, 0.012, -0.02])
+    L = float(np.linalg.norm(xj))
+    q = np.array([0.0, -2e4, 0.0])
+    fe = FrameFormulation(_piece(loads=[ElementLoad("Live", "distributed", "Force", 0.0, L, q, q)]), xi, xj)
+    u = np.random.default_rng(5).normal(scale=1e-3, size=12)
+    F = fe.stiffness_global() @ u
+    assert np.allclose(F[:3] + F[6:9], 0, atol=1e-6 * np.abs(F).max())
+    assert np.allclose(F[3:6] + F[9:] + np.cross(xj, F[6:9]), 0, atol=1e-6 * np.abs(F).max())
+    P, _ = fe.load_vector_global(fe.element_loads("Live"))
+    assert P[1] + P[7] == pytest.approx(q[1] * L, rel=1e-9)
+
+
+def test_a_support_that_settles_under_a_floor_on_soil():
+    """The soil spring under a restrained joint of the floor was left out of the sum of the supports."""
+    from structstudio.model.objects import GroundDisplacement
+    from structstudio.model.properties import ShellSection
+    from structstudio.results import equilibrium as eq
+    m = Model("t", "kN m")
+    m.add_material("C", E=25e6, nu=0.2, weight_density=24)
+    m.add_shell_section(ShellSection("S", "C", thickness=0.3, model_type="ShellThick"))
+    P = [m.add_point(x, y, 0) for x, y in ((0, 0), (6, 0), (6, 5), (0, 5))]
+    P[0].restraints = (True, True, True, False, False, True)
+    P[2].restraints = (False, False, True, False, False, False)
+    m.add_load_pattern("Live", "Live")
+    P[2].ground_displacements.append(GroundDisplacement("Live", (0, 0, -0.01), (0, 0, 0)))
+    a = m.add_area([p.name for p in P], "S")
+    a.type, a.spring = "Floor", 2e4
+    if "Live" not in m.load_cases:
+        m.add_linear_static_case("Live")
+    e = eq.equilibrium(analyze(m), "Live")
+    assert e["ok"], (e["difference"], e["limit"])
+
+
+def test_a_polygon_with_a_corner_twice_or_no_area():
+    from structstudio.mesh.geometry import polygon_polar_inertia
+    sq = np.array([[0, 0, 0], [2, 0, 0], [2, 3, 0], [0, 3, 0]], float)
+    exact = 2 * 3 * (4 + 9) / 12
+    c = np.array([1, 1.5, 0.0])
+    assert polygon_polar_inertia(sq, c) == pytest.approx(exact)
+    assert polygon_polar_inertia(np.insert(sq, 2, sq[1], axis=0), c) == pytest.approx(exact)
+    assert polygon_polar_inertia(np.array([[0, 0, 0], [2, 0, 0], [1, 0, 0]], float), c) == 0.0
+
+
+def test_a_folded_element_is_meshed_again(monkeypatch):
+    """Two mesh lines a hair further apart than the merge tolerance folded an element: "non-positive
+    Jacobian" stopped the whole analysis.  Meshed again with another tolerance, and said."""
+    from structstudio import api
+    m = _full_model()
+    tol = m.options.merge_tolerance
+    real, seen = api.build_analysis_model, []
+
+    def build(model, *a, **k):
+        am = real(model, *a, **k)
+        seen.append(model.options.merge_tolerance)
+        if len(seen) == 1:  # (fold one: its third corner to the other side of the diagonal)
+            sh = am.shells[0]
+            p = [am.nodes[n].xyz for n in sh.nodes]
+            am.nodes[sh.nodes[2]].xyz = p[0] - 0.2 * (p[2] - p[0])
+            assert api._folded(am)
+        return am
+    monkeypatch.setattr(api, "build_analysis_model", build)
+    r = analyze(m)
+    assert seen[:2] == [tol, 0.5 * tol] and m.options.merge_tolerance == tol
+    assert any("merged within" in t for t in r.am.info)
+
+
+def test_a_tied_node_turns_with_the_place_it_is_tied_to():
+    """A node tied to a shell within the merge tolerance (not exactly on it): turning the whole
+    model as a rigid body leaves no force."""
+    from structstudio.engine.assembly import Assembler
+    from structstudio.mesh import build_analysis_model
+    m = _full_model()
+    am = build_analysis_model(m, None)
+    if not am.ties:
+        from structstudio.mesh.analysis_model import Tie
+        sh = am.shells[0]
+        free = next(n.id for n in am.nodes if n.id not in sh.nodes and not any(n.restraints))
+        am.nodes[free].xyz = np.mean([am.nodes[k].xyz for k in sh.nodes], axis=0)
+        am.ties.append(Tie(free, [(k, 0.25) for k in sh.nodes], sh.object))
+    t = am.ties[0]
+    am.nodes[t.node].xyz = am.nodes[t.node].xyz + np.array([4e-4, -3e-4, 0.0])
+    am.constraints = [c for c in am.constraints if not c.rigid]
+    am.bodies = []
+    for n in am.nodes:
+        n.restraints = np.zeros(6, bool)
+    dofs = Assembler(am).dofs
+    X, w = am.coords(), np.array([0.3, -0.2, 0.5])
+    U = np.hstack([np.cross(np.broadcast_to(w, X.shape), X), np.broadcast_to(w, X.shape)]).ravel()
+    red = U[np.where(dofs.reduced_of_full >= 0)[0]]
+    got = (dofs.T @ red).reshape(-1, 6)[t.node]
+    assert np.allclose(got, U.reshape(-1, 6)[t.node], atol=1e-12)
+
+
+def test_the_direction_of_a_mechanism_is_the_one_it_moves_in():
+    """A frame free to fall over sideways was told "can move freely in UX" (the frame's own plane)."""
+    with pytest.raises(Exception) as e:
+        analyze(_on_soil(held=False))
+    assert "in UY/RX" in str(e.value) and "UX" not in str(e.value)

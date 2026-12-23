@@ -637,11 +637,22 @@ class Assembler:
             if node.local_axes is not None or any(am.nodes[m].local_axes is not None for m, _ in tie.masters):
                 am.warnings.append(f"Tie of node {node.point or node.id}: joint local axes - not tied")
                 continue
-            for k in (getattr(tie, "dofs", None) or range(6)):
+            # the node may lie a little off the place it is tied to (within the merge tolerance): it turns
+            # with that place, or the forces of short stiff pieces there leave a moment out of balance
+            arm = node.xyz - sum(w * am.nodes[m].xyz for m, w in tie.masters)
+            if not 1e-9 < float(np.abs(arm).max()) < 0.1:
+                arm = None
+            only = getattr(tie, "dofs", None)
+            for k in (only or range(6)):
                 dof = 6 * tie.node + k
                 if dof in defs or node.restraints[k]:
                     continue  # already constrained (diaphragm) / a support wins
                 defs[dof] = [(6 * m + k, float(w)) for m, w in tie.masters]
+                if arm is not None and k < 3:  # u = u of the place + rotation x arm
+                    a, b = (k + 1) % 3, (k + 2) % 3
+                    for rot, r in ((3 + a, arm[b]), (3 + b, -arm[a])):
+                        if r and (only is None or rot in only) and am.active_dofs[rot]:
+                            defs[dof] += [(6 * m + rot, float(w * r)) for m, w in tie.masters]
         up: Dict[int, int] = {}  # node -> the column its slab rigid zone hangs it on
         for body in getattr(am, "bodies", []):
             xm = am.nodes[body.master].xyz

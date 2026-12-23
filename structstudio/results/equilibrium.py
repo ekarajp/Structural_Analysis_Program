@@ -116,7 +116,7 @@ def _applied_pattern(asm, pattern: str) -> Tuple[np.ndarray, float, float]:
             F += f
             M += m
         Fg = k.axes.T @ F
-        Mg = k.axes.T @ M + np.cross(fe.xj + fe.el.offset_j, Fg)
+        Mg = k.axes.T @ M + np.cross(fe.xj + fe.offset_j, Fg)
         tot[:3] += Fg
         tot[3:] += Mg
         fs += float(np.abs(Fg).sum())

@@ -71,7 +71,7 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
                      + ("" if o.fine_mesh_signature == mesh_signature(model) else
                         " - the model has changed since the check: run Check Mesh again to confirm it"))
     try:
-        am = build_analysis_model(model, mesh_options, progress=lambda f, msg: report(2 + 23 * f, msg))
+        am = _mesh(model, mesh_options, report)
     except dg.AnalysisError:
         raise
     except MemoryError as exc:
@@ -131,6 +131,51 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     res.issues = _located(model, issues + extra)
     report(100, "Analysis complete")
     return res
+
+
+def _folded(am) -> list:
+    """The shell elements whose shape is folded (a corner pushed in: no stiffness can be worked out)."""
+    import numpy as np
+    if not am.shells:
+        return []
+    P = np.array([n.xyz for n in am.nodes], float)[np.array([s.nodes for s in am.shells], int)]  # (n, 4, 3)
+    nrm = np.cross(P[:, 2] - P[:, 0], P[:, 3] - P[:, 1])
+    bad = np.zeros(len(P), bool)
+    g = 1.0 / 3.0 ** 0.5
+    for xi, eta in ((-g, -g), (g, -g), (g, g), (-g, g)):
+        a = 0.25 * ((1 - eta) * (P[:, 1] - P[:, 0]) + (1 + eta) * (P[:, 2] - P[:, 3]))
+        b = 0.25 * ((1 - xi) * (P[:, 3] - P[:, 0]) + (1 + xi) * (P[:, 2] - P[:, 1]))
+        bad |= np.einsum("ij,ij->i", np.cross(a, b), nrm) <= 0.0
+    return [am.shells[k] for k in np.where(bad)[0]]
+
+
+def _mesh(model, mesh_options, report):
+    """The analysis model.  Two mesh lines a little more than the merge tolerance apart (a beam and its
+    real axis, the face of a column and a skew beam) can fold an element between them, and the
+    analysis stopped ("non-positive Jacobian"): meshed again with another tolerance (a smaller one first: it moves nothing), and said."""
+    def build(note=""):
+        return build_analysis_model(model, mesh_options, progress=lambda f, msg: report(2 + 23 * f, msg + note))
+    am = build()
+    folded = _folded(am)
+    if not folded:
+        return am
+    o = model.options
+    tol, first = o.merge_tolerance, am
+    try:
+        for k in (0.5, 0.2, 0.1, 0.05, 2.0, 3.0, 5.0):
+            o.merge_tolerance = k * tol
+            try:
+                am = build(f" (merge tolerance {k:g} times)")
+            except (ModelError, ValueError):
+                continue
+            if not _folded(am):
+                am.info.append(f"Mesh of {folded[0].object}: two lines almost on each other there - joints and lines "
+                               f"merged within {k * tol:.4g} {model.units.label('length')} instead of {tol:.4g} "
+                               "(Options > Tolerances)")
+                return am
+    finally:
+        o.merge_tolerance = tol
+    return first
 
 
 # A note in the analysis log from this many shell elements: what makes the model large

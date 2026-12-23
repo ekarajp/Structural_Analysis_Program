@@ -2462,7 +2462,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         if not st:
             return QtWidgets.QMessageBox.information(self, "Divide Frames", "Nothing to divide: no point was found "
                                                      "inside the selected frames.")
-        created = self._try("Divide Frames", lambda: divide_frames_at(self.doc, st)) or []
+        created = self._try("Divide Frames", lambda: divide_frames_at(self.doc, st))
+        if created is None:
+            return
         self.state.set_selection(created)
         self._info(f"Divide Frames: {len(st)} frame(s) divided into {len(created)} piece(s)")
 
