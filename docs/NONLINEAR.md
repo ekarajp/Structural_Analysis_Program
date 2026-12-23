@@ -86,7 +86,7 @@ Phase 5 targets this gap.
 | Strength-drop handling | event-to-event + unloading methods | user scripts | vertical drops released at fixed displacement (static), regularised drops in time history (see §4) |
 | Pushover: load / displacement / mode / acceleration | yes | yes (scripts) | yes |
 | Direct-integration NLTH, HHT, Rayleigh | yes | yes | yes |
-| FNA (fast nonlinear analysis) | yes | no | yes (links nonlinear, frames linear, as CSI) |
+| FNA (fast nonlinear analysis) | yes | no | yes (links and frame hinges nonlinear) |
 | Large displacements (corotational) | yes | yes | yes, matches OpenSees `Corotational` (shells stay small-displacement) |
 | Linear modal TH (exact) | yes | no (scripts) | yes |
 | IDA, fragility, target displacement | no | scripts | built in (`seismic/`) |
@@ -123,9 +123,10 @@ Phase 5 targets this gap.
   eigenvectors is `max_modes` of the modal case (12 without one); one Ritz
   vector per nonlinear link DOF and per ground direction is added.  Damping
   is modal (constant ratio, or the Rayleigh coefficients converted per vector;
-  ratios are limited to 0.999).  Frame hinges and fiber members are linear in
-  FNA.  An FNA case can only continue from another FNA case, so gravity is
-  applied as a ramped load in the case, as in CSI.  Link deformation / force
+  ratios are limited to 0.999).  Frame hinges are nonlinear in
+  FNA unless Analyze > Analysis Model for Nonlinear Hinges says linear; with
+  them an FNA case can start from a nonlinear gravity case.  Without hinges an
+  FNA case can only continue from another FNA case.  Link deformation / force
   histories are in `history["links"]`.
 * **Fiber P-M2-M3 hinges.**  A PMM hinge turns the member into a force-based
   element with HingeRadau integration: the fiber section over the hinge length

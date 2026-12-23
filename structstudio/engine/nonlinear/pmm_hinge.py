@@ -52,9 +52,31 @@ class Surface:
         key = np.round(np.hstack([A / b[:, None]]), 10)
         _u, keep = np.unique(key, axis=0, return_index=True)
         self.A, self.b = A[np.sort(keep)], b[np.sort(keep)]
+        self._corners = sub[hull.vertices]
         raw = np.asarray(points_si, float).reshape(-1, 3)
         self.pushed_in = [tuple(float(v) for v in raw[i]) for i in range(len(raw))
                           if float(np.max(self.A @ pts[i, idx] / self.b)) < 1.0 - 1e-9]
+
+    def polygons(self) -> List[np.ndarray]:
+        """(23 Dec 2026, to draw it) The faces, each its corners in order round it: (P, M2, M3) in SI.  A curve in one plane:
+        one polygon."""
+        V, idx = getattr(self, "_corners", np.zeros((0, 1))), [COMP.index(c) for c in self.dims]
+        out = []
+        for a, b in (zip(self.A, self.b) if len(idx) == 3 else ((None, None),) if len(idx) == 2 else ()):
+            on = V if a is None else V[np.abs(V @ a / b - 1.0) < 1e-7]
+            if len(on) < 3:
+                continue
+            c = on - on.mean(axis=0)
+            if a is None:
+                x, y = c[:, 0], c[:, 1]
+            else:
+                e1 = c[int(np.argmax((c * c).sum(axis=1)))]
+                e2 = np.cross(a, e1)
+                x, y = c @ e1 / np.linalg.norm(e1), c @ e2 / np.linalg.norm(e2)
+            full = np.zeros((len(on), 3))
+            full[:, idx] = on[np.argsort(np.arctan2(y, x))]
+            out.append(full * self.ref)
+        return out
 
     def gauge(self, z: np.ndarray) -> float:
         return float(np.max(self.A @ z / self.b))
@@ -63,6 +85,22 @@ class Surface:
         """Distance (normalised) from the origin to the surface along ``direction``."""
         g = self.gauge(direction)
         return 1.0 / g if g > 0 else math.inf
+
+
+CIRCLE = 36  # (the corners a circular surface is made of: 0.4 % inside the circle halfway between two)
+
+
+def user_points(curves, symmetry: str = "", scale: Sequence[float] = (1.0, 1.0, 1.0)) -> List[Tuple[float, float, float]]:
+    """The points (P, M2, M3) of a typed surface: times the scale factors of P, M2, M3; ``symmetry`` "double" - the curves
+    of the quadrant +M2, +M3 stand for all four; "circular" - each curve turned about the P axis (M = |M2, M3|)."""
+    sf = [float(v) for v in scale]
+    pts = [(float(a) * sf[0], float(b) * sf[1], float(c) * sf[2]) for cv in curves for a, b, c in cv]
+    if symmetry == "double":
+        pts = [(a, s2 * abs(b), s3 * abs(c)) for a, b, c in pts for s2 in (1.0, -1.0) for s3 in (1.0, -1.0)]
+    elif symmetry == "circular":
+        pts = [(a, math.hypot(b, c) * math.cos(t), math.hypot(b, c) * math.sin(t)) for a, b, c in pts
+               for t in (2.0 * math.pi * k / CIRCLE for k in range(CIRCLE))]
+    return sorted(set(pts))
 
 
 # ------------------------------------------------------------------ surfaces by formula
@@ -338,9 +376,10 @@ class CoupledHinge:
 
     def __init__(self, dims: Sequence[str], end: str, surface: Surface, curves: Sequence[dict], kh: Sequence[float],
                  name: str = "", axial_hardening: bool = True, residual: float = 0.0, fixed_angle: Optional[float] = None,
-                 label: str = "", drop_after_e: bool = True, by_rotation: bool = False, symmetric: bool = False,
+                 label: str = "", drop_after_e: bool = True, by_rotation: bool = False, symmetric=False,
                  names: Sequence[str] = ("B", "C", "D", "E"), P: float = 0.0):
-        """``symmetric``: the curves given from 0 to 90 degrees stand for all four quadrants; ``names`` of the curves'
+        """``symmetric``: True - the curves given from 0 to 90 degrees stand for all four quadrants, "circular" - those of the
+        first angle for every angle; ``names`` of the curves'
         points; ``P``: the axial force (tension +) an M2-M3 hinge's surface is cut at."""
         self.dims = tuple(dims)
         self.dof = label or "-".join(self.dims)
@@ -394,7 +433,8 @@ class CoupledHinge:
         m2 = float(q[self.dims.index("M2")]) if "M2" in self.dims else 0.0
         m3 = float(q[self.dims.index("M3")]) if "M3" in self.dims else 0.0
         th = self.fixed_angle if self.fixed_angle is not None else math.degrees(math.atan2(m3, m2)) % 360.0
-        fold = min(th % 180.0, 180.0 - th % 180.0) if self.symmetric else th
+        fold = float(self.curves[0]["angle"]) if self.symmetric == "circular" else \
+            min(th % 180.0, 180.0 - th % 180.0) if self.symmetric else th
         pts, acc = interp_curve(self.shapes or self.curves, P, fold)
         if self.shapes:
             k = self.yield_rotation(th)

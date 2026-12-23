@@ -2387,6 +2387,8 @@ class Model:
             m.older_hinges += read_older_force_hinges(m)
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 17):
             m.options.hinges_in_fna = False  # (as they were analysed)
+            from .nonlinear import read_older_after_e
+            m.older_hinges += read_older_after_e(m)
             if any(f.hinges for f in m.frames.values()) and any(
                     isinstance(c, TimeHistoryCase) and "fna" in c.method.lower() for c in m.load_cases.values()):
                 m.older_hinges.append("Frame hinges are linear in the FNA cases of this file: Analyze > Analysis Model for "

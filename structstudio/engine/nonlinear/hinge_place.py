@@ -354,29 +354,34 @@ def generated(model, am, asm) -> List[dict]:
     return out
 
 
-def surface_sections(model, prop, frame: str) -> dict:
-    """(22 Dec 2026) Sections of the interaction surface the analysis builds for ``prop`` on ``frame``: {"P-M3" / "P-M2":
-    [(M, P)], "M2-M3" (P = 0): [(M2, M3)]} (SI, P tension +), a closed curve each."""
+def member_surface(model, prop, frame: str):
+    """(23 Dec 2026) The interaction surface (pmm_hinge.Surface) the analysis builds for ``prop`` on ``frame``."""
     import copy
     import dataclasses
-    import math
     from ...mesh.mesher import build_analysis_model
     from ...model.nonlinear import FrameHingeAssignment
     from ..solvers import Engine
-    from . import pmm_hinge as PH
     from .builder import NonlinearBuilder
     if not frame:
         raise ValueError("Draw a member to see its surface")
     m = copy.copy(model)
     q = dataclasses.replace(prop, table={}, pm_curves=[], points=[(0.0, 1.0), (0.01, 1.0)], curve_kind="",
-                            use_yield_deformation=False, par={})
+                            use_yield_deformation=False, par={k: v for k, v in (prop.par or {}).items() if k.startswith("surf_")})
     m.hinge_properties = dict(model.hinge_properties, **{q.name: q})
     m.frames = dict(model.frames)
     m.frames[frame] = fr = dataclasses.replace(model.frames[frame], hinges=[FrameHingeAssignment(q.name, 0.0)])
     am = build_analysis_model(m)
     asm = Engine(m, am).asm
     t = targets(m, am, frame)[0]
-    s = NonlinearBuilder(m, am, asm).coupled_hinge(q, asm.frames[t["element"]], t["end"], fr).surface
+    return NonlinearBuilder(m, am, asm).coupled_hinge(q, asm.frames[t["element"]], t["end"], fr).surface
+
+
+def surface_sections(model, prop, frame: str, surface=None) -> dict:
+    """(22 Dec 2026) Sections of the interaction surface the analysis builds for ``prop`` on ``frame``: {"P-M3" / "P-M2":
+    [(M, P)], "M2-M3" (P = 0): [(M2, M3)]} (SI, P tension +), a closed curve each."""
+    import math
+    from . import pmm_hinge as PH
+    s = surface if surface is not None else member_surface(model, prop, frame)
     out = {}
     for what, a, b in (("P-M3", "M3", "P"), ("P-M2", "M2", "P"), ("M2-M3", "M2", "M3")):
         if a not in s.dims or b not in s.dims:

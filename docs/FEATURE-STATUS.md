@@ -2,7 +2,7 @@
 
 Written by `scripts/feature_status.py` from the menus of the program itself (an empty model open). The same list is in the program: Help > Feature Status.
 
-Commands: 566 - available 346, by context 2, planned 218
+Commands: 566 - available 347, by context 2, planned 217
 
 - **Available**: works in this build.
 - **By context**: there, but off until there is something for it (counted with an empty model open: Undo and Redo).
@@ -30,7 +30,7 @@ Commands: 566 - available 346, by context 2, planned 218
 
 - Keyword text files of versions 6-7 (.s2k) - read by the beta reader: every model it gives carries the warning "imported with the beta reader - please check the model". Reached by: File > Import > ETABS / SAP2000 / SAFE Model (.e2k .$et .edb .s2k .$2k .sdb .f2k .fdb)...
 
-## Planned (218)
+## Planned (217)
 
 - File > Import > AutoCAD Architectural Grids (.dxf .dwg)...
 - File > Import > AutoCAD Floor Plan (.dxf .dwg)...
@@ -121,7 +121,6 @@ Commands: 566 - available 346, by context 2, planned 218
 - Analyze > Cracking Analysis Options...
 - Analyze > Model Alive
 - Analyze > Modify Undeformed Geometry...
-- Analyze > Analysis Model for Nonlinear Hinges
 - Display > Force/Stress Diagrams > Diaphragm Forces...
 - Display > Force/Stress Diagrams > Soil Pressure...
 - Display > Energy/Virtual Work Diagram...
@@ -256,7 +255,7 @@ Commands: 566 - available 346, by context 2, planned 218
 - Edit > Undo  `Ctrl+Z`
 - Edit > Redo  `Ctrl+Y`
 
-## Available (346)
+## Available (347)
 
 - File > New Model...  `Ctrl+N`
 - File > Open...  `Ctrl+O`
@@ -531,6 +530,7 @@ Commands: 566 - available 346, by context 2, planned 218
 - Analyze > Last Analysis Problems...
 - Analyze > Equilibrium Check...
 - Analyze > Lock Model
+- Analyze > Analysis Model for Nonlinear Hinges...
 - Display > Undeformed Shape  `F4`
 - Display > Show Analysis Mesh
 - Display > Deformed Shape...  `F6`

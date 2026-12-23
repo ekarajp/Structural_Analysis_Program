@@ -503,6 +503,19 @@ def read_older_force_hinges(model) -> List[str]:
             + (" ..." if len(bad) > 6 else "")]
 
 
+def read_older_after_e(model) -> List[str]:
+    """A file of before schema 2.17 (23 Dec 2026): its hinges that keep their force after E on a sloping last segment - held
+    flat before, extended now as the property says; to be told when it is opened."""
+    used = {h.property for f in model.frames.values() if not f.hinge_no_drop for h in f.hinges or ()}
+
+    def sloping(points):
+        return len(points or ()) > 1 and points[-1][0] > points[-2][0] and abs(points[-1][1] - points[-2][1]) > 1e-9
+    bad = [p.name for p in model.hinge_properties.values() if p.name in used and not p.drop_after_e and p.behavior != "brittle"
+           and not p.table and any(map(sloping, [p.points, p.points_neg, *(c.get("points") for c in p.pm_curves)]))]
+    return [f"After point E the last segment of the curve goes on now (before: flat) - run the analysis again: "
+            f"{', '.join(bad[:6])}" + (" ..." if len(bad) > 6 else "")] if bad else []
+
+
 @dataclass
 class FrameHingeAssignment:
     """A hinge on a frame (Assign > Frame > Hinges).  22 Dec 2026 (Codex's ETABS 21.1 check: ETABS

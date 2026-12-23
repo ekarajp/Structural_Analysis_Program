@@ -49,6 +49,12 @@ def _windows(doc):
         d.b_brittle.setChecked(True)
         return d
     yield "force controlled", brittle
+    yield "surface", lambda: HG.HingeSurfaceDialog(None, doc, next(p for p in P.values() if p.dof == "IPMM"), "C0")
+    yield "user surface", lambda: HG.UserSurfaceDialog(None, [], doc.model.units)
+    yield "curves", lambda: HG.CurvesViewDialog(None, [{"P": 0.0, "angle": 0.0, "points": [(0.0, 1.0), (0.02, 1.1)],
+                                                        "acceptance": (0.01, 0.015, 0.02)}], "circular", ["B", "C"], "R", 0,
+                                                doc.model.units)
+    yield "analysis model", lambda: HG.HingeAnalysisDialog(doc)
     yield "assign", lambda: HG.AssignHingesDialog(doc, ["C0", "C6"])
     yield "values", lambda: HG.HingeValuesDialog(None, doc, P["Concrete Beam"], ["B0"], {})
 

@@ -908,6 +908,18 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   that leaves the curve as it was says "no change ... not what governs". Edit as User-defined and Convert keep the
   member's strengths, buckling and lateral-torsional buckling in them. Tests start with the program's own style and number
   format (`main.start_look`), whatever the machine's.
+- FNA with frame hinges (23 Dec 2026; Analyze > Analysis Model for Nonlinear Hinges, `AnalysisOptions.hinges_in_fna`, files
+  before schema 2.17: linear as before): the domain of the direct integration (hinges, fiber members, P-Delta as the case
+  says), started from any load-controlled nonlinear case; basis: eigenvectors, static responses to a unit deformation of every
+  hinge and link, to the load patterns and the ground inertia, all of it kept - vectors with (almost) no mass follow their load
+  statically. Steps that do not converge are halved. Against direct integration without damping: within 1 % (tests). With
+  Rayleigh damping the two differ: the static vectors have no damping, K0-proportional damping acts in yielded hinges there.
+- Damping of direct integration with hinges: `hinge_damping` "" as each case, K0, KT or F0 K0 + (1 - F0) KT.
+- After E without a drop the last segment goes on at its slope, down to no force (single and interacting; before 23 Dec 2026:
+  flat; Hinge Overwrites "never lose strength": flat). Files before schema 2.17 with such hinges say so when opened.
+- Typed surfaces: `par["surf_symmetry"]` "double" / "circular" (36 corners) and `par["surf_sf"]` (P, M2, M3); curves:
+  `par["symmetry"]` "double" / "circular" (the first angle's for all). 3D drawings: `app/plot3d.py` (painted, no OpenGL).
+- Auto hinges of BRBs take the core's area alone (a plate too); C in compression beta omega QCE also when B is equal; Kinematic.
 - What a standard gives (23 Dec 2026, owner; `hinge_dialogs.standard_types`): New Hinge Property lists under a standard only
   the types it has values for here; torsion, fiber and the rest are User Defined (before: a typed starting curve under the
   standard's name). P, V2, V3 under ASCE 41-17 / AISC 342-22: force controlled (ASCE 41-17 Table C7-1) at the lower-bound

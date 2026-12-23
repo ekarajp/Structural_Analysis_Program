@@ -36,6 +36,7 @@ DEGRADING_SIDE = (("f0", "Energy factor f0 (yield)", 0.0, 1.0, 1.0, "1 >= f0 >= 
 POINT_NAMES = ("B", "C", "D", "E")
 from . import hinge_colours as HC
 from .fit import FitsScreen, fit_content
+from .plot3d import CURVE_VIEWS, SURFACE_VIEWS, Plot3D, view_buttons
 
 # (21 Dec 2026, QA H04) one colour table for the model window, the tables and the graphs
 PERF_COLOURS = {v: QtGui.QColor(*c) for _lab, v, c in HC.PERFORMANCE if v}
@@ -3290,23 +3291,39 @@ class HingeSurfaceDialog(FitsScreen, QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle("Interaction Surface" + (f" - {frame}" if frame and p.pm_surface != "User" else ""))
         v = QtWidgets.QVBoxLayout(self)
-        row = QtWidgets.QHBoxLayout()
-        v.addLayout(row)
+        grid = QtWidgets.QGridLayout()
+        v.addLayout(grid, 1)
         self.plots = {}
-        for what in ("P-M3", "P-M2", "M2-M3"):
-            g = self.plots[what] = XYPlot(min_size=(270, 260))
-            row.addWidget(g)
+        col = QtWidgets.QVBoxLayout()
+        self.solid = Plot3D(min_size=(300, 230), views=SURFACE_VIEWS)
+        col.addWidget(self.solid, 1)
+        col.addLayout(view_buttons(self.solid))
+        grid.addLayout(col, 0, 0)
+        for k, what in enumerate(("P-M3", "P-M2", "M2-M3"), 1):
+            g = self.plots[what] = XYPlot(min_size=(280, 220))
+            grid.addWidget(g, k // 2, k % 2)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
         try:
-            from ..engine.nonlinear.hinge_place import surface_sections
-            got = surface_sections(doc.model, p, frame)
+            from ..engine.nonlinear.hinge_place import member_surface, surface_sections
+            s = member_surface(doc.model, p, frame)
+            got = surface_sections(doc.model, p, frame, s)
         except Exception as exc:  # noqa: BLE001 (what it lacks)
             for g in self.plots.values():
                 g.set_data([], message=str(exc))
+            self.solid.set_data(message=str(exc))
             return
+        draw_solid(self.solid, s, doc.model.units)
         draw_sections(self.plots, got, doc.model.units)
+
+
+def draw_solid(plot, surface, units, lines=()):
+    """An interaction surface (pmm_hinge.Surface, SI) in a Plot3D: M2, M3 and P upwards, tension +."""
+    du = _du() or units
+    kF, kM = 1.0 / du.factor("force"), 1.0 / du.factor("moment")
+    faces = [f[:, [1, 2, 0]] * (kM, kM, kF) for f in surface.polygons()]
+    plot.set_data(faces, lines, axes=("M2", "M3", "P"), message="" if faces else "One component: no surface to draw")
 
 
 def draw_sections(plots, got, units):
@@ -3518,6 +3535,9 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.sym = QtWidgets.QCheckBox("Doubly symmetric")
         self.sym.setToolTip("Curves from 0 to 90 deg stand for all four quadrants")
         self.sym.setChecked((p.par or {}).get("symmetry") == "double")
+        self.circ = QtWidgets.QCheckBox("Circular")
+        self.circ.setToolTip("The curves of the first angle stand for every angle")
+        self.circ.setChecked((p.par or {}).get("symmetry") == "circular")
         self.extra = {}
         for n, tip in (("BC", "A point between B and C"), ("CD", "A point between C and D")):
             self.extra[n] = QtWidgets.QCheckBox(f"Point {n}")
@@ -3532,7 +3552,8 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         tl.addWidget(self.crel, 1, 2)
         tl.addWidget(self.curve_of, 1, 3)
         tl.addWidget(self.use_yd, 2, 0, 1, 3)
-        tl.addWidget(self.sym, 3, 0, 1, 3)
+        tl.addWidget(self.sym, 3, 0, 1, 2)
+        tl.addWidget(self.circ, 3, 2, 1, 2)
         tl.addWidget(self.extra["BC"], 4, 0)
         tl.addWidget(self.extra["CD"], 4, 1, 1, 2)
         tl.addWidget(self.pfix_label, 5, 0)
@@ -3545,8 +3566,14 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         copy_btn = QtWidgets.QPushButton("Copy to All")
         copy_btn.setAutoDefault(False)
         copy_btn.clicked.connect(self.copy_all)
-        cl.addWidget(copy_btn, 2, 2)
-        self._typed_only += [self.pick, copy_btn]
+        view_btn = QtWidgets.QPushButton("3D View...")
+        view_btn.setAutoDefault(False)
+        view_btn.clicked.connect(self.show_curves)
+        cr = QtWidgets.QHBoxLayout()
+        cr.addWidget(copy_btn)
+        cr.addWidget(view_btn)
+        cl.addLayout(cr, 2, 2)
+        self._typed_only += [self.pick, copy_btn, view_btn]
         self.tab = QtWidgets.QTableWidget(4, 2)
         self.tab.setHorizontalHeaderLabels(["M / My", "Rotation / SF"])
         self.tab.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
@@ -3576,6 +3603,9 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
         self.user_surface = [list(map(tuple, cv)) for cv in p.pm_user_surface]
+        self.surf_sym = str((p.par or {}).get("surf_symmetry") or "")
+        self.surf_sf = tuple(float(v) for v in (p.par or {}).get("surf_sf") or (1.0, 1.0, 1.0))
+        self._every_angle = []  # (the curves of all angles, while Circular is ticked)
         self.curves = [dict(c, points=[tuple(x) for x in c["points"]]) for c in p.pm_curves]
         if not self.curves:
             self.curves = [{"P": 0.0, "angle": self._default_angle(), "points": list(p.points or USER_START["points"]),
@@ -3592,6 +3622,8 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.from_member.toggled.connect(self._shown)
         self.ctype.currentIndexChanged.connect(self._shown)
         self.use_yd.toggled.connect(self._shown)
+        self.sym.toggled.connect(lambda on: on and self.circ.setChecked(False))
+        self.circ.toggled.connect(self._circular)
         for w in self.extra.values():
             w.toggled.connect(self._points)
         self.table = dict(self.p.table or {})  # (as the window stands)
@@ -3610,7 +3642,18 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
             "Section plastic"
         q_.pm_strengths = tuple(w.value() for w in self.st)
         q_.pm_user_surface = [list(cv) for cv in self.user_surface]
+        q_.par = self._surface_par(q_.par)
         return q_
+
+    def _surface_par(self, par) -> dict:
+        """``par`` with the symmetry and the scale factors of the typed surface."""
+        out = {k: v for k, v in (par or {}).items() if not k.startswith("surf_")}
+        if self.surf.currentData() == "User":
+            if self.surf_sym:
+                out["surf_symmetry"] = self.surf_sym
+            if tuple(self.surf_sf) != (1.0, 1.0, 1.0):
+                out["surf_sf"] = list(self.surf_sf)
+        return out
 
     def _fit(self):
         w, h = (640, 0) if self.b_brittle.isChecked() else (860, 0) if self.rot.currentData() else (820, 520)
@@ -3631,6 +3674,33 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self._had = new
         self._show_curve()
 
+    def _circular(self, on: bool):
+        """Circular ticked: the curves of the first angle only; unticked: the others back."""
+        if on:
+            self.sym.setChecked(False)
+            self._read_curve()
+            a0 = min(float(c["angle"]) for c in self.curves)
+            self._every_angle = [c for c in self.curves if float(c["angle"]) != a0]
+            self.curves = [c for c in self.curves if float(c["angle"]) == a0]
+        else:
+            n = len(self.curves[0]["points"])
+            have = {float(c["P"]) for c in self.curves}
+            if {float(c["P"]) for c in self._every_angle} == have and all(len(c["points"]) == n for c in self._every_angle):
+                self.curves = sorted(self.curves + self._every_angle, key=lambda c: (float(c["P"]), float(c["angle"])))
+            self._every_angle = []
+        self._fill_grid()
+        self._shown()
+
+    def symmetry(self) -> str:
+        return "double" if self.sym.isChecked() else "circular" if self.circ.isChecked() else ""
+
+    def show_curves(self):
+        """The moment - rotation curves in space."""
+        self._read_curve()
+        CurvesViewDialog(self, self.curves, self.symmetry() if not self.sym.isHidden() else "", self._names(),
+                         "Curvature / SF" if self.ctype.currentData() else "Rotation / SF", self.pick.currentData() or 0,
+                         self.doc.model.units).exec()
+
     def _default_angle(self):
         return {"P-M2": 0.0, "P-M3": 90.0}.get(self.p.dof.upper(), 0.0)
 
@@ -3643,7 +3713,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         for w in self.st:
             w.computed(not (need and self.typed.isChecked()), "from member" if need else "not used")
         dof = self.p.dof.upper()
-        self.a_edit.setEnabled(dof in ("M2-M3", "IPMM"))
+        self.a_edit.setEnabled(dof in ("M2-M3", "IPMM") and not self.circ.isChecked())
         self.p_edit.setEnabled(dof != "M2-M3")
         msg = ""
         if code == "ASCE 41-13 Eq 9-4" and dof not in ("P-M2", "P-M3"):
@@ -3670,7 +3740,8 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         for w in (self.clen_label, self.clen, self.crel):
             w.setVisible(cur)
         self.use_yd.setVisible(not cur and self.material != "concrete")
-        self.sym.setVisible(dof in ("M2-M3", "IPMM"))
+        for w in (self.sym, self.circ):
+            w.setVisible(dof in ("M2-M3", "IPMM"))
         for w in (self.pfix_label, self.pfix):
             w.setVisible(dof == "M2-M3")
         self.dsf_label.setText("Curvature SF" if cur else "Rotation SF")
@@ -3815,9 +3886,9 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
 
     # ---- the user surface
     def edit_user(self):
-        d = UserSurfaceDialog(self, self.user_surface, self.doc.model.units)
+        d = UserSurfaceDialog(self, self.user_surface, self.doc.model.units, self.surf_sym, self.surf_sf)
         if d.exec() == QtWidgets.QDialog.Accepted:
-            self.user_surface = d.curves
+            self.user_surface, self.surf_sym, self.surf_sf = d.curves, d.symmetry, d.scale
 
     def check_surface(self):
         """Check the surface as the analysis will build it (for the user surface: convex, around the origin)."""
@@ -3828,7 +3899,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
             QtWidgets.QMessageBox.information(self, "Check Surface", "A formula surface: made for each member "
                                               "when the analysis is built (no check needed here).")
             return
-        pts = [pt for cv in self.user_surface for pt in cv]
+        pts = PH.user_points(self.user_surface, self.surf_sym, self.surf_sf)
         if len(pts) < 4:
             QtWidgets.QMessageBox.warning(self, "Check Surface", "Give the surface's curves first (User Surface...).")
             return
@@ -3892,7 +3963,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
             names = self._names()
             p.point_labels = names if names != list(POINT_NAMES) else None
             par = dict(p.par or {})
-            for k, v in (("symmetry", "double" if self.sym.isChecked() else ""), ("P_fixed", self.pfix.value()
+            for k, v in (("symmetry", self.symmetry()), ("P_fixed", self.pfix.value()
                                                                                     if p.dof.upper() == "M2-M3" else 0.0)):
                 par.pop(k, None)
                 if v:
@@ -3902,6 +3973,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
             self.surf.currentData() == "Section plastic"  # (the member's own section always)
         p.pm_strengths = tuple(w.value() for w in self.st)
         p.pm_user_surface = [list(cv) for cv in self.user_surface]
+        p.par = self._surface_par(p.par)
         p.pm_curves = [dict(c) for c in self.curves]
         p.pm_axial_hardening = self.axial_h.isChecked()
         p.deformation_sf = self.dsf.value()
@@ -4509,7 +4581,7 @@ class UserSurfaceDialog(FitsScreen, QtWidgets.QDialog):
     points, ordered from the most compressive P to the most tensile (tension +); all curves with as many
     points and the same first and last points."""
 
-    def __init__(self, parent, curves, units):
+    def __init__(self, parent, curves, units, symmetry: str = "", scale=(1.0, 1.0, 1.0)):
         super().__init__(parent)
         self.setWindowTitle("User Interaction Surface")
         fu, mu = units.label("force"), units.label("moment")
@@ -4534,6 +4606,28 @@ class UserSurfaceDialog(FitsScreen, QtWidgets.QDialog):
         top.addWidget(rb)
         top.addStretch(1)
         v.addLayout(top)
+        # (23 Dec 2026) what the curves stand for, and what multiplies them
+        row = QtWidgets.QHBoxLayout()
+        self.sym = QtWidgets.QComboBox()
+        for text, code in (("No symmetry", ""), ("Doubly symmetric", "double"), ("Circular", "circular")):
+            self.sym.addItem(text, code)
+        self.sym.setCurrentIndex(max(self.sym.findData(symmetry), 0))
+        self.sym.setToolTip("Doubly symmetric: the curves of +M2, +M3 stand for the four quadrants. Circular: one curve, "
+                            "turned about P")
+        row.addWidget(QtWidgets.QLabel("Symmetry"))
+        row.addWidget(self.sym)
+        row.addWidget(QtWidgets.QLabel("Scale factors"))
+        self.sf = []
+        for lab, val in zip(("P", "M2", "M3"), scale):
+            w = _dspin(1e-9, 1e15, 6, f"Multiplies every {lab}", width=90)
+            w.setValue(float(val))
+            w.valueChanged.connect(self._draw)
+            row.addWidget(QtWidgets.QLabel(lab))
+            row.addWidget(w)
+            self.sf.append(w)
+        row.addStretch(1)
+        self.sym.currentIndexChanged.connect(self._draw)
+        v.addLayout(row)
         self.tab = QtWidgets.QTableWidget(0, 4)
         self.tab.setHorizontalHeaderLabels(["Curve", f"P [{fu}]", f"M2 [{mu}]", f"M3 [{mu}]"])
         self.tab.verticalHeader().setDefaultSectionSize(20)
@@ -4546,7 +4640,16 @@ class UserSurfaceDialog(FitsScreen, QtWidgets.QDialog):
         self.plots = {k: XYPlot(min_size=(230, 150)) for k in ("P-M3", "P-M2", "M2-M3")}
         for g in self.plots.values():
             side.addWidget(g)
-        body.addLayout(side)
+        flat, solid = QtWidgets.QWidget(), QtWidgets.QWidget()
+        flat.setLayout(side)
+        sl = QtWidgets.QVBoxLayout(solid)
+        self.solid = Plot3D(min_size=(300, 260), views=SURFACE_VIEWS)
+        sl.addWidget(self.solid, 1)
+        sl.addLayout(view_buttons(self.solid))
+        tabs = QtWidgets.QTabWidget()
+        tabs.addTab(solid, "3D")
+        tabs.addTab(flat, "Curves")
+        body.addWidget(tabs, 1)
         v.addLayout(body)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
@@ -4554,8 +4657,9 @@ class UserSurfaceDialog(FitsScreen, QtWidgets.QDialog):
         v.addWidget(bb)
         self._fill(curves)
         self.tab.itemChanged.connect(self._draw)
+        self.tab.currentCellChanged.connect(self._draw)
         self._draw()
-        self.resize(700, 540)
+        self.resize(760, 560)
 
     def _draw(self, *_):
         """The points in the three planes, a line for each curve."""
@@ -4572,6 +4676,23 @@ class UserSurfaceDialog(FitsScreen, QtWidgets.QDialog):
                 "M2-M3": (1, 2, kM, kM, f"M2 ({mu})", f"M3 ({mu})")}.items():
             self.plots[what].set_data([([p_[a] * ka for p_ in cv], [p_[b_] * kb for p_ in cv], QtGui.QColor(30, 90, 200), "")
                                        for cv in curves], xl, yl, title=what)
+        # the surface the analysis makes of them, and the typed curves on it (the one of the row picked: red)
+        import numpy as np
+        from ..engine.nonlinear import pmm_hinge as PH
+        sf, U = [w.value() for w in self.sf], self.units
+        F, M = U.factor("force"), U.factor("moment")
+        arr = np.array(PH.user_points(curves, self.sym.currentData(), sf), float) * (F, M, M)
+        dims = tuple(c for k, c in enumerate(PH.COMP) if len(arr) and np.ptp(arr[:, k]) > 0)
+        now = self.tab.item(self.tab.currentRow(), 0)
+        k3 = (1.0 / du.factor("moment"), 1.0 / du.factor("moment"), 1.0 / du.factor("force"))
+        lines = [([(b * sf[1] * M * k3[0], c * sf[2] * M * k3[1], a * sf[0] * F * k3[2]) for a, b, c in cv],
+                  "#c62828" if now is not None and now.text() == str(n + 1) else "#0d47a1",
+                  2.5 if now is not None and now.text() == str(n + 1) else 1.5) for n, cv in enumerate(curves)]
+        try:
+            s = PH.Surface(arr, tuple(float(np.abs(arr[:, k]).max()) or 1.0 for k in range(3)), dims, "User")
+            draw_solid(self.solid, s, U, lines)
+        except Exception:  # noqa: BLE001 (not a closed surface yet: the curves alone)
+            self.solid.set_data((), lines, axes=("M2", "M3", "P"))
 
     def _fill(self, curves):
         rows = [(k, pt) for k, cv in enumerate(curves) for pt in cv]
@@ -4616,7 +4737,77 @@ class UserSurfaceDialog(FitsScreen, QtWidgets.QDialog):
         except ValueError:
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), "Type numbers.")
             return
+        self.symmetry, self.scale = self.sym.currentData(), tuple(w.value() for w in self.sf)
         super().accept()
+
+
+class CurvesViewDialog(FitsScreen, QtWidgets.QDialog):
+    """(23 Dec 2026, ETABS's 3D view of the moment - rotation curves; own layout) The curves of an interacting hinge at one
+    axial force: R2, R3 on the floor, M / My upwards."""
+
+    def __init__(self, parent, curves, symmetry: str, names, xlabel: str, current: int, units):
+        super().__init__(parent)
+        self.setWindowTitle("Moment - Rotation Curves")
+        self.curves, self.symmetry_, self.names, self.xlabel, self.current = curves, symmetry, list(names), xlabel, current
+        v = QtWidgets.QVBoxLayout(self)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel(f"P [{units.label('force')}]"))
+        self.P = QtWidgets.QComboBox()
+        for x in sorted({float(c["P"]) for c in curves}):
+            self.P.addItem(_num(x), x)
+        self.P.setCurrentIndex(max(self.P.findData(float(curves[current]["P"])), 0))
+        row.addWidget(self.P)
+        self.show_now = QtWidgets.QCheckBox("Current curve")
+        self.show_acc = QtWidgets.QCheckBox("IO / LS / CP")
+        self.show_web = QtWidgets.QCheckBox("Lines through B, C, D, E")
+        self.thick = QtWidgets.QCheckBox("Thick lines")
+        for w in (self.show_now, self.show_acc, self.show_web, self.thick):
+            w.setChecked(w is not self.thick)
+            w.toggled.connect(self.draw)
+            row.addWidget(w)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.plot = Plot3D(min_size=(440, 330), views=CURVE_VIEWS)
+        v.addWidget(self.plot, 1)
+        v.addLayout(view_buttons(self.plot))
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.P.currentIndexChanged.connect(self.draw)
+        self.draw()
+        self.resize(640, 560)
+
+    def all_curves(self, P: float) -> List[Tuple[float, dict]]:
+        """[(angle, curve)] at ``P``, in order round: with the symmetry, those that the given ones stand for too."""
+        at = {float(c["angle"]) % 360.0: c for c in self.curves if float(c["P"]) == P}
+        if self.symmetry_ == "circular":
+            c = at[min(at)]
+            return [(15.0 * k, c) for k in range(24)]
+        if self.symmetry_ == "double":
+            at = {round(x % 360.0, 6): c for a, c in at.items() for x in (a, 180.0 - a, 180.0 + a, 360.0 - a)}
+        return sorted(at.items(), key=lambda kv: kv[0])
+
+    def draw(self, *_):
+        P, w = self.P.currentData(), 3.0 if self.thick.isChecked() else 1.5
+        now = self.curves[self.current]
+        lines, marks, webs = [], [], {}
+        for a, c in self.all_curves(P):
+            ca, sa = math.cos(math.radians(a)), math.sin(math.radians(a))
+            pts = [(0.0, 0.0, 0.0)] + [(float(r) * ca, float(r) * sa, float(f)) for r, f in c["points"]]
+            on = self.show_now.isChecked() and c is now and abs(a - float(c["angle"]) % 360.0) < 1e-6
+            lines.append((pts, "#c62828" if on else "#1e5ac8", w + 1.5 if on else w))
+            for k, q in enumerate(pts[1:]):
+                webs.setdefault(k, []).append(q)
+            if self.show_acc.isChecked() and c.get("acceptance"):
+                xs, ys = [0.0] + [float(r) for r, _f in c["points"]], [0.0] + [float(f) for _r, f in c["points"]]
+                for x, lab, col in zip(c["acceptance"], ("IO", "LS", "CP"),
+                                       (PERF_COLOURS["<IO"], PERF_COLOURS["IO to LS"], PERF_COLOURS["LS to CP"])):
+                    marks.append(((x * ca, x * sa, _interp(xs[1:], ys[1:], x)), lab if on else "", col))
+        if self.show_web.isChecked():
+            for q in webs.values():
+                if len(q) > 1:
+                    lines.append((q + q[:1] if len(q) > 2 else q, "#9e9e9e", 1.0))
+        self.plot.set_data((), lines, marks, axes=("R2", "R3", "M / My"))
 
 
 class HingeDefaultsDialog(FitsScreen, QtWidgets.QDialog):

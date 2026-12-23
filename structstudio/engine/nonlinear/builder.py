@@ -40,6 +40,33 @@ def grid_fibers(polys, n: int):
     return ys[ok], zs[ok], np.full(int(ok.sum()), dy * dz)
 
 
+def last_slope(points) -> float:
+    """The slope of a curve's last segment (deformation, force); 0 for a vertical one or a single point."""
+    if len(points) < 2:
+        return 0.0
+    (d0, f0), (d1, f1) = points[-2], points[-1]
+    return (f1 - f0) / (d1 - d0) if d1 - d0 > 1e-12 * max(abs(d1), 1e-12) else 0.0
+
+
+def beyond_e(points):
+    """(23 Dec 2026) What a curve does after E when it does not drop: its last segment extended.  (the points - with the
+    one where a falling segment comes to no force -, the slope of a rising one from the last point on)."""
+    points, k = [(float(d), abs(float(f))) for d, f in points], 0.0
+    k = last_slope(points)
+    if k < 0.0 and points[-1][1] > 0.0:
+        return points + [(points[-1][0] + points[-1][1] / -k, 0.0)], 0.0
+    return points, max(k, 0.0)
+
+
+def extended(points):
+    """``beyond_e`` as a list of points of the same number for every curve: one more, far out (or at no force)."""
+    pts, k = beyond_e(points)
+    if len(pts) > len(points):
+        return pts
+    far = 100.0 * max(pts[-1][0], 1e-3)
+    return pts + [(pts[-1][0] + far, pts[-1][1] + k * far)]
+
+
 def member_fibers(model, frame_obj, n: int = 24):
     """(concrete, bar material, (y, z, area) of the concrete less the bars, the bars [y, z, area]) (m) of a concrete column
     from its section and bars - what a fiber hinge from the member is made of; ValueError when it cannot."""
@@ -630,10 +657,13 @@ class NonlinearBuilder:
         if limit is not None:  # (Hinge Overwrites)
             reg = 1.0 / limit
 
+        extend = brittle is None and not prop.drop_after_e and not no_drop
+
         def total(points, vertical=False):
             """Total-deformation backbone; ``vertical``: drops as vertical slivers,
             returns (points, [(deformation at drop, force loss, sliver width)])."""
             out, drops, last_d, last_f = [], [], 0.0, None
+            points, slope = beyond_e(points) if extend else (points, 0.0)
             for dp, f in points:
                 f = abs(f)
                 d = dp + f / kh
@@ -663,8 +693,9 @@ class NonlinearBuilder:
                     out.append((out[-1][0] + eps, fres))
                 else:
                     out.append((out[-1][0] + reg * (out[-1][1] - fres) / k_mem, fres))
-            if out:  # flat beyond the last point
-                out.append((out[-1][0] * 10.0 + 1.0, out[-1][1]))
+            if out:  # flat beyond the last point, or its last segment extended
+                far = out[-1][0] * 9.0 + 1.0
+                out.append((out[-1][0] + far + slope * far / kh, out[-1][1] + slope * far))
             return (out, drops) if vertical else out
 
         pos = total(pts)
@@ -851,7 +882,9 @@ class NonlinearBuilder:
                 raise ModelError("HINGE_INTERACTING", f"Frame {frame_obj.name}: hinge {name}: {exc}") from None
             surf = PH.Surface(pts, ref, PH.COMP, "ACI 318 (phi 1)")
         elif kind.startswith("USER"):
-            pts = [(a * F, b * M, c * M) for cv in prop.pm_user_surface for a, b, c in cv]
+            par = prop.par or {}
+            pts = [(a * F, b * M, c * M) for a, b, c in PH.user_points(prop.pm_user_surface, par.get("surf_symmetry", ""),
+                                                                       par.get("surf_sf") or (1.0, 1.0, 1.0))]
             if len(pts) < 4:
                 raise ModelError("HINGE_INTERACTING", f"Hinge {name}: the user surface needs its curves")
             arr = np.array(pts)
@@ -910,13 +943,15 @@ class NonlinearBuilder:
         no_drop = frame_obj is not None and getattr(frame_obj, "hinge_no_drop", False)
         if no_drop:
             curves, shapes = ([dict(c, points=held_up(c["points"])) for c in cs] for cs in (curves, shapes))
+        elif not prop.drop_after_e and any(last_slope(c["points"]) for c in curves):
+            curves, shapes = ([dict(c, points=extended(c["points"])) for c in cs] for cs in (curves, shapes))
         Lf = fe.kin.Lf
         kmap = {"P": el.E * el.A / fe.kin.L, "M2": 6.0 * el.E * el.I22 / Lf, "M3": 6.0 * el.E * el.I33 / Lf}
         kh = [prop.rigid_factor * kmap[c] for c in dims]
         h = PH.CoupledHinge(dims, end, surf, curves, kh, name=name, axial_hardening=bool(prop.pm_axial_hardening)
                             and own is None, residual=float(prop.residual or 0.0), fixed_angle=fixed, label=prop.dof,
                             drop_after_e=bool(prop.drop_after_e) and not no_drop, by_rotation=own is not None or par.get("measure") == "rotation",
-                            symmetric=own is None and par.get("symmetry") == "double",
+                            symmetric=own is None and {"double": True, "circular": "circular"}.get(par.get("symmetry"), False),
                             names=(prop.point_labels if own is None else None) or ("B", "C", "D", "E"),
                             P=0.0 if "P" in dims else -own_P if own is not None else
                             float(par.get("P_fixed", 0.0) or 0.0) * F)
