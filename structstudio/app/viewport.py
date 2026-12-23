@@ -2987,6 +2987,7 @@ class ModelViewport(QtWidgets.QWidget):
         why_not = None
         if res is not None and rd.display_case and self.config.results:
             try:
+              with scene.hinge_view(rd):  # (this window's hinge colours and step)
                 # a plan / elevation window shows the results of its own plan / frame line only
                 fr, ar, pt = self._view_sets()
                 if rd.deformed or rd.display_mode is not None:

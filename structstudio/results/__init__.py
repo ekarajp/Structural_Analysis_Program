@@ -281,7 +281,7 @@ class Results:
             yield self.shown_displacements(case, comps)[0]
 
     def displacement_trace(self, case: str, point: Optional[str] = None, node: Optional[int] = None,
-                           comps: Sequence[int] = (0, 1, 2)) -> dict:
+                           comps: Sequence[int] = (0, 1, 2), step: Optional[int] = None) -> dict:
         """Where the displacement a picture of ``case`` gives a joint comes from (P-F,
         2026-12-12) - at ``point`` / mesh ``node``, or (neither given) where the picture's
         value is largest:
@@ -294,9 +294,16 @@ class Results:
          "scale": the product of the items' scale factors, "time": the time of the largest
          resultant among the steps recorded (None: no history of this node), "at_time": the
          resultant at that time, "steps": for a time history {"extremes": what the extremes
-         are of ("all" its steps), "recorded": the number of steps recorded}, "notes": [..]}."""
+         are of ("all" its steps), "recorded": the number of steps recorded}, "notes": [..]}.
+        ``step``: that step of a pushover (0-based; None: its end), told in "chain"."""
         comps = list(comps)
         D, bound = self.shown_displacements(case, comps)
+        h = self.cases[case].history if step is not None and case in self.cases else {}
+        disps = h.get("displacements") if h.get("kind") == "NonlinearStatic" else None
+        if disps is not None and 0 <= step < len(disps):
+            D, bound = disps[step], False
+        else:
+            step = None
         D = np.asarray(D, float)
         size = np.linalg.norm(D[:, comps], axis=1) if len(D) else np.zeros(0)
         if point is not None:
@@ -311,7 +318,8 @@ class Results:
         out = {"case": case, "node": nid, "point": nd.point or "",
                "xyz": tuple(float(v) / self.U.factor("length") for v in nd.xyz[:3]),
                "value": float(size[nid]), "components": tuple(float(v) for v in D[nid, :3]),
-               "bound": bool(bound), "kind": "load case", "chain": [case], "scale": 1.0,
+               "bound": bool(bound), "kind": "load case",
+               "chain": [case if step is None else f"{case} step {step + 1}"], "scale": 1.0,
                "time": None, "at_time": None, "steps": None, "notes": []}
         combos = self.model.load_combinations
         if case in combos:

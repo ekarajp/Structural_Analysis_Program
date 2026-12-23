@@ -46,6 +46,10 @@ class ViewState(QtCore.QObject):
         self.display_case: Optional[str] = None
         self.display_mode: Optional[int] = None
         self.display_diagram: Optional[str] = None
+        # (23 Dec 2026, Codex P1-02) the hinges' colours ("state" / "performance") and a pushover's step (0-based; None: the
+        # last) belong to what a window shows, as its case does: changing them alone redraws it, and it alone
+        self.display_hinges: str = "performance"
+        self.display_step: Optional[int] = None
         self.deformed = False
         self.display_frame_color: Optional[str] = None  # colour members by P..M3 / Stress ratio
         self.show_mesh = False  # Display > Show Analysis Mesh
@@ -574,7 +578,8 @@ class ViewState(QtCore.QObject):
     # copy (Display commands change the active window only); the values here are
     # those of the active window, the toolbar's
     WINDOW_DISPLAY = ("display_case", "display_mode", "display_diagram", "display_frame_color", "deformed",
-                      "show_reactions", "load_pattern", "load_kinds", "load_factors", "load_title")
+                      "show_reactions", "load_pattern", "load_kinds", "load_factors", "load_title",
+                      "display_hinges", "display_step")
 
     def window_display(self) -> dict:
         """The current (active window's) result / load display, as a dict."""

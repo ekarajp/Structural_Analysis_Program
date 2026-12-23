@@ -2606,7 +2606,8 @@ class MenuCommandsMixin:
                   and r.history.get("displacements") is not None}
         if pushes:
             # (21 Dec 2026) the step of a pushover to show (as ETABS's step arrows): 0 the last
-            extra.append(("nl_step", "Step of a pushover (0: the last)", 0))
+            cur = (_sc.DISPLAY.get("nl_step") or {}).get(self.case_box.currentText())
+            extra.append(("nl_step", "Step of a pushover (0: the last)", 0 if cur is None else cur + 1))
         v = self._pick_case("Deformed Shape", extra)
         if v and "hinges" in v:
             _sc.DISPLAY["hinges"] = next((k for k, t in HC.SCHEME_NAMES.items() if t == v["hinges"]), "performance")

@@ -6,6 +6,7 @@ Coordinates are the model's own length units.
 """
 from __future__ import annotations
 
+import contextlib
 import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -2641,7 +2642,7 @@ def build_deformed_mesh_actors(model: Model, results, case: str, mode: Optional[
         # on it (P-F - the colour alone names neither the place, the event nor the sign)
         try:
             top = int(used[int(np.argmax(mag[used]))])
-            tr = results.displacement_trace(case, node=top)
+            tr = results.displacement_trace(case, node=top, step=shown_step(results, case))
             said = f"max {tr['value'] * fac:.4g} {unit}" + (f" - {tr['chain'][-1]}" if len(tr["chain"]) > 1 else "") + \
                 (" - upper bound" if tr["bound"] else "")
             mp, mt = vtk.vtkPoints(), vtk.vtkStringArray()
@@ -2926,7 +2927,7 @@ def _shown_displacements(results, case: str) -> np.ndarray:
     """The joint displacements a picture of a case shows (Results.shown_displacements): an
     Envelope shows at each joint the item that moves it most - components that occur
     together; a spectrum or a time history the larger of max and min of each component."""
-    st = (DISPLAY.get("nl_step") or {}).get(case)
+    st = shown_step(results, case)
     if st is not None:  # (21 Dec 2026) a pushover's step chosen in Display > Deformed Shape
         try:
             disps = results.cases[case].history.get("displacements")
@@ -3503,6 +3504,49 @@ DISPLAY.setdefault("hinges", "performance")
 DISPLAY.setdefault("nl_step", {})  # {pushover case: its step shown (0-based)}; absent: the last
 
 
+def choose_hinge_view(case: Optional[str], scheme: Optional[str], step: Optional[int]):
+    """The colours and the step of ``case`` chosen from here on (another window became the active one)."""
+    if scheme:
+        DISPLAY["hinges"] = scheme
+    if case:
+        steps = DISPLAY.setdefault("nl_step", {})
+        steps.pop(case, None) if step is None else steps.__setitem__(case, step)
+
+
+def view_step(rd) -> Optional[int]:
+    """The step of a pushover a window draws: the one chosen, for a deformed shape by itself.  With a diagram, a contour,
+    member colours or reactions it is the last: those are kept for the end only, and one picture is of one step."""
+    if getattr(rd, "display_diagram", None) or getattr(rd, "display_frame_color", None) or getattr(rd, "show_reactions", False):
+        return None
+    return getattr(rd, "display_step", None)
+
+
+@contextlib.contextmanager
+def hinge_view(rd):
+    """What is drawn inside is drawn with the window's own hinge colours and step."""
+    was = DISPLAY.get("hinges"), DISPLAY.get("nl_step")
+    case, step = getattr(rd, "display_case", None), view_step(rd)
+    DISPLAY["hinges"] = getattr(rd, "display_hinges", None) or "performance"
+    DISPLAY["nl_step"] = {case: step} if case and step is not None else {}
+    try:
+        yield
+    finally:
+        DISPLAY["hinges"], DISPLAY["nl_step"] = was
+
+
+def shown_step(results, case: str) -> Optional[int]:
+    """The step chosen for ``case`` when its results have it (0-based), else None: the last."""
+    st = (DISPLAY.get("nl_step") or {}).get(case)
+    if st is None:
+        return None
+    try:
+        h = results.cases[case].history
+        ok = h.get("kind") == "NonlinearStatic" and h.get("displacements") is not None and 0 <= st < len(h["displacements"])
+        return st if ok else None
+    except (AttributeError, KeyError, TypeError):
+        return None
+
+
 def hinge_category(state: str, performance: str, scheme: Optional[str] = None) -> Optional[str]:
     """The legend label of a hinge in the scheme (default: the one shown); None while elastic."""
     from . import hinge_colours as HC
@@ -3514,7 +3558,7 @@ def hinge_marks(model: Model, results, case: str, scale: float, frames: Optional
     """[(label, xyz, row)] of the yielded hinges of a nonlinear case on its deformed shape (the
     shape's scale; the hinge at its place); and the rows of all
     the hinges counted (for the legend)."""
-    st = (DISPLAY.get("nl_step") or {}).get(case)
+    st = shown_step(results, case)
     try:
         rows = results.hinge_results(case, st if st is not None else -1)
     except Exception:  # (no hinge results: not a nonlinear case)
@@ -3613,7 +3657,7 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
         out.append(act)
     counts = HC.counts(scheme, shown)
     y, dy = 0.97, 0.045
-    st = (DISPLAY.get("nl_step") or {}).get(case)
+    st = shown_step(results, case)
     try:
         h = results.cases[case].history
         n = len(h.get("steps", [])) if h.get("kind") == "NonlinearStatic" else 0

@@ -1299,7 +1299,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         d = self.diagram_box.currentText()
         lp = self.load_box.currentText()
         multi = self.load_box.currentData() == self.LOAD_SELECTION  # Load > Show Loads: patterns / case / combo
-        self.state.set_display(display_case=self.case_box.currentText() or None,
+        from . import scene
+        case = self.case_box.currentText() or None
+        self.state.set_display(display_case=case,
+                               display_hinges=scene.DISPLAY.get("hinges", "performance"),
+                               display_step=(scene.DISPLAY.get("nl_step") or {}).get(case),
                                display_mode=mode if mode > 0 else None,
                                display_diagram=None if d == "None" else d,
                                display_frame_color=self._frame_color(),
@@ -1310,6 +1314,11 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                                load_title=self.state.load_title if multi else "")
         self._say_trace()
 
+    def _shown_step(self, case: str):
+        """The step of a pushover the active window shows (None: the last)."""
+        from . import scene
+        return scene.view_step(self.state)
+
     def displacement_trace_text(self) -> str:
         """What the coloured deformed shape on screen shows at its largest value: the value and
         unit, where, the signed components, the case / item, the time when there is one and
@@ -1319,7 +1328,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             return ""
         try:
             from . import scene
-            return " | ".join(scene.trace_lines(self.doc.model, res.displacement_trace(case)))
+            return " | ".join(scene.trace_lines(self.doc.model, res.displacement_trace(case, step=self._shown_step(case))))
         except Exception:
             return ""
 
@@ -1332,7 +1341,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             return ""
         try:
             from . import scene
-            return " | ".join(scene.trace_lines(self.doc.model, res.displacement_trace(case, point=point)))
+            return " | ".join(scene.trace_lines(self.doc.model, res.displacement_trace(case, point=point,
+                                                                                        step=self._shown_step(case))))
         except Exception:
             return ""
 
@@ -2047,6 +2057,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self._reconcile_window_cases()  # (a case that is gone is not shown as another one)
         for k, v in rd.items():  # the active window's values, without redrawing anything
             setattr(self.state, k, set(v) if k == "load_kinds" else v)
+        from . import scene
+        scene.choose_hinge_view(rd.get("display_case"), rd.get("display_hinges"), rd.get("display_step"))
         widgets = (self.case_box, self.mode_box, self.diagram_box, self.frame_color_box, self.load_box,
                    self.act_deformed, self.act_reactions, *self.load_kind_actions.values())
         for w in widgets:
