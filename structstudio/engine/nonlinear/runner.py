@@ -58,6 +58,9 @@ class NLState:
     ref_vector: Optional[np.ndarray] = None  # extra constant load (free) carried over
 
 
+LOOP_POINTS = 20_000_000  # (hinges x saved steps kept of a time history: 160 MB; save fewer steps for more)
+
+
 def _is_corot(g) -> bool:
     return (g or "").lower().replace("-", "").replace(" ", "").replace("_", "") in (
         "corotational", "corot", "largedisplacement", "largedisplacements", "pdeltalargedisplacements")
@@ -626,6 +629,8 @@ class NonlinearRunner:
         bpk = {}  # base resultant at every step (not only the saved ones)
         dt = float(case.dt)
         every = max(int(case.save_every), 1)
+        loops, n_hinges = [], len(dom.hinge_points())  # (each hinge's force and deformation at the saved steps)
+        keep_loops = 0 < n_hinges * (int(case.n_steps) // every + 1) <= LOOP_POINTS
         failed = None
 
         def record(k):
@@ -653,6 +658,8 @@ class NonlinearRunner:
                 A.append(dom.full(ta.a).reshape(-1, 6)[mon].copy())
                 BR.append(br)
                 AG.append([ta.ground_accel(ta.t).get(d, 0.0) for d in ("UX", "UY", "UZ")])
+                if keep_loops:
+                    loops.append(dom.hinge_points())
 
         record(0)
         watch = dom.monitor = MON.Monitor(case.name, int(case.n_steps), self.live)
@@ -675,7 +682,8 @@ class NonlinearRunner:
                              "react_max": rmax, "react_min": rmin, "stations": sta.as_dict(),
                              "base_max": bpk.get("max"), "base_min": bpk.get("min"), "steps": "all",
                              **drifts.as_dict(), **shl.as_dict()},
-                "hinges": dom.hinge_results(), "walls": dom.wall_results(), "failed": failed, "log": ta.log[-20:],
+                "hinges": dom.hinge_results(), "hinge_loops": np.array(loops) if loops else None,
+                "walls": dom.wall_results(), "failed": failed, "log": ta.log[-20:],
                 "iterations": ta.iterations,
                 "damping": {"alpha_m": damp.alpha_m, "beta_k": damp.beta_k, "stiffness": damp.stiffness,
                             "modal_ratio": damp.modal_ratio},
@@ -968,6 +976,8 @@ class NonlinearRunner:
         shl = ShellEnvelope(self.asm, case.n_steps, dom.shell_resultants)
         bpk = {}
         every = max(int(case.save_every), 1)
+        loops, n_hinges = [], len(dom.hinge_points())  # (each hinge's force and deformation at the saved steps)
+        keep_loops = 0 < n_hinges * (int(case.n_steps) // every + 1) <= LOOP_POINTS
         iters = []
         failed = None
 
@@ -995,6 +1005,8 @@ class NonlinearRunner:
                 A.append(dom.full(ta.a).reshape(-1, 6)[mon].copy())
                 BR.append(br)
                 AG.append([ta.ground_accel(ta.t).get(d, 0.0) for d in ("UX", "UY", "UZ")])
+                if keep_loops:
+                    loops.append(dom.hinge_points())
                 LK.append([(lk.d.copy(), lk.f.copy()) for lk in dom.links])
 
         record(0)
@@ -1069,7 +1081,8 @@ class NonlinearRunner:
                              "frame_min": env["frame_min"], "react_max": rmax, "react_min": rmin,
                              "stations": sta.as_dict(), "base_max": bpk.get("max"), "base_min": bpk.get("min"),
                              "steps": "all", **drifts.as_dict(), **shl.as_dict()},
-                "hinges": dom.hinge_results(), "failed": failed, "log": [], "iterations": iters,
+                "hinges": dom.hinge_results(), "hinge_loops": np.array(loops) if loops else None, "failed": failed, "log": [],
+                "iterations": iters,
                 "fna": {"n_vectors": m, "n_eigen": n_eig, "n_static": int(static.sum()),
                         "periods": [float(2 * np.pi / x) if np.isfinite(x) and x > 1e-9 else None for x in om_all],
                         "damping_ratios": z.tolist()},

@@ -470,6 +470,12 @@ class NonlinearDomain:
         """(22 Dec 2026) the nonlinear walls' element states (wall.NLWallShell.result)."""
         return [w.result() for w in self.walls]
 
+    def hinge_points(self) -> np.ndarray:
+        """(23 Dec 2026) (deformation, force) of every hinge at the committed state, in the order of ``hinge_results``: what a
+        time history keeps of each saved step."""
+        out = [p for e in self.nl_frames.values() if hasattr(e, "hinge_points") for p in e.hinge_points()]
+        return np.array(out, np.float32).reshape(-1, 2)
+
     def hinge_results(self) -> List[dict]:
         out = []
         for e in self.nl_frames.values():

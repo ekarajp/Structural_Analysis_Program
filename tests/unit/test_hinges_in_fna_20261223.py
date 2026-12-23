@@ -178,3 +178,32 @@ def test_the_window_and_the_load_case_form(app, monkeypatch):
     c = doc.model.load_cases["TH2"]
     assert c.damping_periods == (0.5, 0.1) and c.loads[1] == TimeHistoryLoad("Load", "Dead", "GM", 1.0, 0.0)
     assert doc.model.load_cases["TH1"] == TimeHistoryCase("TH1", c.loads[:1], n_steps=3, modal_case="Modal", initial_case="G")
+
+
+@pytest.mark.parametrize("method", ["DirectIntegration", "FNA"])
+def test_the_loops_of_a_hinge_are_kept_and_drawn(app, method):
+    """Elastic-plastic, 60 kN m: the moment never over it, reached; the area of the loops the work of 60 kN m over the plastic
+    rotation gone through (a force constant while it turns)."""
+    from structstudio.app import hinge_dialogs as HG
+    from structstudio.app.document import Document
+    m, top = _cantilever(60.0)
+    n = _motion(m, 8.0)
+    m.add_time_history_case("TH", [TimeHistoryLoad("Acceleration", "UX", "GM", 1.0)], method=method, n_steps=n, dt=0.01,
+                            damping="None", geometric_nonlinearity="None", save_every=2)
+    r = analyze(m, ["TH"])
+    t, d, M = r.hinge_loop("TH", 0)
+    assert len(t) == len(d) == len(M) == n // 2 + 1 and t[-1] == pytest.approx(n * 0.01)
+    assert np.abs(M).max() == pytest.approx(60.0, rel=1e-3)
+    h = r.hinge_results("TH")[0]
+    assert d[-1] == pytest.approx(h["Deformation"], abs=1e-6) and h["MinDeformation"] <= d.min() + 1e-6
+    work = float(np.sum(0.5 * (M[1:] + M[:-1]) * np.diff(d)))
+    gone = float(np.sum(np.abs(np.diff(d))[np.minimum(np.abs(M[1:]), np.abs(M[:-1])) > 59.99]))
+    assert 60.0 * gone <= work <= 60.0 * float(np.abs(np.diff(d)).sum())
+    doc = Document(m)
+    doc.results = r
+    w = HG.HingeResultsDialog(doc)
+    w.table.selectRow(0)
+    xs, ys = w.plot.series[0][:2]
+    assert len(xs) == len(d) and max(ys) == pytest.approx(M.max()) and "worst of the record" in w.summary.text()
+    names = [w.detail.item(i, 0).text() for i in range(w.detail.rowCount())]
+    assert "Largest deformation (rad)" in names

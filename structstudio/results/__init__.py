@@ -938,6 +938,17 @@ class Results:
                         **extra})
         return out
 
+    def hinge_loop(self, case: str, index: int):
+        """(23 Dec 2026) (times s, deformations, forces) of a hinge over a time history, at its saved steps (model units);
+        ``index``: its place in ``hinge_results``.  None when they were not kept."""
+        h = self._hist(case)
+        a = h.get("hinge_loops")
+        if a is None or not 0 <= index < np.shape(a)[1]:
+            return None
+        trans = h["hinges"][index]["dof"] in ("P", "V2", "V3")
+        return (np.asarray(h["time"], float), np.asarray(a[:, index, 0], float) / (self.U.factor("length") if trans else 1.0),
+                np.asarray(a[:, index, 1], float) / self.U.factor("force" if trans else "moment"))
+
     def wall_hinge_results(self, case: str, step: int = -1) -> List[dict]:
         """(22 Dec 2026) Wall hinges of a nonlinear case, one row per wall: the vertical strains of its
         elements (tension +) now and the largest reached since the start, and the state - "Bars

@@ -453,6 +453,13 @@ class ForceBeamColumn(NLFrame):
         return {"deformation": float(np.hypot(thz, thy)), "plastic": float(np.hypot(pz, py)),
                 "M3": float(sr[1]), "M2": float(-sr[2]), "P": float(sr[0]), "R3": float(thz), "R2": float(-thy)}
 
+    def hinge_points(self):
+        out = []
+        for h in getattr(self, "fiber_hinges", None) or []:
+            st = self._fiber_hinge_state(h)
+            out.append((st["deformation"], float(np.hypot(st["M3"], st["M2"]))))
+        return out
+
     def hinge_results(self):
         """Fiber P-M2-M3 hinges: rotation = curvature x hinge length at the end section."""
         out = []
@@ -1273,6 +1280,15 @@ class ElasticHingeFrame(NLFrame):
         self.Th = np.zeros(len(self.Bh))
         self.Ch = np.zeros(len(self.Bh))
         self.Cv = np.zeros(6)
+
+    def hinge_points(self):
+        """[(deformation, force)] in the order of ``hinge_results``."""
+        out = [(s * self.Th[n], (float(hg.material.stress[0]) if hg.material.n else 0.0) * (hg.pm_state[1] if hg.pm is not None else 1.0))
+               for n, (hg, s) in enumerate(zip(self.hinges, self.sgn))]
+        for ch_ in self.chinges:
+            R, _Rp, M = ch_.rotation(ch_.C)
+            out.append((R, M))
+        return out
 
     def hinge_results(self) -> List[dict]:
         out = []

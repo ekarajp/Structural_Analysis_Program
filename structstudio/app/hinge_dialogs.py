@@ -7685,6 +7685,11 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         h = self.doc.results.cases[name].history
         return len(h.get("steps", [])) if h.get("kind") == "NonlinearStatic" else 1
 
+    def dynamic(self) -> bool:
+        """A time history is shown."""
+        name = self.case.currentText()
+        return bool(name) and self.doc.results.cases[name].history.get("kind") == "TimeHistory"
+
     def step_index(self) -> int:
         """The step shown, as hinge_results takes it (0-based; -1 a time history's end)."""
         return self.step.value() - 1 if self.step.isEnabled() else -1
@@ -7702,7 +7707,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         self.step.setValue(min(shown + 1, n) if shown is not None and n > 1 else max(n, 1))
         self.step.setEnabled(n > 1)
         self.step.blockSignals(False)
-        self.of.setText(f"of {n}" if n > 1 else "(end)")
+        self.of.setText(f"of {n}" if n > 1 else "(whole record)" if self.dynamic() else "(end)")
         self.scope.setEnabled(n > 1)
         self._frames()
         self._show()
@@ -7967,7 +7972,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         name = self.case.currentText()
         if self.step.isEnabled():
             return f" \u00b7 {name}, step {self.step.value()} of {n}"
-        return f" \u00b7 {name}, end of the record"
+        return f" \u00b7 {name}, the worst of the record"
 
     def performance_check(self):
         name = self.case.currentText()
@@ -8007,8 +8012,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         return _hinge_key(r) + ((r["Step"],) if "Step" in r else ())
 
     def history(self, key) -> List[tuple]:
-        """[(deformation, force)] of one hinge at every step of the case (a pushover); a time
-        history: its end state only."""
+        """[(deformation, force)] of one hinge at every step of the case (a time history: at its saved steps)."""
         key = tuple(key[:5])
         name = self.case.currentText()
         res = self.doc.results
@@ -8018,6 +8022,14 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
             return self._hist[(name, key)]
         n = self.n_steps()
         out = [(0.0, 0.0)]
+        if self.dynamic():  # (23 Dec 2026: its loops; before, the end alone)
+            rows = res.hinge_results(name)
+            i = next((i for i, r in enumerate(rows) if _hinge_key(r)[:len(key)] == key), -1)
+            got = res.hinge_loop(name, i)
+            if got is not None:
+                out = list(zip(got[1].tolist(), got[2].tolist()))
+                self._hist[(name, key)] = out
+                return out
         for s in range(n):
             for r in res.hinge_results(name, s if n > 1 else -1):
                 if _hinge_key(r)[:len(key)] == key:
@@ -8055,10 +8067,10 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
             col = STATE_COLOURS.get(at["State"] or "", ELASTIC_COLOUR)
         else:
             col = PERF_COLOURS.get(at["Performance"] or "", ELASTIC_COLOUR)
-        marks = [(xs[k], ys[k], f"step {k}", col)]
+        marks = [(xs[k], ys[k], "end" if self.dynamic() else f"step {k}", col)]
         r = at
         status = range_label(self.doc.model, at["Hinge"], at["Performance"] or "") or "-"
-        title = (f"{r['Frame']} / {key[1]} / {type_words(dof)} / {key[3]} \u00b7 {r.get('Name', '')} \u00b7 {name} step {k}: "
+        title = (f"{r['Frame']} / {key[1]} / {type_words(dof)} / {key[3]} \u00b7 {r.get('Name', '')} \u00b7 {name}{'' if self.dynamic() else f' step {k}'}: "
                  f"State {at['State'] or 'A to B'}, Status {status}")
         self.plot.set_data([(xs, ys, QtGui.QColor(30, 90, 200), "")], f"{dw} ({d_u})", f"{fw} ({f_u})", marks,
                            title=title)
@@ -8117,6 +8129,9 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
 
     def _details(self, r):
         rows = [(f"{n} ({u})" if u else n, x) for n, u, x in self._values(r)]
+        if self.dynamic():  # (above: at the end; State and Status: the worst of the record)
+            d_u = self._units(r["DOF"])[0]
+            rows += [(f"Largest deformation ({d_u})", r["MaxDeformation"]), (f"Smallest deformation ({d_u})", r["MinDeformation"])]
         rows += [("State", r["State"] or "A to B"),
                  ("Status", range_label(self.doc.model, r["Hinge"], r["Performance"] or "") or "-")]
         t = self.detail
