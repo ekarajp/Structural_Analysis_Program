@@ -301,7 +301,7 @@ class AnalysisOptions:
     # stiffness-proportional damping of direct integration with hinges - "": as each case; "initial" K0, "tangent" KT,
     # "mixed" F0 K0 + (1 - F0) KT
     hinges_in_fna: bool = True
-    hinge_damping: str = ""
+    hinge_damping: str = "tangent"  # (K0 damps a hinge that turns freely: its rotation, or its slip, too small)
     hinge_damping_f0: float = 0.5
 
 
@@ -2386,7 +2386,12 @@ class Model:
             from .nonlinear import read_older_force_hinges
             m.older_hinges += read_older_force_hinges(m)
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 17):
-            m.options.hinges_in_fna = False  # (as they were analysed)
+            m.options.hinges_in_fna, m.options.hinge_damping = False, ""  # (as they were analysed)
+            if any(f.hinges for f in m.frames.values()) and any(
+                    isinstance(c, TimeHistoryCase) and c.nonlinear and c.method == "DirectIntegration" and c.damping == "Rayleigh"
+                    and c.rayleigh_stiffness == "initial" for c in m.load_cases.values()):
+                m.older_hinges.append("Damping by the initial stiffness restrains yielded hinges: Analyze > Analysis Model for "
+                                      "Nonlinear Hinges, tangent stiffness, as new models have")
             from .nonlinear import read_older_after_e
             m.older_hinges += read_older_after_e(m)
             if any(f.hinges for f in m.frames.values()) and any(

@@ -139,7 +139,37 @@ def test_files_of_before_stay_linear_and_say_so():
     d = m.to_dict()
     assert Model.from_dict(copy.deepcopy(d)).options.hinges_in_fna and Model.from_dict(copy.deepcopy(d)).older_hinges == []
     old = Model.from_dict({**copy.deepcopy(d), "schema_version": "2.16"})
+    assert old.options.hinge_damping == "" and Model.from_dict(copy.deepcopy(d)).options.hinge_damping == "tangent"
     assert not old.options.hinges_in_fna and any("Analysis Model for Nonlinear Hinges" in t for t in old.older_hinges)
+
+
+def test_older_direct_integration_keeps_its_damping_and_says_so():
+    m, _top = _cantilever(60.0)
+    n = _motion(m, 8.0)
+    m.add_time_history_case("TH", [TimeHistoryLoad("Acceleration", "UX", "GM", 1.0)], n_steps=n, dt=0.01)
+    old = Model.from_dict({**m.to_dict(), "schema_version": "2.16"})
+    assert old.options.hinge_damping == "" and [("tangent stiffness" in t) for t in old.older_hinges] == [True]
+
+
+def test_a_column_that_loses_its_axial_force_at_once():
+    """An axial hinge of 30 kN that falls to a fifth, then to nothing: where it lets go no state balances near by (the
+    vertical joints have no mass) - both methods land on the beams' own state; the frame has no damping."""
+    m = _mixed()
+    for p in m.points.values():
+        if p.z > 0:
+            p.mass = (15.0, 15.0, 0.0)
+    m.hinge_properties["P"] = HingeProperty("P", "P", [(0.0, 1.0), (0.015, 1.1), (0.015, 0.2), (0.025, 0.2)], force_sf=30.0,
+                                            deformation_sf=1.0, acceptance=(0.003, 0.012, 0.015), hysteresis="Isotropic")
+    m.assign_hinge("C0", "P", 0.0)
+    t = np.arange(0.0, 0.601, 0.01)
+    m.add_time_history_function("GM", t, 9.0 * np.sin(2 * math.pi * t / 0.5) * np.minimum(t / 0.4, 1.0))
+    for name, method in (("DI", "DirectIntegration"), ("FNA", "FNA")):
+        m.add_time_history_case(name, [TimeHistoryLoad("Acceleration", "UX", "GM", 1.0)], method=method, n_steps=60, dt=0.01,
+                                damping="None")
+    r = analyze(m, ["DI", "FNA"])
+    (_t, a, Fa), (_t, b, Fb) = r.hinge_loop("DI", 0), r.hinge_loop("FNA", 0)
+    assert len(a) == len(b) == 61 and abs(Fb[-1]) < 1e-6 and np.abs(a).max() > 0.025
+    assert np.abs(a - b).max() < 0.03 * np.abs(a).max()
 
 
 def test_the_window_and_the_load_case_form(app, monkeypatch):
@@ -151,7 +181,7 @@ def test_the_window_and_the_load_case_form(app, monkeypatch):
     m.load_cases["G"] = NonlinearStaticCase("G", loads={"Dead": 1.0})
     doc = Document(m)
     h = HG.HingeAnalysisDialog(doc)
-    assert h.fna.isChecked() and h.damp[""].isChecked() and not h.f0.isEnabled()
+    assert h.fna.isChecked() and h.damp["tangent"].isChecked() and not h.f0.isEnabled()
     h.lin.setChecked(True)
     h.damp["mixed"].setChecked(True)
     h.f0.setValue(0.25)

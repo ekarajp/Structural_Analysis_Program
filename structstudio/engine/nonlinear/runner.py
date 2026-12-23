@@ -1020,11 +1020,14 @@ class NonlinearRunner:
             cA, cB, cC, cD, cAp, cBp, cCp, cDp = coefficients(dt if depth == 0 else t1 - t0)
             q_r = cA * q + cB * qv + cC * Pk + cD * F1
             qv_r = cAp * q + cBp * qv + cCp * Pk + cDp * F1
-            p_hat = pN.copy()
-            ok, last, p_last, cut = False, np.inf, pN, 0
             scale = float(np.abs(norm * F1).max() + np.abs(norm * pN).max()) + 1e-300
-            try:
-                for it in range(1, max_it + 1):
+
+            def solve(downhill: bool):
+                """The hinges' and links' modal forces at the end of the step by Newton iteration; ``downhill``: a hinge that
+                loses strength faster than what holds it unloads has no state of balance near by - the negative curvatures
+                of the step's potential are turned over, which leads on to the next stable one."""
+                p_hat, last, p_last, cut = pN.copy(), np.inf, pN, 0
+                for it in range(1, max_it * (3 if downhill else 1) + 1):
                     qn = np.where(rigid, 0.0, q_r - cD * p_hat)
                     qvn = np.where(rigid, 0.0, qv_r - cDp * p_hat)
                     un, vn = Phi @ qn, Phi @ qvn
@@ -1032,24 +1035,39 @@ class NonlinearRunner:
                     g = p_hat - Phi.T @ rN
                     e = float(np.abs(norm * g).max())
                     if e <= tol * max(scale, float(np.abs(norm * p_hat).max())) and it > 1:
-                        ok = True
-                        break
+                        return it, qn, qvn, un, vn, rN
+                    dK = Phi.T @ ((Kt - K0) @ Phi)
+                    if downhill:
+                        sD = np.sqrt(cD)
+                        E = np.eye(m) + sD[:, None] * dK * sD[None, :]
+                        lam, V = np.linalg.eigh(0.5 * (E + E.T))
+                        p_hat = p_hat - (V @ ((V.T @ (sD * g)) / np.maximum(np.abs(lam), 1e-6))) / sD
+                        continue
                     if hinged and e > 0.99 * last and cut < 6:  # (hinges between two branches: half the step back)
                         cut += 1
                         p_hat = 0.5 * (p_hat + p_last)
                         continue
                     last, p_last, cut = e, p_hat, 0
-                    dK = Kt - K0
-                    J = np.eye(m) + (Phi.T @ (dK @ Phi)) * cD[None, :]
+                    J = np.eye(m) + dK * cD[None, :]
                     if Ct is not None:
                         J += (Phi.T @ (Ct @ Phi)) * cDp[None, :]
                     try:
                         p_hat = p_hat - np.linalg.solve(J, g)
                     except np.linalg.LinAlgError:
                         p_hat = Phi.T @ rN
-            except ElementNonConvergence:
-                if not hinged:
-                    raise
+                return None
+            got = None
+            for downhill in ((False, True) if hinged else (False,)):
+                try:
+                    got = solve(downhill)
+                except (ElementNonConvergence, np.linalg.LinAlgError):
+                    if not hinged:
+                        raise
+                if got is not None:
+                    break
+                dom.revert()
+            ok = got is not None
+            it, qn, qvn, un, vn, rN = got if ok else (max_it, None, None, None, None, None)
             iters.append(it)
             if not ok:
                 if not hinged or depth >= max(int(case.max_subdivisions), 0):

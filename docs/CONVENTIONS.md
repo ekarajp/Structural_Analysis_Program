@@ -914,7 +914,8 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   hinge and link, to the load patterns and the ground inertia, all of it kept - vectors with (almost) no mass follow their load
   statically. Steps that do not converge are halved. Against direct integration without damping: within 1 % (tests). With
   Rayleigh damping the two differ: the static vectors have no damping, K0-proportional damping acts in yielded hinges there.
-- Damping of direct integration with hinges: `hinge_damping` "" as each case, K0, KT or F0 K0 + (1 - F0) KT.
+- Damping of direct integration with hinges: `hinge_damping` "tangent" (new models; K0 restrains a yielded hinge - an axial one
+  hardly slipped with it), "" as each case (files before schema 2.17), K0, or F0 K0 + (1 - F0) KT.
 - After E without a drop the last segment goes on at its slope, down to no force (single and interacting; before 23 Dec 2026:
   flat; Hinge Overwrites "never lose strength": flat). Files before schema 2.17 with such hinges say so when opened.
 - Typed surfaces: `par["surf_symmetry"]` "double" / "circular" (36 corners) and `par["surf_sf"]` (P, M2, M3); curves:

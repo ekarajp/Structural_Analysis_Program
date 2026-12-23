@@ -5001,7 +5001,7 @@ class HingeAnalysisDialog(FitsScreen, QtWidgets.QDialog):
             r.setChecked(key == (o.hinge_damping or ""))
             r.toggled.connect(self._sync)
             gl.addWidget(r)
-        self.damp["initial"].setToolTip("Damping forces in hinges that have yielded may be too large")
+        self.damp["initial"].setToolTip("Restrains hinges that have yielded: their deformations may come out too small")
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel("F0"))
         self.f0 = QtWidgets.QDoubleSpinBox()
