@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from .document import Document
 from .forms import display_units
@@ -80,6 +80,13 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet("color: gray")
         lay.addWidget(self.hint)
+        # the picked objects differ in what the form shows: said, not left to be found after Apply
+        self.mixed_label = QtWidgets.QLabel("")
+        self.mixed_label.setWordWrap(True)
+        dark = self.palette().color(QtGui.QPalette.Window).lightness() < 128
+        self.mixed_label.setStyleSheet(f"color: {'#e8a33d' if dark else '#9a5200'}; font-weight: 600")
+        self.mixed_label.setVisible(False)
+        lay.addWidget(self.mixed_label)
         # assign / load commands (their own window): Apply (assign, keep the window for the next
         # set) | OK (assign if anything is picked, close) | Cancel (close, change nothing)
         self.picked_label = QtWidgets.QLabel("")
@@ -323,7 +330,7 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
             every = names_all()
             names = [n for n in every if text.strip().lower() in n.lower()]
             lst.addItems(names)
-            if getattr(s, attr) in names:
+            if getattr(s, attr) in names and not getattr(tool, "choose", False):
                 lst.setCurrentRow(names.index(getattr(s, attr)))
             info.setText(f"{len(names)} of {len(every)} sections"
                          if every else f"No {kind} section yet - use Define sections.")
@@ -334,6 +341,9 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
                 return
             name = lst.item(row).text()
             setattr(s, attr, name)
+            if getattr(tool, "choose", False):
+                tool.choose = False  # (chosen: for all of the picked)
+                self._mixed_text()
             if frame:
                 sec = m.frame_sections.get(name)
                 if sec is not None:
@@ -362,6 +372,8 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
             new = [n for n in (mm.frame_sections if frame else mm.shell_sections) if n not in before]
             if new:
                 setattr(s, attr, new[-1])  # a section just made is the one to assign
+                if hasattr(tool, "choose"):
+                    tool.choose = False
             fill(find.text())
             self.refresh()
 
@@ -379,13 +391,21 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         fill()
         if getattr(s, attr) and lst.currentRow() >= 0:
             chosen(lst.currentRow())
+        self._mixed_text()
+
+    def _mixed_text(self):
+        """The line that says the picked objects have different values (nothing: hidden)."""
+        tool = self.state.tool
+        text = tool.mixed_note(self.state) if self.role == "assign" and hasattr(tool, "mixed_note") else ""
+        self.mixed_label.setText(text)
+        self.mixed_label.setVisible(bool(text))
 
     def _build_assign_form(self, tool, spec):
         """An Assign command's own form, in the box: the values of the objects picked
         before the command (or the defaults); Apply / OK / Cancel below."""
         from .forms import FormDialog
         self._set_title(f"Assign - {tool.title.replace('Assign ', '')}")
-        n = len(tool.picked(self.state))
+        n = len(tool.targets(tool.picked(self.state)))
         # (13 Dec 2026: one short line - what Apply / OK / Cancel do is on the buttons)
         self.hint.setText(f"Values of the {n} picked {tool.plural(n)}." if n else
                           f"Pick {tool.plural()}: click / window.")
@@ -400,6 +420,7 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
             if bb is not None:
                 bb.hide()
             values = w.values
+            w.set_varies(tool.varied)
         w.setWindowFlags(QtCore.Qt.Widget)
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
@@ -420,6 +441,9 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         self.picker_box.setVisible(True)
         tool.read_values = values
         self._form, self._form_tool = w, tool
+        if tool.to_choose is not None and hasattr(w, "changed"):
+            w.changed.connect(self._mixed_text)
+        self._mixed_text()
 
     # ------------------------------------------------------------- build
     def _tool_changed(self, name: str):
@@ -469,6 +493,7 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
             if n and not getattr(tool, "apply_label", None) and not getattr(tool, "spec", None):
                 what += f"  ({self.state.settings.load_mode})"
             self.picked_label.setText(what)
+        self._mixed_text()
 
     def refresh(self):
         tool = self.state.tool
@@ -757,7 +782,11 @@ class AssignWindow(QtWidgets.QDialog):
             lay.activate()
         want = self.sizeHint()
         scr = (self.screen() or QtWidgets.QApplication.primaryScreen()).availableGeometry()
-        w = min(max(self.width(), want.width()), int(scr.width() * 0.9))
+        # (another command: the width of its own form - the window only ever grew before)
+        cmd = getattr(self.state.tool, "name", "")
+        wide = self.width() if cmd == getattr(self, "_fitted", None) else 360
+        self._fitted = cmd
+        w = min(max(wide, want.width()), int(scr.width() * 0.9))
         h = min(max(want.height(), 200), int(scr.height() * 0.9))
         self.resize(w, h)
 

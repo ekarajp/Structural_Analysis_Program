@@ -52,7 +52,7 @@ class ModelTree(QtWidgets.QTreeWidget):
         self.itemDoubleClicked.connect(self._double_clicked)
         self.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._context_menu)
-        self.doc.on_change(lambda what: self.refresh() if what == "model" else None)
+        self.doc.on_change(lambda what: self.refresh() if what in ("model", "groups") else None)
         self._filter = ""
         # the objects of a story are listed when its heading is opened (a tall building has
         # tens of thousands: making an item for each took most of a second after every

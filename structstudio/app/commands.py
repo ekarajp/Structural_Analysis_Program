@@ -2566,7 +2566,8 @@ def paste_assigns(doc: Document, clip: AssignClipboard, names: Sequence[str], lo
 
 def assign_to_group(doc: Document, group: str, frames: Sequence[str], areas: Sequence[str],
                     points: Sequence[str], replace: bool = False) -> int:
-    """*Assign > Assign Objects to Group*."""
+    """*Assign > Assign Objects to Group*.  A group is a name for a set of objects, nothing the
+    analysis uses: the results and the lock stay."""
     if not group:
         raise ModelError("INVALID_NAME", "Group name is empty")
 
@@ -2588,8 +2589,43 @@ def assign_to_group(doc: Document, group: str, frames: Sequence[str], areas: Seq
             if n in model.areas:
                 model.areas[n].group = group
 
-    doc.edit(mutate)
+    doc.edit_design(mutate, what="groups")
     return len(frames) + len(areas) + len(points)
+
+
+def remove_from_group(doc: Document, group: str, frames: Sequence[str], areas: Sequence[str],
+                      points: Sequence[str]) -> None:
+    """Define > Group Definitions > Remove Selection."""
+    gone_f, gone_a, gone_p = set(frames), set(areas), set(points)
+
+    def mutate(model: Model):
+        g = model.groups[group]
+        g.frames = [n for n in g.frames if n not in gone_f]
+        g.areas = [n for n in g.areas if n not in gone_a]
+        g.points = [n for n in g.points if n not in gone_p]
+        for table, names in ((model.frames, gone_f), (model.areas, gone_a)):
+            for n in names:
+                if n in table and table[n].group == group:
+                    table[n].group = None
+
+    doc.edit_design(mutate, what="groups")
+
+
+def delete_group(doc: Document, group: str) -> None:
+    """Define > Group Definitions > Delete: the group, not its objects."""
+    def mutate(model: Model):
+        model.groups.pop(group, None)
+        for table in (model.frames, model.areas, model.panel_loads):
+            for o in table.values():
+                if o.group == group:
+                    o.group = None
+
+    doc.edit_design(mutate, what="groups")
+
+
+def rename_group(doc: Document, old: str, new: str) -> None:
+    from ..model.rename import rename
+    doc.edit_design(lambda m: rename(m, "groups", old, new), what="groups")
 
 
 # -------------------------------------------------------- select helpers

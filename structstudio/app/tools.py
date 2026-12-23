@@ -2775,6 +2775,25 @@ class LoadPickTool(Tool):
         """Copy the current load (pattern of the form) of the first of ``names``
         that has one into the form."""
 
+    # ---- several objects with different values (said in the form: Apply gives them all the same)
+    def current(self, name: str):
+        """What the object ``name`` has now of what the form sets (compared between the
+        picked objects); None: the command does not compare."""
+        return None
+
+    def mixed_note(self, state=None) -> str:
+        """A line for the form when the picked objects do not all have what it shows."""
+        if not self.editing or state is None:
+            return ""
+        have = [self.current(n) for n in self.picked(state)]
+        if any(h is None for h in have):
+            return ""
+        if any(len(h) > 1 for h in have):
+            return "Some carry more than one load of this pattern: Replace leaves the one shown."
+        if len({repr(h) for h in have}) > 1:
+            return "Loads differ: Replace gives all of them the one shown."
+        return ""
+
     # ---- apply
     def apply_many(self, names: Sequence[str]) -> str:
         raise NotImplementedError
@@ -2813,6 +2832,12 @@ class JointLoadTool(LoadPickTool):
                 s.load_fx, s.load_fy, s.load_fz = (float(v) for v in ld.force)
                 s.load_mx, s.load_my, s.load_mz = (float(v) for v in ld.moment)
                 return
+
+    def current(self, name):
+        pat = self.settings.load_pattern
+        p = self.model.points.get(name)
+        return [] if p is None else [(tuple(map(float, ld.force)), tuple(map(float, ld.moment)))
+                                     for ld in p.loads if ld.pattern == pat]
 
     def apply_many(self, names) -> str:
         s, pat = self.settings, self.pattern()
@@ -2859,6 +2884,15 @@ class FrameLoadTool(LoadPickTool):
                 s.frame_load_kind = "Uniform"
             return
 
+    def current(self, name):
+        s = self.settings
+        f = self.model.frames.get(name)
+        point = s.frame_load_kind == "Point"  # (Replace takes away the loads of the form's kind)
+        return [] if f is None else [(ld.kind, ld.direction, ld.load_type, float(ld.rel_a), float(ld.rel_b),
+                                      ld.absolute, float(ld.value_a), float(ld.value_b))
+                                     for ld in f.loads if ld.pattern == s.load_pattern
+                                     and ld.kind in ("distributed", "point") and (ld.kind == "point") == point]
+
     def apply_many(self, names) -> str:
         s, pat = self.settings, self.pattern()
         point = s.frame_load_kind == "Point"
@@ -2896,12 +2930,37 @@ class FrameSectionTool(LoadPickTool):
     picks = ("frame",)
     apply_label = "Assign section"
 
+    choose = False  # the picked objects have different sections: none is chosen until the user does
+
     def activate(self, state) -> None:
         names = self.picked(state)
         self.editing = bool(names)
         if names:
             self.prefill(names)
         self._default_section()
+        self.choose = len(self.sections_of(names)) > 1
+
+    def sections_of(self, names: Sequence[str]) -> Dict[str, int]:
+        """{section: how many} of the picked objects the command changes."""
+        out: Dict[str, int] = {}
+        for n in names:
+            f = self.model.frames.get(n)
+            if f is not None and f.type not in ("Null", "Rigid"):
+                out[f.section] = out.get(f.section, 0) + 1
+        return out
+
+    def mixed_note(self, state=None) -> str:
+        have = self.sections_of(self.picked(state)) if self.choose and state is not None else {}
+        if len(have) < 2:
+            return ""
+        shown = sorted(have.items(), key=lambda kv: -kv[1])
+        return ("Sections differ: " + ", ".join(f"{k or '(none)'} ({v})" for k, v in shown[:4])
+                + (" ..." if len(shown) > 4 else "") + ". Choose one for all of them.")
+
+    def _need_choice(self) -> None:
+        if self.choose:
+            raise ModelError("NO_SECTION", f"{self.title}: the picked {self.plural()} have different sections - "
+                                           "choose one in the list first")
 
     def _default_section(self) -> None:
         """No section chosen yet: the first defined one (so the command is ready)."""
@@ -2917,6 +2976,7 @@ class FrameSectionTool(LoadPickTool):
                 return
 
     def section(self) -> str:
+        self._need_choice()
         sec = self.settings.frame_section
         if sec not in self.model.frame_sections:
             raise ModelError("NO_SECTION", "Choose a frame section in Properties of Object "
@@ -2937,7 +2997,7 @@ class FrameSectionTool(LoadPickTool):
     def hint(self, state=None) -> str:
         n = len(self.picked(state)) if state is not None else 0
         self._default_section()
-        sec = self.settings.frame_section or "(none)"
+        sec = "choose a section" if self.choose else self.settings.frame_section or "(none)"
         if n == 0:
             return next_step(f"{self.title} ({sec})", "pick the frames (click or drag a window)",
                              "change the section in Properties of Object", "Esc = cancel (back to Select)")
@@ -2967,6 +3027,10 @@ class AssignSpec:
     # OK runs this with the picked names instead of apply + close (e.g. Move Panel: the
     # Move command starts with them selected); ``apply`` may then be None (no Apply button)
     on_ok: Optional[Callable] = None
+    # the picked objects the command changes (a Slab command: the floors among the picked shells);
+    # None: all of them.  ``state(obj)``: what a ``widget`` form sets, to see whether they differ
+    only: Optional[Callable] = None
+    state: Optional[Callable] = None
 
 
 class AssignFormTool(LoadPickTool):
@@ -3010,12 +3074,47 @@ class AssignFormTool(LoadPickTool):
         return {"point": Point(""), "frame": Frame("", "", "", ""), "area": Area("", []),
                 "panel": None}[self.picks[0]]
 
+    def targets(self, names: Sequence[str]) -> List[str]:
+        """The picked objects the command changes (a Slab command: the floors of them)."""
+        return [n for n in names if self.spec.only(n)] if self.spec.only is not None else list(names)
+
     def activate(self, state) -> None:
-        names = self.picked(state)
+        names = self.targets(self.picked(state))
         self.editing = bool(names)
         self.first = self.first_object(names)
+        self.varied: set = set()  # keys of the form the picked objects differ in
+        self.differ = False  # (a form of its own: they differ in something)
+        self.to_choose: Optional[Callable] = None  # that form: True while nothing is chosen in it
         if self.spec.fields is not None:
             self.fields = list(self.spec.fields(self.first))
+            if len(names) > 1:
+                self.varied = self._varied(names)
+        elif self.spec.state is not None and len(names) > 1:
+            self.differ = len({repr(self.spec.state(self.first_object([n]))) for n in names}) > 1
+
+    def _own(self, obj) -> dict:
+        return {f[0]: f[2] for f in self.spec.fields(obj) if f[0] != "-" and len(f) > 2}
+
+    def _varied(self, names: Sequence[str]) -> set:
+        """The fields in which the objects ``names`` do not all have the first one's value."""
+        first = {f[0]: f[2] for f in self.fields if f[0] != "-" and len(f) > 2}
+        out: set = set()
+        for n in names:
+            for k, v in self._own(self.first_object([n])).items():
+                if k in first and k not in out and v != first[k]:
+                    out.add(k)
+            if len(out) == len(first):
+                break
+        return out
+
+    def mixed_note(self, state=None) -> str:
+        if self.varied:
+            return "\"varies\": the picked differ there - each keeps its own unless you change it."
+        if self.to_choose is not None:  # (a form that shows nothing until the user chooses)
+            return f"The picked {self.plural()} differ: choose one for all of them." if self.to_choose() else ""
+        if self.differ:
+            return f"The picked differ: {self.first.name}'s values are shown, and Apply gives them to all."
+        return ""
 
     def apply_many(self, names: Sequence[str]) -> str:
         if getattr(self.doc, "project_serial", 0) != self.serial:  # (another project opened meanwhile)
@@ -3029,7 +3128,21 @@ class AssignFormTool(LoadPickTool):
             values = self.read_values()
         except ValueError as exc:
             raise ModelError("BAD_VALUE", f"{self.title}: {exc}") from None
-        msg = self.spec.apply(list(names), values)
+        from .forms import VARIES
+        kept = [k for k, v in values.items() if v is VARIES] if isinstance(values, dict) else []
+        if not kept:
+            msg = self.spec.apply(list(names), values)
+        else:  # fields left at "varies": each object with its own value there, one undo step
+            sets: Dict[str, tuple] = {}
+            for n in names:
+                own = self._own(self.first_object([n]))
+                v = {**values, **{k: own.get(k) for k in kept}}
+                sets.setdefault(repr(sorted(v.items(), key=lambda kv: kv[0])), (v, []))[1].append(n)
+            msg = None
+            with self.doc.one_step():
+                for v, some in sets.values():
+                    msg = self.spec.apply(some, v)
+        self.differ = False
         return msg if isinstance(msg, str) and msg else \
             f"{self.title}: assigned to {len(names)} {self.plural(len(names))}"
 
@@ -3072,7 +3185,16 @@ class ShellSectionTool(FrameSectionTool):
                 setattr(self.settings, self.attr, a.section)
                 return
 
+    def sections_of(self, names: Sequence[str]) -> Dict[str, int]:
+        out: Dict[str, int] = {}
+        for n in self.targets(names):
+            a = self.model.areas[n]
+            if a.section is not None:
+                out[a.section] = out.get(a.section, 0) + 1
+        return out
+
     def section(self) -> str:
+        self._need_choice()
         sec = getattr(self.settings, self.attr)
         if sec not in self.model.shell_sections:
             raise ModelError("NO_SECTION", f"Choose a {self.kind.lower()} section in Properties of Object "
@@ -3101,7 +3223,7 @@ class ShellSectionTool(FrameSectionTool):
     def hint(self, state=None) -> str:
         n = len(self.picked(state)) if state is not None else 0
         self._default_section()
-        sec = getattr(self.settings, self.attr) or "(none)"
+        sec = "choose a section" if self.choose else getattr(self.settings, self.attr) or "(none)"
         if n == 0:
             return next_step(f"{self.title} ({sec})", f"pick the {self.plural()} (click or drag a window)",
                              "change the section in Properties of Object", "Esc = cancel (back to Select)")

@@ -122,18 +122,25 @@ class LinearStaticCase:
 @dataclass
 class ModalCase:
     name: str
-    max_modes: int = 12
-    min_modes: int = 1
-    method: str = "Eigen"  # Eigen | Ritz
-    mass_source: Optional[str] = None
-    shift: float = 0.0  # frequency shift (cyc/s)
-    cutoff: float = 0.0  # cutoff frequency, 0 = none
-    tolerance: float = 1e-9
-    stiffness_from: Optional[str] = None
-    ritz_vectors: List[str] = field(default_factory=lambda: ["UX", "UY", "UZ"])
+    max_modes: int = field(default=12, metadata={"label": "Maximum number of modes"})
+    min_modes: int = field(default=1, metadata={"label": "Minimum number of modes"})
+    # Eigen | Ritz (read from files; Ritz vectors are not implemented: solved as Eigen, so not offered)
+    method: str = field(default="Eigen", metadata={"choices": ("Eigen", "Ritz"), "offer": ("Eigen",)})
+    mass_source: Optional[str] = field(default=None, metadata={
+        "label": "Mass source (none: the default one)", "choices_from": "mass_sources", "optional": True})
+    shift: float = field(default=0.0, metadata={"label": "Frequency shift (cyc/s)"})
+    cutoff: float = field(default=0.0, metadata={"label": "Cutoff frequency (cyc/s; 0 = none)"})
+    tolerance: float = field(default=1e-9, metadata={"label": "Convergence tolerance"})
+    stiffness_from: Optional[str] = field(default=None, metadata={
+        "label": "Stiffness of P-Delta case", "choices_from": "load_cases", "choices_types": ("PDelta",),
+        "optional": True})
+    ritz_vectors: List[str] = field(default_factory=lambda: ["UX", "UY", "UZ"], metadata={"form": False})
     type: str = field(default="Modal", metadata={"form": False})  # (the kind of case: not typed)
-    stiffness: str = "auto"  # stiffness set: auto (= lateral) | gravity | lateral
-    mass_target: float = 0.90  # cumulative effective mass ratio expected per excited direction (warning below)
+    # stiffness set: auto (= lateral) | gravity | lateral
+    stiffness: str = field(default="auto", metadata={"choices": ("auto", "gravity", "lateral"),
+                                                     "label": "Stiffness set"})
+    # cumulative effective mass ratio expected per excited direction (warning below)
+    mass_target: float = field(default=0.90, metadata={"label": "Mass participation wanted (0 - 1)"})
 
 
 @dataclass
@@ -146,18 +153,25 @@ class SpectrumLoad:
 @dataclass
 class ResponseSpectrumCase:
     name: str
-    modal_case: str
+    modal_case: str = field(metadata={"choices_from": "load_cases", "choices_types": ("Modal",)})
     loads: List[SpectrumLoad] = field(default_factory=list)
-    modal_combination: str = "CQC"  # CQC | SRSS | ABS | GMC
-    directional_combination: str = "SRSS"  # SRSS | ABS | CQC3
-    directional_abs_factor: float = 1.0
-    damping: float = 0.05  # constant modal damping ratio
-    angle: float = 0.0  # rotation of U1/U2 from global X/Y (degrees)
-    eccentricity_ratio: float = 0.0  # accidental eccentricity (later)
-    rigid_response: Optional[Tuple[float, float]] = None  # (f1, f2) Gupta; None = all periodic
+    modal_combination: str = field(default="CQC", metadata={
+        "choices": ("CQC", "SRSS", "ABS", "GMC", "NRC10", "10PCT", "NRC10PCT", "TENPERCENT", "ABSSUM"),
+        "offer": ("CQC", "SRSS", "ABS", "GMC", "NRC10")})
+    directional_combination: str = field(default="SRSS", metadata={
+        "choices": ("SRSS", "ABS", "ABSSUM"), "offer": ("SRSS", "ABS")})
+    directional_abs_factor: float = field(default=1.0, metadata={
+        "label": "Directional ABS factor", "show_if": ("directional_combination", ("ABS", "ABSSUM"))})
+    damping: float = field(default=0.05, metadata={"label": "Modal damping ratio"})  # constant
+    angle: float = field(default=0.0, metadata={"label": "U1, U2 turned from X, Y (deg)"})
+    eccentricity_ratio: float = field(default=0.0, metadata={"label": "Accidental eccentricity ratio"})
+    # (f1, f2) Gupta; None = all periodic
+    rigid_response: Optional[Tuple[float, float]] = field(default=None, metadata={
+        "pair": True, "label": "Rigid response frequencies f1, f2 (Hz)", "auto": "none"})
     type: str = field(default="ResponseSpectrum", metadata={"form": False})  # (the kind of case: not typed)
-    cd: Optional[float] = None  # deflection amplification (see LinearStaticCase.cd)
-    ie: float = 1.0
+    # deflection amplification (see LinearStaticCase.cd)
+    cd: Optional[float] = field(default=None, metadata={"label": "Deflection amplification Cd (earthquake cases)"})
+    ie: float = field(default=1.0, metadata={"label": "Importance factor Ie"})
 
 
 LATERAL_PATTERN_TYPES = ("Wind", "Seismic", "Notional")
@@ -197,8 +211,8 @@ class PDeltaCase:
 
     name: str
     loads: Dict[str, float] = field(default_factory=dict)
-    max_iterations: int = 40
-    tolerance: float = 1e-8
+    max_iterations: int = field(default=40, metadata={"label": "Maximum iterations"})
+    tolerance: float = field(default=1e-8, metadata={"label": "Convergence tolerance"})
     type: str = field(default="PDelta", metadata={"form": False})  # (the kind of case: not typed)
 
 
@@ -206,7 +220,7 @@ class PDeltaCase:
 class LinearBucklingCase:
     name: str
     loads: Dict[str, float] = field(default_factory=dict)
-    modes: int = 6
+    modes: int = field(default=6, metadata={"label": "Number of modes"})
     type: str = field(default="Buckling", metadata={"form": False})  # (the kind of case: not typed)
 
 
@@ -226,7 +240,7 @@ class LoadCombination:
     type: str = field(default="LinearAdd", metadata={"choices": ("LinearAdd", "Envelope", "Absolute", "SRSS", "Range"),
                                                      "label": "Combination type"})
     items: List[ComboItem] = field(default_factory=list)
-    is_auto: bool = False
+    is_auto: bool = field(default=False, metadata={"form": False})  # (read from files)
     notes: str = ""
 
     def add(self, name: str, scale: float = 1.0, is_combo: bool = False) -> "LoadCombination":

@@ -116,6 +116,7 @@ class RestraintPicker(QtWidgets.QWidget):
         for k, lab in enumerate(DOFS):
             cb = QtWidgets.QCheckBox(lab)
             cb.toggled.connect(self._boxes_changed)
+            cb.clicked.connect(lambda _=False, b=cb: self._chosen(b))  # (half-ticked -> ticked is not "toggled")
             dof.addWidget(cb, 1 + k // 3, 1 + k % 3, alignment=QtCore.Qt.AlignCenter)
             self.boxes.append(cb)
         dof.setColumnStretch(4, 1)
@@ -151,9 +152,35 @@ class RestraintPicker(QtWidgets.QWidget):
         self._inclined_body = body
         inc.toggled.connect(lambda _on: self.changed.emit())
         lay.addWidget(inc)
+        self.varies = False  # joints with different supports: none is shown until one is chosen
         self.set_value(restraints, local_axes)
 
     # ---- value
+    def set_varies(self):
+        """The joints picked have different supports: no type is marked and the directions are
+        half-ticked until the user chooses."""
+        self.varies = True
+        for b in self.type_buttons.values():
+            b.setChecked(False)
+        for cb in self.boxes:
+            cb.blockSignals(True)
+            cb.setTristate(True)
+            cb.setCheckState(QtCore.Qt.PartiallyChecked)
+            cb.blockSignals(False)
+
+    def _chosen(self, box=None):
+        if not self.varies:
+            return
+        self.varies = False
+        for cb in self.boxes:
+            cb.blockSignals(True)
+            on = cb is box and cb.checkState() == QtCore.Qt.Checked
+            cb.setTristate(False)
+            cb.setChecked(on)  # (the directions not ticked yet are free)
+            cb.blockSignals(False)
+        self._sync_type()
+        self.changed.emit()
+
     def set_value(self, restraints, local_axes=None):
         for cb, r in zip(self.boxes, restraints):
             cb.blockSignals(True)
@@ -180,6 +207,7 @@ class RestraintPicker(QtWidgets.QWidget):
         pat = supports.TYPE_BY_KEY.get(key)
         if pat is None:
             return
+        self._chosen()
         for cb, r in zip(self.boxes, pat):
             cb.blockSignals(True)
             cb.setChecked(r)

@@ -1,8 +1,9 @@
 """Define / Assign dialogs for the desktop app."""
 from __future__ import annotations
 
+import copy as _copy
 import dataclasses
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -189,9 +190,11 @@ class DefineDialog(QtWidgets.QDialog):
     (materials, sections, load patterns, cases, combinations ...)."""
 
     def __init__(self, doc: Document, attr: str, title: str, factory: Callable[[str, Model], object],
-                 skip: Sequence[str] = ("name",), parent=None):
+                 skip: Sequence[str] = ("name",), parent=None, only: Optional[type] = None):
+        """``only``: the definitions of this class alone (Modal Cases: the modal ones of the load
+        cases); the others are kept as they are."""
         super().__init__(parent)
-        self.doc, self.attr, self.factory = doc, attr, factory
+        self.doc, self.attr, self.factory, self.only = doc, attr, factory, only
         self.setWindowTitle(title)
         self.resize(820, 560)
         # (2026-12-16, owner's ask) Slab / Wall Sections leave the deck / precast sections out - they have
@@ -200,9 +203,15 @@ class DefineDialog(QtWidgets.QDialog):
         if attr == "shell_sections":
             self.hidden = {k: v for k, v in doc.model.shell_sections.items()
                            if getattr(v, "deck", None) is not None or getattr(v, "type", "") == "Deck"}
-        self.table: Dict[str, object] = {k: dataclasses.replace(v) for k, v in getattr(doc.model, attr).items()
+        if only is not None:
+            self.hidden.update({k: v for k, v in getattr(doc.model, attr).items() if not isinstance(v, only)})
+        # (copies of their own, lists and all: Cancel leaves the model as it was)
+        self.table: Dict[str, object] = {k: _copy.deepcopy(v) for k, v in getattr(doc.model, attr).items()
                                          if k not in self.hidden}
         self.deleted: set = set()
+        # the name each definition of the model has here now -> its name in the model (Rename)
+        self.origin: Dict[str, str] = {k: k for k in self.table}
+        self.renamed: List[Tuple[str, str]] = []  # (old, new) - what OK renamed in the model
         lay = QtWidgets.QHBoxLayout(self)
         left = QtWidgets.QVBoxLayout()
         self.list = QtWidgets.QListWidget()
@@ -210,16 +219,25 @@ class DefineDialog(QtWidgets.QDialog):
         self.list.currentTextChanged.connect(self._show)
         left.addWidget(self.list, 1)
         btns = QtWidgets.QHBoxLayout()
-        for text, slot in (("Add", self.add), ("Copy", self.copy), ("Delete", self._delete_clicked)):
+        for text, slot in (("Add", self.add), ("Copy", self.copy), ("Rename", self._rename_clicked),
+                           ("Delete", self._delete_clicked)):
             b = QtWidgets.QPushButton(text)
+            b.setMinimumWidth(56)
             b.clicked.connect(slot)
             btns.addWidget(b)
         left.addLayout(btns)
         lay.addLayout(left, 1)
+        self.list.itemDoubleClicked.connect(lambda _it: self._rename_clicked())
+        self.list.setToolTip("Double-click: rename")
         right = QtWidgets.QVBoxLayout()
         # (the names of this dialog's own table, as edited, are offered: a combination of
         # combinations defined in the same session)
         self.form = DataclassForm(skip=skip, model=doc.model, tables={attr: self.table})
+        self.kind_label = None
+        if attr == "load_cases" and only is None:  # (what kind of case the form is of)
+            self.kind_label = QtWidgets.QLabel("")
+            self.kind_label.setStyleSheet("font-weight: 600")
+            right.addWidget(self.kind_label)
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.form)
@@ -286,19 +304,25 @@ class DefineDialog(QtWidgets.QDialog):
         self._current = name or None
         if name and name in self.table:
             self.form.set_object(self.table[name])
-            if self.attr == "shell_sections":  # (Deck: its own window)
-                cb = self.form.editors.get("type")
-                if isinstance(cb, QtWidgets.QComboBox) and cb.findText("Deck") >= 0:
-                    cb.removeItem(cb.findText("Deck"))
-            if self.nl_table is not None:  # the curve named beside the button follows the form
-                for n in ("type", "fc", "fy", "fu", "E"):
-                    ed = self.form.editors.get(n)
-                    if isinstance(ed, QtWidgets.QComboBox):
-                        ed.currentIndexChanged.connect(lambda *_: self._nl_state_text())
-                    elif isinstance(ed, QtWidgets.QLineEdit):
-                        ed.editingFinished.connect(self._nl_state_text)
+            self._after_form()
         self._nl_state_text()
         self._mod_state_text()
+
+    def _after_form(self):
+        """What the form of a definition needs once its fields are made."""
+        if self.kind_label is not None:
+            self.kind_label.setText(f"{self._current}: {case_kind_text(self.table[self._current])}")
+        if self.attr == "shell_sections":  # (Deck: its own window)
+            cb = self.form.editors.get("type")
+            if isinstance(cb, QtWidgets.QComboBox) and cb.findText("Deck") >= 0:
+                cb.removeItem(cb.findText("Deck"))
+        if self.nl_table is not None:  # the curve named beside the button follows the form
+            for n in ("type", "fc", "fy", "fu", "E"):
+                ed = self.form.editors.get(n)
+                if isinstance(ed, QtWidgets.QComboBox):
+                    ed.currentIndexChanged.connect(lambda *_: self._nl_state_text())
+                elif isinstance(ed, QtWidgets.QLineEdit):
+                    ed.editingFinished.connect(self._nl_state_text)
 
     def _mod_state_text(self):
         if self.mod_button is None:
@@ -327,10 +351,11 @@ class DefineDialog(QtWidgets.QDialog):
 
     def _ask_new(self):
         """(name, kind) of a definition to add - kind: the type of a new material; None: cancelled."""
-        if self.attr == "load_cases":
+        if self.attr == "load_cases" and self.only is None:
             return self._ask_new_case()
         if self.attr != "materials":
-            name, ok = QtWidgets.QInputDialog.getText(self, "New", "Name:", text=self._new_name("New"))
+            base = "D" if self.attr == "diaphragms" else "Modal" if self.only is ModalCase else "New"
+            name, ok = QtWidgets.QInputDialog.getText(self, "New", "Name:", text=self._new_name(base))
             return (name.strip(), None) if ok else None
         from ..model.properties import MATERIAL_TYPES_OFFERED
         d = QtWidgets.QDialog(self)
@@ -402,7 +427,6 @@ class DefineDialog(QtWidgets.QDialog):
         if not self._current or not self._commit_form():
             return
         name = self._new_name(self._current + "-")
-        import copy as _copy
         obj = _copy.deepcopy(self.table[self._current])  # (its lists its own: modal loads, items)
         if hasattr(obj, "name"):
             obj.name = name
@@ -410,6 +434,48 @@ class DefineDialog(QtWidgets.QDialog):
         self._reconcile_nl()  # (a material: the copy gets its own copy of the curve)
         self.list.addItem(name)
         self.list.setCurrentRow(self.list.count() - 1)
+
+    def _rename_clicked(self):
+        if not self._current:
+            return
+        name, ok = QtWidgets.QInputDialog.getText(self, "Rename", "Name:", text=self._current)
+        if ok:
+            self.rename_to(name)
+
+    def rename_to(self, new: str) -> bool:
+        """The definition shown gets the name ``new``, and everything that uses it - in the model
+        when OK is pressed; False, with the reason shown, for a name that cannot be used."""
+        from ..model.rename import retarget
+        new, old = str(new).strip(), self._current
+        if not old or new == old:
+            return False
+        if not self._commit_form():
+            return False
+        other = {"load_cases": "load_combinations", "load_combinations": "load_cases"}.get(self.attr)
+        why = ("Type a name." if not new else
+               f"{new!r} is already defined: choose another name." if new in self.table or new in self.hidden else
+               f"{new!r} was deleted here: press OK first, then use its name again." if new in self.deleted else
+               f"{new!r} is the name of a load {'combination' if self.attr == 'load_cases' else 'case'}: "
+               "results are asked for by name." if other and new in getattr(self.doc.model, other) else "")
+        if why:
+            QtWidgets.QMessageBox.warning(self, "Rename", why)
+            return False
+        obj = self.table[old]
+        obj.name = new
+        items = [(new if k == old else k, v) for k, v in self.table.items()]
+        self.table.clear()
+        self.table.update(items)
+        if self.attr in ("load_cases", "load_combinations"):  # (cases name cases, combinations combinations)
+            retarget(self.table.values(), self.attr, old, new)
+        if old in self.origin:
+            self.origin[new] = self.origin.pop(old)
+        self._current = new
+        self.list.blockSignals(True)
+        self.list.currentItem().setText(new)
+        self.list.blockSignals(False)
+        self.form.set_object(obj)
+        self._after_form()
+        return True
 
     def _delete_clicked(self):
         if not self._current:
@@ -422,7 +488,8 @@ class DefineDialog(QtWidgets.QDialog):
             return
         name = self._current
         self.table.pop(name, None)
-        self.deleted.add(name)
+        if name in self.origin:
+            self.deleted.add(self.origin.pop(name))
         self._current = None
         self.list.takeItem(self.list.currentRow())
         self._reconcile_nl()
@@ -587,13 +654,19 @@ class DefineDialog(QtWidgets.QDialog):
 
         nl = self.nl_table
         hidden = list(self.hidden)
+        renamed = [(was, now) for now, was in self.origin.items() if was != now]
 
         def mutate(model: Model):
+            if renamed:  # (by way of names of their own: A and B may have changed places)
+                from ..model.rename import rename_many
+                rename_many(model, attr, [(was, f"\x00{k}") for k, (was, _now) in enumerate(renamed)])
+                rename_many(model, attr, [(f"\x00{k}", now) for k, (_was, now) in enumerate(renamed)])
             target = getattr(model, attr)
             keep = {k: target[k] for k in hidden if k in target}  # (deck sections: as they are)
+            # (each at its place: the cases left out here do not go to the end of the list)
+            order = [k for k in target if k in keep or k in table] + [k for k in table if k not in target]
             target.clear()
-            target.update(table)
-            target.update(keep)
+            target.update({k: keep[k] if k in keep else table[k] for k in order})
             if nl is not None:
                 model.nonlinear_materials.clear()
                 model.nonlinear_materials.update(nl)
@@ -606,6 +679,7 @@ class DefineDialog(QtWidgets.QDialog):
         except ModelError as exc:
             QtWidgets.QMessageBox.warning(self, "Cannot apply", f"{exc.message}\n\nNothing was changed.")
             return
+        self.renamed = renamed
         super().accept()
 
 
@@ -649,12 +723,31 @@ def shell_section_factory(name: str, model: Model):
     return _in_model_units(ShellSection(name, mat, type="Slab", model_type="ShellThin", thickness=0.15), model)  # 150 mm
 
 
+def diaphragm_factory(name: str, model: Model):
+    from ..model.objects import Diaphragm
+    return Diaphragm(name)
+
+
 def load_pattern_factory(name: str, model: Model):
     return LoadPattern(name, "Other", 0.0)
 
 
+CASE_TITLES = {"LinearStatic": "Linear Static", "Modal": "Modal", "PDelta": "P-Delta", "Buckling": "Linear Buckling",
+               "ResponseSpectrum": "Response Spectrum", "NonlinearStatic": "Nonlinear Static"}
+
+
+def case_kind_text(case) -> str:
+    """The kind of a load case in words (the head of its form)."""
+    kind = getattr(case, "type", "")
+    if kind == "TimeHistory":
+        how = {"DirectIntegration": "direct integration", "Modal": "modal", "FNA": "FNA"}.get(case.method, case.method)
+        return f"Time History ({how})"
+    return CASE_TITLES.get(kind, kind)
+
+
 CASE_KINDS = ("Linear Static", "Modal", "Nonlinear Static (gravity)", "Nonlinear Static (pushover)",
-              "Time History (direct integration)", "Time History (FNA)")  # (23 Dec 2026: the last two)
+              "Time History (direct integration)", "Time History (FNA)",  # (23 Dec 2026: these two)
+              "P-Delta")  # (the case "Stiffness of P-Delta case" asks for: none could be made here)
 
 
 def static_case_factory(name: str, model: Model, kind: Optional[str] = None, tables: Optional[dict] = None):
@@ -666,6 +759,11 @@ def static_case_factory(name: str, model: Model, kind: Optional[str] = None, tab
     cases = dict(tables or {}) or dict(model.load_cases)
     if kind == "Modal":
         return ModalCase(name, max_modes=12)
+    if kind == "P-Delta":  # the gravity loads at 1.0 (ASCE 7 12.8.7: no load factor above 1.0) - to edit
+        from ..model.loads import PDeltaCase
+        kinds = ("Dead", "SuperDead", "Live", "ReducibleLive")
+        loads = {p: 1.0 for p, lp in model.load_patterns.items() if lp.type in kinds}
+        return PDeltaCase(name, loads or {p: 1.0 for p in list(model.load_patterns)[:1]})
     if kind == "Nonlinear Static (gravity)":
         from ..design.hinges_dpt1303 import gravity_case_loads
         loads = gravity_case_loads(model) or {p: 1.0 for p in list(model.load_patterns)[:1]}
@@ -1165,7 +1263,6 @@ class GridStoriesDialog(QtWidgets.QDialog):
         except ValueError as exc:
             QtWidgets.QMessageBox.warning(self, "Invalid value", str(exc))
             return
-        import copy as _copy
         name, k = f"{src}_copy", 2
         while name in self._systems or name in self.doc.model.grid_systems:
             name, k = f"{src}_copy{k}", k + 1

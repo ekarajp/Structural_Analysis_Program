@@ -11,7 +11,8 @@
     ("st", "Stories", ["S2"], {"checks": ["S2", "S3"]})     # names to tick (a list)
     ("st", "Stories", [], {"checks": ["S2"], "labels": {"S2": "S2 (T1)"}})  # shown text per name
 
-``values()`` returns {key: value}.  Groups of fields can be separated with
+``values()`` returns {key: value} (VARIES for a field left alone that the picked objects
+differ in, see :meth:`FormDialog.set_varies`).  Groups of fields can be separated with
 ``("-", "Group title")``.
 
 A float field with ``{"item": "line_load"}`` (a display item of
@@ -49,6 +50,18 @@ def spin_text(locale: QtCore.QLocale, value: float, places: int) -> str:
     return "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
 
 
+class _Varies:
+    """The value of a form field nobody touched while the picked objects differ in it (see
+    :meth:`FormDialog.set_varies`): each object keeps its own."""
+
+    def __repr__(self):
+        return "(varies)"
+
+
+VARIES = _Varies()
+VARIES_TEXT = "varies"
+
+
 class UnitSpin(QtWidgets.QDoubleSpinBox):
     """A number box that shows a value with the decimals of its unit (Options > Display
     Units: m 2, mm 0, kN 2 ...) and more only when the value needs them (0.075): what is
@@ -77,6 +90,7 @@ class FormDialog(QtWidgets.QDialog):
         self._widgets: Dict[str, QtWidgets.QWidget] = {}
         self._kinds: Dict[str, str] = {}
         self._factors: Dict[str, float] = {}  # model value x factor = shown value
+        self._varies: Dict[str, Any] = {}  # fields the picked objects differ in, not touched yet
         lay = QtWidgets.QVBoxLayout(self)
         if note:
             lab = QtWidgets.QLabel(note)
@@ -172,10 +186,62 @@ class FormDialog(QtWidgets.QDialog):
         v = it.data(QtCore.Qt.UserRole)
         return it.text() if v is None else v
 
+    # ---- several objects with different values
+    def set_varies(self, keys) -> None:
+        """The fields ``keys`` stand for objects with different values: shown empty /
+        half-ticked with "varies", and given by :meth:`values` as VARIES until touched."""
+        for key in keys:
+            w, kind = self._widgets.get(key), self._kinds.get(key)
+            if w is None or kind == "checks" or key in self._varies:
+                continue
+            if kind == "bool":
+                text = w.text()
+                w.setTristate(True)
+                w.setCheckState(QtCore.Qt.PartiallyChecked)
+                w.setText(f"{text}  ({VARIES_TEXT})")
+                self._varies[key] = text
+                w.clicked.connect(lambda _=False, k=key: self._touch(k))
+            elif kind == "choice":
+                w.insertItem(0, f"({VARIES_TEXT})")
+                w.setCurrentIndex(0)
+                self._varies[key] = True
+                w.activated.connect(lambda i, k=key: self._touch(k) if i > 0 else None)
+            elif kind == "int":
+                self._varies[key] = w.minimum()
+                w.setMinimum(w.minimum() - 1)
+                w.setSpecialValueText(VARIES_TEXT)
+                w.setValue(w.minimum())
+                w.valueChanged.connect(lambda v, k=key: self._touch(k) if v > self._widgets[k].minimum() else None)
+            else:
+                self._varies[key] = w.placeholderText()
+                w.clear()
+                w.setPlaceholderText(VARIES_TEXT)
+                w.textEdited.connect(lambda _t, k=key: self._touch(k))
+
+    def _touch(self, key: str) -> None:
+        """The user gave the field ``key`` a value: it is for every picked object now."""
+        if key not in self._varies:
+            return
+        was = self._varies.pop(key)
+        w, kind = self._widgets[key], self._kinds[key]
+        if kind == "bool":
+            w.setText(was)
+            w.setTristate(False)
+        elif kind == "choice":
+            w.removeItem(0)
+        elif kind == "int":
+            w.setSpecialValueText("")
+            w.setMinimum(was)
+        else:
+            w.setPlaceholderText(was)
+
     def values(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
         for key, w in self._widgets.items():
             kind = self._kinds[key]
+            if key in self._varies:
+                out[key] = VARIES
+                continue
             if kind == "bool":
                 out[key] = w.isChecked()
             elif kind == "checks":
@@ -235,6 +301,7 @@ class FormDialog(QtWidgets.QDialog):
         super().accept()
 
     def set_value(self, key: str, value):
+        self._touch(key)
         w, kind = self._widgets[key], self._kinds[key]
         if kind == "bool":
             w.setChecked(bool(value))

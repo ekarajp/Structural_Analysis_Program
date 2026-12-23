@@ -92,7 +92,7 @@ class MenuCommandsMixin:
             "define.diaphragms": self.define_diaphragms,
             "define.groups": self.define_groups,
             "define.mass_source": self.define_mass_source,
-            "define.modal": self.add_modal_case,
+            "define.modal": self.define_modal_cases,
             "define.load_patterns": lambda: self._define("load_patterns", "Load Patterns",
                                                          dialogs.load_pattern_factory),
             "define.load_cases": lambda: self._define("load_cases", "Load Cases", dialogs.static_case_factory),
@@ -1244,7 +1244,7 @@ class MenuCommandsMixin:
         views = getattr(self, "views", None)
         if views is not None and hasattr(views, "set_option_all"):
             views.set_option_all("frame_ends", True)
-        self._info(f"Reversed {n} frame(s) - ends i / j shown (View > Set Display Options > Frame ends)")
+        self._info(f"Reversed {n} frame(s) - Start / End shown (View > Set Display Options > Frame ends)")
 
     def edit_divide_shells(self):
         """Edit > Edit Shells > Divide Shells: equal pieces n1 x n2, a largest piece size,
@@ -1563,14 +1563,28 @@ class MenuCommandsMixin:
         DeckCheckDialog(self.doc.model, self, doc=self.doc).exec()
 
     def define_groups(self):
-        m = self.doc.model
-        items = list(m.groups)
-        name, ok = QtWidgets.QInputDialog.getItem(
-            self, "Group Definitions", "Existing groups (type a new name to add it; "
-            "the current selection is added):", items + [""], len(items), True)
-        if ok and name.strip():
-            C.assign_to_group(self.doc, name.strip(), *self._sel())
-            self._info(f"Group {name.strip()}: {sum(len(x) for x in self._sel())} object(s) added")
+        """Define > Group Definitions: the list of groups (not modal: pick objects meanwhile)."""
+        from .group_dialog import GroupsDialog
+        d = getattr(self, "_groups_dialog", None)
+        try:
+            if d is None or not d.isVisible():
+                d = None
+        except RuntimeError:  # (closed: deleted)
+            d = None
+        if d is None:
+            d = self._groups_dialog = GroupsDialog(self.doc, self.state, self)
+        d.show()
+        d.raise_()
+        return d
+
+    def define_diaphragms(self):
+        """Define > Diaphragms: rigid or semi-rigid, one list (rename, delete)."""
+        self._define("diaphragms", "Diaphragms", dialogs.diaphragm_factory)
+
+    def define_modal_cases(self):
+        """Define > Modal Cases: the modal cases of the model (they are in Define > Load Cases too)."""
+        from ..model.loads import ModalCase
+        self._define("load_cases", "Modal Cases", dialogs.modal_case_factory, only=ModalCase)
 
     def define_mass_source(self):
         from .dialogs import MassSourceDialog
@@ -1984,15 +1998,24 @@ class MenuCommandsMixin:
     def _names(self, kind: str) -> List[str]:
         return list({"point": self.state.points, "frame": self.state.frames, "area": self.state.areas}[kind])
 
-    def assign_form(self, key: str, title: str, picks, apply, fields=None, widget=None, note=None):
+    def assign_form(self, key: str, title: str, picks, apply, fields=None, widget=None, note=None, of: str = "",
+                    state=None):
         """Start an Assign command (see tools.AssignFormTool): its form opens at once in a
         window of its own, with the values of the objects selected before; pick / unpick
         objects in the model; Apply assigns and keeps the window, OK / Enter assigns and
-        closes, Cancel closes without assigning."""
+        closes, Cancel closes without assigning.  ``of``: Slab / Floor / Wall - the picked shells
+        the command changes (their values are the ones shown); ``state(obj)``: what a ``widget``
+        form sets, to tell when the picked objects differ."""
         from .tools import AssignFormTool, AssignSpec
         if getattr(self, "_pending_assign", None) is not None:
             self.cancel_pending_assign()
-        spec = AssignSpec(key, title, tuple(picks), apply, fields=fields, widget=widget, note=note)
+        only = None
+        if of in ("Slab", "Floor", "Wall"):
+            def only(n):
+                a = self.doc.model.areas.get(n)
+                return a is not None and (a.type == "Wall") == (of == "Wall")
+        spec = AssignSpec(key, title, tuple(picks), apply, fields=fields, widget=widget, note=note, only=only,
+                          state=state)
         self.state.start_tool(lambda: AssignFormTool(self.doc, self.state.settings, spec))
 
     # the unit of an object value (shown with the number to type)
@@ -2005,21 +2028,22 @@ class MenuCommandsMixin:
             label = f"{label.split(' (')[0]} [{self.doc.model.units.shown(q)}]"
         self.assign_form(f"{kind}.{attr}.{of}", title, (kind,),
                          lambda names, v: C.assign(self.doc, kind, self._of_kind(names, of), **{attr: v["v"]}),
-                         fields=lambda o: [("v", label, float(getattr(o, attr) or 0.0))])
+                         fields=lambda o: [("v", label, float(getattr(o, attr) or 0.0))], of=of)
 
     def _assign_angle(self, kind: str, of: str = ""):
         what = "Frame" if kind == "frame" else (of or "Shell")
+        axis = 1 if kind == "frame" else 3
         self.assign_form(f"{kind}.angle.{of}", what + " Local Axes", (kind,),
                          lambda names, v: C.assign(self.doc, kind, self._of_kind(names, of), angle=v["angle"]),
-                         fields=lambda o: [("angle", "Rotate local axes about axis 1 / 3 by [deg]",
-                                            float(o.angle))])
+                         fields=lambda o: [("angle", f"Rotate local axes about axis {axis} by [deg]",
+                                            float(o.angle))], of=of)
 
     def _assign_label(self, kind: str, attr: str, of: str = ""):
         self.assign_form(f"{kind}.{attr}.{of}", f"{attr.title()} Label", (kind,),
                          lambda names, v: C.assign(self.doc, kind, self._of_kind(names, of),
                                                    **{attr: v["label"].strip() or None}),
                          fields=lambda o: [("label", f"{attr.title()} label (blank = none)",
-                                            str(getattr(o, attr) or ""))])
+                                            str(getattr(o, attr) or ""))], of=of)
 
     def assign_point_springs(self):
         u = self.doc.model.units
@@ -2107,7 +2131,7 @@ class MenuCommandsMixin:
                 lat = ShellModifiers(**{n: v[f"lat_{n}"] for n in stiff}, mass=mods.mass, weight=mods.weight)
             C.assign(self.doc, "area", self._of_kind(names, kind), modifiers=mods, lateral_modifiers=lat)
         self.assign_form(f"{kind.lower()}.modifiers", f"{kind} Stiffness Modifiers", ("area",), apply,
-                         fields=fields,
+                         fields=fields, of=kind,
                          note="Lateral cases: e.g. 0.01-0.25 for m11, m22, m12 of a post-tensioned flat slab that "
                               "takes no part in the lateral system; the gravity cases keep the values above")
 
@@ -2148,8 +2172,8 @@ class MenuCommandsMixin:
             default = f.auto_end_offsets is None and f.rigid_factor is None
             return [("default", "Use the model defaults (Analyze > Analysis Model Defaults)", default),
                     ("auto", "Automatic from connectivity", m.frame_auto_end_offsets(f)),
-                    ("i", "End-I length offset", float(f.end_offset_i), {"item": "coordinates"}),
-                    ("j", "End-J length offset", float(f.end_offset_j), {"item": "coordinates"}),
+                    ("i", "Start: length offset", float(f.end_offset_i), {"item": "coordinates"}),
+                    ("j", "End: length offset", float(f.end_offset_j), {"item": "coordinates"}),
                     ("rz", "Rigid-zone factor (0 = flexible ... 1 = fully rigid)", m.frame_rigid_factor(f))]
 
         def apply(names, v):
@@ -2260,7 +2284,9 @@ class MenuCommandsMixin:
             if notes:
                 QtWidgets.QMessageBox.information(self, "Move Beams to Real Axis",
                                                   msg + ".\n\n" + "\n".join(notes[:20]))
-        self.assign_form("frame.insertion", "Frame Insertion Point", ("frame",), apply, widget=widget)
+        self.assign_form("frame.insertion", "Frame Insertion Point", ("frame",), apply, widget=widget,
+                         state=lambda f: (frame_state(f, m), tuple(f.joint_offset_i), tuple(f.joint_offset_j),
+                                          f.joint_offset_local, bool(f.real_axis)))
 
     def _offset_zone_choice(self, issues) -> str:
         """Offsets beyond the rigid zone of the joints: not kept as offsets (a rigid arm that
@@ -2392,7 +2418,8 @@ class MenuCommandsMixin:
             C.assign(self.doc, "area", self._of_kind(names, kind), auto_mesh=v["auto"],
                      max_mesh_size=v["size"], fine_mesh=v["fine"])
             self._sync_fine_mesh()
-        self.assign_form(f"{kind.lower()}.mesh", f"{kind} Auto Mesh Options", ("area",), apply, widget=widget)
+        self.assign_form(f"{kind.lower()}.mesh", f"{kind} Auto Mesh Options", ("area",), apply, widget=widget, of=kind,
+                         state=lambda a: (area_mode(a), a.max_mesh_size))
 
     def assign_frame_point_load(self):
         if not self._need("frame"):
@@ -2404,7 +2431,7 @@ class MenuCommandsMixin:
             ("pattern", "Load pattern", next(iter(m.load_patterns)), {"choices": list(m.load_patterns)}),
             ("type", "Load type", "Force", {"choices": ["Force", "Moment"]}),
             ("dir", "Direction", "Gravity", {"choices": ["Gravity", "X", "Y", "Z", "Local 1", "Local 2", "Local 3"]}),
-            ("value", "Load", 0.0), ("rel", "Relative distance from End-I", 0.5),
+            ("value", "Load", 0.0), ("rel", "Relative distance from Start", 0.5),
             ("replace", "Replace existing point loads in this pattern", True)])
         if not v:
             return

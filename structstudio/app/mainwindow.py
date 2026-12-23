@@ -1952,7 +1952,13 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
 
     def _error(self, text: str):
         self.logger.log("ERROR " + text)
-        QtWidgets.QMessageBox.warning(self, "Cannot draw", text)
+        # (the box names the command - an Assign refused was headed "Cannot draw" - and leaves the
+        # error's code to the log)
+        tool = self.state.tool
+        title = "Cannot draw" if getattr(tool, "name", "select") != "select" and not getattr(tool, "picks", None) \
+            else getattr(tool, "title", "") if getattr(tool, "picks", None) else "Not done"
+        import re
+        QtWidgets.QMessageBox.warning(self, title or "Not done", re.sub(r"^[A-Z][A-Z0-9_]+: ", "", text))
 
     def _tool_changed(self, key: str):
         if key not in ("select", "select_line"):
@@ -2358,18 +2364,19 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         return ask_merge_choices(items, self)
 
     # ------------------------------------------------------------- define
-    def _define(self, attr: str, title: str, factory):
-        dialogs.DefineDialog(self.doc, attr, title, factory, parent=self).exec()
+    # the settings of the tools and forms that hold the name of a definition: a renamed one is
+    # still the one in use
+    _SETTING_NAMES = {"load_patterns": ("load_pattern",), "diaphragms": ("diaphragm",),
+                      "shell_sections": ("shell_section", "slab_section", "deck_section", "wall_section")}
 
-    def define_diaphragms(self):
-        name, ok = QtWidgets.QInputDialog.getText(self, "Diaphragm", "New rigid diaphragm name:", text="D1")
-        if ok and name:
-            self.doc.edit(lambda m: m.add_diaphragm(name))
-
-    def add_modal_case(self):
-        name, ok = QtWidgets.QInputDialog.getText(self, "Modal case", "Name:", text="Modal")
-        if ok and name:
-            self.doc.edit(lambda m: m.add_modal_case(name, max_modes=12))
+    def _define(self, attr: str, title: str, factory, only=None):
+        d = dialogs.DefineDialog(self.doc, attr, title, factory, parent=self, only=only)
+        if d.exec() and d.renamed:
+            s = self.state.settings
+            for old, new in d.renamed:
+                for key in self._SETTING_NAMES.get(attr, ()):
+                    if getattr(s, key, None) == old:
+                        setattr(s, key, new)
 
     def edit_grid_stories(self):
         from .grid_manager import GridSystemsManager
@@ -2567,13 +2574,22 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
 
         def widget(p):
             w = RestraintPicker(p.restraints, p.local_axes)
-            return w, lambda: (w.restraints(), w.local_axes())
+            if getattr(self.state.tool, "differ", False):
+                w.set_varies()
+                self.state.tool.to_choose = lambda: w.varies
+
+            def values():
+                if w.varies:
+                    raise ValueError("the picked joints have different supports - choose a support type")
+                return w.restraints(), w.local_axes()
+            return w, values
 
         def apply(names, v):
             val, la = v
             self.doc.edit(lambda m: [(setattr(m.points[p], "restraints", val), setattr(m.points[p], "local_axes", la))
                                      for p in names])
-        self.assign_form("point.restraints", "Restraints", ("point",), apply, widget=widget)
+        self.assign_form("point.restraints", "Restraints", ("point",), apply, widget=widget,
+                         state=lambda p: (tuple(p.restraints), p.local_axes if any(p.local_axes or ()) else None))
 
     def assign_diaphragm(self, picks=("point", "area")):
         """Assign > Joint / Slab > Diaphragms, in the box: joints and / or floors."""
@@ -2585,9 +2601,14 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
 
         def apply(names, v):
             val = None if v["d"] == "(none)" else v["d"]
+            if tuple(picks) == ("area",):
+                names = self._of_kind(names, "Slab")
             self.doc.edit(lambda mm: [setattr(mm.points[n] if n in mm.points else mm.areas[n], "diaphragm", val)
                                       for n in names if n in mm.points or n in mm.areas])
+        # (Slab > Diaphragms: the floors of the picked shells - a wall given a diaphragm would tie
+        # its top joints to it)
         self.assign_form("diaphragm." + "_".join(picks), "Diaphragms", tuple(picks), apply, fields=fields,
+                         of="Slab" if tuple(picks) == ("area",) else "",
                          note=None if m.diaphragms else "No diaphragm defined yet: Define > Diaphragms.")
 
     def assign_frame_section(self):

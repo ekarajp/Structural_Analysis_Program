@@ -528,6 +528,39 @@ class Document:
             live = {id(x) for x in self._undo} | {id(x) for x in self._redo}
             self._place_diff = {k: v for k, v in self._place_diff.items() if k in live}
 
+    def one_step(self):
+        """``with doc.one_step(): ...`` - the edits made inside are one undo step (an error
+        half way puts the model back as it was before the first of them)."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def scope():
+            undo, redo, n = list(self._undo), list(self._redo), len(self._undo)
+            last = self._undo[-1] if self._undo else None
+            state = self._state
+
+            def made():
+                """Where the snapshots of the edits made here start (the history may have dropped
+                its oldest steps meanwhile)."""
+                if last is None:
+                    return 0
+                k = next((i for i in range(len(self._undo) - 1, -1, -1) if self._undo[i] is last), -1)
+                return k + 1
+            try:
+                yield
+            except BaseException:
+                k = made()
+                if k < len(self._undo) and (len(self._undo) != n or last is None or self._undo[-1] is not last):
+                    restored = self._restore(self._undo[k])
+                    self.model.__dict__.clear()
+                    self.model.__dict__.update(restored.__dict__)
+                    self._undo, self._redo, self._state = undo, redo, state
+                    self._emit("model")
+                raise
+            k = made()
+            del self._undo[k + 1:]
+        return scope()
+
     def end_edit(self, what: str = "model"):
         self._note_place_diff()
         self._find_duplicates()
@@ -657,15 +690,15 @@ class Document:
         self._emit(what)
 
     # what the analysis does not depend on: design preferences, design strips, the
-    # project information - undoing / redoing a change of these keeps the results
-    DESIGN_KEYS = ("design", "design_strips", "info", "label_rules", "references", "attachments")
+    # project information, the groups - undoing / redoing a change of these keeps the results
+    DESIGN_KEYS = ("design", "design_strips", "info", "label_rules", "references", "attachments", "groups")
 
     def _analysis_part(self, model) -> dict:
         """The model as the analysis sees it: no design data (the bars of the members
         among it), and no labels of joints / frames / shells (display names)."""
         d = {k: v for k, v in model.to_dict().items() if k not in self.DESIGN_KEYS}
-        for table in ("points", "frames", "areas"):
-            d[table] = {n: {f: v for f, v in o.items() if f not in ("label", "reinforcement", "rebar")}
+        for table in ("points", "frames", "areas", "panel_loads"):
+            d[table] = {n: {f: v for f, v in o.items() if f not in ("label", "reinforcement", "rebar", "group")}
                         if isinstance(o, dict) else o
                         for n, o in (d.get(table) or {}).items()}
         return d

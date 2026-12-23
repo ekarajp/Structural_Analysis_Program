@@ -477,7 +477,8 @@ class GridSystem:
 @dataclass
 class Diaphragm:
     name: str
-    rigid: bool = True  # False => semi-rigid (meshed membrane)
+    # False => semi-rigid (meshed membrane)
+    rigid: bool = field(default=True, metadata={"label": "Rigid (off: semi-rigid, the slab's own stiffness)"})
 
 
 LABEL_TYPES = ("Beam", "Column", "Brace", "Null", "Rigid", "Floor", "Wall", "Ramp", "Opening", "Joint")
