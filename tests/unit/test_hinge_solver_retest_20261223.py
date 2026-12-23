@@ -488,3 +488,40 @@ def test_an_interacting_hinge_keeps_its_signs_beside_others(extra, P, ang, rever
     assert 6.0 * V in (pytest.approx(ref[0], rel=1e-6), pytest.approx(ref[1], rel=1e-6))
     assert h["P"] == pytest.approx(P, rel=1e-6) and h["State"] != "A to B"
     assert abs(h["M2"]) / 300.0 + abs(h["M3"]) / 400.0 == pytest.approx(0.5, rel=1e-6)
+
+
+@pytest.mark.parametrize("dof,P,neg", [("P-M3", 0.0, False), ("P-M3", 300.0, False), ("P-M3", -300.0, False), ("M3", 300.0, True)])
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_back_from_beyond_e_with_an_axial_force(dof, P, neg, sign):
+    """The way back is the member's own elastic line (3 EI / L^3 with its shear and the hinge before it yields - the slope the push
+    began with), and the other side gives way at what its own curve has come to."""
+    pts_n = [(0.0, 60.0), (0.006, 61.0), (0.012, 62.0), (0.020, 64.0)] if neg else None
+    m = S.G._model(prop=S._after_e(dof, S.CURVE, pts_n), dof="M3", axial=P, geometric="None", target=0.5 * sign)
+    m.frames["F"].hinge_no_drop = False
+    m.load_cases["PU"].n_steps = 25
+    m.load_cases["PB"] = dataclasses.replace(m.load_cases["PU"], name="PB", target_displacement=0.33 * sign, initial_case="PU", n_steps=85)
+    g = ["G"] if P else []
+    r = analyze(m, g + ["PU", "PB"])
+    (u, V), (ub, Vb) = _curve(r), _curve(r, "PB")
+    ub, Vb = ub[1:], Vb[1:]  # (the curve's own first point is the origin)
+    m2 = S.G._model(prop=S._after_e(dof, S.CURVE, pts_n), dof="M3", axial=P, geometric="None", target=1e-3)
+    m2.load_cases["PU"].n_steps = 1
+    a, b = _curve(analyze(m2, g + ["PU"]))
+    k0 = b[-1] / a[-1]
+    h = r.hinge_results("PU")[0]
+    assert h["State"] == ">E"
+    top = abs(V[-1])
+    back = np.abs(Vb) < top * (1 - 1e-6)
+    turned = np.sign(Vb) != np.sign(V[-1])
+    low = back & (np.abs(Vb) < 0.5 * top)
+    assert low.sum() >= 5
+    assert np.diff(Vb[low]) / np.diff(ub[low]) == pytest.approx(k0, rel=1e-6)  # (one line through zero)
+    end = abs(Vb[-1])
+    assert turned[-1]
+    if neg:  # (a hinge of one component: the largest rotation reached, on either side, on the curve of the side it goes to)
+        q = 0.020 + (abs(h["Force"]) - (110.0 if h["Force"] > 0 else 64.0)) / (500.0 if h["Force"] > 0 else 250.0)
+        want = 64.0 + 250.0 * (q - 0.020) if h["Force"] > 0 else 110.0 + 500.0 * (q - 0.020)
+    else:  # (an interacting one: by its plastic work - what the way back turns the hinge after its elastic part)
+        turned_by = ((abs(u[-1] - ub[-1]) - (top + end) / k0) / 6.0)
+        want = 6.0 * top + 500.0 * turned_by * 100.0 / (100.0 - abs(P) / 1e3)
+    assert 6.0 * end == pytest.approx(want, rel=2e-5)
