@@ -121,13 +121,11 @@ class FrameFormulation:
         axes = el.axes
         off_i, off_j = np.asarray(el.offset_i, float), np.asarray(el.offset_j, float)
         along = float((pb - pa) @ axes[0])
-        self._shorter = 1.0  # (length of the piece in the analysis / between its ends)
         if along > 0.5 * L and L - along > 1e-13 * L:
             # the pieces of a member all have the member's axes; the line between the ends of one may be a
             # little off them (a joint offset at one end only, nodes merged within the tolerance).  The
             # piece lies along its axis, its ends held by rigid links that much longer: without them its
             # end forces were not in line and the moments of the building did not balance
-            self._shorter = along / L
             mid = 0.5 * (pa + pb)
             pa, pb, L = mid - 0.5 * along * axes[0], mid + 0.5 * along * axes[0], along
             off_i, off_j = pa - self.xi, pb - self.xj
@@ -331,12 +329,6 @@ class FrameFormulation:
         """Loads of ``pattern`` on this element in local axes, including self
         weight when ``self_weight`` (pattern multiplier) is non-zero."""
         loads = [ld for ld in self.el.loads if ld.pattern == pattern]
-        s = self._shorter
-        if loads and s != 1.0:  # the whole load of the piece on its length along the axis
-            loads = [ld if ld.kind not in ("distributed", "point") else ElementLoad(
-                ld.pattern, ld.kind, ld.load_type, s * ld.x_a, s * ld.x_b,
-                *((ld.value_a / s, ld.value_b / s) if ld.kind == "distributed" else (ld.value_a, ld.value_b)))
-                for ld in loads]
         if self_weight and self.el.weight_per_length:
             w = -self.el.weight_per_length * self_weight  # global -Z
             vec = self.kin.axes @ np.array([0.0, 0.0, w])

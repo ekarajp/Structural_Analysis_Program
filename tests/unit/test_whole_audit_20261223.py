@@ -511,20 +511,14 @@ def test_the_forces_along_a_beam_on_soil_follow_from_the_end_forces():
 
 def test_a_piece_a_little_off_the_axis_of_its_member_has_forces_in_balance():
     """An offset at one end only / nodes merged within the tolerance: the pieces keep the member's
-    axes, their end forces were not in line and the moments of the building did not add up; the load
-    on such a piece stays whole."""
+    axes, their end forces were not in line and the moments of the building did not add up."""
     from structstudio.engine.elements.frame import FrameFormulation
-    from structstudio.mesh.analysis_model import ElementLoad
     xi, xj = np.zeros(3), np.array([0.9, 0.012, -0.02])
-    L = float(np.linalg.norm(xj))
-    q = np.array([0.0, -2e4, 0.0])
-    fe = FrameFormulation(_piece(loads=[ElementLoad("Live", "distributed", "Force", 0.0, L, q, q)]), xi, xj)
+    fe = FrameFormulation(_piece(), xi, xj)
     u = np.random.default_rng(5).normal(scale=1e-3, size=12)
     F = fe.stiffness_global() @ u
     assert np.allclose(F[:3] + F[6:9], 0, atol=1e-6 * np.abs(F).max())
     assert np.allclose(F[3:6] + F[9:] + np.cross(xj, F[6:9]), 0, atol=1e-6 * np.abs(F).max())
-    P, _ = fe.load_vector_global(fe.element_loads("Live"))
-    assert P[1] + P[7] == pytest.approx(q[1] * L, rel=1e-9)
 
 
 def test_a_support_that_settles_under_a_floor_on_soil():
@@ -613,3 +607,29 @@ def test_the_direction_of_a_mechanism_is_the_one_it_moves_in():
     with pytest.raises(Exception) as e:
         analyze(_on_soil(held=False))
     assert "in UY/RX" in str(e.value) and "UX" not in str(e.value)
+
+
+def test_two_cuts_on_either_side_of_a_joint_are_one():
+    """Joints 0.7 mm before and 0.9 mm after another on a beam: each within the tolerance of that one, not
+    of each other - a piece from the joint to itself stopped the analysis ("the mesh has zero length")."""
+    from structstudio.results import equilibrium as eq
+    m = Model("t", "kN m")
+    m.add_material("C", E=25e6, nu=0.2, weight_density=24)
+    m.add_frame_section(FrameSection.rectangular("B", "C", depth=0.5, width=0.3))
+    a, b = m.add_point(0, 0, 0), m.add_point(6, 0, 0)
+    a.restraints = b.restraints = FIXED
+    f = m.add_frame(a, b, "B", type="Beam")
+    for x, near in ((2.0, 2.0), (2.5, 1.9993), (3.0, 2.0009)):
+        p, q = m.add_point(x, 0, 0), m.add_point(x, 2, 0)
+        q.restraints = FIXED
+        m.add_frame(p, q, "B", type="Beam")
+        p.x = near
+    m.add_load_pattern("Live", "Live")
+    f.loads.append(FrameLoad(pattern="Live", kind="distributed", load_type="Force", direction="Gravity",
+                             value_a=10, value_b=10))
+    if "Live" not in m.load_cases:
+        m.add_linear_static_case("Live")
+    r = analyze(m)
+    assert all(e.node_i != e.node_j for e in r.am.frames)
+    e = eq.equilibrium(r, "Live")
+    assert e["ok"] and dict(e["rows"])["Applied"][2] == pytest.approx(-60.0)

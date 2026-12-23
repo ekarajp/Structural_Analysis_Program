@@ -1141,6 +1141,15 @@ class Mesher:
                     # a joint inside a nonprismatic member exists only for the integration:
                     # it does not join diaphragms (SAP2000 keeps such members as one element)
                     self._internal_nodes.add(node_ids[-1])
+        # two cuts on either side of one node, each within the merge tolerance of it: one joint (a piece from
+        # that node to itself stopped the analysis: "the mesh of B16 has zero length")
+        k = 1
+        while k < len(node_ids) and len(node_ids) > 2:
+            if node_ids[k] == node_ids[k - 1]:
+                drop = k if k < len(node_ids) - 1 else k - 1
+                del node_ids[drop], params[drop]
+            else:
+                k += 1
 
         if shift is not None:  # the axis off the column at an end: no rigid zone there (see _length_inside_column)
             for end_point, h in ((f.point_i, shift[0]), (f.point_j, shift[1])):
@@ -1175,7 +1184,9 @@ class Mesher:
             for t, joint in joint_cuts.items():
                 if t not in used and (f.name, joint) not in self._frames_into:
                     k = int(np.argmin([abs(t - p) for p in params]))
-                    am.rigid_links.append(RigidLink(joint, node_ids[k], f.name))
+                    if joint != node_ids[k] and not any(r.object == f.name and (r.node_i, r.node_j) == (joint, node_ids[k])
+                                                        for r in am.rigid_links[-len(joint_cuts) - 2:]):
+                        am.rigid_links.append(RigidLink(joint, node_ids[k], f.name))
         fix_i = np.concatenate([np.array(f.fixity_i_trans, float) * U.factor("translational_stiffness"),
                                 np.array(f.fixity_i_rot, float) * U.factor("rotational_stiffness")])
         fix_j = np.concatenate([np.array(f.fixity_j_trans, float) * U.factor("translational_stiffness"),
@@ -1231,6 +1242,16 @@ class Mesher:
                 sp = f.max_station_spacing * U.factor("length")
                 el.stations = max(el.stations, int(math.ceil(seg_len / sp)) + 1)
             self._assign_frame_loads(f, el, L, t0, t1, axes)
+            ends = am.nodes[el.node_j].xyz + el.offset_j - am.nodes[el.node_i].xyz - el.offset_i
+            along, between = float(ends @ axes[0]), float(np.linalg.norm(ends))
+            s = (along if along > 0.5 * between else between) / seg if seg > 0 else 1.0
+            if el.loads and s > 0 and abs(s - 1.0) > 1e-9:
+                # its joints merged with others within the tolerance: the piece is a little longer / shorter
+                # than its part of the member - the whole load of that part on it (the end of it was lost)
+                el.loads = [ld if ld.kind not in ("distributed", "point") else ElementLoad(
+                    ld.pattern, ld.kind, ld.load_type, s * ld.x_a, s * ld.x_b,
+                    *((ld.value_a / s, ld.value_b / s) if ld.kind == "distributed" else (ld.value_a, ld.value_b)))
+                    for ld in el.loads]
             am.frames.append(el)
             elem_ids.append(el.id)
         am.object_to_frames[f.name] = elem_ids
