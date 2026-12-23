@@ -121,3 +121,14 @@ def test_without_a_curve_the_concrete_has_no_tension_and_says_so():
     row = _generated(_model())[0]
     told = {n: v for n, _q, v, _s in row["param"]}
     assert told["C28: tension"] == "none"
+
+
+def test_where_an_interacting_hinge_is_and_how_stiff():
+    import test_hinge_surfaces_independent_20261223 as S
+    m = S.G._model(prop=S._typed("double", (2000.0, 300.0, 400.0)), dof="M3", axial=100.0, geometric="None", target=0.3)
+    m.frames["F"].hinges[0].relative_distance = 0.25
+    told = {n: v for n, _q, v, _s in _generated(m)[0]["param"]}
+    assert told["Place, from Start"] == pytest.approx(0.25 * 6.0)
+    I = m.frame_sections["WS"].I33
+    # (1000 x 6 EI / L of the piece it is at the end of: the member is cut there, 1.5 m)
+    assert told["Elastic stiffness, M3, per rad"] == pytest.approx(1000.0 * 6.0 * 200e6 * I / 1.5 * 1e3, rel=1e-6)

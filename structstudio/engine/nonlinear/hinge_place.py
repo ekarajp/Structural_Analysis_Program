@@ -370,7 +370,9 @@ def generated(model, am, asm) -> List[dict]:
             elif getattr(prop, "is_interacting", False):
                 try:
                     ch = b.coupled_hinge(prop, asm.frames[t["element"]], t["end"], fr)
-                    row["param"] = _describe(prop, ch)
+                    row["param"] = _describe(prop, ch) + [("Place, from Start", "length", t["x"], "as solved")] + [
+                        (f"Elastic stiffness, {c}, per " + ("length" if c == "P" else "rad"), "force_per_length" if c == "P" else "moment",
+                         float(k), "of the hinge") for c, k in zip(ch.dims, np.ravel(getattr(ch, "kh", ())))]
                     row["brittle"] = getattr(ch, "brittle", None)
                     if getattr(ch, "own", None):
                         row["own"] = {ax: (v.C, v.io, v.ls, v.cp) for ax, v in ch.own.items()}
