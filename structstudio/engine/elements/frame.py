@@ -697,6 +697,8 @@ def _load_resultant_left(ld: ElementLoad, x: float, L: Optional[float] = None) -
     CSI convention)."""
     F = np.zeros(3)
     M = np.zeros(3)
+    if ld.kind == "temperature":  # (a strain, no force: 20 degrees on 3 m counted as 60 N·m of applied torsion)
+        return F, M
     if ld.kind == "point":
         tol = 1e-9 * max(L or 1.0, 1.0)
         at_end_j = L is not None and abs(ld.x_a - L) <= tol and abs(x - L) <= tol

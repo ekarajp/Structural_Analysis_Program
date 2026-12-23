@@ -286,7 +286,7 @@ class Block:
             sel = self.mtype == kind
             if np.any(sel):
                 diag = np.abs(np.diagonal(K[sel], axis1=1, axis2=2)).max(axis=1)
-                scale = 1e-7 * np.maximum(diag, 1.0)
+                scale = S.ROTATION_STABILISER * np.maximum(diag, 1.0)
                 for i in range(4):
                     for d in dofs:
                         K[sel, 6 * i + d, 6 * i + d] += scale

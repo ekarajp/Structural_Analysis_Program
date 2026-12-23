@@ -120,6 +120,7 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     extra = dg.from_warnings(model, am.warnings)
     for name, r in case_results.items():
         extra += [dg.Issue("warning", f"{name}: {w}") for w in getattr(r, "warnings", [])]
+    extra += dg.runaway(model, am, case_results)
     extra += [dg.Issue("error", t) for t in getattr(engine, "not_run", {}).values()]
     extra += [dg.Issue("info", t) for t in getattr(am, "info", [])]
     from ..engine import kernel as _k

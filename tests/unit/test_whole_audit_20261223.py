@@ -358,3 +358,88 @@ def test_negative_modifiers_and_masses_are_refused():
     assert doc.model.to_json() == text and not doc._undo
     doc.model.frames[f].modifiers = FrameModifiers(A=-1.0)
     assert any("cannot be negative" in str(e) for e in doc.model.validate())
+
+
+def test_a_node_is_tied_only_where_it_lies():
+    """The Newton iteration of the place of a point in a skewed element may stop anywhere: a node outside
+    was tied to a place inside, 40 mm away, and the moments of the building were out of balance."""
+    from structstudio.mesh.mesher import _bilinear_weights
+    up = np.array([0, 0, 1.0])
+    P = np.array([[6.0, 4.8, 0], [6.0, 4.9, 0], [5.9333, 4.8667, 0], [5.9, 4.8, 0]])  # (the elements of that model)
+    assert _bilinear_weights(P, np.array([5.9333, 4.9, 0]), up, 1e-3) is None
+    rng = np.random.default_rng(1)
+    n = 0
+    while n < 1500:
+        a, r = np.sort(rng.uniform(0, 2 * np.pi, 4)), rng.uniform(0.3, 1, 4)
+        P = np.c_[r * np.cos(a), r * np.sin(a), np.zeros(4)]
+        e = np.roll(P, -1, axis=0) - P
+        turn = e[:, 0] * np.roll(e, -1, axis=0)[:, 1] - e[:, 1] * np.roll(e, -1, axis=0)[:, 0]
+        if turn.min() <= 1e-3:
+            continue  # (convex ones only)
+        n += 1
+        s, t = rng.uniform(0, 1, 2)
+        x = np.array([(1 - s) * (1 - t), s * (1 - t), s * t, (1 - s) * t]) @ P
+        w = _bilinear_weights(P, x, up, 1e-3)
+        assert w is not None and np.linalg.norm(w @ P - x) < 1e-6  # every point inside is found
+        x = np.array([*rng.uniform(-1.2, 1.2, 2), 0])
+        w = _bilinear_weights(P, x, up, 1e-3)
+        assert w is None or np.linalg.norm(w @ P - x) < 5e-3
+
+
+def test_a_temperature_load_is_no_applied_force():
+    """Equilibrium Check: 20 degrees on a 3 m column were counted as 60 N·m of applied torsion ("not in
+    equilibrium" for every model with a temperature load)."""
+    from structstudio.results import equilibrium as eq
+    m = _full_model()
+    for f in list(m.frames.values())[:6]:
+        f.loads.append(FrameLoad(pattern="Live", kind="temperature", load_type="Temperature", value_a=20, value_b=20))
+    e = eq.equilibrium(analyze(m), "Live")
+    assert e["ok"] and abs(dict(e["rows"])["Applied"][5]) < 1e-9
+
+
+def _membrane_floor(released):
+    """A membrane floor with a girder in two pieces that meet in mid span under a cross beam."""
+    from structstudio.model.properties import ShellSection
+    m = Model("t", "kN m")
+    m.add_material("C", E=25e6, nu=0.2, weight_density=24)
+    m.add_material("ST", E=200e6, nu=0.3, weight_density=77)
+    m.add_frame_section(FrameSection.rectangular("B", "C", depth=0.5, width=0.3))
+    m.add_frame_section(FrameSection.i_section("H", "ST", depth=0.3, width=0.15, tf=0.009, tw=0.0065)
+                        if hasattr(FrameSection, "i_section") else FrameSection.rectangular("H", "ST", depth=0.2, width=0.02))
+    m.add_shell_section(ShellSection("S", "C", thickness=0.1, model_type="Membrane"))
+    m.set_stories([("S1", 3.0)])
+    P = {}
+    for k, (x, y) in enumerate(((0, 0), (6, 0), (6, 6), (0, 6), (3.4, 0), (3, 6), (3.2, 3))):
+        b = P[k] = m.add_point(x, y, 3)
+        b.story = "S1"
+        if k < 6:
+            a = m.add_point(x, y, 0)
+            a.restraints = FIXED
+            m.add_frame(a, b, "B", type="Column")
+    for i, j in ((0, 4), (4, 1), (1, 2), (2, 5), (5, 3), (3, 0)):
+        m.add_frame(P[i], P[j], "B", type="Beam")
+    g1, g2 = m.add_frame(P[4], P[6], "H", type="Beam"), m.add_frame(P[6], P[5], "H", type="Beam")
+    if released:
+        for g in (g1, g2):
+            g.releases_i = g.releases_j = (False,) * 5 + (True,)
+    for c in ((0, 4, 6, 5, 3), (4, 1, 2, 5, 6)):
+        a = m.add_area([P[k].name for k in c], "S")
+        a.type, a.story = "Floor", "S1"
+        m.add_area_load(a.name, "Live" if "Live" in m.load_patterns else m.add_load_pattern("Live", "Live").name, 3.0)
+    m.add_linear_static_case("Live")
+    return m
+
+
+def test_moments_balance_with_a_membrane_floor_on_steel_beams():
+    from structstudio.results import equilibrium as eq
+    r = analyze(_membrane_floor(False))
+    e = eq.equilibrium(r, "Live")
+    assert e["ok"], e["difference"]
+    text = [i.text() for i in r.issues if i.severity == "warning"]
+    assert not [t for t in text if "Null DOF" in t or "Mechanism" in t], text
+
+
+def test_a_mechanism_only_a_tiny_stiffness_holds_is_said():
+    r = analyze(_membrane_floor(True))
+    text = [i.text() for i in r.issues if i.severity == "warning"]
+    assert any("Mechanism" in t and "not usable" in t for t in text), text

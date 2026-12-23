@@ -589,12 +589,23 @@ class Assembler:
         # full DOF is defined as a combination of other full DOFs, resolved below
         slave = np.zeros(n_full, dtype=bool)
         defs: Dict[int, List] = {}
-        # joints with local axes: in global axes where that says the same (springs, supports along
-        # X, Y, Z) - a floor's constraints are in global axes, and a spring turned 90 degrees on a
-        # diaphragm joint went on acting along X
-        for node in am.nodes:
-            if node.local_axes is not None:
-                node.to_global_axes()
+        # joints with local axes that a constraint holds: in global axes where that says the same
+        # (springs, supports along X, Y, Z) - a floor's constraints are in global axes, and a spring
+        # turned 90 degrees on a diaphragm joint went on acting along X
+        turned = [node for node in am.nodes if node.local_axes is not None]
+        if turned:
+            held = {n for c in am.constraints if c.rigid for n in c.nodes}
+            for t in getattr(am, "ties", []):
+                held.add(t.node)
+                held.update(m for m, _ in t.masters)
+            for b in getattr(am, "bodies", []):
+                held.add(b.master)
+                held.update(b.nodes)
+            for lk in getattr(am, "rigid_links", []):
+                held.update((lk.node_i, lk.node_j))
+            for node in turned:
+                if node.id in held:
+                    node.to_global_axes()
         restrained_nodes = {node.id for node in am.nodes if np.any(node.restraints[:3])}
         for c in am.constraints:
             if not c.rigid:

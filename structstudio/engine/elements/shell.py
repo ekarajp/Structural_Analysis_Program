@@ -51,6 +51,10 @@ SHEAR_SIGN = 1.0  # sign of the equilibrium shears of the DKQ relative to the MI
 # The Allman-type variant is kept for research but bends a wall on two columns
 # under its own weight, which ETABS does not.
 DRILLING_FACTOR = 0.7
+# share of the element's largest stiffness given to the rotations a membrane / plate does not resist (only so
+# that the equations can be solved).  With 1e-7 it was some 800 N·m/rad to the ground at every joint of a
+# concrete slab: not small beside the torsion of a steel beam, and the moments did not balance
+ROTATION_STABILISER = 1e-10
 ALLMAN = False           # Allman drilling interpolation of the membrane displacements
 INCOMPATIBLE = True      # QM6 incompatible bending modes (condensed)
 DRILL_ONE_POINT = False  # integrate the drilling penalty with one point
@@ -396,7 +400,7 @@ class ShellFormulation:
         # horizontal DOF and a spring there would leak load to the ground (truly free
         # translations are caught and reported by the null-DOF check of the assembler).
         if self.el.model_type in ("Membrane", "Plate"):
-            scale = 1e-7 * max(np.abs(np.diag(K)).max(), 1.0)
+            scale = ROTATION_STABILISER * max(np.abs(np.diag(K)).max(), 1.0)
             for i in range(4):
                 for d in (3, 4) if self.el.model_type == "Membrane" else (5,):
                     K[6 * i + d, 6 * i + d] += scale

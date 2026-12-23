@@ -354,7 +354,7 @@ def test_wall_rebar_form_assigns_and_warns():
             self.doc = doc
             self.spec = None
 
-        def assign_form(self, key, title, picks, apply, fields=None, widget=None, note=None):
+        def assign_form(self, key, title, picks, apply, fields=None, widget=None, note=None, of=""):
             self.spec = (title, apply, fields)
 
     st = Stub()

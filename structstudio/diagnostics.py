@@ -346,6 +346,43 @@ def mechanism(model, am, asm=None, fac=None, limit: int = 8) -> List[Issue]:
     return issues
 
 
+def runaway(model, am, case_results, share: float = 0.5) -> List[Issue]:
+    """Linear static cases in which something moves further than half the size of the building: a
+    mechanism that only a tiny stiffness holds (two beams released where they meet in mid span, in a
+    membrane floor: 54 m, and no word of it)."""
+    X = np.array([n.xyz for n in am.nodes], float)
+    if not len(X):
+        return []
+    size = float(np.max(np.ptp(X, axis=0)))
+    far: Dict[int, List[str]] = {}
+    most = {}
+    for name, r in case_results.items():
+        if getattr(r, "type", "") not in ("LinearStatic", "PDelta") or getattr(r, "is_envelope", False):
+            continue
+        u = np.abs(np.asarray(getattr(r, "displacements", None), float))
+        if u.ndim != 2 or u.shape[1] < 3 or not len(u):
+            continue
+        d = u[:, :3].max(axis=1)
+        k = int(np.argmax(d))
+        if size > 0 and d[k] > share * size:
+            far.setdefault(k, []).append(name)
+            most[k] = max(most.get(k, 0.0), float(d[k]))
+    if not far:
+        return []
+    ns, nf = _maps(am)
+    Lf = model.units.factor("length")
+    out = []
+    for k, names in list(far.items())[:6]:
+        objs = sorted(ns.get(k, set()) | nf.get(k, set()))
+        label = am.nodes[k].point or (objs[0] if objs else f"mesh node {k}")
+        out.append(_issue_at_node(
+            model, am, k, "warning",
+            f"Mechanism: {label} moves {most[k] / Lf:.3g} {model.units.label('length')} in {', '.join(names[:4])} - "
+            "the results are not usable", "look for released ends that meet without a support, or a member that "
+            "nothing holds", (ns, nf)))
+    return out
+
+
 # ------------------------------------------------------------------- warnings
 _AT = re.compile(r"(?:at|Joint|Area|Frame|joint|area|frame) ([A-Za-z]*\d+[A-Za-z0-9_\-]*)")
 
@@ -355,7 +392,7 @@ def from_warnings(model, warnings: Sequence[str], skip_null_dof: bool = True) ->
     out: List[Issue] = []
     null_dofs: Dict[str, List[str]] = {}
     for w in warnings:
-        m = re.match(r"Null DOF (\w+) at (\S+) has no stiffness", w)
+        m = re.match(r"Null DOF (\w+) at (.+?) has no stiffness", w)
         if m:
             null_dofs.setdefault(m.group(2), []).append(m.group(1))
             continue
@@ -369,6 +406,10 @@ def from_warnings(model, warnings: Sequence[str], skip_null_dof: bool = True) ->
             if attr:
                 break
         out.append(Issue("warning", w, attr, name))
+    inner = [label for label in null_dofs if label not in model.points]
+    if inner and skip_null_dof:  # (six lines for each of them, as warnings, hid the ones that matter)
+        out.append(Issue("info", f"{len(inner)} mesh node(s) with nothing that holds them in some direction - "
+                                 "restrained automatically"))
     for label, comps in null_dofs.items():
         if label not in model.points:
             continue
