@@ -888,7 +888,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         res.addWidget(QtWidgets.QLabel(" Case "))
         self.case_box = QtWidgets.QComboBox()
         self.case_box.setMinimumWidth(130)
-        self.case_box.currentTextChanged.connect(self._display_changed)
+        self.case_box.currentTextChanged.connect(self._case_chosen)
         res.addWidget(self.case_box)
         res.addWidget(QtWidgets.QLabel(" Mode "))
         self.mode_box = QtWidgets.QSpinBox()
@@ -1281,6 +1281,18 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self.mode_box.setMaximum(top)
             self.mode_box.blockSignals(False)
 
+    def _case_chosen(self, case: str):
+        """A modal case shows its first mode at once (it has nothing else to show); any other case
+        starts without a mode."""
+        r = getattr(self.doc.results, "cases", {}).get(case) if self.doc.results is not None else None
+        if r is not None and getattr(r, "type", "") == "Modal" and self._mode_count(case):
+            self._sync_mode_range()
+            if self.mode_box.value() == 0:
+                self.mode_box.blockSignals(True)
+                self.mode_box.setValue(1)
+                self.mode_box.blockSignals(False)
+        self._display_changed()
+
     def _display_changed(self, *_):
         self._sync_mode_range()
         mode = self.mode_box.value()
@@ -1354,6 +1366,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             parts.append("Largest: " + text)
         if parts:
             self.state.status.emit("  ||  ".join(parts))
+        elif getattr(self, "_trace_said", False):  # (the diagram is off: its largest value goes too)
+            self.statusBar().clearMessage()
+        self._trace_said = bool(parts)
 
     LOAD_SELECTION = "__show_loads__"
 

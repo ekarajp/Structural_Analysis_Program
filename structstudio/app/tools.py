@@ -3071,6 +3071,9 @@ class AssignFormTool(LoadPickTool):
         self.fields: list = []
         self.read_values: Optional[Callable] = None  # set by the box: the form's values
         self.first = None
+        self.varied: set = set()  # (what the picked objects differ in: see activate)
+        self.differ = False
+        self.to_choose: Optional[Callable] = None
         self.serial = getattr(doc, "project_serial", 0)  # (the project the command was started in)
 
     def first_object(self, names):
@@ -3093,9 +3096,9 @@ class AssignFormTool(LoadPickTool):
         names = self.targets(self.picked(state))
         self.editing = bool(names)
         self.first = self.first_object(names)
-        self.varied: set = set()  # keys of the form the picked objects differ in
+        self.varied = set()  # keys of the form the picked objects differ in
         self.differ = False  # (a form of its own: they differ in something)
-        self.to_choose: Optional[Callable] = None  # that form: True while nothing is chosen in it
+        self.to_choose = None  # that form: True while nothing is chosen in it
         if self.spec.fields is not None:
             self.fields = list(self.spec.fields(self.first))
             if len(names) > 1:

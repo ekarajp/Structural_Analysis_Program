@@ -240,8 +240,8 @@ class MenuCommandsMixin:
             "options.reset_toolbars": self.reset_toolbars,
             "options.shortcuts": self.show_shortcuts,
             # Help
-            "help.help": self.show_help,
-            "help.docs": self.show_help,
+            "help.help": lambda: self.show_help(),
+            "help.docs": lambda: self.show_help("Program manual"),
             "help.about": self.show_about,
             "help.features": self.show_feature_status,
             "help.check": self.show_installation_check,
@@ -2749,6 +2749,8 @@ class MenuCommandsMixin:
         rows = []
         for path, label, cid, sc in iter_commands():
             a = self.menu_actions.get(cid)
+            if a is None or a.property("planned"):
+                continue  # (its key does nothing yet)
             key = a.shortcut().toString() if a is not None and not a.shortcut().isEmpty() else (sc or "")
             if key:
                 rows.append((" > ".join(path + (label,)), key))
@@ -2778,11 +2780,15 @@ class MenuCommandsMixin:
         d.exec()
 
     # --------------------------------------------------------------- Help
-    def show_help(self):
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        readme = os.path.join(root, "README.md")
-        if os.path.exists(readme):
-            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(readme))
+    def show_help(self, topic: str = "Quick guide"):
+        """Help (F1) / Documentation: in a window of the program, beside the model."""
+        from .help_window import HelpWindow
+        d = getattr(self, "_help_window", None)
+        if d is None:
+            d = self._help_window = HelpWindow(self)
+        d.open_topic(topic)
+        d.show()
+        d.raise_()
 
     def show_about(self):
         QtWidgets.QMessageBox.about(self, "About Structural Studio", self.about_text())

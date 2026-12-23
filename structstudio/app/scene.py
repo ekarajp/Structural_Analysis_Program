@@ -3359,8 +3359,8 @@ def nice_scale(vmin: float, vmax: float, target: int = 10) -> Tuple[float, float
     or 5 x 10^k, lo/hi multiples of it and about ``target`` (at most 14) intervals,
     so the legend reads 0, 0.25, 0.5 ... instead of 0.000263, 0.000527 ..."""
     vmin, vmax = float(vmin), float(vmax)
-    if not (math.isfinite(vmin) and math.isfinite(vmax)):
-        return 0.0, 1.0, 0.1, 10
+    if not (math.isfinite(vmin) and math.isfinite(vmax)) or max(abs(vmin), abs(vmax)) < 1e-10:
+        return 0.0, 1.0, 0.1, 10  # (nothing but rounding errors: not a scale of 0, 0, 0 ... -0)
     if vmax - vmin <= 1e-12 * max(1.0, abs(vmin), abs(vmax)):
         pad = abs(vmax) * 0.1 or 1.0
         vmin, vmax = vmin - pad, vmax + pad
