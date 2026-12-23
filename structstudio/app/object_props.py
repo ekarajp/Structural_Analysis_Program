@@ -657,6 +657,8 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
                 items = ["(none)"] + list(m.diaphragms)
             else:
                 items = list(extra)
+                if val and str(val) not in items:  # (a value of an imported load, of another tool: what is
+                    items.append(str(val))  # used is what is shown - the box said the first choice)
             box.addItems(items)
             cur = "(none)" if (kind == "diaphragm" and not val) else (val if val in items else None)
             if cur is None and items and kind in ("section_frame", "section_shell"):

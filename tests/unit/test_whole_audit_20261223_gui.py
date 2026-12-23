@@ -378,3 +378,30 @@ def test_dark_mode_changes_the_labels_made_before(win, app):
     finally:
         win.set_theme("light")
     win.assign_window.close()
+
+
+@gui
+def test_the_direction_shown_is_the_one_used(win, app):
+    """"Local 1" of a frame load came along to the area load: the box showed Gravity, the load was
+    "Local 1", and the analysis stopped (Unknown panel load direction)."""
+    from PySide6 import QtWidgets
+    m = win.doc.model
+    floor = next(n for n, a in m.areas.items() if a.type == "Floor")
+
+    def box(panel, text):
+        return [b for b in panel.findChildren(QtWidgets.QComboBox) if b.findText(text) >= 0 and b.findText("X") >= 0][-1]
+    p = _open(win, app, "Load > Frame Load", frames=list(m.frames)[:1])
+    box(p, "Local 1").setCurrentText("Local 1")
+    win.state.settings.load_value = 2.0
+    p = _open(win, app, "Load > Area Load (Floors / Walls)", areas=[floor])
+    assert box(p, "Normal").currentText() == "Gravity"
+    win.state.settings.load_value = 3.0
+    p.apply_button.click()
+    loads = [c for q in win.doc.model.panel_loads.values() if q.area == floor for c in q.loads]
+    assert [c.direction for c in loads] == ["Gravity"]
+    # a value that is not in the list is shown as it is
+    win.doc.edit(lambda mm: setattr(next(c for q in mm.panel_loads.values() if q.area == floor for c in q.loads),
+                                    "direction", "-X"))
+    p = _open(win, app, "Load > Area Load (Floors / Walls)", areas=[floor])
+    assert box(p, "Normal").currentText() == "-X"
+    win.state.set_tool("select")

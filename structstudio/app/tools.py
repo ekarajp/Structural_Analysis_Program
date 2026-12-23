@@ -311,7 +311,8 @@ class DrawSettings:
     load_my: float = 0.0
     load_mz: float = 0.0
     frame_load_kind: str = "Uniform"  # Uniform | Trapezoidal | Point
-    load_direction: str = "Gravity"
+    load_direction: str = "Gravity"  # of a frame load
+    area_load_direction: str = "Gravity"  # (its own: "Local 1" of a frame load came along, and showed as Gravity)
     load_value: float = 0.0  # force / length (frames), force (point on a frame), force / area (areas)
     load_value_b: float = 0.0  # trapezoid: at the end
     load_rel: float = 0.5  # point load on a frame: relative distance from the start
@@ -3295,7 +3296,7 @@ class AreaLoadTool(LoadPickTool):
                 c = next((c for c in p.loads if c.pattern == pat), None)
                 if c is None:
                     continue
-                s.load_value, s.load_direction = float(c.value), c.direction
+                s.load_value, s.area_load_direction = float(c.value), c.direction
                 s.area_distribution = inv.get(p.distribution, s.area_distribution)
                 if p.span_dir is not None:
                     s.area_span = "X" if abs(p.span_dir[0]) >= abs(p.span_dir[1]) else "Y"
@@ -3317,7 +3318,7 @@ class AreaLoadTool(LoadPickTool):
                             del model.panel_loads[p.name]
                 if s.load_mode == "Delete":
                     continue
-                case = PanelLoadCase(pat, s.load_value, s.load_direction)
+                case = PanelLoadCase(pat, s.load_value, s.area_load_direction)
                 same = next((p for p in model.panel_loads.values() if p.area == name and p.distribution == dist and
                              (dist != "one_way" or tuple(p.span_dir or ()) == span)), None)
                 if same is not None:
@@ -3356,7 +3357,7 @@ TOOL_PROPERTIES["frame_load"] = [
 TOOL_PROPERTIES["area_load"] = [
     ("load_pattern", "Load pattern", "pattern", ""), _LOAD_MODE,
     ("load_value", "Value (force / area)", "float", "gravity: positive downwards"),
-    ("load_direction", "Direction", "choice", ["Gravity", "Normal", "X", "Y", "Z", "GravityProjected"]),
+    ("area_load_direction", "Direction", "choice", ["Gravity", "Normal", "X", "Y", "Z", "GravityProjected"]),
     ("area_distribution", "Distribution", "choice", list(AREA_DISTRIBUTIONS)),
     ("area_span", "One-way span direction", "choice", ["X", "Y"]),
 ]
