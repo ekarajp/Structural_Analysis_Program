@@ -516,4 +516,22 @@ def apply_qt(app, settings: ColorSettings) -> None:
         return
     if isinstance(app, QtWidgets.QApplication):
         app.setStyle("Fusion")
-    app.setPalette(qt_palette(settings.theme))
+    pal = qt_palette(settings.theme)
+    app.setPalette(pal)
+    if not isinstance(app, QtWidgets.QApplication):
+        return
+    from PySide6 import QtGui
+    box = QtGui.QPalette(pal)  # (an empty tick box was as dark as the window around it)
+    if settings.theme == "dark":
+        box.setColor(QtGui.QPalette.Base, QtGui.QColor(UI["dark"]["mid"]))
+    for cls in ("QCheckBox", "QRadioButton"):
+        app.setPalette(box, cls)
+    # (Fusion outlines the tick boxes of a list, and draws the lines of a table, with its Window colour darkened)
+    for cls, line in (("QListView", "#a4abb5"), ("QTreeView", "#a4abb5"), ("QTableView", "#707782")):
+        lists = QtGui.QPalette(pal)
+        if settings.theme == "dark":
+            lists.setColor(QtGui.QPalette.Window, QtGui.QColor(line))
+        app.setPalette(lists, cls)
+    for w in app.allWidgets():  # (a label with a style of its own kept the text colour it was made with:
+        if w.styleSheet() and isinstance(w, QtWidgets.QLabel):  # dark on dark after the mode was changed)
+            w.setStyleSheet(w.styleSheet())

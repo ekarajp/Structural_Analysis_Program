@@ -151,7 +151,7 @@ DECIMALS_KEY = ".decimals"
 MAX_DECIMALS = 8
 DEFAULT_DECIMALS: Dict[str, Dict[str, int]] = {
     "length": {"m": 2, "cm": 1, "mm": 0, "in": 2, "ft": 2},
-    "displacement": {"m": 4, "cm": 2, "mm": 2, "in": 3, "ft": 4},
+    "displacement": {"m": 5, "cm": 3, "mm": 2, "in": 4, "ft": 5},  # (0.01 mm)
     "area": {"m^2": 4, "cm^2": 2, "mm^2": 0, "in^2": 2, "ft^2": 3},
     "inertia": {"m^4": 6, "cm^4": 0, "mm^4": 0, "in^4": 1, "ft^4": 4},
     "force": {"N": 0, "kN": 2, "MN": 3, "kgf": 0, "tonf": 2, "lb": 0, "kip": 2},
@@ -166,7 +166,7 @@ DEFAULT_DECIMALS: Dict[str, Dict[str, int]] = {
 }
 
 
-_DECIMALS_REF = {"length": ("m", 2), "displacement": ("m", 4), "area": ("m^2", 4), "inertia": ("m^4", 6),
+_DECIMALS_REF = {"length": ("m", 2), "displacement": ("m", 5), "area": ("m^2", 4), "inertia": ("m^4", 6),
                  "force": ("kN", 2), "moment": ("kN-m", 2), "force_per_length": ("kN/m", 2),
                  "force_per_area": ("kN/m^2", 2), "stress": ("MPa", 2), "weight_per_volume": ("kN/m^3", 2)}
 

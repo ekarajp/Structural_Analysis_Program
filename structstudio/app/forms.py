@@ -13,7 +13,8 @@
 
 ``values()`` returns {key: value} (VARIES for a field left alone that the picked objects
 differ in, see :meth:`FormDialog.set_varies`).  Groups of fields can be separated with
-``("-", "Group title")``.
+``("-", "Group title")``.  Fields with ``{"row": "Torsion (T)", "col": "Start"}`` one after the
+other make one table (a row / a column for each name).
 
 A float field with ``{"item": "line_load"}`` (a display item of
 :mod:`structstudio.display_units`) is shown and typed in that item's display
@@ -98,8 +99,11 @@ class FormDialog(QtWidgets.QDialog):
             lay.addWidget(lab)
         form = QtWidgets.QFormLayout()
         lay.addLayout(form)
+        grid = None  # the table the fields with "row" / "col" go in
         for spec in fields:
             key, label = spec[0], spec[1]
+            if key == "-" or not (len(spec) > 3 and "row" in spec[3]):
+                grid = None
             if key == "-":
                 box = QtWidgets.QLabel(f"<b>{label}</b>")
                 form.addRow(box)
@@ -118,6 +122,28 @@ class FormDialog(QtWidgets.QDialog):
             self._widgets[key] = w
             self._kinds[key] = kind
             from .symbols import pretty, rich
+            if "row" in opts:
+                if grid is None:
+                    grid = QtWidgets.QGridLayout()
+                    grid.setHorizontalSpacing(12)
+                    grid.rows, grid.cols = [], []
+                    form.addRow(grid)
+                for name, names in ((opts["row"], grid.rows), (opts["col"], grid.cols)):
+                    if name not in names:
+                        names.append(name)
+                        lab = QtWidgets.QLabel(rich(name))
+                        lab.setTextFormat(QtCore.Qt.RichText)
+                        at = (len(names), 0) if names is grid.rows else (0, len(names))
+                        grid.addWidget(lab, *at, QtCore.Qt.AlignLeft if at[1] == 0 else QtCore.Qt.AlignHCenter)
+                w.setToolTip(label)
+                w.setAccessibleName(label)
+                if kind == "bool":
+                    grid.addWidget(w, grid.rows.index(opts["row"]) + 1, grid.cols.index(opts["col"]) + 1,
+                                   QtCore.Qt.AlignHCenter)
+                else:
+                    w.setMinimumWidth(70)
+                    grid.addWidget(w, grid.rows.index(opts["row"]) + 1, grid.cols.index(opts["col"]) + 1)
+                continue
             if kind == "bool":
                 w.setText(pretty(label))
                 form.addRow(w)

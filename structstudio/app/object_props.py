@@ -84,8 +84,6 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         # the picked objects differ in what the form shows: said, not left to be found after Apply
         self.mixed_label = QtWidgets.QLabel("")
         self.mixed_label.setWordWrap(True)
-        dark = self.palette().color(QtGui.QPalette.Window).lightness() < 128
-        self.mixed_label.setStyleSheet(f"color: {'#e8a33d' if dark else '#9a5200'}; font-weight: 600")
         self.mixed_label.setVisible(False)
         lay.addWidget(self.mixed_label)
         # assign / load commands (their own window): Apply (assign, keep the window for the next
@@ -241,6 +239,8 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
                 pi, pj = all(fr.releases_i[4:6]), all(fr.releases_j[4:6])
                 if not any(fr.releases_i) and not any(fr.releases_j):
                     return "Continuous"
+                if any((*fr.fixity_i_trans, *fr.fixity_i_rot, *fr.fixity_j_trans, *fr.fixity_j_rot)):
+                    return "(partial fixity)"
                 if fr.releases_i == PIN_ENDS and fr.releases_j == PIN_ENDS:
                     return "Pinned"
                 if pi and not any(fr.releases_j):
@@ -256,7 +256,9 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
 
                 def mut(mm):
                     for f in names:
-                        mm.frames[f].releases_i, mm.frames[f].releases_j = tuple(ri), tuple(rj)
+                        fr = mm.frames[f]
+                        fr.releases_i, fr.releases_j = tuple(ri), tuple(rj)
+                        fr.fixity_i_trans = fr.fixity_i_rot = fr.fixity_j_trans = fr.fixity_j_rot = (0.0, 0.0, 0.0)
                 self._apply(mut)
             out["Releases" if n == 1 else "  Releases"] = self._combo(self.RELEASES,
                                                                       next(iter(rels)) if len(rels) == 1 else "",
@@ -399,6 +401,8 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
         """The line that says the picked objects have different values (nothing: hidden)."""
         tool = self.state.tool
         text = tool.mixed_note(self.state) if self.role == "assign" and hasattr(tool, "mixed_note") else ""
+        dark = self.palette().color(QtGui.QPalette.Window).lightness() < 128
+        self.mixed_label.setStyleSheet(f"color: {'#e8a33d' if dark else '#9a5200'}; font-weight: 600")
         self.mixed_label.setText(text)
         self.mixed_label.setVisible(bool(text))
 

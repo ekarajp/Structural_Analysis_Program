@@ -1418,6 +1418,7 @@ class _RowsModel(QtCore.QAbstractTableModel):
         self.rows = []
         self.cols: List[str] = []
         self._base_cols: List[str] = []
+        self._tiny: Dict[str, float] = {}  # column -> values below this are rounding errors: 0
         self.places: Dict[str, int] = {}  # (2026-12-11: column -> decimals shown; the rest 6 digits)
 
     def set_rows(self, rows):
@@ -1428,6 +1429,7 @@ class _RowsModel(QtCore.QAbstractTableModel):
             self._base_cols = rows._base_columns(0) if len(rows) else []
         else:
             self.cols = _all_columns(rows)
+        self._tiny = _rounding_errors(self.rows, self.cols)
         self.endResetModel()
 
     def rowCount(self, parent=QtCore.QModelIndex()):
@@ -1437,12 +1439,16 @@ class _RowsModel(QtCore.QAbstractTableModel):
         return 0 if parent.isValid() else len(self.cols)
 
     def data(self, index, role=QtCore.Qt.DisplayRole):
-        if role != QtCore.Qt.DisplayRole or not index.isValid():
+        if role not in (QtCore.Qt.DisplayRole, QtCore.Qt.TextAlignmentRole) or not index.isValid():
             return None
         if isinstance(self.rows, UnitsTable):
             v = self.rows.value(index.row(), self._base_cols[index.column()])
         else:
             v = self.rows[index.row()].get(self.cols[index.column()], "")
+        if role == QtCore.Qt.TextAlignmentRole:  # numbers under each other
+            return int(QtCore.Qt.AlignVCenter | (QtCore.Qt.AlignRight if isinstance(v, float) else QtCore.Qt.AlignLeft))
+        if isinstance(v, float) and abs(v) < self._tiny.get(self.cols[index.column()], 0.0):
+            v = 0.0
         if isinstance(v, float) and self.places:
             base = self.cols[index.column()].split(" [")[0]
             n = self.places.get(base, self.places.get(base[:-3]) if base.endswith("Min") else None)
@@ -1458,7 +1464,11 @@ class _RowsModel(QtCore.QAbstractTableModel):
             return None
         if orientation == QtCore.Qt.Horizontal:
             from .symbols import pretty
-            return pretty(self.cols[section]) if section < len(self.cols) else None
+            if section >= len(self.cols):
+                return None
+            name = self.cols[section]
+            unit = _PLAIN_UNITS.get(name, "")
+            return pretty(name) + (f" [{unit}]" if unit else "")
         return str(section + 1)
 
 
@@ -1479,7 +1489,41 @@ _COLUMN_ITEMS = {
 # columns that have no display item: rotations in radians, to six decimals (0.000084 - they
 # came out as 8.37002e-05, 13 Dec 2026); a rotation too small for them still shows its digits
 ROTATION_PLACES = 6
-_PLAIN_PLACES = {"Joint displacements": {"Rx": ROTATION_PLACES, "Ry": ROTATION_PLACES, "Rz": ROTATION_PLACES}}
+_PLAIN_PLACES = {"Joint displacements": {"Rx": ROTATION_PLACES, "Ry": ROTATION_PLACES, "Rz": ROTATION_PLACES},
+                 "Modal periods": {"Period": 4, "Frequency": 4, "CircFreq": 4, "Eigenvalue": 4},
+                 "Modal mass ratios": {"Period": 4, **{s + d: 5 for s in ("", "Sum")
+                                                       for d in ("UX", "UY", "UZ", "RX", "RY", "RZ")}},
+                 "Story drifts": {"Drift": 6}}
+# the units of columns that have no display item
+_PLAIN_UNITS = {"Rx": "rad", "Ry": "rad", "Rz": "rad", "Period": "s", "Frequency": "Hz", "CircFreq": "rad/s",
+                "Eigenvalue": "rad²/s²"}
+
+
+def _rounding_errors(rows, cols) -> Dict[str, float]:
+    """Column -> the size below which a value is what is left of a sum that is zero (1e-9 of the
+    largest value of the same kind in the table): shown as 0, not as -0.000000000006 or 3.8e-25.
+    (Shell forces are millions of values read from arrays: their largest is not looked for.)"""
+    if isinstance(rows, UnitsTable) or not rows:
+        return {}
+    kind = {}
+    for c in cols:
+        plain = c.split(" [")[0]
+        plain = plain[:-3] if plain.endswith("Min") else plain
+        if "[" in c:
+            kind[c] = c[c.index("["):]
+        elif plain in ("Rx", "Ry", "Rz"):
+            kind[c] = "rotation"
+        elif plain.replace("Sum", "") in ("UX", "UY", "UZ", "RX", "RY", "RZ"):
+            kind[c] = "mass ratio"
+        elif plain == "Drift":
+            kind[c] = "drift"
+    top: Dict[str, float] = {"drift": 1e-3}  # (a drift of 1e-12 is none, even when all are)
+    for r in rows:
+        for c, k in kind.items():
+            v = r.get(c)
+            if isinstance(v, float) and v == v and abs(v) != float("inf"):
+                top[k] = max(top.get(k, 0.0), abs(v))
+    return {c: 1e-9 * top.get(k, 0.0) for c, k in kind.items()}
 
 
 def table_places(model, kind: str) -> Dict[str, int]:
@@ -1488,7 +1532,7 @@ def table_places(model, kind: str) -> Dict[str, int]:
     from ..display_units import DisplayUnits
     key = next((k for k in _COLUMN_ITEMS if kind.startswith(k)), None)
     if key is None:
-        return {}
+        return dict(_PLAIN_PLACES.get(kind, {}))
     du = DisplayUnits.of(model)
     out = {col: du.decimals(item[:-4] if item.endswith("/len") else item) for col, item in _COLUMN_ITEMS[key].items()}
     out.update(_PLAIN_PLACES.get(key, {}))

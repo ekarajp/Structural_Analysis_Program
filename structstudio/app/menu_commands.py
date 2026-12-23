@@ -2163,18 +2163,38 @@ class MenuCommandsMixin:
         labels = ("Axial load (P)", "Shear force 2 (V2)", "Shear force 3 (V3)", "Torsion (T)",
                   "Moment 22 (M2)", "Moment 33 (M3)")
 
+        U = self.doc.model.units
+        unit = [U.label("translational_stiffness")] * 3 + [U.label("moment") + "/rad"] * 3
+
         def fields(f):
-            out = [("-", "Release  (Start | End)")]
+            springs = {"i": (*f.fixity_i_trans, *f.fixity_i_rot), "j": (*f.fixity_j_trans, *f.fixity_j_rot)}
+            out = []
             for k, lab in enumerate(labels):
-                out.append((f"i{k}", f"{lab} - Start", bool(f.releases_i[k])))
-                out.append((f"j{k}", f"{lab} - End", bool(f.releases_j[k])))
+                row = f"{lab} [{unit[k]}]"
+                for e, end in (("i", "Start"), ("j", "End")):
+                    out.append((f"{e}{k}", f"{lab} - released at the {end.lower()}",
+                                bool(getattr(f, f"releases_{e}")[k]), {"row": row, "col": f"Release {end}"}))
+                for e, end in (("i", "Start"), ("j", "End")):
+                    out.append((f"s{e}{k}", f"{lab} - spring at the {end.lower()} (0: free)",
+                                float(springs[e][k]), {"row": row, "col": f"Spring {end}"}))
             return out
 
         def apply(names, v):
-            ri = tuple(v[f"i{k}"] for k in range(6))
-            rj = tuple(v[f"j{k}"] for k in range(6))
-            C.assign(self.doc, "frame", names, releases_i=ri, releases_j=rj)
-        self.assign_form("frame.releases", "Frame Releases", ("frame",), apply, fields=fields)
+            new = {}
+            for e in "ij":
+                rel = tuple(bool(v[f"{e}{k}"]) for k in range(6))
+                k_s = [float(v[f"s{e}{k}"] or 0.0) for k in range(6)]
+                for k in range(6):
+                    if k_s[k] < 0:
+                        raise ModelError("BAD_SPRING", f"{labels[k]}: a partial fixity spring cannot be negative.")
+                    if k_s[k] and not rel[k]:
+                        raise ModelError("NOT_RELEASED", f"{labels[k]}: a spring needs the release ticked "
+                                                         f"({'Start' if e == 'i' else 'End'}).")
+                new[f"releases_{e}"] = rel
+                new[f"fixity_{e}_trans"], new[f"fixity_{e}_rot"] = tuple(k_s[:3]), tuple(k_s[3:])
+            C.assign(self.doc, "frame", names, **new)
+        self.assign_form("frame.releases", "Frame Releases / Partial Fixity", ("frame",), apply, fields=fields,
+                         note="Spring: partial fixity of a released end; 0 = free.")
 
     def assign_end_offsets(self):
         m = self.doc.model
