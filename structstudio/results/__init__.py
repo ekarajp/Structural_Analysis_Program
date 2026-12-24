@@ -199,6 +199,47 @@ class Results:
         except KeyError:
             raise ModelError("NO_RESULTS", f"No results for case {name!r}; available: {list(self.cases)}")
 
+    def partial(self, name: str) -> Dict[str, str]:
+        """(24 Dec 2026, Codex P2-02) {case: how far it came} of the nonlinear cases among ``name`` - a case, or a combination
+        and all it is made of - that stopped before their end or went on with nothing left to carry the load.  {}: whole."""
+        out, todo, seen = {}, [name], set()
+        while todo:
+            n = todo.pop()
+            if n in seen:
+                continue
+            seen.add(n)
+            co = self.model.load_combinations.get(n)
+            if co is not None:
+                todo += [i.name for i in co.items]
+                continue
+            r = self.cases.get(n)
+            h = r.history if r is not None and isinstance(getattr(r, "history", None), dict) else {}
+            share = self.reached(n)
+            if h.get("failed"):
+                out[n] = "stopped early" + (f" at {100 * share:.3g} % of what was asked" if share is not None else "")
+            elif h.get("no_strength"):
+                out[n] = "collapsed on the way"
+        return dict(sorted(out.items()))
+
+    def reached(self, case: str) -> Optional[float]:
+        """How much of what a nonlinear case was asked for it came to (1: all), of its displacement from where it started, its load
+        or its time; None when that cannot be told."""
+        r = self.cases.get(case)
+        h = r.history if r is not None and isinstance(getattr(r, "history", None), dict) else {}
+        asked = h.get("asked") or {}
+        if h.get("kind") == "NonlinearStatic":
+            last = (h.get("steps") or [{}])[-1]
+            if asked.get("control") == "displacement":
+                k = self.U.factor("length") if str(h.get("control_dof") or "UX").upper().startswith("U") else 1.0
+                a, b = float(asked.get("start") or 0.0), float(asked["target"]) * k
+                return None if last.get("control") is None or a == b else (float(last["control"]) - a) / (b - a)
+            return last.get("lambda")
+        T = float(asked.get("steps") or 0) * float(asked.get("dt") or 0.0)
+        t = h.get("time")
+        if T <= 0 or t is None or not len(t):
+            return None
+        return float((h.get("failure") or {}).get("time", t[-1]) if h.get("failed") else t[-1]) / T
+
     def _disp_factor(self) -> np.ndarray:
         L = self.U.factor("length")
         return np.array([1 / L, 1 / L, 1 / L, 1.0, 1.0, 1.0])

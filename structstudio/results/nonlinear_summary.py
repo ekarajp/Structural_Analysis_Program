@@ -96,6 +96,8 @@ def summary(results, case: str) -> List[Tuple[str, str, object, str]]:
             row(g, "Reached", last.get("lambda"))
         if gone and gone.get("control") is not None and asked.get("control") == "displacement":
             row(g, "No strength from", gone["control"] / k, u)
+        share = results.reached(case)
+        row(g, "- of what was asked", None if share is None else round(100.0 * share, 4), "%")
         row(g, "Steps asked", n)
         done = min(int(why.get("step") or n) - 1, n) if failed and why else n if not failed else None
         row(g, "Steps completed", done)
@@ -127,6 +129,8 @@ def summary(results, case: str) -> List[Tuple[str, str, object, str]]:
         n, dt = int(asked.get("steps") or 0), float(asked.get("dt") or 0.0)
         row(g, "Asked", n * dt, "s")
         row(g, "Reached", why.get("time", float(t[-1])) if failed else float(t[-1]), "s")
+        share = results.reached(case)
+        row(g, "- of what was asked", None if share is None else round(100.0 * share, 4), "%")
         row(g, "Steps asked", n)
         row(g, "Time step", dt, "s")
         row(g, "States kept", len(t))

@@ -3064,6 +3064,12 @@ class ModelViewport(QtWidgets.QWidget):
                     if rd.display_diagram in SHELL_COMPONENTS:  # one colour scale on screen: the contour's
                         actors = [a for a in actors if not isinstance(a, vtk.vtkScalarBarActor)]
                     self._overlay_actors += actors
+                if (rd.deformed or rd.display_diagram or fcol or rd.show_reactions) and rd.display_mode is None:
+                    # (24 Dec 2026, Codex P2-02: a picture of a case that did not come to its end says so)
+                    part = res.partial(rd.display_case)
+                    if part:
+                        self._overlay_actors.append(scene._legend_text(
+                            "; ".join(f"{c}: {t}" for c, t in part.items()), (0.75, 0.1, 0.1), 0.25, 0.06))
                 if rd.show_reactions and rd.display_mode is None:
                     self._overlay_actors += scene.build_reaction_actors(self.doc.model, res, rd.display_case,
                                                                         points=pt)

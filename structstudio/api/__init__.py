@@ -121,6 +121,11 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     for name, r in case_results.items():
         extra += [dg.Issue("warning", f"{name}: {w}") for w in getattr(r, "warnings", [])]
     extra += dg.runaway(model, am, case_results)
+    for name in model.load_combinations:  # (24 Dec 2026, Codex P2-02: a design made from a part of a load)
+        part = res.partial(name)
+        if part:
+            extra.append(dg.Issue("warning", f"Combination {name} holds results of a part of a case - "
+                                  + "; ".join(f"{c} {t}" for c, t in part.items()) + ": not for design"))
     extra += [dg.Issue("error", t) for t in getattr(engine, "not_run", {}).values()]
     extra += [dg.Issue("info", t) for t in getattr(am, "info", [])]
     from ..engine import kernel as _k

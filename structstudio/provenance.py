@@ -132,6 +132,12 @@ def provenance(model, results=None, *, path: Optional[str] = None, table: str = 
             if name in selected:
                 warn.extend(f"{name}: {w}" for w in (getattr(item, "warnings", None) or []))
         src["warnings"] = warn
+        # (24 Dec 2026, Codex P2-02: results of a part of a case, told by themselves)
+        part = {}
+        for name in ([case] if case else list(cases)):
+            part.update(results.partial(name) if hasattr(results, "partial") else {})
+        if part:
+            src["partial"] = part
         out["results"] = src
     elif status:
         out["results"] = {"status": status}

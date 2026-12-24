@@ -968,6 +968,14 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   its tension / compression limit, a hinge that flows: `analysis._held_solve`, 24 Dec 2026; before, such a run stopped at the first
   step that began there). Members in line all at their limits share the movement as their elastic stiffness does, and it is
   told. Past the limit there is no answer under load control: stopped, with the member named.
+- `Results.partial(case or combination)` and `Results.reached(case)`: a run that stopped before its end, and how far it came. Said
+  in the model window, the summary, the exports' "partial" and - for a combination that holds one - the problems list. A case does
+  not go on from one that stopped.
+- Hinges at one place are one dot in the colour of the most severe, "x n" beside it; the pointer lists them all, a right click
+  opens one in Hinge Results, and the row picked there is marked in the model window.
+- Generated Hinges > Export: "Given" and "Reason" where the analysis takes another value than the one given; "Used" always.
+- A fiber hinge is at most as long as the piece of the member it is on (`hinge_place.conflicts`, HINGE_LENGTH): the same answer in
+  Assign, Check Model, Generated Hinges and the run.
 - A push that goes on to its target with no load left on it is "Collapsed on the way" in the summary, and warned.
 - Until schema 2.19 an interacting hinge beside a hinge of one component on the same element read the signs of other rows
   (`ElasticHingeFrame.csgn`): files before are told which members.
