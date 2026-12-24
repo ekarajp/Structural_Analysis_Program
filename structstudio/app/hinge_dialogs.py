@@ -3584,7 +3584,8 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.hyst.addItem("Isotropic", "")
         self.hyst.addItem("Isotropic, Takeda energy", "takeda")
         self.hyst.setToolTip("Unloading. Takeda energy: softer with the rotation reached, so that a loop takes the energy of "
-                             "Takeda's for concrete columns; a push one way is the same")
+                             "Takeda's for concrete columns at a steady amplitude; a push one way is the same.\nNot Takeda's whole "
+                             "rule: cycles below the strength take no energy, so the structure moves a little further.")
         self.hyst.setCurrentIndex(max(self.hyst.findData((p.par or {}).get("loops", "")), 0))
         self.hyst_label = QtWidgets.QLabel("Hysteresis")
         ol.addWidget(self.hyst_label, 3, 0)

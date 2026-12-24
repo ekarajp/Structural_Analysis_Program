@@ -279,3 +279,14 @@ A complete example: `examples/nonlinear_rc_frame.py`.
   peak: the conventional ultimate / failure point), `first_branch_hold` (first step
   that rests on the arc-length branch hold) and the last step; a warning states them
   with step, monitored displacement and load factor whenever the strength dropped.
+
+## Loops of interacting hinges (24 Dec 2026, Codex E4)
+
+* "Isotropic": unloading at the elastic stiffness, the surface growing or shrinking about its centre - elastic-plastic loops.
+* "Isotropic, Takeda energy" (recommended concrete columns): unloading softer with the rotation reached, so that a loop at a steady
+  amplitude takes 2 My dy (mu - sqrt mu), Takeda's for columns.  Not Takeda's rule: in the smaller cycles after a large one, below
+  the strength, it takes none, where Takeda's still does.
+* Checked on a 6 m cantilever against the equation of motion written out in the test: Takeda 121 mm and 4.9 kJ; this 127 mm and
+  3.3 kJ (further by 5 %, the safe side); "Isotropic" 117 mm and 11.8 kJ (`test_cyclic_concrete_column_20261224.py`).
+* No pinching.  A rule for reloading to the largest rotation with two moments and a varying axial force is not in the documents
+  at hand; for bending about one axis the M3 hinge has Takeda, Pivot and Concrete.
