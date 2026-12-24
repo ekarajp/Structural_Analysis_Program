@@ -1104,7 +1104,10 @@ class ElasticHingeFrame(NLFrame):
             if np.abs(h - h_old).max() <= 1e-15 * (np.abs(h).max() + 1e-12):
                 break
         g, f, kh, qel = self._residual(v, h)
-        return (h, f, kh) if np.abs(g).max() <= 1e-8 * size(f, qel) else None
+        # (24 Dec 2026: next to no strength left, the round-off of the elastic trial forces it is worked out from - 2e-5 of
+        # 580 000 N - was taken for a state that does not settle)
+        trial = float(np.abs(Bh @ (K @ v + self.q0) + self.ch).max())
+        return (h, f, kh) if np.abs(g).max() <= max(1e-8 * size(f, qel), 1e-10 * trial) else None
 
     def _solve_together(self, v):
         """(22 Dec 2026) The deformations of a member's interacting hinges found at once: the end forces closest to the

@@ -732,7 +732,7 @@ class StaticAnalysis:
                     self.on_yield = None
                 if frac_left > 1e-12:
                     if found and not (dropping is not None and dom.pending_drops()):
-                        frac = 1.0 if level == 0 else max(frac, 2.0 ** -level)  # (a yield alone: on as before it)
+                        frac, level = 2.0 ** -level, 0  # (a yield alone: on as before it, to be halved anew)
                     if dropping is not None and dom.pending_drops():
                         self.on_drop()
                         frac = max(frac, DROP_SHARE / 2.0)

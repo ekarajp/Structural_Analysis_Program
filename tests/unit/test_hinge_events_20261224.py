@@ -167,3 +167,15 @@ def test_files_of_before_are_told_which_hinges():
     assert Model.from_dict(d).older_hinges == []
     said = [x for x in Model.from_dict({**d, "schema_version": "2.20"}).older_hinges if "too early or too late" in x]
     assert said == ["Pushovers lost these hinges' strength too early or too late in earlier versions - run the analysis again: A, C"]
+
+
+def test_an_interacting_hinge_falls_to_no_strength_without_halving():
+    """A limited fall (0.1 x 4 E I / L) to nothing: near its end the hinge's state was refused for its round-off, and the step halved
+    down to 1/64.  The answer, the line of the fall, in test_hinge_define_gaps_20261223."""
+    from test_hinge_define_gaps_20261223 import _box, _model
+    p = HingeProperty("H", "P-M3", [(0.0, 1.0), (0.05, 1.0)], force_sf=0.0, deformation_sf=1.0, pm_surface="User", behavior="brittle",
+                      pm_user_surface=_box(1e6, 60.0), max_force_ratio=1.0, lose_at_max=True, acceptance=(0.5, 0.8, 1.0))
+    m = _model(prop=p, dof="M3", geometric="None", target=0.3)
+    m.frames["F"].hinge_no_drop, m.frames["F"].hinge_negative_stiffness = False, 0.1
+    h = analyze(m, ["PU"]).cases["PU"].history
+    assert h["failed"] is None and h["halvings"] <= 2 and h["arc_steps"] == 0
