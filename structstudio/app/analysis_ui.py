@@ -18,6 +18,7 @@ from . import theme
 
 GREEN = "#2fb344"
 GREEN_DARK = "#1f8a32"
+AMBER = "#b26a00"
 
 
 class AnalysisProgressDialog(QtWidgets.QDialog):
@@ -71,7 +72,11 @@ class AnalysisProgressDialog(QtWidgets.QDialog):
         self.close_btn.setVisible(False)
         self.close_btn.clicked.connect(self.accept)
         btns.addWidget(self.issues_btn)
-        btns.addStretch(1)
+        self.lost = QtWidgets.QLabel("")  # (beside Finish: cases with no strength left)
+        self.lost.setWordWrap(True)
+        self.lost.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        self.lost.setStyleSheet(f"font-weight: 600; color: {AMBER};")
+        btns.addWidget(self.lost, 1)
         btns.addWidget(self.cancel_btn)
         btns.addWidget(self.close_btn)
         lay.addLayout(btns)
@@ -90,6 +95,8 @@ class AnalysisProgressDialog(QtWidgets.QDialog):
         """Green chunk with a light stripe sliding along it (moving while running)."""
         if self._state == "failed":
             a, b = "#d64545", "#b02a2a"
+        elif self._state == "short":  # (ended, but not as asked)
+            a = b = AMBER
         else:
             a, b = GREEN, GREEN_DARK
         ui = theme.active().ui()
@@ -152,10 +159,11 @@ class AnalysisProgressDialog(QtWidgets.QDialog):
             return
         super().reject()
 
-    def finish(self, ok: bool, text: str, n_problems: int = 0, cancelled: bool = False, stopped=()):
-        """``stopped``: the nonlinear cases that ended before their target."""
+    def finish(self, ok: bool, text: str, n_problems: int = 0, cancelled: bool = False, stopped=(), collapsed=()):
+        """``stopped``: the nonlinear cases that ended before their target; ``collapsed``: [(case, where)] those that came to it
+        with no strength left (24 Dec 2026, Codex B6: a green "Finished" said nothing of it)."""
         self._t_end = time.time()  # the clock stops: the time shown is the run time
-        self._state = "done" if ok else "failed"
+        self._state = "failed" if not ok else "short" if stopped or collapsed else "done"
         self.cancel_btn.setVisible(False)
         self.close_btn.setVisible(True)
         self.close_btn.setEnabled(True)
@@ -163,11 +171,18 @@ class AnalysisProgressDialog(QtWidgets.QDialog):
         self.close_btn.setFocus()
         if ok:
             self.set_progress(100.0, text)
+            if collapsed:
+                self.lost.setText("; ".join(f"{n}: no strength from {at}" for n, at in collapsed[:3]) + (" ..." if len(collapsed) > 3 else ""))
+                for n, at in collapsed:
+                    self.add_log(f"Collapsed on the way: {n}, no strength from {at}")
             if stopped:
                 names = ", ".join(stopped[:4]) + (" ..." if len(stopped) > 4 else "")
                 self.percent.setText(f"Stopped early: {names}")
                 self.add_log(f"Stopped early: {names} (Display > Nonlinear Case Summary)")
                 self.setWindowTitle("Run Analysis - Stopped early")
+            elif collapsed:
+                self.percent.setText("Collapsed on the way")
+                self.setWindowTitle("Run Analysis - Collapsed on the way")
             else:
                 self.percent.setText("Finished \u2713")
                 self.add_log("Finished")
@@ -177,7 +192,7 @@ class AnalysisProgressDialog(QtWidgets.QDialog):
             self.add_log(text)
             self.percent.setText("Cancelled" if cancelled else "Failed")
             self.setWindowTitle("Run Analysis - " + ("Cancelled" if cancelled else "Failed"))
-        self.step.setStyleSheet(f"font-weight: 600; color: {'#c62828' if not ok else '#b26a00' if stopped else GREEN_DARK};")
+        self.step.setStyleSheet(f"font-weight: 600; color: {'#c62828' if not ok else AMBER if self._state == 'short' else GREEN_DARK};")
         self.summary.setText(f"{n_problems} problem(s) to look at" if n_problems else ("no problems" if ok else ""))
         self.issues_btn.setVisible(n_problems > 0)
         self.close_btn.setText("Finish")

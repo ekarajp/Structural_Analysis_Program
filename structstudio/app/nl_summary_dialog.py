@@ -51,7 +51,7 @@ class NonlinearSummaryDialog(FitsScreen, QtWidgets.QDialog):
         self.export_btn.clicked.connect(self.export)
         self.series_btn = bb.addButton("Export Time Series...", QtWidgets.QDialogButtonBox.ActionRole)
         self.series_btn.setAutoDefault(False)
-        self.series_btn.setToolTip("Each step kept: ground, base force in its parts, energies, the highest joint")
+        self.series_btn.setToolTip("Each step kept: ground, base force in its parts, energies (summed over every sub-step), the highest joint")
         self.series_btn.clicked.connect(self.export_series)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)

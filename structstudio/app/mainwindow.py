@@ -3617,6 +3617,17 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             dlg.set_progress(pct, message)
         self.statusBar().showMessage(f"Analysis {pct:.0f} % - {message}")
 
+    def _lost_at(self, history: dict) -> str:
+        """Where a push lost its strength, as shown: its displacement (or rotation), else its step."""
+        gone = history["no_strength"]
+        if (history.get("asked") or {}).get("control") != "displacement" or gone.get("control") is None:
+            return f"step {gone['step']}"
+        if not str(history.get("control_dof") or "UX").upper().startswith("U"):
+            return f"{gone['control']:.4g} rad"
+        from ..display_units import DisplayUnits
+        du = DisplayUnits.of(self.doc.model)
+        return f"{gone['control'] * du.si_factor('displacement'):.4g} {du.label('displacement')}"
+
     def _analysis_done(self, results):
         self.doc.busy = False
         self.doc.set_results(results)  # ... and locks the model (ETABS)
@@ -3632,14 +3643,18 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         stopped = [n for n, c in results.cases.items() if isinstance(c.history, dict) and c.history.get("failed")]
         for n in stopped:
             self.logger.log(f"Case {n} stopped early (Display > Nonlinear Case Summary)")
+        # (24 Dec 2026, Codex B6) nor is one that came to it with nothing left to carry the load
+        collapsed = [(n, self._lost_at(c.history)) for n, c in results.cases.items()
+                     if n not in stopped and isinstance(c.history, dict) and c.history.get("no_strength")]
         dlg = getattr(self, "_progress_dlg", None)
         if dlg is not None:
             for i in problems:
                 dlg.add_log(i.text())
             dlg.finish(True, f"Analysis {'ended' if stopped else 'complete'}: {s['nodes']} nodes, {s['shell_elements']} shells, "
-                             f"{len(results.cases)} cases", len(problems), stopped=stopped)
+                             f"{len(results.cases)} cases", len(problems), stopped=stopped, collapsed=collapsed)
         self.statusBar().showMessage(
-            (f"Stopped early: {', '.join(stopped[:4])}" if stopped else "Analysis complete") + (f" - {len(problems)} warning(s): see Analyze > Last Analysis Problems"
+            (f"Stopped early: {', '.join(stopped[:4])}" if stopped else
+             f"Collapsed on the way: {', '.join(n for n, _at in collapsed[:4])}" if collapsed else "Analysis complete") + (f" - {len(problems)} warning(s): see Analyze > Last Analysis Problems"
                                    if problems else " - press Tables (Ctrl+T) for the result tables"), 10000)
         if problems:
             self.show_analysis_issues()

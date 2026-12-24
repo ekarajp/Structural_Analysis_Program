@@ -958,6 +958,13 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
 - Generated Hinges shows what the solver takes for each hinge: place, stiffness, strength, factors; for a fiber hinge its length,
   area and each material's curve, "tension none" where its concrete has none. Hinge Results > Export Fibers: each fiber's
   strain and stress at the case's end. Concrete's tension is its nonlinear curve's; without a curve it has none.
+- `DisplayUnits.factor` is from the model's units to those shown; `si_factor` from SI. (Export Fibers divided by the unit's SI value
+  as well: kN/m² 1000 times too small, 24 Dec 2026.) Tests of an export turn the display units on, as the main window does.
+- The energies of a series are summed over every sub-step; the base force times the displacement of the saved steps differs from
+  them by the sampling (0.04 % at 0.0025 s).
+- The run window is amber, with where the strength ended beside Finish, when a push collapsed on the way.
+- Command line: the first word that is no option is the file to open (`main.file_asked`). The threads started with the program end
+  before it does (`main.shut_down`).
 - Fibers pasted: 1,234 alone (a decimal comma or a thousand?) is asked about; rows not read are named with their number and why;
   over 200 rows are shown first; those already in the list are asked about; one paste is one Undo.
 - A window opens as large and where it was left (while the program runs, `fit.ScreenGuard`).
