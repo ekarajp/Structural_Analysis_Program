@@ -353,6 +353,17 @@ STATES = ("", "A to B", "B to C", "C to D", "D to E", ">E")  # (from the least t
 LEVELS = ("", "<IO", "IO to LS", "LS to CP", ">CP")
 
 
+def takeda_energy(mu: float, alpha: float = 0.5) -> float:
+    """(24 Dec 2026) The energy of a loop of Takeda's hysteresis for concrete columns ("thin": unloading at K0 mu^-alpha,
+    alpha 0.5; reloading straight to the largest deformation reached the other way) over that of the elastic - perfectly
+    plastic one, at the displacement ductility ``mu``: Takeda's loop between +-(mu dy, My) crosses zero force at
+    +-dy (mu - mu^alpha) and holds 2 My dy (mu - mu^alpha); the e-p-p one 4 My dy (mu - 1).  (Takeda, Sozen and Nielsen
+    1970; alpha 0.5 and beta 0 for columns and walls: Priestley, Calvi and Kowalsky 2007.)"""
+    if mu <= 1.0 + 1e-9:
+        return 0.5 * (1.0 - alpha)
+    return 0.5 * (mu - mu ** alpha) / (mu - 1.0)
+
+
 class CoupledHinge:
     """An interacting hinge in an ElasticHingeFrame: components ``dims`` (subset of P, M2, M3) at ``end``.
 
@@ -374,6 +385,9 @@ class CoupledHinge:
     worst = ("A to B", "")  # (the worst state and performance reached: what a time history reports)
     brittle: Optional[dict] = None  # force controlled: {"lose": bool, "acceptance": (IO, LS, CP) as shares of the strength}
     eq_tol = 1e-6  # (the relative accuracy the hinge's forces are known to: the case's equilibrium tolerance)
+    # (24 Dec 2026) the yield rotations of the member about axes 2, 3: its loops take the energy of Takeda's (takeda_energy);
+    # None: full loops
+    takeda: Optional[Tuple[float, float]] = None
 
     def __init__(self, dims: Sequence[str], end: str, surface: Surface, curves: Sequence[dict], kh: Sequence[float],
                  name: str = "", axial_hardening: bool = True, residual: float = 0.0, fixed_angle: Optional[float] = None,
@@ -407,9 +421,23 @@ class CoupledHinge:
         self.ref = surface.ref[[COMP.index(c) for c in self.dims]]
         self.n = len(self.dims)
         self.C = {"ep": np.zeros(self.n), "W": 0.0, "yield": None, "x": np.zeros(self.n), "q": np.zeros(self.n),
-                  "s": 1.0}
+                  "s": 1.0, "kd": self.kh.copy(), "dpmax": np.zeros(self.n)}
         self.T = dict(self.C)
         self.max_def = self.min_def = 0.0
+
+    def plastic(self, ep, q, kd=None):
+        """The plastic deformations as the curve counts them - all but the hinge's first elastic part - of a state whose
+        elastic stiffness is ``kd`` by now (its own: the committed one).  (24 Dec 2026: ``ep`` alone is less once the unloading
+        stiffness is reduced; the loss of strength was looked for at it, and a hinge pushed one way lost its strength
+        at 0.046 rad instead of 0.030.)"""
+        kd = self.C["kd"] if kd is None else kd
+        return ep + np.asarray(q, float) * (1.0 / kd - 1.0 / self.kh)
+
+    def _unload(self, T, kd):
+        """The committed state ``T`` with the elastic stiffness ``kd``: the same forces and deformations."""
+        if not np.allclose(kd, T["kd"], rtol=1e-12):
+            T["ep"] = T["x"] - T["q"] / kd
+            T["kd"] = kd
 
     def share(self, q) -> float:
         """The forces' share of the surface at its first size (1: on it), all of them grown together."""
@@ -548,7 +576,7 @@ class CoupledHinge:
 
     def series_k(self):
         """The hinge's elastic stiffness per component (large multiples of the member's)."""
-        return self.kh
+        return self.C["kd"]
 
     def _start(self):
         """The forces the work of a step starts from: where the path met the surface - the committed ones carried out to
@@ -565,7 +593,7 @@ class CoupledHinge:
         D carried the strength after E)."""
         C = self.C
         if self.by_rotation:
-            r = max(C["W"], float(np.linalg.norm((C["ep"] + dep)[self._rot])))
+            r = max(C["W"], float(np.linalg.norm(self.plastic(C["ep"] + dep, q)[self._rot])))
             return self._s_of_r(y, r), r
         s0, s1 = float(C["s"]), float(self._s_now)
         if not np.any(q0):  # (from no force at all: it met the surface where it is now)
@@ -670,7 +698,8 @@ class CoupledHinge:
         if self.broken:
             self.T = dict(C, x=x, q=np.zeros(self.n), ep=x.copy(), K=None)
             return np.zeros(self.n), 1e-6 * np.diag(self.kh)
-        q, dep, ch, Kt = self._return(self.kh * (x - C["ep"]), self.kh)
+        kd = C["kd"]
+        q, dep, ch, Kt = self._return(kd * (x - C["ep"]), kd)
         self.T = dict(C, x=x, q=q, ep=C["ep"] + dep, **ch)
         self.T["K"] = Kt if ch else None
         if not ch and C.get("K") is not None and np.array_equal(x, C["x"]):
@@ -704,6 +733,18 @@ class CoupledHinge:
                                     and b >= x[k] for k in range(1, len(x)))
         if self.breaking or (self.broken and self.drop_mode != "redistribute"):
             self.T["s"] = self.FLOOR
+        if self.takeda is not None and self.T["yield"] is not None:
+            T = self.T
+            dp = np.abs(self.plastic(T["ep"], T["q"]))
+            if np.any(dp[self._rot] > T["dpmax"][self._rot] * (1.0 + 1e-12)):  # (further than before, on its curve)
+                T["dpmax"] = np.maximum(T["dpmax"], dp)
+                M = float(np.linalg.norm(T["q"][self._rot]))
+                kd = np.array(self.kh, float)
+                for i in self._rot:
+                    dy = self.takeda[0 if self.dims[i] == "M2" else 1]
+                    if T["dpmax"][i] > 0.0 and M > 0.0:
+                        kd[i] = min(kd[i], M / ((1.0 - takeda_energy(1.0 + T["dpmax"][i] / dy)) * T["dpmax"][i]))
+                self._unload(T, kd)
         self.C = dict(self.T)
         r = self.rotation()[0]
         self.max_def, self.min_def = max(self.max_def, r), min(self.min_def, r)
@@ -721,7 +762,7 @@ class CoupledHinge:
 
     def reset(self):
         self.C = {"ep": np.zeros(self.n), "W": 0.0, "yield": None, "x": np.zeros(self.n), "q": np.zeros(self.n),
-                  "s": 1.0}
+                  "s": 1.0, "kd": self.kh.copy(), "dpmax": np.zeros(self.n)}
         self.T = dict(self.C)
         self.max_def = self.min_def = self.max_share = self.level = 0.0
         self.worst = ("A to B", "")
@@ -752,7 +793,7 @@ class CoupledHinge:
             a = float(v[self.dims.index("M2")]) if "M2" in self.dims else 0.0
             b = float(v[self.dims.index("M3")]) if "M3" in self.dims else 0.0
             return a * c + b * s
-        return proj(T["x"]), proj(T["ep"]), proj(T["q"])
+        return proj(T["x"]), proj(self.plastic(T["ep"], T["q"], T["kd"])), proj(T["q"])
 
     def state_and_performance(self):
         T = self.T
@@ -1201,10 +1242,6 @@ class ParametricHinge(CoupledHinge):
         return np.array([(p["uT"] * d["Pt"]) if ep_dir[0] >= 0 else (p["uC"] * d["Pc"]), p["u2"] * d["M2"],
                          p["u3"] * d["M3"]])
 
-    def series_k(self):
-        """The hinge's elastic stiffness per component (large multiples of the member's)."""
-        return self.C["kd"]
-
     # ---- strength loss
     def _loss(self, share):
         """(c2, c3, D/C, D/B axial, D/B bending) at the ``share`` of the PU column."""
@@ -1239,7 +1276,7 @@ class ParametricHinge(CoupledHinge):
         q, dep, ch, Kt = base
         ch = dict(ch)
         c2, c3, dc, dbA, dbM = self._loss(sh)
-        ell = self._ell(C["ep"] + dep, c2, c3)
+        ell = self._ell(self.plastic(C["ep"] + dep, q), c2, c3)
         if not C["lost"] and ell < 1.0:
             ch.update(ell=ell, dc=dc)
             return q, dep, ch, Kt
@@ -1250,7 +1287,7 @@ class ParametricHinge(CoupledHinge):
 
         def at(d):
             r = self._surface_return(qtr, kd, sizes(d), True)
-            e = self._ell(C["ep"] + r[1], c2, c3)
+            e = self._ell(self.plastic(C["ep"] + r[1], r[0]), c2, c3)
             return min(max((e - 1.0) / max(dc - 1.0, 1e-9), 0.0), 1.0) - d, r, e
         d0 = d = C["drop"]
         g0, r, e = at(d0)
@@ -1274,11 +1311,12 @@ class ParametricHinge(CoupledHinge):
             # dq = Kt dx + v dd, dd = w . dep, dep = dx - dq / kd (kd: this metric)
             h = 1e-6 * (1.0 if d < 0.5 else -1.0)
             v = (self._surface_return(qtr, kd, sizes(d + h), True)[0] - q) / h
-            ep = C["ep"] + dep
+            ep = self.plastic(C["ep"] + dep, q)
             w = np.array([0.0, ep[1] / (c2 * self.dsf["M2"]) ** 2, ep[2] / (c3 * self.dsf["M3"]) ** 2]) / (e * (dc - 1.0))
-            den = 1.0 + float(w @ (v / kd))
+            wk = w * (1.0 / np.asarray(kd, float) - (1.0 / C["kd"] - 1.0 / self.kh))
+            den = 1.0 + float(wk @ v)
             if abs(den) > 1e-6:
-                Kt = Kt + np.outer(v, w - Kt.T @ (w / kd)) / den
+                Kt = Kt + np.outer(v, w - Kt.T @ wk) / den
         return q, dep, ch2, Kt
 
     def _surface_return(self, qtr, kd, sizes=None, lost=False):
@@ -1347,7 +1385,7 @@ class ParametricHinge(CoupledHinge):
     def commit(self):
         T = dict(self.T)
         p = self.par
-        ep = T["ep"]
+        ep = self.plastic(T["ep"], T["q"])
         dsf = self.dsf
         dep = np.abs(ep)
         T["dpmax"] = np.maximum(self.C["dpmax"], dep)
@@ -1366,9 +1404,7 @@ class ParametricHinge(CoupledHinge):
                 for i in range(3):
                     if T["dpmax"][i] > 0:
                         kd[i] = min(kd[i], F[i] / ((1.0 - e) * T["dpmax"][i]))
-            if not np.allclose(kd, T["kd"]):
-                T["ep"] = T["x"] - T["q"] / kd  # (the same forces: the elastic part re-anchored)
-                T["kd"] = kd
+            self._unload(T, kd)
         self.C = T
         self.T = dict(T)
         r = self.rotation()[0]
@@ -1455,7 +1491,8 @@ class ParametricHinge(CoupledHinge):
         upper column."""
         T = self.C if T is None else T
         p = self.par
-        r2, r3 = abs(float(T["ep"][1])), abs(float(T["ep"][2]))
+        ep = self.plastic(T["ep"], T["q"], T["kd"])
+        r2, r3 = abs(float(ep[1])), abs(float(ep[2]))
         q2 = p["ratio2"] * self.dsf["M2"]
         # (axis 2 with a capacity ratio of 0: any plastic rotation is past it)
         norm = math.hypot(r2 / q2 if q2 > 0 else (math.inf if r2 > 1e-12 else 0.0), r3 / self.dsf["M3"])
