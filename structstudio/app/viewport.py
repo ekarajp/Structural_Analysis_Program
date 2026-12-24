@@ -3100,19 +3100,10 @@ class ModelViewport(QtWidgets.QWidget):
         if gone and getattr(rd, "display_case", None):
             self._gone_case = gone = None
         if gone:  # this window showed a case the current results do not have: said here
-            t = vtk.vtkTextActor()
-            t.SetInput(f"No results for case '{gone}' - choose a case")
-            t.GetTextProperty().SetFontSize(14)
-            t.GetTextProperty().SetColor(0.8, 0.1, 0.1)
-            t.SetDisplayPosition(10, 10)
-            self._overlay_actors.append(t)
+            self._overlay_actors.append(scene._legend_text(f"No results for case '{gone}' - choose a case", (0.8, 0.1, 0.1),
+                                                           0.25, 0.02, bold=False, size=14))
         elif why_not:
-            t = vtk.vtkTextActor()
-            t.SetInput(why_not)
-            t.GetTextProperty().SetFontSize(13)
-            t.GetTextProperty().SetColor(0.8, 0.1, 0.1)
-            t.SetDisplayPosition(10, 10)
-            self._overlay_actors.append(t)
+            self._overlay_actors.append(scene._legend_text(why_not, (0.8, 0.1, 0.1), 0.25, 0.02, bold=False))
         for a in self._overlay_actors:
             self.renderer.AddActor(a)
         self._make_legend_room(any(isinstance(a, vtk.vtkScalarBarActor) for a in self._overlay_actors))
@@ -3133,6 +3124,29 @@ class ModelViewport(QtWidgets.QWidget):
             navigation.pan(self.renderer, w / 2, h / 2, w / 2 - dx, h / 2)
         except Exception:
             pass
+
+    def _place_legend(self):
+        """The words over the model, placed for this window's size (when it, the ViewCube or the words changed)."""
+        win = self.renderer.GetRenderWindow()
+        acts = [a for a in getattr(self, "_overlay_actors", ()) if getattr(a, "legend", "") or isinstance(a, vtk.vtkScalarBarActor)]
+        size, dpi = tuple(self.renderer.GetSize()), win.GetDPI() if win else 72
+        cube = None
+        vc = getattr(self, "viewcube", None)
+        if vc is not None and vc.visible and self.config.kind == "3d":
+            vc.layout()
+            x0, y0, _x1, _y1 = vc.ren.GetViewport()
+            cube = max((1.0 - x0) * size[0], (1.0 - y0) * size[1])
+        key = (size, dpi, cube, tuple(id(a) for a in acts))
+        if key != getattr(self, "_legend_key", None):
+            self._legend_key = key
+            self._legend_boxes = scene.lay_out_legend(acts, size, dpi, cube)
+
+    def legend_tip(self, x: float, y: float) -> str:
+        """The whole legend, with its case, for the pointer over its words (pixels from the bottom left); "" elsewhere."""
+        if not any(a <= x <= c and b <= y <= d for a, b, c, d in getattr(self, "_legend_boxes", ())):
+            return ""
+        case = getattr(self._result_display(), "display_case", None)
+        return "\n".join(([f"Case {case}"] if case else []) + [a.words for a in self._overlay_actors if getattr(a, "legend", "")])
 
     def _view_sets(self):
         """(frames, areas, points) this window shows - its story plan or frame line,
@@ -3165,6 +3179,7 @@ class ModelViewport(QtWidgets.QWidget):
                 win = self.renderer.GetRenderWindow()
                 if win:
                     scene.fit_legend_width(actor, self.renderer.GetSize()[0], win.GetDPI())
+        self._place_legend()
         wpp = self._world_per_px()
         self._text_sizes(wpp)
         acts = self.renderer.GetActors()
@@ -4065,8 +4080,8 @@ class ModelViewport(QtWidgets.QWidget):
             self._drag_nav(x, y)
             return
         self._last_xy = (x, y)
-        if getattr(self, "_hinge_places", None) and self._press is None:
-            self.vtk_widget.setToolTip(self.hinge_tip(x, y))
+        if (getattr(self, "_hinge_places", None) or getattr(self, "_legend_boxes", None)) and self._press is None:
+            self.vtk_widget.setToolTip(self.hinge_tip(x, y) or self.legend_tip(x, y))
         self._focus_on_hover()
         cyc = getattr(self, "_cycle", None)
         if cyc is not None and (abs(cyc["xy"][0] - x) > self.CYCLE_PIXELS or abs(cyc["xy"][1] - y) > self.CYCLE_PIXELS):

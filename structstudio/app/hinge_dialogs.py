@@ -7302,6 +7302,7 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
         self.steps_info.setWordWrap(True)
         v.addWidget(self.steps_info)
         self.table = QtWidgets.QTableWidget()
+        self.table.verticalHeader().setVisible(False)  # (its numbers are not the steps')
         v.addWidget(self.table, 1)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         self.export_btn = bb.addButton("Export...", QtWidgets.QDialogButtonBox.ActionRole)
@@ -7856,6 +7857,7 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
         no_x = any(r["Displacement"] is None for r in rows)
         xs = [0.0 if no_x else r["Displacement"] * fL for r in rows]
         ys = [r["BaseForce"] * fF for r in rows]
+        zx, zy = (1e-9 * max(map(abs, q), default=0.0) for q in (xs, ys))  # (round-off shown as 0)
         marks = []
         series = [(xs, ys, QtGui.QColor(30, 90, 200), "")]
         shear = self.axes["force"] == "F" + self.axes["control"][-1] and self.axes["control"].startswith("U")
@@ -7882,7 +7884,7 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
         t.setRowCount(len(rows))
         t.setHorizontalHeaderLabels(cols)
         for i, (r, x, y) in enumerate(zip(rows, xs, ys)):
-            vals = [str(r.get("Step", i)), "-" if no_x else _num(x), _num(y)] + [str(r.get(k, 0)) for k in keys]
+            vals = [str(r.get("Step", i)), "-" if no_x else _num(0.0 if abs(x) < zx else x), _num(0.0 if abs(y) < zy else y)] + [str(r.get(k, 0)) for k in keys]
             for k, s in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(s)
                 it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)

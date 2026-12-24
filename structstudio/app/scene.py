@@ -3691,7 +3691,96 @@ def _legend_text(text: str, rgb, x: float, y: float, bold=True, size=13) -> vtk.
     tp.SetBackgroundOpacity(0.85)
     txt.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
     txt.SetPosition(x, y)
+    txt.words, txt.legend = text, "top" if y > 0.5 else "bottom"  # (placed for the window's size: lay_out_legend)
     return txt
+
+
+def _words_size(tp, text: str, dpi: int) -> Tuple[int, int]:
+    """(width, height) in pixels of a text as VTK draws it."""
+    box = [0] * 4
+    r = vtk.vtkTextRenderer.GetInstance()
+    if not text or not r or not r.GetBoundingBox(tp, text, box, dpi or 72):
+        return 0, 0
+    return box[1] - box[0] + 1, box[3] - box[2] + 1
+
+
+def wrap_words(tp, text: str, width: float, dpi: int) -> str:
+    """``text`` broken between words (within one longer than a line) so that no line is wider than ``width`` pixels."""
+    lines, line = [], ""
+    for w in text.split(" "):
+        t = f"{line} {w}" if line else w
+        if not line or _words_size(tp, t, dpi)[0] <= width:
+            line = t
+        else:
+            lines.append(line)
+            line = w
+        while len(line) > 1 and _words_size(tp, line, dpi)[0] > width and " " not in line:
+            k = next((k for k in range(len(line) - 1, 0, -1) if _words_size(tp, line[:k], dpi)[0] <= width), 1)
+            lines.append(line[:k])
+            line = line[k:]
+    return "\n".join(lines + [line])
+
+
+def lay_out_legend(actors, size, dpi: int, cube=None, compass=(0.13, 0.18)) -> List[tuple]:
+    """(24 Dec 2026, Codex B5) Place the words written over the model for the window as it is now: the legend from the top left
+    down, each line broken to what is left of the ViewCube (``cube``: its size in pixels, None: none) and of the colour scale;
+    the notices at the bottom, right of the axes, up.  The size of the letters never changes; where the legend would take over
+    half the height, its last lines give way to "..." (all of it is told at the pointer).  Returns the rectangles taken
+    [(x0, y0, x1, y1), pixels from the bottom left]."""
+    W, H = size
+    if W <= 0 or H <= 0:
+        return []
+    PAD, GAP = 6, 4
+    bar = next((a for a in actors if isinstance(a, vtk.vtkScalarBarActor)), None)
+    bar_x, bar_y = W, 0
+    if bar is not None:
+        half = _words_size(bar.GetTitleTextProperty(), bar.GetTitle() or "", dpi)[0] / 2 + 6
+        bar_x = min(bar.GetPosition()[0] * W, (bar.GetPosition()[0] + bar.GetWidth() / 2) * W - half)
+        bar_y = H - (bar.GetPosition()[1] + bar.GetHeight()) * H - 6  # (its top, from the top of the window)
+    out, top = [], [a for a in actors if getattr(a, "legend", "") == "top"]
+    y, full = PAD, 0.55 * H
+    for i, a in enumerate(top):
+        tp, words = a.GetTextProperty(), a.words
+        while True:
+            right = W
+            if cube and y < cube + GAP:
+                right = W - cube
+            text = wrap_words(tp, words, right - 2 * PAD, dpi)
+            w, h = _words_size(tp, text, dpi)
+            if bar is not None and y + h > bar_y and right > bar_x:
+                right = bar_x
+                text = wrap_words(tp, words, right - 2 * PAD, dpi)
+                w, h = _words_size(tp, text, dpi)
+            if cube and y < cube + GAP and right - 2 * PAD < 60:  # (no room beside the cube: under it)
+                y = cube + GAP
+                continue
+            break
+        cut = i > 0 and y + h > full
+        a.SetVisibility(0 if cut and i > 1 else 1)
+        if cut:
+            text = "..."
+            w, h = _words_size(tp, text, dpi)
+        a.SetInput(text)
+        a.GetPositionCoordinate().SetCoordinateSystemToDisplay()
+        a.SetPosition(PAD, H - y)
+        out.append((PAD, H - y - h, PAD + w, H - y))
+        y += h + GAP
+        if cut:
+            for b in top[i + 1:]:
+                b.SetVisibility(0)
+            a.SetVisibility(1)
+            break
+    y = PAD
+    for a in (a for a in actors if getattr(a, "legend", "") == "bottom"):
+        tp, x0 = a.GetTextProperty(), compass[0] * W + PAD
+        text = wrap_words(tp, a.words, max(bar_x - x0 - PAD, 60), dpi)
+        w, h = _words_size(tp, text, dpi)
+        a.SetInput(text)
+        a.GetPositionCoordinate().SetCoordinateSystemToDisplay()
+        a.SetPosition(x0, y + h)
+        out.append((x0, y, x0 + w, y + h))
+        y += h + GAP
+    return out
 
 
 HALO = (0.93, 0.42, 0.0)
