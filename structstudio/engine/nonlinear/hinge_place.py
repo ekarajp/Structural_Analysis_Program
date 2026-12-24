@@ -435,24 +435,40 @@ def _fiber_row(row: dict, b, prop, fe, fr, t) -> None:
     row.update(param=out, laws=laws, fibers=fibers)
 
 
-def changes(model, t: dict, prop, used) -> List[Tuple[str, str, str, str]]:
+class Change(tuple):
+    """(what, given, used, why) in words, and ``q`` the quantity ("" a plain number), ``a`` and ``b`` the two values (SI; None:
+    none given)."""
+
+    def __new__(cls, what, given, used, why, q="", a=None, b=None):
+        self = super().__new__(cls, (what, given, used, why))
+        self.q, self.a, self.b = q, a, b
+        return self
+
+
+def changes(model, t: dict, prop, used) -> List[Change]:
     """(24 Dec 2026, Codex P0-02) Where the analysis takes another value than the one given for a hinge: [(what, given, used,
     why)].  ``t``: its target, ``prop``: the property as defined, ``used``: as the frame has it (hinge_limits.assigned)."""
     U, fr, out = model.units, model.frames[t["frame"]], []
     Lf = U.factor("length")
     if t["moved"]:
-        out.append(("Place from I", f"{t['x'] / Lf:.4g} {U.length}", f"{t['at'] / Lf:.4g} {U.length}", "in the rigid part of an end offset"))
+        out.append(Change("Place from I", f"{t['x'] / Lf:.4g} {U.length}", f"{t['at'] / Lf:.4g} {U.length}",
+                          "in the rigid part of an end offset", "length", t["x"], t["at"]))
     own = prop.dof.upper() in ("PARS", "PARC")
-    a, b = (prop.lc_ratio, used.lc_ratio) if own else tuple(float((p.table or {}).get("lv_ratio", 0.5) or 0.5) for p in (prop, used))
     given = getattr(fr.hinges[t["index"]], "inputs", None) or {}
-    if abs(a - b) > 1e-9 and "LC" not in given and ((prop.par if own else prop.table) or {}).get("ends") == "auto":
-        out.append(("LC / L", f"{a:g}", f"{b:g}", "the member has a free end"))
+    old, new = (dict((p.par if own else p.table) or {}) for p in (prop, used))
+    if old.get("ends") == "auto":
+        lc = (prop.lc_ratio, used.lc_ratio) if own else tuple(float(x.get("lv_ratio", 0.5) or 0.5) for x in (old, new))
+        lb = tuple(float(x.get("lb" if own else "lb_ratio", 1.0) or 1.0) for x in (old, new))
+        for what, key, (a, b) in (("LC / L", "LC", lc), ("Lb / L", "Lb", lb)):
+            if abs(a - b) > 1e-9 and key not in given:
+                out.append(Change(what, f"{a:g}", f"{b:g}", "the member has a free end" + (": Cb 1" if key == "Lb" else ""), "", a, b))
     r = getattr(fr, "hinge_negative_stiffness", None)
     if r and float(r) > 0.5 and not prop.is_pmm:
-        out.append(("Limiting negative stiffness", f"{float(r):g}", "0.5", "over the member's own stiffness"))
+        out.append(Change("Limiting negative stiffness", f"{float(r):g}", "0.5", "over the member's own stiffness", "", float(r), 0.5))
     if not (prop.is_pmm or prop.table or prop.is_interacting or prop.auto or prop.yield_from_member) and prop.behavior != "brittle" \
             and not prop.force_sf:
-        out.append(("Force SF", "none", "1 model unit", "no scale factor given"))
+        q = "force" if prop.dof.upper() in ("P", "V2", "V3") else "moment"
+        out.append(Change("Force SF", "none", "1 model unit", "no scale factor given", q, None, U.factor(q)))
     return out
 
 

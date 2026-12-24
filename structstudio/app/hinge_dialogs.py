@@ -5669,7 +5669,7 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
     def status(r) -> str:
         # (a free end's LC is the property's own rule: told below, no warning)
         return "Stops the run" if r.get("error") else "Used, not as given" if any(
-            c[0] != "LC / L" for c in r.get("changed") or ()) else "Used"
+            c[0] not in ("LC / L", "Lb / L") for c in r.get("changed") or ()) else "Used"
 
     @staticmethod
     def changed_words(r) -> str:
@@ -5738,10 +5738,16 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
         return x * k, (du.label(q) if du else self.model.units.label(q))
 
     def export_list(self) -> List[dict]:
+        """One row per value of each hinge: "Value" as the analysis takes it; "Given" and "Reason" where that is not what was
+        given (24 Dec 2026, Codex E2: before, the given one alone)."""
+        from ..engine.nonlinear.hinge_place import case_changes, location_text
         out = []
+
+        def plain(x):
+            return float(f"{x:.12g}") if isinstance(x, float) else x
         for r in self.rows:
-            base = {"Name": r["name"], "Frame": r["frame"], "End": r["end"], "DOF": r["dof"], "Property": r["property"],
-                    "Status": self.status(r)}
+            base = {"Name": r["name"], "Frame": r["frame"], "End": r["end"],
+                    "Location": location_text(r, self._lu, self._lk), "DOF": r["dof"], "Property": r["property"], "Status": self.status(r)}
             if r.get("param"):
                 vals = [(n,) + self._shown(q, x) + (src,) for n, q, x, src in r["param"]]
             elif r.get("used"):
@@ -5749,14 +5755,29 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
                         for side, x in ((" +", xp), (" -", xn)) if x is not None]
             else:
                 vals = [("Note", r.get("error") or r.get("note") or "", "", "")]
-            vals += [(f"{w}, given", a, "", why) for w, a, _b, why in r.get("changed") or ()]
-            out += [dict(base, Item=n, Value=float(f"{x:.12g}") if isinstance(x, float) else x, Unit=u, Source=src) for n, x, u, src in vals]
+            rows = [dict(base, Item=n, Given="", Value=plain(x), Unit=u, Source=src, Reason="") for n, x, u, src in vals]
+            for c in r.get("changed") or ():
+                a, b = (("none" if x is None else self._shown(c.q, x)[0]) for x in (c.a, c.b))
+                same = {"Place from I": "Place, from Start", "Force SF": "Force SF"}.get(c[0], c[0])
+                have = [x for x in rows if x["Item"].removesuffix(" +").removesuffix(" -") == same]
+                for x in have:
+                    x.update(Given=plain(a), Reason=c[3])
+                if not have:
+                    rows.append(dict(base, Item=c[0], Given=plain(a), Value=plain(b), Unit=self._shown(c.q, 0.0)[1] if c.q else "",
+                                     Source="analysis", Reason=c[3]))
+            out += rows
+        for case, a, b, why in case_changes(self.model) if out else ():
+            out.append(dict(dict.fromkeys(out[0], ""), Name=case, Item="Load case", Given=a, Value=b, Source="analysis", Reason=why))
         return out
 
     def export(self):
         path, _f = QtWidgets.QFileDialog.getSaveFileName(self, "Export hinges", "hinges.csv",
                                                          "CSV (*.csv);;Excel (*.xlsx)")
-        return _export(self, path, self.export_list(), "Generated Hinges") if path else None
+        return _export(self, path, self.for_file(), "Generated Hinges") if path else None
+
+    def for_file(self) -> List[dict]:
+        """``export_list`` with the column of the values named for what they are beside "Given"."""
+        return [{("Used" if k == "Value" else k): v for k, v in r.items()} for r in self.export_list()]
 
     def _param_show(self, r):
         """A parametric or interacting hinge: each value and where it comes from."""
