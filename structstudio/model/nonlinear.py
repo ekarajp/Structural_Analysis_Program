@@ -636,7 +636,7 @@ def read_older_loops(model) -> List[str]:
     """A file of before schema 2.23 (24 Dec 2026): the hinges whose loops are followed another way now, where a case can turn them
     back - Pivot; Concrete with an energy factor above 0; Degrading; BRB Hardening by the accumulated deformation; Kinematic, BRB
     Hardening and Degrading with sides that harden over unlike numbers of points - and the cases controlled by a rotation, whose
-    target a change of the model's units took for a length."""
+    target a change of the model's units took for a length; the Auto hinges made with no gravity force."""
     P, names = model.hinge_properties, []
 
     def rises(pts):
@@ -666,6 +666,12 @@ def read_older_loops(model) -> List[str]:
     if turned:
         out.append("Check the target rotation (rad) of these cases: earlier versions scaled it when the model's length unit was changed: "
                    + ", ".join(turned[:6]) + (" ..." if len(turned) > 6 else ""))
+    # (25 Dec 2026) made by Auto Hinges with the gravity forces taken as 0: a model with a load combination was not analysed for them
+    none = [n for n, p in P.items() if model.load_combinations and (
+        "Vgravity taken as 0" in (p.generated or "") or "P 0.0 kN (gravity" in (p.generated or ""))]
+    if none:
+        out.append("Auto Hinges made with no gravity force (P or V taken as 0) by an earlier version - make them again: "
+                   + ", ".join(none[:6]) + (" ..." if len(none) > 6 else ""))
     return out
 
 

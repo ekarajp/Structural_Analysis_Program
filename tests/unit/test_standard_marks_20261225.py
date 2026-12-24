@@ -290,3 +290,24 @@ def test_a_large_model_is_not_analysed_unasked(app, monkeypatch):
     d.shape.ask.click()
     _run()
     assert not d.shape.ask.isVisible() and d.shape._std_words(1, 2)
+
+
+def test_auto_hinges_made_without_gravity_forces_are_told(monkeypatch):
+    """A file of before with a combination: the Auto hinges of its columns took P as 0 - named when it is opened; not those made
+    now, nor those of a model with no combination."""
+    from structstudio.design import hinges_dpt1303 as HD
+    from structstudio.model.nonlinear import read_older_loops
+    m = _mixed()
+    m.add_linear_static_case("CASE1", {next(iter(m.load_patterns)): 1.0})
+    m.add_combination("U", {"CASE1": 1.2})
+    opt = HD.AutoOptions(standard="DPT 1303-57")
+    cols = [n for n, f in m.frames.items() if f.type == "Column"]
+    grav = HD.gravity_forces(m, HD.gravity_case_loads(m, "DPT 1303-57"))
+    for g, told in ((None, True), (grav, False)):
+        rep = HD.auto_hinges(m, cols, opt, g)
+        assert rep.hinges
+        m.hinge_properties = {h.name: HD.make_property(m, h, opt) for h in rep.hinges}
+        said = [x for x in read_older_loops(m) if "no gravity force" in x]
+        assert bool(said) is told, (told, [p.generated for p in m.hinge_properties.values()][:2])
+    m.load_combinations = {}
+    assert not [x for x in read_older_loops(m) if "no gravity force" in x]
