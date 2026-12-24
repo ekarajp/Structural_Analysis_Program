@@ -154,6 +154,15 @@ def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optio
     def names(lst):
         t = ", ".join(f"{h['hinge']} ({h['frame']} {h['end']})" for h in lst[:4])
         return t + (f" +{len(lst) - 4} more" if len(lst) > 4 else "")
+    # (24 Dec 2026, Codex D2) members at their tension / compression limit, where the load finds no stiffness left
+    held = [e.id for e in dom.nl_frames.values() if getattr(e, "limit_share", 0.0) >= 0.999]
+    if not load_control and k is not None and abs(k) >= 1e-6:
+        held = []  # (the load still finds stiffness: not what stopped it)
+
+    def fnames(ids):
+        fr = dom.asm.am.frames
+        t = list(dict.fromkeys(str(fr[i].object) for i in ids))
+        return ("Frame " if len(t) == 1 else "Frames ") + ", ".join(t[:4]) + (f" +{len(t) - 4} more" if len(t) > 4 else "")
     failed = [h for h in lost if h["state"] == ">E"]
     brittle = [h for h in hs if h["state"] == "at strength"]
     if brittle and not failed:
@@ -172,12 +181,20 @@ def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optio
     elif lost:
         cause, text = "strength loss", f"{names(lost)} losing strength"
         advice = ["More steps, or Displacement control", "Hinge unloading: Regularised"]
+    elif held:
+        cause, text = "axial limit", f"{fnames(held)} at the tension / compression limit"
+        advice = (["No more load can be carried: they take no more axial force", "Displacement control follows the curve past it"]
+                  if load_control else ["Without them the structure moves with no resistance", "Check the members at their limits"])
     elif k is not None and k < 0.0:
         cause, text = "limit point", "the structure has lost its stiffness (negative) along the load"
         advice = ["Displacement control follows the curve past the peak", "Check P-Delta and the axial loads"]
     elif hs and k is not None and k < 0.02:
         cause, text = "mechanism", f"a mechanism with {names(hs)} yielded"
         advice = ["The load is at the structure's capacity", "Displacement control follows the curve past it"]
+    elif mon.residual is not None and mon.residual <= tolerance:
+        # (24 Dec 2026, Codex D2: in balance, and yet no next state - not a matter of steps or iterations)
+        cause, text = "unstable", "a part of the structure moves without resistance"
+        advice = ["Check supports, end releases and members that carry one way", "Check the model for instabilities"]
     else:
         cause, text = "iterations", "the iterations did not converge"
         advice = ["More steps or more iterations per step", "Check short, very stiff or very soft members",
@@ -192,6 +209,7 @@ def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optio
 
 # (23 Dec 2026, Codex P0-02, P1-02) what kind of end it is: the structure's, or the solution's
 KINDS = {"undecided": "No convergence after a strength loss (not decided)", "hinge failed": "Collapse (physical)", "axial capacity": "Collapse (physical)", "mechanism": "Mechanism (physical)",
+         "unstable": "Unstable (physical)", "axial limit": "At a member's axial limit (physical)",
          "limit point": "Past the largest load (physical)", "strength loss": "Strength loss, not followed (physical)",
          "iterations": "No convergence (numerical)"}
 
@@ -225,7 +243,7 @@ def message(d: Dict, units=None) -> str:
         s += f"; displacement reached {d['control']:.4g}" + (f" of {d['target']:.4g}" if d.get("target") else "")
         if units:
             s += f" {units}"
-    if d.get("residual") is not None and math.isfinite(d["residual"]):
+    if d.get("cause") != "unstable" and d.get("residual") is not None and math.isfinite(d["residual"]):
         s += (f"; unbalance {d['residual']:.1e} (tolerance {d['tolerance']:.0e})"
               + (f" at {d['dof']}" if d.get("dof") else "") + f" after {d['iteration']} iterations")
     if d.get("subdivisions"):

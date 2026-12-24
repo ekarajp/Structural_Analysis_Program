@@ -133,6 +133,31 @@ class _Factor:
         return x
 
 
+def _held_solve(K, P, c, rhs, g: float):
+    """(24 Dec 2026, Codex D2) The correction (du, dlam) at a held displacement from both conditions at once,
+
+        [K  -P] [du  ]   [rhs]
+        [c'  0] [dlam] = [g  ].
+
+    Batoz and Dhatt's two solutions with K need K to have an inverse.  Where a member is at its tension / compression limit,
+    or a hinge flows, and the push goes along it, K has none - and yet the load and the displacements at the held one are
+    as definite as before it: this matrix has an inverse as long as the structure moves in no other way without resistance."""
+    n = K.shape[0]
+    size = float(np.abs(K.data).max()) if K.nnz else 1.0
+    b = size / max(float(np.abs(P).max()), 1e-300)  # (the border at the size of K)
+    col = sparse.csr_matrix(-b * P.reshape(-1, 1))
+    row = sparse.csr_matrix(size * np.asarray(c, float).reshape(1, -1))
+    A = sparse.bmat([[K, col], [row, None]], format="csc")
+    f = np.concatenate([rhs, [size * g]])
+    try:
+        x = splu(A).solve(f)
+    except RuntimeError as exc:
+        raise StepFailed(f"singular tangent at the held displacement: {exc}") from exc
+    if not np.all(np.isfinite(x)) or _norm(A @ x - f) > 1e-6 * (_norm(f) + 1e-300):
+        raise StepFailed("singular tangent at the held displacement")
+    return x[:n], float(b * x[n])
+
+
 class _Watch:
     """(22 Dec 2026, Codex P0-2) Stops an algorithm that is getting nowhere, so that a structure that cannot carry
     the load is told in seconds: the corrections leave the model (more than 1000 x its size: a mechanism - no
@@ -354,6 +379,7 @@ class StaticAnalysis:
         return self._arc_until(c, target, u_before)
 
     arc_length = True
+    shared = False  # (how members in line at their limits share the movement was taken from their elastic stiffness)
     on_substep = None
     # (23 Dec 2026, Codex's retest) called where a hinge has come to a drop of its strength within a step: it lets it go there,
     # and the step goes on from what is left.  Without it the hinge held on to the end of the step: a structure with another
@@ -408,7 +434,7 @@ class StaticAnalysis:
                 dl *= 0.5
             self._freeze(False)
             if not done:
-                raise ModelError("NONCONVERGENCE", "Arc-length continuation failed after a strength drop")
+                raise ModelError("NONCONVERGENCE", "no way on: neither at a held displacement nor by the length of the path")
             if self.on_drop is not None:
                 a, b, over = dom.drop_shares()
                 if over.any() and tries < 40 and b[over].max() > 1.0 + 2.0 * close and a[over].max() < 1.0 - 2.0 * close:
@@ -572,23 +598,41 @@ class StaticAnalysis:
                     self.lam = lam
                     return it
             watch.residual(it, r, _load_scale(self._F, dom.load_norm, R))
+            g = du_target - float(c @ (u - u0))  # (what is left to the held displacement)
+            alone = False
             if need_k:
-                fac = _Factor(self._tangent(K, algorithm))
-                fac0 = fac0 or fac
+                Kt = self._tangent(K, algorithm)
+                try:
+                    fac = _Factor(Kt)
+                    uh = fac.solve(P)
+                    alone = _norm(Kt @ uh - P) <= 1e-6 * _norm(P)
+                except StepFailed:
+                    pass
+                if not alone:  # (no inverse along the push: a member at its limit, a hinge that flows)
+                    try:
+                        du, dl = _held_solve(Kt, P, c, r, g)
+                    except StepFailed:
+                        # more than one way to share the movement (members in line, all at their limit): as their elastic stiffness
+                        # shares it.  The state is still taken by the unbalance alone
+                        fac = _Factor(dom.initial_stiffness())
+                        uh, alone = fac.solve(P), True
+                        self.shared = True
+                else:
+                    fac0 = fac0 or fac
+                if fac0 is None:
+                    fac0 = _Factor(dom.initial_stiffness())
             else:
                 fac = fac0
-            uh = fac.solve(P)
-            ur = fac.solve(r)
-            cu = float(c @ uh)
-            if abs(cu) < 1e-6 * float(np.abs(uh).max()) or abs(cu) < 1e-300:
+                uh, alone = fac.solve(P), True
+            ur = fac.solve(r) if alone else None
+            cu = float(c @ uh) if alone else 1.0
+            if alone and abs(cu) < 1e-6 * float(np.abs(uh).max()) or abs(cu) < 1e-300:
                 raise ModelError("CONTROL_DOF", "Displacement control: the pushover load hardly moves the monitored "
                                                 "DOF (check the monitored point / direction against the load pattern "
                                                 "or mode)")
-            if du is None:
-                dl = (du_target - float(c @ ur)) / cu
-            else:
-                dl = -float(c @ ur) / cu
-            du = ur + dl * uh
+            if alone:
+                dl = ((du_target if du is None else 0.0) - float(c @ ur)) / cu
+                du = ur + dl * uh
             if acc is not None:
                 # accelerate the bordered correction on (u, lambda); the constraint
                 # c . u = target stays exact because every correction satisfies it

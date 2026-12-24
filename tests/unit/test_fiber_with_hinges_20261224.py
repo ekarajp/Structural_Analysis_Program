@@ -198,8 +198,12 @@ def test_a_tension_or_compression_limit_with_hinges(hinges):
     for sign, cap in ((1, 100.0), (-1, 50.0)):
         ld.force = (0, 0, 1.0)
         c.monitored_dof, c.target_displacement, c.n_steps = "UZ", sign * 0.005, 10
-        r, _u, V, _hs = pushed(m)
+        r, u, V, _hs = pushed(m)
         assert V[-1] == pytest.approx(sign * cap, rel=1e-6) and not any("not applied" in w for w in r.am.warnings)
+        # (24 Dec 2026, Codex D2: it had stopped at 0.5 of 5 mm, with the right force)
+        h = r.cases["PU"].history
+        assert h["failed"] is None and h["steps"][-1]["control"] == pytest.approx(sign * 0.005, rel=1e-9)
+        assert h["unbalance"] < 1e-6 and len(h["steps"]) >= 10
     ld.force = (1.0, 0, 0)
     c.monitored_dof, c.target_displacement, c.n_steps = "UX", 0.05, 20
     assert pushed(m)[2][-1] == pytest.approx(min(caps[d] / (6.0 if d == "M3" else 1.0) for d in hinges), rel=1e-6)

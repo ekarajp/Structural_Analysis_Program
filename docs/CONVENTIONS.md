@@ -964,6 +964,10 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   "Stopped early" (run window, pushover, summary) with its kind: collapse (physical), no convergence (numerical) ...
   (`engine/nonlinear/monitor.KINDS`); Display > Nonlinear Case Summary (`results/nonlinear_summary.py`).
 - Pushovers let a hinge's strength go where it drops, found to 1e-5 of its deformation whatever the steps (schema 2.19, 2.21; files before are told when opened). The first yield is found as well: Nonlinear Case Summary > First yield.
+- Displacement control finds the load and the displacements together where the stiffness has no inverse along the push (a member at
+  its tension / compression limit, a hinge that flows: `analysis._held_solve`, 24 Dec 2026; before, such a run stopped at the first
+  step that began there). Members in line all at their limits share the movement as their elastic stiffness does, and it is
+  told. Past the limit there is no answer under load control: stopped, with the member named.
 - A push that goes on to its target with no load left on it is "Collapsed on the way" in the summary, and warned.
 - Until schema 2.19 an interacting hinge beside a hinge of one component on the same element read the signs of other rows
   (`ElasticHingeFrame.csgn`): files before are told which members.

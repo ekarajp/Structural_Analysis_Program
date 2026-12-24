@@ -1505,6 +1505,12 @@ class SeriesHingeFrame(ElasticHingeFrame):
         return dict(self.core.response(), **super().response())
 
 
+def _limit_share(N: float, tl, cl) -> float:
+    """The axial force the member would take without its limit, of that limit (1: at it)."""
+    lim = tl if N >= 0.0 else cl
+    return 0.0 if lim is None else abs(N) / lim if lim > 0.0 else float("inf") if N else 0.0
+
+
 class LimitedHingeFrame(ElasticHingeFrame):
     """(24 Dec 2026, Codex P0-02) An elastic member with bending, shear or torsion hinges and a tension / compression limit: its
     axial force, apart from the hinges, is held at the limit with no axial stiffness while it is there - as AxialLimitFrame.
@@ -1519,6 +1525,7 @@ class LimitedHingeFrame(ElasticHingeFrame):
         N, tl, cl = float(q[0]) + share, self.el.tension_limit, self.el.compression_limit
         cap = tl if (tl is not None and N > tl) else (-cl if (cl is not None and N < -cl) else None)
         self.capped = cap is not None
+        self.limit_share = _limit_share(N, tl, cl)
         if self.capped:
             q, k = q.copy(), k.copy()
             q[0] = cap - share
@@ -1574,6 +1581,7 @@ class AxialLimitFrame(NLFrame):
         tl, cl = self.el.tension_limit, self.el.compression_limit
         cap = tl if (tl is not None and N > tl) else (-cl if (cl is not None and N < -cl) else None)
         self.capped = cap is not None
+        self.limit_share = _limit_share(N, tl, cl)
         if cap is not None:
             d = cap - N
             f[6] += d

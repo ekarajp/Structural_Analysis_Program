@@ -40,7 +40,7 @@ def _capacity_points(steps):
         return {"step": st["step"], "lambda": float(st["lambda"]), "control": st["control"]}
     lam = [abs(float(st["lambda"])) for st in steps]
     k = max(range(len(lam)), key=lam.__getitem__)
-    loss = next((steps[j] for j in range(k + 1, len(steps)) if lam[j] <= 0.8 * lam[k]), None) if lam[k] > 0 else None
+    loss = next((steps[j] for j in range(k + 1, len(steps)) if lam[j] <= 0.8 * lam[k]), None) if lam[k] > 1e-12 else None
     hold = next((st for st in steps if st.get("branch_hold")), None)
     return {"peak": pt(steps[k]), "strength_loss_20": pt(loss) if loss else None,
             "first_branch_hold": pt(hold) if hold else None, "last": pt(steps[-1])}
@@ -504,6 +504,10 @@ class NonlinearRunner:
                 msg += (f"; from {at(cap['first_branch_hold'])} the curve rests on the solver's branch hold "
                         "(see the next warning)")
             res.warnings.append(msg)
+        if sa.shared:  # (24 Dec 2026, Codex D2)
+            history["shared"] = True
+            res.warnings.append(f"Case {case.name}: members in line with each other are all at their limits - how the movement is shared "
+                                "between them is not unique (taken by their elastic stiffness); the forces are")
         if sa.branch_events:
             history["branch_events"] = list(sa.branch_events)
             res.warnings.append(f"Case {case.name}: in {len(sa.branch_events)} arc-length substep(s) after a strength "
