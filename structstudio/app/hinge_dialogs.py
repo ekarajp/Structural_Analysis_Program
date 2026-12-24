@@ -956,7 +956,12 @@ class RuleValues(QtWidgets.QWidget):
         g.addWidget(self.text, 1, 1)
         self.of = QtWidgets.QLabel("")  # (whose values the grey ones are)
         self.of.setStyleSheet("color: gray")
-        g.addWidget(self.of, 2, 0, 1, 2)
+        g.addWidget(self.of, 2, 0)
+        self.ask = QtWidgets.QPushButton("Show Standard Values")
+        self.ask.setAutoDefault(False)
+        self.ask.setToolTip("Analyses the model under gravity for each member's P")
+        self.ask.hide()
+        g.addWidget(self.ask, 2, 1, QtCore.Qt.AlignRight)
         g.setColumnStretch(0, 3)
         g.setColumnStretch(1, 2)
         v.addWidget(gb)
@@ -1045,7 +1050,9 @@ class RuleValues(QtWidgets.QWidget):
         """The standard's values to show (standard_marks.standard_values), None: none to work out."""
         self._std = values if values and values["on"] else None
         n, of = (values or {}).get("on", 0), (values or {}).get("of", 0)
-        self.of.setText("" if values is None else "Grey: no member of this model to work the standard's values out on" if not n else
+        ask = bool((values or {}).get("ask"))
+        self.ask.setVisible(ask)
+        self.of.setText("" if values is None or ask else "Grey: no member of this model to work the standard's values out on" if not n else
                         f"Grey: the standard's, on {n if n == of else f'{n} of {of}'} member{'s' if of != 1 else ''} of this model")
         for (r_, c) in self.CELLS:
             for side in (0, 1):

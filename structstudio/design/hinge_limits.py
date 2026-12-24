@@ -304,16 +304,16 @@ def gravity_P(model, am, frame: str) -> Tuple[float, str]:
     return g[1][frame], "QD + 0.25 QL + QS (ASCE 41-17 Eq. 7-3)"
 
 
-def _gravity(model, frame):
-    """(the load patterns of QG, {frame: axial force} of ``frame`` and of every frame with hinges)."""
+def _gravity(model, frame, more=()):
+    """(the load patterns of QG, {frame: axial force} of ``frame``, of ``more`` and of every frame with hinges)."""
     from .hinges_dpt1303 import gravity_case_loads, gravity_forces
     loads = gravity_case_loads(model, "ASCE 41-17")
     if not loads:
         return loads, {}
     res, F = gravity_forces(model, loads), model.units.factor("force")
-    out = {}
+    out, more = {}, {frame, *more}
     for n, f in model.frames.items():
-        if n == frame or f.hinges:
+        if n in more or f.hinges:
             ef = res.frame_end_forces(n, "__QG")
             a, b = -float(ef[0][0]) * F, -float(ef[1][0]) * F  # (CSI P: tension +)
             out[n] = max(a, b) if max(a, b) > 0 else min(a, b)

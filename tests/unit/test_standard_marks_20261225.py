@@ -254,3 +254,39 @@ def test_values_of_members_marked(app):
     w._back.click()
     _run()
     assert "rho" not in c.inputs
+
+
+def test_gravity_forces_of_a_model_with_a_combination():
+    """A column with 100 kN dead and 40 kN live on its top and the combination 1.2D+1.6L: P = 100 + 0.25 x 40 = 110 kN (ASCE 41-17
+    Eq. 7-3).  Before, any model with a combination - as every new building has - could not be analysed for it, so its column
+    hinges had no curve, and Auto Hinges took P as 0."""
+    from structstudio.app.templates import new_building
+    from structstudio.design import hinge_limits as HL
+    m = new_building(x_spacings=(6.0,), y_spacings=(5.0,), story_heights=[3.0], grid_only=False)
+    assert m.load_combinations  # (as the program makes it)
+    col = next(n for n, f in m.frames.items() if f.type == "Column")
+    for n in [n for n in m.areas]:
+        m.delete_area(n) if hasattr(m, "delete_area") else m.areas.pop(n)
+    for n in [n for n, f in m.frames.items() if f.type != "Column"]:
+        m.frames.pop(n)
+    for lp in m.load_patterns.values():
+        lp.self_weight_multiplier = 0.0
+    f = m.frames[col]
+    top = max((f.point_i, f.point_j), key=lambda q: m.points[q].z)
+    k = m.units.factor("force") / 1e3  # (kN in a model unit)
+    m.add_point_load(top, "Dead", force=(0, 0, -100.0 / k))
+    m.add_point_load(top, "Live", force=(0, 0, -40.0 / k))
+    P, src = HL.gravity_P(m, None, col)
+    assert P == pytest.approx(110e3, rel=1e-9) and "7-3" in src
+
+
+def test_a_large_model_is_not_analysed_unasked(app, monkeypatch):
+    """The window opens at once; the analysis for each member's P only when Show Standard Values is pressed."""
+    m = _mixed()
+    _made(m, "steel", "Column")
+    monkeypatch.setattr(SM, "SMALL", 3)
+    d = _open(m)
+    assert d.shape.ask.isVisible() and d.shape._std_words(1, 2) == ""
+    d.shape.ask.click()
+    _run()
+    assert not d.shape.ask.isVisible() and d.shape._std_words(1, 2)

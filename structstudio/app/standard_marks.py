@@ -7,6 +7,7 @@ import copy
 import dataclasses
 import math
 import time
+import types
 from typing import Callable, Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -40,24 +41,51 @@ def without_set(p):
     return q
 
 
-def standard_values(doc, p, material: str = "", budget: float = 0.6) -> dict:
+SMALL = 60  # (frames + 5 x areas) the gravity analysis for each member's P is done at once in a model no larger; in others asked for
+
+
+def _kept(doc):
+    """Where the forces of each member are kept until the model changes, as on an analysis model."""
+    key, was = (id(doc.model), getattr(doc, "revision", 0)), getattr(doc, "_standard_kept", None)
+    if was is None or was[0] != key:
+        was = doc._standard_kept = (key, types.SimpleNamespace())
+    return was[1]
+
+
+def _needs_analysis(m, p, names, material) -> bool:
+    """Whether the values of ``names`` follow from a force of the gravity (or another) analysis."""
+    x = ((p.par if p.dof.upper() in ("PARS", "PARC") else p.table) or {}).get("inputs") or {}
+    if any(isinstance(v, str) and v.startswith("case:") for v in x.values()):
+        return True
+    return not (p.table or {}).get("standard", "").startswith("EN") and "P" not in x and (
+        material != "concrete" or any(m.frames[n].type != "Beam" for n in names))
+
+
+def standard_values(doc, p, material: str = "", budget: float = 0.6, ask: bool = False) -> dict:
     """What the standard gives ``p`` on the model's members: {"pos" / "neg": {key: (smallest, largest)}, "on": members worked out,
-    "of": members it suits}.  Beams first where it suits both; no more members than ``budget`` seconds take."""
-    from ..design.hinge_limits import member_curve
+    "of": members it suits, "ask": they need an analysis that takes a while: not done until ``ask``}.  Beams first where it
+    suits both; no more members than ``budget`` seconds take."""
+    from ..design.hinge_limits import _gravity, member_curve
     m = doc.model
     names = members_for(p, m, material)
     kinds = {m.frames[n].type for n in names}
     if len(kinds) > 1 and not any(any(h.property == p.name for h in m.frames[n].hinges or ()) for n in names):
         names = [n for n in names if m.frames[n].type == m.frames[names[0]].type]
-    q, out, on, t0 = without_set(p), {"pos": {}, "neg": {}}, 0, time.perf_counter()
+    q, out, on = without_set(p), {"pos": {}, "neg": {}}, 0
     dof = q.dof.upper()
     axes = (dof,) if dof in ("M2", "M3") else (dof[-2:],) if dof in ("P-M2", "P-M3") else ("M2", "M3")
-    am = None
-    if names:
-        try:
-            am = doc.analysis_mesh() if hasattr(doc, "analysis_mesh") else None
-        except Exception:  # noqa: BLE001 (a model that cannot be meshed yet)
-            am = None
+    am = _kept(doc)
+    if names and _needs_analysis(m, p, names, material):
+        g = getattr(am, "_gravity_QG", None) or getattr(getattr(getattr(doc, "results", None), "am", None), "_gravity_QG", None)
+        if g is None or (g[0] and any(n not in g[1] for n in names)):
+            if not ask and len(m.frames) + 5 * len(m.areas) > SMALL:
+                return dict(out, on=0, of=len(names), ask=True)
+            try:
+                g = _gravity(m, names[0], names)
+            except Exception:  # noqa: BLE001 (a model that cannot be analysed yet)
+                return dict(out, on=0, of=len(names), ask=False)
+        am._gravity_QG = g
+    t0 = time.perf_counter()
     for n in names:
         if on and time.perf_counter() - t0 > budget:
             break
@@ -76,7 +104,7 @@ def standard_values(doc, p, material: str = "", budget: float = 0.6) -> dict:
                         a, b = out[side].get(k, (x, x))
                         out[side][k] = (min(a, x), max(b, x))
         on += done
-    return dict(out, on=on, of=len(names))
+    return dict(out, on=on, of=len(names), ask=False)
 
 
 def range_words(r, fmt=lambda x: f"{x:.3g}") -> str:
@@ -336,6 +364,7 @@ class StandardMarks(QtCore.QObject):
     def __init__(self, dlg, window: Callable, now: Callable):
         super().__init__(dlg)
         self.dlg, self.window, self.now = dlg, window, now
+        self._asked = False
         self._std, self._radio, self._pts, self._ends, self._key, self._said = {}, set(), {}, "", 0, 0
         self.button = QtWidgets.QPushButton("Back to Standard")
         self.button.setAutoDefault(False)
@@ -359,6 +388,7 @@ class StandardMarks(QtCore.QObject):
             dlg.w["limits"].currentIndexChanged.connect(self.later)
         if getattr(dlg, "shape", None) is not None:
             dlg.shape.changed.connect(self.later)
+            dlg.shape.ask.clicked.connect(self.show_values)
         self.cells = self._point_cells(dlg)
         if self.cells is not None:
             self.cells.tab.setItemDelegate(self.cells)
@@ -448,6 +478,11 @@ class StandardMarks(QtCore.QObject):
             return w.how.itemText(max(i, 0))
         return f"{x:g}" if kind == "spin" else "on" if x else "off"
 
+    def show_values(self):
+        """The analysis the standard's values need, asked for."""
+        self._asked, self._said = True, 0
+        self.refresh()
+
     def _values(self, shape):
         """The standard's numbers in the cells left to it: worked out again when what they follow from has changed."""
         p = self.now()
@@ -455,7 +490,12 @@ class StandardMarks(QtCore.QObject):
         if key == self._said:
             return
         self._said = key
-        shape.standard(None if p is None else standard_values(self.dlg.doc, p, getattr(self.dlg, "material", "")))
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            v = None if p is None else standard_values(self.dlg.doc, p, getattr(self.dlg, "material", ""), ask=self._asked)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        shape.standard(v)
 
     def back(self, k: str):
         """One field back to the standard's."""
