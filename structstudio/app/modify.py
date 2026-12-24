@@ -44,6 +44,8 @@ from .tools import next_step, TOOL_PROPERTIES, TOOLS, Plane, Preview, Tool, grid
 XYZ = Tuple[float, float, float]
 from ..model.frame_ops import turn_frame, turn_loads
 from ..model.point_ops import plan_map, turn_assignments
+from ..model.springs import differs_in_plan
+from .commands import _not_turned
 
 Transform = Callable[[np.ndarray], np.ndarray]
 
@@ -206,6 +208,9 @@ def transform_in_place(doc: Document, frames: Sequence[str], areas: Sequence[str
         if A is not None and not np.allclose(A, np.eye(2)):
             for n in names:
                 turn_assignments(model.points[n], A)
+            fixed_axes = [n for n in names if differs_in_plan(model, model.points[n].spring_property)]
+            if fixed_axes:
+                notes.append(_not_turned(fixed_axes))
             for n in frames:
                 f = model.frames[n]
                 pi, pj = model.points[f.point_i], model.points[f.point_j]

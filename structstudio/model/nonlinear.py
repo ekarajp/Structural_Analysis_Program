@@ -698,13 +698,19 @@ class WallHinge:
 
 
 # ----------------------------------------------------------------------------
+LINK_DOF_TYPES = ("Linear", "Fixed", "Gap", "Hook", "MultiLinearElastic", "MultiLinear", "Wen", "ElasticPP", "Damper")
+
+
 @dataclass
 class LinkDOF:
     """One DOF of a link property.  ``dof``: U1 U2 U3 R1 R2 R3 (link local axes).
 
     type: Linear (k, c) | Wen (k, yield_force, post_yield_ratio, exponent) |
     MultiLinear (points [(deformation, force)], hysteresis) | Damper (c, exponent) |
-    ElasticPP (k, yield_force)."""
+    ElasticPP (k, yield_force) | (24 Dec 2026) Fixed (no movement; supports only) | Gap (k once it has closed by
+    ``open``: compression only) | Hook (k once it has opened by ``open``: tension only) | MultiLinearElastic
+    (points from - to + through 0, no memory).  A DOF left out is not active: free.
+    ``k_linear``: the stiffness in linear cases (None: the one at zero deformation)."""
 
     dof: str = "U1"
     type: str = "Linear"
@@ -715,6 +721,8 @@ class LinkDOF:
     exponent: float = 1.0
     points: List[Tuple[float, float]] = field(default_factory=list)
     hysteresis: str = "Kinematic"
+    open: float = 0.0
+    k_linear: Optional[float] = None
 
     def _q(self):
         rot = self.dof.upper().startswith("R")
@@ -727,16 +735,33 @@ class LinkDOF:
         fr = src.factor(fq) / dst.factor(fq)
         lr = src.factor(dq) / dst.factor(dq) if dq else 1.0
         c = self.c * fr / lr ** (self.exponent if self.type == "Damper" else 1.0)
-        return dataclasses.replace(self, k=_conv(self.k, kq, src, dst), c=c,
+        return dataclasses.replace(self, k=_conv(self.k, kq, src, dst), c=c, open=_conv(self.open, dq, src, dst),
+                                   k_linear=_conv(self.k_linear, kq, src, dst),
                                    yield_force=_conv(self.yield_force, fq, src, dst),
                                    points=[(_conv(d, dq, src, dst), _conv(f, fq, src, dst)) for d, f in self.points])
 
 
 @dataclass
 class LinkProperty:
+    """(24 Dec 2026) ``k_matrix`` / ``c_matrix``: the stiffness / damping of the Linear directions coupled, 6 x 6
+    symmetric (U1 U2 U3 R1 R2 R3), in place of their own k / c.  On a line / area spring the values are those of
+    ``ref_length`` of line / ``ref_area`` of area: a joint takes them times its tributary length / area over it."""
     name: str
     dofs: List[LinkDOF] = field(default_factory=list)
     mass: float = q("mass", 0.0)
+    weight: float = q("force", 0.0)
+    k_matrix: Optional[List[List[float]]] = None
+    c_matrix: Optional[List[List[float]]] = None
+    ref_length: float = q("length", 1.0)
+    ref_area: float = q("area", 1.0)
+    color: Optional[str] = None
+    notes: str = ""
+
+    def convert_units(self, src, dst) -> "LinkProperty":
+        from .springs import convert_matrix
+        out = convert_tagged(self, src, dst)
+        out.k_matrix, out.c_matrix = convert_matrix(self.k_matrix, src, dst), convert_matrix(self.c_matrix, src, dst)
+        return out
 
 
 @dataclass

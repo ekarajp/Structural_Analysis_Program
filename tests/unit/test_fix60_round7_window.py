@@ -177,18 +177,19 @@ def test_pm_the_list_counts_this_build_and_shows_the_experimental_part(app, wind
     # (2026-12-22, on purpose: 566 / 219 with Detailing > Add/Edit Wall Rebar - available)
     # (2026-12-23, on purpose: 217 planned since Analyze > Analysis Model for Nonlinear Hinges was built)
     # (2026-12-23, on purpose: 567 with Display > Nonlinear Case Summary - available)
-    assert (s["commands"], s[fs.PLANNED]) == (567, 217) and s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == 567
+    # (2026-12-24, on purpose: 205 planned since Define > Spring Properties and what assigns and selects them were built)
+    assert (s["commands"], s[fs.PLANNED]) == (567, 205) and s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == 567
     paths = [r["path"] for r in rows if r["status"] == fs.AVAILABLE]
     assert "Help > Installation Check..." in paths and "Help > Support Bundle..." in paths
     noted = [r for r in rows if r["note"]]
     assert len(noted) == 1 and noted[0]["path"].startswith("File > Import >") and noted[0]["status"] == fs.AVAILABLE
     d = fs.FeatureStatusDialog(window)
-    assert "217 planned; 1 experimental part(s)" in d.head.text()
+    assert "205 planned; 1 experimental part(s)" in d.head.text()
     d.show_box.setCurrentText(fs.EXPERIMENTAL)
     assert d.table.rowCount() == 1 and "experimental" in d.table.item(0, 3).text()
     assert d.limits.toPlainText().startswith("Experimental: Keyword text files of versions 6-7 (.s2k) - read by the beta reader")
     d.show_box.setCurrentText(fs.PLANNED)
-    assert d.table.rowCount() == 217  # (Analysis Model for Nonlinear Hinges built, 2026-12-23)
+    assert d.table.rowCount() == 205  # (springs built, 2026-12-24)
     assert "\tAvailable\t" in fs.as_text(rows) and "Experimental: Keyword text files" in fs.as_text(rows)
     d.reject()
     import re

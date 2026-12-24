@@ -1210,7 +1210,8 @@ class ResultsPanel(QtWidgets.QWidget):
 
     # the tables of structstudio.results.Results.TABLES (their rows: Results.table)
     TABLES = ["Joint displacements", "Joint reactions", "Frame forces (selected frame)", "Shell forces",
-              "Modal periods", "Modal mass ratios", "Story drifts", "Story shears", "Base reactions"]
+              "Modal periods", "Modal mass ratios", "Story drifts", "Story shears", "Base reactions",
+              "Spring forces", "Spring totals"]
 
     def __init__(self, document: Document, parent=None):
         super().__init__(parent)
@@ -1369,10 +1370,7 @@ class UnitsTable:
         if key is not None:
             du = DisplayUnits.of(model)
             for col, item in _COLUMN_ITEMS[key].items():
-                if item.endswith("/len"):
-                    label, k = du.per_length(item[:-4])
-                else:
-                    label, k = du.label(item), du.factor(item)
+                label, k = _column_unit(du, item)
                 conv[col] = (f"{col} [{label}]", k)
         return cls(base, conv)
 
@@ -1487,7 +1485,22 @@ _COLUMN_ITEMS = {
                      "V23": "force/len", "M11": "moment/len", "M22": "moment/len", "M12": "moment/len"},
     "Story shears": {"VX": "force", "VY": "force", "P": "force"},
     "Base reactions": {"FX": "force", "FY": "force", "FZ": "force", "MX": "moment", "MY": "moment", "MZ": "moment"},
+    "Spring forces": {"F1": "force", "F2": "force", "F3": "force", "M1": "moment", "M2": "moment", "M3": "moment",
+                      "U1": "displacement", "U2": "displacement", "U3": "displacement", "Line force": "line_load",
+                      "Pressure": "area_load", "Length": "coordinates", "Area": "coordinates^2", "X": "coordinates",
+                      "Y": "coordinates", "Z": "coordinates"},
+    "Spring totals": {"FX": "force", "FY": "force", "FZ": "force", "MX": "moment", "MY": "moment", "MZ": "moment",
+                      "Line force": "line_load", "Pressure": "area_load"},
 }
+
+
+def _column_unit(du, item: str):
+    """(label, factor) of a column's display item: per length ("force/len"), squared ("coordinates^2") or as it is."""
+    if item.endswith("/len"):
+        return du.per_length(item[:-4])
+    if item.endswith("^2"):
+        return du.label(item[:-2]) + "^2", du.factor(item[:-2]) ** 2
+    return du.label(item), du.factor(item)
 
 
 # columns that have no display item: rotations in radians, to six decimals (0.000084 - they
@@ -1497,9 +1510,10 @@ _PLAIN_PLACES = {"Joint displacements": {"Rx": ROTATION_PLACES, "Ry": ROTATION_P
                  "Modal periods": {"Period": 4, "Frequency": 4, "CircFreq": 4, "Eigenvalue": 4},
                  "Modal mass ratios": {"Period": 4, **{s + d: 5 for s in ("", "Sum")
                                                        for d in ("UX", "UY", "UZ", "RX", "RY", "RZ")}},
-                 "Story drifts": {"Drift": 6}}
+                 "Story drifts": {"Drift": 6},
+                 "Spring forces": {"R1": ROTATION_PLACES, "R2": ROTATION_PLACES, "R3": ROTATION_PLACES}}
 # the units of columns that have no display item
-_PLAIN_UNITS = {"Rx": "rad", "Ry": "rad", "Rz": "rad", "Period": "s", "Frequency": "Hz", "CircFreq": "rad/s",
+_PLAIN_UNITS = {"Rx": "rad", "Ry": "rad", "Rz": "rad", "R1": "rad", "R2": "rad", "R3": "rad", "Period": "s", "Frequency": "Hz", "CircFreq": "rad/s",
                 "Eigenvalue": "rad²/s²"}
 
 
@@ -1515,7 +1529,7 @@ def _rounding_errors(rows, cols) -> Dict[str, float]:
         plain = plain[:-3] if plain.endswith("Min") else plain
         if "[" in c:
             kind[c] = c[c.index("["):]
-        elif plain in ("Rx", "Ry", "Rz"):
+        elif plain in ("Rx", "Ry", "Rz", "R1", "R2", "R3"):
             kind[c] = "rotation"
         elif plain.replace("Sum", "") in ("UX", "UY", "UZ", "RX", "RY", "RZ"):
             kind[c] = "mass ratio"
@@ -1538,7 +1552,8 @@ def table_places(model, kind: str) -> Dict[str, int]:
     if key is None:
         return dict(_PLAIN_PLACES.get(kind, {}))
     du = DisplayUnits.of(model)
-    out = {col: du.decimals(item[:-4] if item.endswith("/len") else item) for col, item in _COLUMN_ITEMS[key].items()}
+    out = {col: du.decimals(item[:-4] if item.endswith("/len") else item[:-2] if item.endswith("^2") else item)
+           for col, item in _COLUMN_ITEMS[key].items()}
     out.update(_PLAIN_PLACES.get(key, {}))
     return out
 
@@ -1566,10 +1581,7 @@ def table_in_display_units(model, kind: str, rows: List[dict]) -> List[dict]:
     du = DisplayUnits.of(model)
     conv = {}
     for col, item in _COLUMN_ITEMS[key].items():
-        if item.endswith("/len"):
-            label, k = du.per_length(item[:-4])
-        else:
-            label, k = du.label(item), du.factor(item)
+        label, k = _column_unit(du, item)
         conv[col] = (f"{col} [{label}]", k)
     out = []
     for row in rows:

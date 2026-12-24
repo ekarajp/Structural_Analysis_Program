@@ -860,13 +860,15 @@ class Document:
         self._emit("model")
 
     def open(self, path: str, as_copy: bool = False, suggested: Optional[str] = None,
-             *, recovery_entry: Optional[dict] = None):
+             *, recovery_entry: Optional[dict] = None, gather_springs: bool = False):
         """Open a Structural Studio model, or import an ETABS / SAP2000 / SAFE file
         (text, tables, or native files converted by the installed CSI program).
         ``as_copy``: the file is one of the program's own that is not a project to work in -
         a backup (``.ssj.json.bak``) or a recovery point: its model is opened as a new,
         unsaved one (Save asks for a name, starting at ``suggested``) and the file itself is
-        never written (CW03 / P-B, 2026-12-12)."""
+        never written (CW03 / P-B, 2026-12-12).
+        ``gather_springs`` (the main window): the spring values joints and shells hold themselves
+        become spring properties, see :meth:`_springs_to_properties`."""
         low = path.lower()
         if low.endswith(".json") or as_copy:
             # Take the guard before loading. A concurrent save while parsing
@@ -929,6 +931,8 @@ class Document:
                     f.reinforcement for f in self.model.frames.values() if f.type == "Column"):
                 from ..model.column_rebar import convert_column_sets
                 self.note(column_sets_note(convert_column_sets(self.model)), "info")
+            if gather_springs:
+                self._springs_to_properties()
             if getattr(self.model, "references", None):  # linked drawings that are not there
                 from . import cadref
                 cadref.reload()
@@ -970,7 +974,22 @@ class Document:
             return report
         from ..io.importers import import_model
         res = import_model(path)
-        return self.set_imported(res.model, res.report)
+        return self.set_imported(res.model, res.report, gather_springs)
+
+    def _springs_to_properties(self) -> None:
+        """Spring values that joints and shells hold themselves -> spring properties (one place for them), said."""
+        from ..model.springs import own_values, own_values_to_properties
+        m = self.model
+        if not any(own_values(k, o) for k, t in (("point", m.points), ("area", m.areas)) for o in t.values()):
+            return
+        from ..api import mesh_signature
+        checked = m.options.fine_mesh_signature  # (the same springs: a mesh check that stood still stands)
+        stood = bool(checked) and checked == mesh_signature(m)
+        res = own_values_to_properties(m)
+        if stood:
+            m.options.fine_mesh_signature = mesh_signature(m)
+        for text, level in springs_notes(res):
+            self.note(text, level)
 
     def changed_outside(self) -> None:
         """The model was changed without an undo step (an analysis setting such as Use fine
@@ -1000,10 +1019,12 @@ class Document:
         self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
         self._emit("model")
 
-    def set_imported(self, model: Model, report: str = "") -> str:
-        """Replace the model by an imported one (unsaved, no undo history)."""
+    def set_imported(self, model: Model, report: str = "", gather_springs: bool = False) -> str:
+        """Replace the model by an imported one (unsaved, no undo history).  ``gather_springs``: as :meth:`open`."""
         model.convert_area_loads()
         self.model = model
+        if gather_springs:
+            self._springs_to_properties()
         self.locked = False
         self.path = None
         self.dirty = True
@@ -1171,3 +1192,19 @@ def column_sets_note(res: dict) -> str:
             f"rebar sets {', '.join(res['sets'][:12])}{' ...' if len(res['sets']) > 12 else ''} were given to the "
             f"{res['columns']} column(s) they were on - their bars, ties, materials, cover, status and tag. No bar "
             f"was changed. The file changes when it is saved")
+
+
+def springs_notes(res: dict) -> list:
+    """[(message, level)] of :func:`structstudio.model.springs.own_values_to_properties`."""
+    out = []
+    for kind, word, where in (("point", "joint", "Point Springs"), ("area", "shell", "Area Springs")):
+        made, left = res[kind], res["left"][kind]
+        if made:
+            some = ", ".join(f"{p} ({len(n)} {word}{'s' if len(n) != 1 else ''})" for p, n in list(made.items())[:8])
+            out.append((f"Springs: the values given on {word}s are now in Define > Spring Properties > {where}: {some}"
+                        f"{' ...' if len(made) > 8 else ''}. The springs are the same. The file changes when it is saved", "info"))
+        if left:
+            out.append((f"Springs: {len(left)} {word}(s) keep the values given on them ({', '.join(left[:8])}"
+                        f"{' ...' if len(left) > 8 else ''}): a property cannot hold them, or there are too many different ones",
+                        "info"))
+    return out

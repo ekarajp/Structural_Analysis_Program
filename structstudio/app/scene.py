@@ -17,7 +17,7 @@ from vtkmodules.util import numpy_support
 
 from ..mesh import openings as opn
 from ..mesh import polygon2d as pg
-from ..model import Model
+from ..model import Model, ModelError
 
 # Active display colours (RGB 0..1).  Filled from the active theme
 # (structstudio.app.theme.apply); the dark theme is the default.
@@ -815,7 +815,7 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
     # marks it (a joint square on the tip of a pin cone only clutters it)
     on_sym = {p.name for p in shown_pts if any(p.restraints)} if opts.supports else set()
     if opts.springs:
-        on_sym |= {p.name for p in shown_pts if any(p.springs) or any(p.rotational_springs)}
+        on_sym |= {p.name for p in shown_pts if any(p.springs) or any(p.rotational_springs) or p.spring_property}
     plain_pts = [p for p in shown_pts if p.name not in selected_points and p.name not in on_sym]
     if sel_on and opts.joints and plain_pts:
         out.actors["joints"] = _joint_dots(plain_pts, _tube_radius(model) * 1.2 * gsize("joint_size"))
@@ -825,6 +825,13 @@ def build_model_actors(model: Model, show_labels: bool = False, extruded: bool =
             out.actors["springs"] = _spring_symbols(model, sp)
     vis_frames = [f for f in model.frames.values() if (vis_f is None or f.name in vis_f)
                   and opts.shows_frame_type(f.type)]
+    if base_on and opts.springs:  # the spring properties, each in its colour
+        marks = spring_marks(model, [p for p in shown_pts if p.spring_property], [f for f in vis_frames if f.spring_property],
+                             [a for a in model.areas.values() if a.spring_property and (vis_a is None or a.name in vis_a)
+                              and opts.shows_area_type(a.type)])
+        for k, (hexa, pts_) in enumerate(marks.items()):
+            rgb = tuple(int(hexa[i:i + 2], 16) / 255.0 for i in (1, 3, 5)) if len(hexa) == 7 else None
+            out.actors[f"spring_property_{k}"] = _spring_symbols(model, pts_, rgb)
     if base_on and opts.releases:
         a = _release_dots(model, vis_frames)
         if a is not None:
@@ -1177,7 +1184,9 @@ def spring_paths(p, size: float):
     round that axis at the joint.  The joint local axes (an inclined support) turn
     the symbol with them."""
     from .supports import _rot_from_local_axes
-    R = _rot_from_local_axes(getattr(p, "local_axes", None)).T  # columns: local 1, 2, 3 in global
+    own = getattr(p, "axes", None)  # (a mark of a spring property: rows 1, 2, 3 in global)
+    R = (np.asarray(own, float) if own is not None else _rot_from_local_axes(getattr(p, "local_axes", None))).T
+    # (columns: local 1, 2, 3 in global)
     c = np.array(p.xyz, float)
     lines, plates = [], []
     for k in range(3):
@@ -1220,7 +1229,73 @@ def spring_segments(p, size: float) -> List[np.ndarray]:
     return out
 
 
-def _spring_symbols(model: Model, points) -> vtk.vtkActor:
+class SpringMark:
+    """A place a spring property is drawn at: like a joint with springs along the rows of ``axes``."""
+    __slots__ = ("xyz", "axes", "springs", "rotational_springs", "local_axes")
+
+    def __init__(self, xyz, axes, springs, rotational=(0.0, 0.0, 0.0)):
+        self.xyz, self.axes, self.springs, self.rotational_springs, self.local_axes = xyz, axes, springs, rotational, None
+
+
+def spring_marks(model: Model, points=(), frames=(), areas=()) -> Dict[str, List["SpringMark"]]:
+    """The marks of the spring properties of the shown objects, by colour ("": the colour of spring supports)."""
+    from ..mesh.geometry import frame_axes, shell_axes
+    from ..mesh.supports import link_axes
+    out: Dict[str, List[SpringMark]] = {}
+
+    def put(prop, mark):
+        out.setdefault(prop.color or "", []).append(mark)
+
+    def link_marks(name):
+        lk = model.link_properties.get(name)
+        on = {str(d.dof).upper(): (1.0 if d.type in ("Fixed", "MultiLinear", "MultiLinearElastic", "Damper") else d.k)
+              for d in lk.dofs} if lk is not None else {}
+        if lk is not None and lk.k_matrix is not None:
+            on.update({d: 1.0 for d in on})
+        return tuple(on.get(f"U{i}", 0.0) for i in (1, 2, 3)), tuple(on.get(f"R{i}", 0.0) for i in (1, 2, 3))
+    for p in points:
+        prop = model.point_spring_properties.get(p.spring_property or "")
+        if prop is None:
+            continue
+        put(prop, SpringMark(p.xyz, np.eye(3), prop.stiffness, prop.rotational))
+        for r in prop.links:
+            try:
+                axes = link_axes(r.axis, r.angle)
+            except ModelError:
+                continue
+            put(prop, SpringMark(p.xyz, axes, *link_marks(r.link)))
+    for f in frames:
+        prop = model.line_spring_properties.get(f.spring_property or "")
+        if prop is None or f.point_i not in model.points or f.point_j not in model.points:
+            continue
+        a, b = np.array(model.points[f.point_i].xyz, float), np.array(model.points[f.point_j].xyz, float)
+        if np.linalg.norm(b - a) <= 1e-9:
+            continue
+        axes = frame_axes(a, b, f.angle)
+        k = link_marks(prop.link)[0] if prop.link is not None else prop.stiffness
+        k = (0.0, *k[1:]) if any(k[1:]) else k  # (across the line: the ones to read)
+        for t in (0.1, 0.3, 0.5, 0.7, 0.9):
+            put(prop, SpringMark(tuple(a + t * (b - a)), axes, k))
+    for ar in areas:
+        prop = model.area_spring_properties.get(ar.spring_property or "")
+        P = np.array([model.points[q].xyz for q in ar.points if q in model.points], float)
+        if prop is None or len(P) < 3:
+            continue
+        try:
+            axes = shell_axes(P, ar.angle)
+        except ValueError:
+            continue
+        if ar.type != "Wall" and axes[2][2] < 0:  # (a floor is meshed face up)
+            axes = shell_axes(P[::-1], ar.angle)
+        k = link_marks(prop.link)[0] if prop.link is not None else prop.stiffness
+        k = (0.0, 0.0, k[2]) if k[2] else k
+        c = P.mean(axis=0)
+        for q in [c] + [c + 0.65 * (x - c) for x in P[:8]]:
+            put(prop, SpringMark(tuple(q), axes, k))
+    return out
+
+
+def _spring_symbols(model: Model, points, color=None) -> vtk.vtkActor:
     """Spring supports (elastic) drawn like the rigid supports - solid, lit, in the
     support style: a coil (a tube) for each translational spring ending on a ground
     plate, a spiral tube for each rotational spring."""
@@ -1266,11 +1341,12 @@ def _spring_symbols(model: Model, points) -> vtk.vtkActor:
             tf.Update()
             append.AddInputData(tf.GetOutput())
             n += 1
+    color = color or COLORS.get("spring", COLORS["support"])
     if not n:
         poly = vtk.vtkPolyData()
-        return _actor_from_polydata(poly, COLORS.get("spring", COLORS["support"]))
+        return _actor_from_polydata(poly, color)
     append.Update()
-    return _actor_from_polydata(append.GetOutput(), COLORS.get("spring", COLORS["support"]))
+    return _actor_from_polydata(append.GetOutput(), color)
 
 
 RELEASE_RING_AT = 0.12  # pin symbol: this fraction of the member length in from the released end

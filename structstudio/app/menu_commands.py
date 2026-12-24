@@ -88,6 +88,11 @@ class MenuCommandsMixin:
             "define.slab_sections": self.define_shell_sections,
             "define.deck_sections": self.define_deck_sections,
             "define.hinges": self.define_hinges,
+            "define.point_springs": lambda: self.define_springs("point"),
+            "define.line_springs": lambda: self.define_springs("frame"),
+            "define.area_springs": lambda: self.define_springs("area"),
+            "define.link_properties": lambda: self.define_springs("link"),
+            "define.soil": lambda: self.define_springs("soil"),
             "define.wall_sections": self.define_shell_sections,
             "define.diaphragms": self.define_diaphragms,
             "define.groups": self.define_groups,
@@ -152,10 +157,9 @@ class MenuCommandsMixin:
             "assign.shell_axes": lambda: self._assign_angle("area"),
             "assign.slab_axes": lambda: self._assign_angle("area", "Slab"),
             "assign.wall_axes": lambda: self._assign_angle("area", "Wall"),
-            "assign.area_springs": lambda: self._assign_number("area", "spring", "Slab Area Springs",
-                                                               "Subgrade modulus (force / length^3)", "Slab"),
-            "assign.wall_springs": lambda: self._assign_number("area", "spring", "Wall Area Springs",
-                                                               "Spring modulus (force / length^3)", "Wall"),
+            "assign.line_springs": self.assign_line_springs,
+            "assign.area_springs": lambda: self.assign_area_springs("Slab"),
+            "assign.wall_springs": lambda: self.assign_area_springs("Wall"),
             "assign.shell_mass": lambda: self._assign_number("area", "mass_per_area", "Shell Additional Mass",
                                                              "Mass per unit area"),
             "assign.slab_mass": lambda: self._assign_number("area", "mass_per_area", "Slab Additional Mass",
@@ -255,6 +259,8 @@ class MenuCommandsMixin:
             m[f"select.{mode}.frame_section"] = lambda mode=mode: self.select_by_property(mode, "frame_section")
             m[f"select.{mode}.slab_section"] = lambda mode=mode: self.select_by_property(mode, "slab_section")
             m[f"select.{mode}.wall_section"] = lambda mode=mode: self.select_by_property(mode, "wall_section")
+            for kind in ("point", "line", "area"):
+                m[f"select.{mode}.{kind}_spring"] = lambda mode=mode, k=kind: self.select_by_property(mode, f"{k}_spring")
             m[f"select.{mode}.pier"] = lambda mode=mode: self.select_by_pier(mode, False)
             m[f"select.{mode}.spandrel"] = lambda mode=mode: self.select_by_pier(mode, True)
             for kind in ("point", "frame", "area"):
@@ -1961,6 +1967,11 @@ class MenuCommandsMixin:
             names, fn = list(m.materials), C.objects_with_material
         elif what == "frame_section":
             names, fn = list(m.frame_sections), C.objects_with_frame_section
+        elif what.endswith("_spring"):
+            kind = {"point": "point", "line": "frame", "area": "area"}[what.split("_")[0]]
+            from ..model.springs import SPRING_TABLES
+            names = list(getattr(m, SPRING_TABLES[kind]))
+            fn = lambda model, n: C.objects_with_spring(model, kind, n)  # noqa: E731
         else:
             t = "Slab" if what == "slab_section" else "Wall"
             names = [s.name for s in m.shell_sections.values() if s.type == t]
@@ -2080,23 +2091,89 @@ class MenuCommandsMixin:
                          fields=lambda o: [("label", f"{attr.title()} label (blank = none)",
                                             str(getattr(o, attr) or ""))], of=of)
 
-    def assign_point_springs(self):
-        u = self.doc.model.units
-        ku, kr = u.label("translational_stiffness"), u.label("rotational_stiffness")
+    def define_springs(self, kind: str):
+        """Define > Spring Properties: Point / Line / Area Springs, Soil Profiles."""
+        from .spring_dialogs import SpringListDialog
+        SpringListDialog(self.doc, kind, self).exec()
 
-        def fields(p):
-            out = [("-", f"Translational springs ({ku})")]
-            vals = tuple(p.springs) + tuple(p.rotational_springs)
-            for i, lab in enumerate(DOF_LABELS):
-                if i == 3:
-                    out.append(("-", f"Rotational springs ({kr})"))
-                out.append((f"k{i}", f"{lab} stiffness  [{ku if i < 3 else kr}]", float(vals[i])))
-            return out
+    NO_SPRING = "None"
+
+    def _spring_field(self, kind: str, obj):
+        """The Property row of the Assign > ... Springs forms: the properties there are, with Define... beside it."""
+        from ..model.springs import SPRING_TABLES
+        table = SPRING_TABLES[kind]
+
+        def define(combo):
+            from .spring_dialogs import SpringListDialog
+            before, cur = set(getattr(self.doc.model, table)), combo.currentText()
+            d = SpringListDialog(self.doc, kind, self, select=cur, use=True)
+            if not d.exec():
+                return
+            names = list(getattr(self.doc.model, table))
+            renamed = {was: now for now, was in d.draft.origin[kind].items()}
+            new = [n for n in names if n not in before and n not in renamed.values()]
+            want = d.used or (new[0] if len(new) == 1 else None)
+            varies = combo.count() > 0 and combo.itemText(0).startswith("(")  # (the picked objects differ: it stays first)
+            while combo.count() > varies:
+                combo.removeItem(combo.count() - 1)
+            combo.addItems([self.NO_SPRING] + names)
+            if want in names:
+                combo.setCurrentText(want)
+                combo.activated.emit(combo.currentIndex())  # (chosen: no longer "varies")
+            elif not varies:
+                combo.setCurrentText(renamed.get(cur, cur) if renamed.get(cur, cur) in names else self.NO_SPRING)
+            else:
+                combo.setCurrentIndex(0)
+
+        def says(name: str) -> str:
+            from .spring_dialogs import summary
+            p = getattr(self.doc.model, table).get(name)
+            return summary(kind, p, self.doc.model.units) if p is not None else ""
+        return ("prop", "Property", obj.spring_property or self.NO_SPRING,
+                {"choices": [self.NO_SPRING] + list(getattr(self.doc.model, table)), "button": ("Define...", define), "says": says})
+
+    def _spring_of(self, kind: str, v) -> Optional[str]:
+        """The property chosen (None: none); refused when it is not there any more."""
+        from ..model.springs import SPRING_TABLES
+        name = v["prop"]
+        if name in (None, "", self.NO_SPRING):
+            return None
+        if name not in getattr(self.doc.model, SPRING_TABLES[kind]):
+            raise ModelError("UNKNOWN_SPRING_PROPERTY", f"{name} is not defined any more: choose another property.")
+        return name
+
+    def _assign_springs(self, kind: str, key: str, title: str, of: str = ""):
+        """(24 Dec 2026, owner's choice) Assign > ... Springs: a property is chosen, its values are in Define.  Values an
+        object still holds itself (frames of an import, joints on turned axes) are named, kept unless unticked."""
+        from ..model.springs import clear_own_values, own_values
+        table = {"point": "points", "frame": "frames", "area": "areas"}[kind]
+
+        def fields(o):
+            own = own_values(kind, o)
+            return [self._spring_field(kind, o)] + ([("keep", "Keep the values given on the object itself too: "
+                                                     + ", ".join(f"{v:.6g}" for v in own), True)] if own else [])
 
         def apply(names, v):
-            k = [v[f"k{i}"] for i in range(6)]
-            C.assign(self.doc, "point", names, springs=tuple(k[:3]), rotational_springs=tuple(k[3:]))
-        self.assign_form("point.springs", "Joint Springs", ("point",), apply, fields=fields)
+            names, name = (self._of_kind(names, of) if of else list(names)), self._spring_of(kind, v)
+
+            def mutate(m):
+                for n in names:
+                    o = getattr(m, table).get(n)
+                    if o is not None:
+                        o.spring_property = name
+                        if v.get("keep") is False:
+                            clear_own_values(kind, o)
+            C.checked_edit(self.doc, mutate, f"assign {title.lower()}")
+        self.assign_form(key, title, (kind,), apply, fields=fields, of=of)
+
+    def assign_line_springs(self):
+        self._assign_springs("frame", "frame.line_springs", "Frame Line Springs")
+
+    def assign_area_springs(self, of: str):
+        self._assign_springs("area", f"area.spring.{of}", f"{of} Area Springs", of)
+
+    def assign_point_springs(self):
+        self._assign_springs("point", "point.springs", "Joint Springs")
 
     def assign_point_mass(self):
         mu = self.doc.model.units.shown("mass")

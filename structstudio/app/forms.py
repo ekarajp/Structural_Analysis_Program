@@ -150,7 +150,25 @@ class FormDialog(QtWidgets.QDialog):
             else:
                 lab = QtWidgets.QLabel(rich(label))  # m², f′c, I33 with subscripts, φ ...
                 lab.setTextFormat(QtCore.Qt.RichText)
-                form.addRow(lab, w)
+                if opts.get("button"):  # (text, function of the field): beside it, e.g. to define what it lists
+                    text, slot = opts["button"]
+                    b = QtWidgets.QPushButton(text)
+                    b.setAutoDefault(False)
+                    b.clicked.connect(lambda _=False, ww=w, fn=slot: fn(ww))
+                    line = QtWidgets.QHBoxLayout()
+                    line.addWidget(w, 1)
+                    line.addWidget(b)
+                    form.addRow(lab, line)
+                    if opts.get("says"):  # (function of the choice: what it is, under the field)
+                        what = QtWidgets.QLabel("")
+                        what.setWordWrap(True)
+                        what.setStyleSheet("color: gray")
+                        what.setObjectName(f"says_{key}")
+                        w.currentTextChanged.connect(lambda t, lb=what, fn=opts["says"]: lb.setText(fn(t)))
+                        what.setText(opts["says"](w.currentText()))
+                        form.addRow("", what)
+                else:
+                    form.addRow(lab, w)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)

@@ -224,6 +224,7 @@ def beam_lines(model, frames: Optional[Sequence[str]] = None) -> List[BeamLine]:
 
 def _support_kinds(model) -> Dict[str, str]:
     """Joint -> what holds it up (column / wall / restraint), also through rigid links."""
+    from .springs import spring_directions
     kinds: Dict[str, str] = {}
     pts = model.points
     for f in model.frames.values():
@@ -242,7 +243,8 @@ def _support_kinds(model) -> Dict[str, str]:
                 kinds.setdefault(p, "wall")
     for n, p in model.points.items():
         r = p.restraints or ()
-        if (len(r) > 2 and r[2]) or (p.springs and p.springs[2] > 0):
+        if (len(r) > 2 and r[2]) or (p.springs and p.springs[2] > 0) or (
+                p.spring_property in model.point_spring_properties and spring_directions(model, p.spring_property)[2]):
             kinds.setdefault(n, "restraint")
     # rigid links pass the support on
     links: Dict[str, List[str]] = {}

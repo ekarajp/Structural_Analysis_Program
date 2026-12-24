@@ -36,8 +36,10 @@ from .references import Blob, CadReference
 from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, FrameNonlinearProperty,
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
+from .springs import (SPRING_TYPES, AreaSpringProperty, LineSpringProperty, PointSpringProperty, SoilProfile,
+                      validate_springs)
 
-SCHEMA_VERSION = "2.21"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.22"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -76,6 +78,8 @@ SCHEMA_VERSION = "2.21"  # 2.1: area loads are load panels made from the areas (
 #   energy in the loops of interacting hinges (par "loops"); files before have none of them and keep their results; those whose
 #   results left hinges, releases or limits out are named when opened (nonlinear.read_older_together)
 # 2.21: nothing new in the file; hinges whose strength was lost too early or too late are named (nonlinear.read_older_held)
+# 2.22: spring properties (point / line / area), soil profiles and links as supports (an earlier program refuses such a
+#   file rather than read it without them)
 
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
@@ -235,7 +239,8 @@ _KNOWN_KEYS = {"schema_version", "units", "display_units", "info", "options", "m
                "frame_sections", "shell_sections", "stories", "towers", "grid_systems", "grid_lines", "diaphragms", "points",
                "frames", "areas", "groups", "line_springs", "tendons", "panel_loads", "design_strips", "load_patterns",
                "mass_sources", "functions", "label_rules", "load_cases", "load_combinations", "nonlinear_materials", "fiber_sections",
-               "frame_nonlinear", "hinge_properties", "link_properties", "links", "design", "defaults",
+               "frame_nonlinear", "hinge_properties", "link_properties", "links", "point_spring_properties", "line_spring_properties", "area_spring_properties", "soil_profiles",
+               "design", "defaults",
                "references", "attachments", "import_issues"}
 
 _CASE_TYPES = {
@@ -257,7 +262,7 @@ _TYPE_REGISTRY = {
         PDeltaCase, LinearBucklingCase, ComboItem, LoadCombination, SpectrumLoad,
         DesignPreferences, ConcreteFramePrefs, ProjectSettings, SlabColumnDriftPrefs, SlabDesignModelPrefs, CadReference,
         SlendernessPrefs, ColumnSlenderness,
-    ) + NONLINEAR_TYPES + REINFORCEMENT_TYPES + REBAR_SPAN_TYPES + COLUMN_REBAR_TYPES + DECK_TYPES + WALL_REBAR_TYPES
+    ) + NONLINEAR_TYPES + SPRING_TYPES + REINFORCEMENT_TYPES + REBAR_SPAN_TYPES + COLUMN_REBAR_TYPES + DECK_TYPES + WALL_REBAR_TYPES
 }
 
 
@@ -425,6 +430,11 @@ class Model:
         self.hinge_properties: Dict[str, HingeProperty] = {}
         self.link_properties: Dict[str, LinkProperty] = {}
         self.links: Dict[str, LinkObject] = {}
+        # Define > Spring Properties
+        self.point_spring_properties: Dict[str, PointSpringProperty] = {}
+        self.line_spring_properties: Dict[str, LineSpringProperty] = {}
+        self.area_spring_properties: Dict[str, AreaSpringProperty] = {}
+        self.soil_profiles: Dict[str, SoilProfile] = {}
         self.options = AnalysisOptions()
         self.design = DesignPreferences()  # Design menu preferences
         self.label_rules = LabelRules()  # Edit > Auto Relabel All
@@ -1941,6 +1951,7 @@ class Model:
                 if pt not in self.points:
                     err("UNKNOWN_POINT", f"Line spring {sname!r} references unknown point {pt!r}",
                         f"line_springs.{sname}")
+        validate_springs(self, err)
         for lname, lk in self.links.items():
             if lk.property not in self.link_properties:
                 err("UNKNOWN_LINK_PROPERTY", f"Link {lname!r}: unknown property {lk.property!r}")
@@ -2173,7 +2184,8 @@ class Model:
         for attr in ("materials", "rebar_sizes", "frame_sections", "shell_sections", "stories", "towers", "grid_systems", "diaphragms",
                      "points", "frames", "areas", "groups", "line_springs", "tendons", "panel_loads", "design_strips",
                      "load_patterns", "mass_sources", "functions", "load_cases", "load_combinations", "nonlinear_materials", "fiber_sections",
-                     "frame_nonlinear", "hinge_properties", "link_properties", "links", "references"):
+                     "frame_nonlinear", "hinge_properties", "link_properties", "links", "references",
+                     "point_spring_properties", "line_spring_properties", "area_spring_properties", "soil_profiles"):
             table = getattr(self, attr)
             setattr(out, attr, {k: convert_dataclass(v, src, new_units) for k, v in table.items()})
         # (a cylindrical system's T lines are angles in degrees: not lengths)
@@ -2263,6 +2275,9 @@ class Model:
             "hinge_properties": to_dict(self.hinge_properties),
             "link_properties": to_dict(self.link_properties),
             "links": to_dict(self.links),
+            # (only where there are some: a file without them is as before)
+            **{t: to_dict(getattr(self, t)) for t in ("point_spring_properties", "line_spring_properties", "area_spring_properties", 
+                                                      "soil_profiles") if getattr(self, t)},
             "design": to_dict(self.design),
             "label_rules": to_dict(self.label_rules),
             # (what an import could not bring in and the user has not accepted yet: only when there is some)
@@ -2359,7 +2374,8 @@ class Model:
         for attr in ("materials", "rebar_sizes", "frame_sections", "shell_sections", "stories", "towers", "grid_systems", "diaphragms",
                      "points", "frames", "areas", "groups", "line_springs", "tendons", "panel_loads", "design_strips",
                      "load_patterns", "mass_sources", "functions", "load_cases", "load_combinations", "nonlinear_materials", "fiber_sections",
-                     "frame_nonlinear", "hinge_properties", "link_properties", "links", "references"):
+                     "frame_nonlinear", "hinge_properties", "link_properties", "links", "references",
+                     "point_spring_properties", "line_spring_properties", "area_spring_properties", "soil_profiles"):
             table = data.get(attr, {})
             setattr(m, attr, {k: _from_dict(v, f"{attr}.{k}") for k, v in table.items()})
         m.grid_lines = [_from_dict(g, f"grid_lines[{i}]") for i, g in enumerate(data.get("grid_lines", []))]

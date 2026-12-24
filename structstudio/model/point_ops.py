@@ -5,8 +5,8 @@ Move / grip drag cannot each forget a different field (function audit FA05 /
 FA06).
 
 Assignment fields of a joint (:class:`~.objects.Point`):
-restraints, springs, rotational springs, mass, rotational mass, diaphragm,
-panel zone, local axes, loads and ground displacements.
+restraints, springs, rotational springs, spring property, mass, rotational mass,
+diaphragm, panel zone, local axes, loads and ground displacements.
 """
 from __future__ import annotations
 
@@ -19,14 +19,14 @@ from .base import ModelError
 from .objects import FREE, Point
 
 ASSIGNMENT_FIELDS = ("restraints", "springs", "rotational_springs", "mass", "rotational_mass", "diaphragm",
-                     "panel_zone", "local_axes", "loads", "ground_displacements")
+                     "panel_zone", "local_axes", "loads", "ground_displacements", "spring_property")
 _ZERO3 = (0.0, 0.0, 0.0)
 
 
 def has_assignments(p: Point) -> bool:
     return bool(any(p.restraints) or any(p.springs) or any(p.rotational_springs) or any(p.mass)
                 or any(p.rotational_mass) or p.diaphragm or p.panel_zone or p.local_axes is not None
-                or p.loads or p.ground_displacements)
+                or p.loads or p.ground_displacements or p.spring_property)
 
 
 def _directional(p: Point) -> bool:
@@ -63,6 +63,7 @@ CONFLICT_GROUPS = {
     "rotational_mass": ("Rotational mass", ("rotational_mass",)),
     "diaphragm": ("Diaphragm", ("diaphragm",)),
     "panel_zone": ("Panel zone", ("panel_zone",)),
+    "spring_property": ("Point spring property", ("spring_property",)),
 }
 
 
@@ -131,7 +132,7 @@ def merge_conflicts(keep: Point, gone: Point) -> List[MergeConflictItem]:
         a, b = tuple(getattr(keep, k)), tuple(getattr(gone, k))
         if any(a) and any(b) and _differ(a, b):
             out.append(MergeConflictItem(keep.name, gone.name, k, _fmt(a), _fmt(b)))
-    for k in ("diaphragm", "panel_zone"):
+    for k in ("diaphragm", "panel_zone", "spring_property"):
         a, b = getattr(keep, k), getattr(gone, k)
         if a and b and a != b:
             out.append(MergeConflictItem(keep.name, gone.name, k, str(a), str(b)))
@@ -164,7 +165,7 @@ def merge_into(keep: Point, gone: Point, choose: Optional[Dict[str, bool]] = Non
         if choose.get(k) or not any(getattr(keep, k)):
             if any(getattr(gone, k)) or choose.get(k):
                 setattr(keep, k, tuple(getattr(gone, k)))
-    for k in ("diaphragm", "panel_zone"):
+    for k in ("diaphragm", "panel_zone", "spring_property"):
         if choose.get(k):
             setattr(keep, k, getattr(gone, k))
         else:

@@ -80,7 +80,7 @@ def _used_points(model):
     used = {n for f in model.frames.values() for n in (f.point_i, f.point_j)}
     for a in model.areas.values():
         used.update(a.points)
-    used.update(n for n, p in model.points.items() if any(p.restraints) or any(p.springs))
+    used.update(n for n, p in model.points.items() if any(p.restraints) or any(p.springs) or p.spring_property)
     return used
 
 

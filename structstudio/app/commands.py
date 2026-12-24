@@ -23,6 +23,7 @@ from ..model.area_panels import copy_area_panels
 from ..model.frame_ops import joined_loads, refer_reversed, reverse_frame, turn_frame, turn_loads
 from ..model.point_ops import (clone_assignments, has_assignments, merge_points, plan_map, resolve_merge,
                                turn_assignments, turns_directions)
+from ..model.springs import differs_in_plan
 
 XYZ = Tuple[float, float, float]
 Selection = Tuple[List[str], List[str], List[str]]  # frames, areas, points
@@ -30,6 +31,11 @@ FREE6 = (False,) * 6
 
 
 # ------------------------------------------------------------------ helpers
+def _not_turned(joints) -> str:
+    return (f"Joints {', '.join(joints[:6])}{' ...' if len(joints) > 6 else ''}: their point spring property acts in the "
+            "global axes and did not turn with them - check it")
+
+
 def _sel_points(model: Model, frames: Iterable[str], areas: Iterable[str], points: Iterable[str]) -> List[str]:
     """All points used by the selection (selected joints first, in order)."""
     out: List[str] = []
@@ -234,7 +240,9 @@ DEFINITION_TABLES = ("materials", "frame_sections", "shell_sections", "load_patt
                      # (2026-12-13, WF03) the bar sizes a copied member's bars name (their steel is
                      # in "materials"): pasted into another project without them the bars had no
                      # size or took the other project's - DB16 of 12 mm, SD40 of 235 MPa
-                     "rebar_sizes", "beam_reinforcement", "column_reinforcement")
+                     "rebar_sizes", "beam_reinforcement", "column_reinforcement",
+                     # (24 Dec 2026) the spring properties of joints, frames and shells, and their links
+                     "point_spring_properties", "line_spring_properties", "area_spring_properties", "link_properties")
 _MARK_TABLES = ("beam_reinforcement", "column_reinforcement")
 
 
@@ -245,6 +253,22 @@ def _mark_table(frame):
 def _definition_table(model, table):
     """Scheduled marks live under design. Member bars are stored on frames."""
     return getattr(model.design if table in _MARK_TABLES else model, table)
+
+
+def _spring_refs(points, frames, areas):
+    """(table, name) of the spring properties copied objects name."""
+    for table, objs in (("point_spring_properties", points), ("line_spring_properties", frames),
+                        ("area_spring_properties", areas)):
+        for o in objs:
+            if getattr(o, "spring_property", None):
+                yield table, o.spring_property
+
+
+def _spring_link_names(table: str, prop) -> List[str]:
+    """The link properties a spring property names."""
+    if table == "point_spring_properties":
+        return [r.link for r in prop.links]
+    return [prop.link] if getattr(prop, "link", None) else []
 
 
 REBAR_MATERIAL_FIELDS = ("long_material", "tie_material")
@@ -362,6 +386,12 @@ def _definitions(model: Model, frames: Sequence[Frame], areas: Sequence[Area], p
         take("diaphragms", p.diaphragm)
         for ld in list(p.loads) + list(p.ground_displacements):
             take("load_patterns", ld.pattern)
+    for table, name in _spring_refs(points, frames, areas):
+        take(table, name)
+    for table in ("point_spring_properties", "line_spring_properties", "area_spring_properties"):
+        for prop in list(out[table].values()):
+            for name in _spring_link_names(table, prop):
+                take("link_properties", name)
     # what the nonlinear definitions name in turn: fiber sections, their materials and
     # elastic sections
     for h in list(out["hinge_properties"].values()):
@@ -494,6 +524,12 @@ def _missing_definitions(model: Model, clip: Clipboard) -> Tuple[Dict[str, List[
             pats |= {getattr(ld, "pattern", None) for ld in getattr(pl, "loads", None) or []}
     for pat in sorted(x for x in pats if x):
         need("load_patterns", pat, "load pattern")
+    for table, name in _spring_refs(clip.points.values(), clip.frames, clip.areas):
+        need(table, name, CONFLICT_WORDS[table])
+    for table in ("point_spring_properties", "line_spring_properties", "area_spring_properties"):
+        for n in add[table]:
+            for name in _spring_link_names(table, defs[table][n]):
+                need("link_properties", name, "link property")
     dias = {p.diaphragm for p in clip.points.values()} | {a.diaphragm for a in clip.areas}
     for d in sorted(x for x in dias if x):
         need("diaphragms", d, "diaphragm")
@@ -610,6 +646,18 @@ def renamed_clipboard(model: Model, clip: Clipboard, names: Sequence[Tuple[str, 
                         raise ModelError("DEFINITION_CONFLICT", f"{mark.name}: duplicate rebar zone {key!r}.")
                     zones[key] = bars
                 mark.zones = zones
+    for d in out.definitions.get("point_spring_properties", {}).values():
+        for r in d.links:
+            r.link = ren("link_properties", r.link)
+    for table in ("line_spring_properties", "area_spring_properties"):
+        for d in out.definitions.get(table, {}).values():
+            if d.link:
+                d.link = ren("link_properties", d.link)
+    for table, objs in (("point_spring_properties", out.points.values()), ("line_spring_properties", out.frames),
+                        ("area_spring_properties", out.areas)):
+        for o in objs:
+            if getattr(o, "spring_property", None):
+                o.spring_property = ren(table, o.spring_property)
     for f in out.frames:
         f.section = ren("frame_sections", f.section)
         if f.reinforcement:
@@ -641,7 +689,9 @@ CONFLICT_WORDS = {"materials": "material", "frame_sections": "frame section", "s
                   "load_patterns": "load pattern", "diaphragms": "diaphragm", "hinge_properties": "hinge property",
                   "frame_nonlinear": "frame nonlinear property", "fiber_sections": "fiber section",
                   "nonlinear_materials": "nonlinear material", "rebar_sizes": "bar size",
-                  "beam_reinforcement": "beam rebar set", "column_reinforcement": "column rebar set"}
+                  "beam_reinforcement": "beam rebar set", "column_reinforcement": "column rebar set",
+                  "point_spring_properties": "point spring property", "line_spring_properties": "line spring property",
+                  "area_spring_properties": "area spring property", "link_properties": "link property"}
 
 
 def _resolve_paste(model: Model, clip: Clipboard, on_conflict):
@@ -826,6 +876,7 @@ def replicate_transform(doc: Document, frames: Sequence[str], areas: Sequence[st
         kept: List[str] = []
         turned = False  # a copy kept directional values as assigned (not a plan rotation / mirror)
         tilted: List[str] = []
+        global_springs: List[str] = []
         sel_areas = set(areas)
         src_frames = receiver_ends(model, [p for p in model.panel_loads.values()
                                            if p.area in sel_areas or p.name in panels])
@@ -850,6 +901,8 @@ def replicate_transform(doc: Document, frames: Sequence[str], areas: Sequence[st
                             if A is not None:
                                 if not turn_assignments(q, A):
                                     tilted.append(q.name)
+                                if differs_in_plan(model, q.spring_property):
+                                    global_springs.append(q.name)
                             elif not rigid and turns_directions(p):
                                 turned = True
                         elif has_assignments(p) and existing.name != name:
@@ -894,6 +947,8 @@ def replicate_transform(doc: Document, frames: Sequence[str], areas: Sequence[st
         if turned:
             notes.append("These copies are turned out of the plan (an elevation rotation): their joint loads, "
                          "supports and springs are kept in the same global directions as the originals")
+        if global_springs:
+            notes.append(_not_turned(global_springs))
         if extra is not None:
             extra(model)
         if delete_original:
@@ -1730,7 +1785,7 @@ def _join_problem(model: Model, f: Frame, g: Frame, mid: str, f_at_mid: str, g_a
     if f.hinges or g.hinges:
         return "hinges are assigned (join them, then assign the hinges)"
     for k in ("cardinal_point", "modifiers", "mass_per_length", "rigid_factor", "auto_end_offsets", "pier",
-              "spandrel", "tension_limit", "compression_limit", "foundation", "nonlinear", "joint_offset_local",
+              "spandrel", "tension_limit", "compression_limit", "foundation", "spring_property", "nonlinear", "joint_offset_local",
               "hinge_no_drop", "hinge_negative_stiffness"):
         if getattr(f, k) != getattr(g, k):
             return f"{f.name} and {g.name} have a different {k.replace('_', ' ')}"
@@ -2330,7 +2385,7 @@ def change_labels(doc: Document, kind: str, labels: Dict[str, str]) -> int:
 # assignments that cannot be negative, and what they are called
 _NOT_NEGATIVE = {"mass_per_length": "Additional mass", "mass_per_area": "Additional mass", "mass": "Additional mass",
                  "rotational_mass": "Additional mass", "max_mesh_size": "The mesh size",
-                 "max_station_spacing": "The station spacing"}
+                 "max_station_spacing": "The station spacing", "foundation": "The spring stiffness"}
 
 
 def refuse_impossible(kind: str, values: dict) -> None:
@@ -2371,16 +2426,16 @@ def assign(doc: Document, kind: str, names: Sequence[str], **values) -> int:
 ASSIGN_FIELDS = {
     # (2026-12-13, WF04: local axes - springs and restraints are along them; foundation, hinges,
     # nonlinear behaviour, lateral modifiers)
-    "point": ("restraints", "local_axes", "springs", "rotational_springs", "mass", "rotational_mass", "diaphragm",
-              "panel_zone"),
+    "point": ("restraints", "local_axes", "springs", "rotational_springs", "spring_property", "mass", "rotational_mass",
+              "diaphragm", "panel_zone"),
     "frame": ("section", "angle", "releases_i", "releases_j", "fixity_i_trans", "fixity_i_rot", "fixity_j_trans",
               "fixity_j_rot", "end_offset_i", "end_offset_j", "rigid_factor", "auto_end_offsets", "cardinal_point",
               "display_cardinal", "joint_offset_i", "joint_offset_j", "joint_offset_local", "offsets_in_analysis", "modifiers", "mass_per_length",
               "tension_limit", "compression_limit", "auto_mesh", "mesh_segments", "mesh_at_intersections", "mesh_at_floor",
-              "max_station_spacing", "min_stations", "pier", "spandrel", "reinforcement", "foundation", "nonlinear",
+              "max_station_spacing", "min_stations", "pier", "spandrel", "reinforcement", "foundation", "spring_property", "nonlinear",
               "hinges", "hinge_no_drop", "hinge_negative_stiffness"),
     "area": ("section", "diaphragm", "angle", "modifiers", "lateral_modifiers", "mass_per_area", "auto_mesh",
-             "mesh_type", "max_mesh_size", "fine_mesh", "mesh_divisions", "edge_releases", "spring", "pier",
+             "mesh_type", "max_mesh_size", "fine_mesh", "mesh_divisions", "edge_releases", "spring", "spring_property", "pier",
              "spandrel", "wall_hinge", "wall_rebar"),
 }
 ASSIGN_TABLES = {"point": "points", "frame": "frames", "area": "areas"}
@@ -2664,6 +2719,13 @@ def objects_with_material(model: Model, material: str) -> Selection:
 
 def objects_with_shell_section(model: Model, section: str) -> Selection:
     return [], [a.name for a in model.areas.values() if a.section == section], []
+
+
+def objects_with_spring(model: Model, kind: str, name: str) -> Selection:
+    """The joints / frames / shells of a point / line / area spring property."""
+    from ..model.springs import users_of
+    got = users_of(model, kind, name)
+    return (got if kind == "frame" else [], got if kind == "area" else [], got if kind == "point" else [])
 
 
 def objects_with_frame_section(model: Model, section: str) -> Selection:

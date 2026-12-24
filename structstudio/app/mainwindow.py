@@ -2947,7 +2947,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         if not path.lower().endswith(".json"):
             return self.import_csi(path, asked=True)
         try:
-            self.doc.open(path)
+            self.doc.open(path, gather_springs=True)
         except Exception as exc:  # bad or foreign JSON: tell the user, keep the current model
             QtWidgets.QMessageBox.critical(self, "Open failed", f"{os.path.basename(path)}:\n{exc}")
             return None
@@ -2962,7 +2962,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         """The model of a backup or a recovery point, as a new unsaved model: the file it is
         read from - and the project it belongs to - are not written (CW03 / P-B)."""
         try:
-            self.doc.open(path, as_copy=True, suggested=suggested, recovery_entry=recovery_entry)
+            self.doc.open(path, as_copy=True, suggested=suggested, recovery_entry=recovery_entry, gather_springs=True)
         except Exception as exc:  # (damaged: said; the model here and every file stay as they are)
             QtWidgets.QMessageBox.critical(self, "Open failed", f"This {what} cannot be read:\n"
                                            f"{os.path.basename(path)}\n{exc}\n\nNo file was changed.")
@@ -3039,7 +3039,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                     self, "Import", f"{os.path.basename(path)} was read, but the model changed meanwhile.\n"
                     "It was not opened. Import it again.")
                 return
-            self.doc.set_imported(res.model, res.report)
+            self.doc.set_imported(res.model, res.report, gather_springs=True)
             self._after_import(path, res)
 
         def failed(msg):

@@ -64,6 +64,9 @@ DIMENSIONLESS = {
     "ResponseSpectrumCase": {"directional_abs_factor", "damping", "angle", "eccentricity_ratio",
                              "rigid_response", "cd", "ie"},
     "SlabColumnDriftPrefs": {"phi", "lam"},
+    "SoilLayer": {"poisson", "friction_angle"},  # (2026-12-24) a ratio, degrees
+    "SoilProfile": {"g_reduction", "damping_ratio"},  # ratios
+    "SpringLink": {"angle"},  # degrees
     "ShellModifiers": {"f11", "f22", "f12", "m11", "m22", "m12", "v13", "v23", "mass", "weight"},
     "TendonLoad": {"curvature"},  # per radian
     "TimeHistoryCase": {"dt", "damping_ratio", "damping_periods", "mass_coefficient", "stiffness_coefficient",
@@ -111,7 +114,7 @@ def test_every_number_in_the_model_has_a_unit_rule():
                                     "List[TendonLoad]", "List[PanelLoadCase]", "List[GroundDisplacement]",
                                     "List[SpectrumLoad]", "List[ComboItem]", "List[TimeHistoryLoad]",
                                     "List[LinkDOF]", "List[BarLayer]", "List[BarGroup]", "List[FreeBar]",
-                                    "List[FreeTie]", "List[BeamBar]", "List[BeamTie]", "List[DeckLoadTable]", "Modifiers", "list")) \
+                                    "List[FreeTie]", "List[BeamBar]", "List[BeamTie]", "List[DeckLoadTable]", "List[SpringLink]", "List[SoilLayer]", "Modifiers", "list")) \
                     and f.name not in ("points",):
                 continue  # nested objects: converted on their own (BeamBar: 2026-12-15, its fields checked here too)
             missing.append(f"{name}.{f.name}: {t}")

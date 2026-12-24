@@ -30,6 +30,9 @@ class Node:
     # springs defined in GLOBAL axes, full 6x6 (area springs normal to a sloping floor:
     # k n n^T couples the axes; line springs) - never turned by the joint's local axes
     spring_global: Optional[np.ndarray] = None
+    # the part of it that stands in for one-way / multilinear / hysteretic springs in linear analyses (6x6,
+    # global): the nonlinear cases take it off and put the springs' own laws (mesh.supports)
+    spring_nl: Optional[np.ndarray] = None
     # pattern -> (6,) force of the springs in global axes whose ground end moves: k u_ground (global)
     ground_force: Dict[str, np.ndarray] = field(default_factory=dict)
 
@@ -236,6 +239,8 @@ class AnalysisModel:
     ties: List[Tie] = field(default_factory=list)  # auto edge constraints
     bodies: List[Body] = field(default_factory=list)  # slab-column rigid zones
     rigid_links: List[RigidLink] = field(default_factory=list)  # exact rigid links (6 DOF)
+    # every spring of the model as supports of joints (mesh.supports.SpringSupport): results and one-way laws
+    supports: list = field(default_factory=list)
     info: List[str] = field(default_factory=list)  # notes for the analysis log (not warnings)
     active_dofs: np.ndarray = field(default_factory=lambda: np.ones(6, dtype=bool))
     self_weight: Dict[str, float] = field(default_factory=dict)  # pattern -> multiplier

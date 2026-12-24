@@ -913,6 +913,7 @@ def selection_summary(model, frames, areas, points):
             rows.append(("End offsets", f"{fmt(fr.end_offset_i * kc)} / {fmt(fr.end_offset_j * kc)} {uc}"))
         if abs(fr.angle) > 1e-9:
             rows.append(("Local axis 2 angle", f"{fmt(fr.angle)} deg"))
+        rows += _spring_rows("Line spring", fr.spring_property, any(fr.foundation))
         loads = []
         for ld in fr.loads:
             if ld.kind == "distributed":
@@ -978,11 +979,13 @@ def selection_summary(model, frames, areas, points):
         rows.append(("Loads", "; ".join(loads) if loads else "none"))
         if ar.diaphragm:
             rows.append(("Diaphragm", ar.diaphragm))
+        rows += _spring_rows("Area spring", ar.spring_property, bool(ar.spring))
         return title, rows
     p = model.points[points[0]]
     title = f"Joint {p.label or p.name}" + (f"  ({p.name}, {p.story})" if p.story else f"  ({p.name})")
     rows.append(("Coordinates", f"{fmt(p.x * kc)}, {fmt(p.y * kc)}, {fmt(p.z * kc)} {uc}"))
     rows.append(("Support", describe(p.restraints, p.local_axes) if any(p.restraints) else "free"))
+    rows += _spring_rows("Springs", p.spring_property, any(p.springs) or any(p.rotational_springs))
     kf, uf = du.factor("force"), du.label("force")
     km, um = du.factor("moment"), du.label("moment")
     loads = []
@@ -995,6 +998,12 @@ def selection_summary(model, frames, areas, points):
     conn = [f.name for f in model.frames.values() if p.name in (f.point_i, f.point_j)]
     rows.append(("Connected frames", ", ".join(conn) if conn else "none"))
     return title, rows
+
+
+def _spring_rows(what: str, prop, own: bool) -> List[tuple]:
+    """The springs of an object, when it has any: its property, and / or values of its own."""
+    text = " + ".join(t for t in (prop or "", "own values" if own else "") if t)
+    return [(what, text)] if text else []
 
 
 def results_summary(model, results, case=None) -> List[tuple]:

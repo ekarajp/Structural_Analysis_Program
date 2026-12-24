@@ -145,6 +145,8 @@ class Point:
     # displacements act in these axes; None = global
     local_axes: Optional[Tuple[float, float, float]] = None
     ground_displacements: List[GroundDisplacement] = field(default_factory=list)
+    # (24 Dec 2026) Define > Spring Properties > Point Springs: acts in the GLOBAL axes, beside the springs above
+    spring_property: Optional[str] = None
 
     @property
     def xyz(self) -> Vec3:
@@ -212,6 +214,8 @@ class Frame:
     # elastic foundation along the member (CSI "frame springs", Winkler): stiffness per
     # unit length in local 1, 2, 3 (force / length / length), consistent element stiffness
     foundation: Vec3 = qlist("force_per_area", lambda: (0.0, 0.0, 0.0))
+    # (24 Dec 2026) Define > Spring Properties > Line Springs: at the joints of its mesh by tributary length
+    spring_property: Optional[str] = None
     # nonlinear analysis: distributed plasticity property and / or concentrated hinges
     nonlinear: Optional[str] = None
     hinges: list = field(default_factory=list)  # FrameHingeAssignment
@@ -271,6 +275,8 @@ class Area:
     # area spring (e.g. soil subgrade modulus, SAFE / ETABS "area springs") normal to the
     # area, force per length^3; distributed to the mesh nodes by tributary area
     spring: float = q("weight_per_volume", 0.0)
+    # (24 Dec 2026) Define > Spring Properties > Area Springs: at the joints of its mesh by tributary area
+    spring_property: Optional[str] = None
     pier: Optional[str] = None
     spandrel: Optional[str] = None
     loads: List[AreaLoad] = field(default_factory=list)

@@ -185,26 +185,51 @@ class FrameFormulation:
             Kb[np.ix_(_PLANE13, _PLANE13)] += S @ K13 @ S
         # elastic foundation (Winkler, CSI frame springs): consistent stiffness on the
         # flexible span, k * integral(N^T N) with the element's own shape functions
-        kf = getattr(el, "foundation", None)
-        if kf is not None and np.any(kf):
-            xg, wg = np.polynomial.legendre.leggauss(8)
-            xi = 0.5 * (xg + 1.0)
-            wts = 0.5 * wg * Lf
-            if kf[0]:
-                Na = np.stack([1 - xi, xi], axis=-1)
-                K[np.ix_([0, 6], [0, 6])] += kf[0] * (Na.T * wts) @ Na * (L / Lf)
-            for plane, kk, phi, sign in ((_PLANE12, kf[1], k.phi2, None), (_PLANE13, kf[2], k.phi3, _SIGN13)):
-                if kk:
-                    N, _ = _bending_shapes(xi, Lf, phi)
-                    Kw = kk * (N.T * wts) @ N
-                    if sign is not None:
-                        S = np.diag(sign)
-                        Kw = S @ Kw @ S
-                    Kb[np.ix_(plane, plane)] += Kw
+        self._add_foundation(K, Kb)
         if el.rigid_i or el.rigid_j:
             Kb = k.T_rigid.T @ Kb @ k.T_rigid
         self._k_local_full = K + Kb
         return self._k_local_full
+
+    def _add_foundation(self, K: np.ndarray, Kb: np.ndarray) -> bool:
+        """The elastic foundation's stiffness into ``K`` (axial, element ends) and ``Kb`` (bending, the faces of the
+        rigid zones); False without one.  (The soil under a rigid zone moves with the joint: mesh.mesher puts it there.)"""
+        kf = getattr(self.el, "foundation", None)
+        if kf is None or not np.any(kf):
+            return False
+        k = self.kin
+        xg, wg = np.polynomial.legendre.leggauss(8)
+        xi = 0.5 * (xg + 1.0)
+        wts = 0.5 * wg * k.Lf
+        if kf[0]:
+            Na = np.stack([1 - xi, xi], axis=-1)
+            K[np.ix_([0, 6], [0, 6])] += kf[0] * (Na.T * wts) @ Na * (k.L / k.Lf)
+        for plane, kk, phi, sign in ((_PLANE12, kf[1], k.phi2, None), (_PLANE13, kf[2], k.phi3, _SIGN13)):
+            if kk:
+                N, _ = _bending_shapes(xi, k.Lf, phi)
+                Kw = kk * (N.T * wts) @ N
+                if sign is not None:
+                    S = np.diag(sign)
+                    Kw = S @ Kw @ S
+                Kb[np.ix_(plane, plane)] += Kw
+        return True
+
+    def foundation_stiffness_global(self) -> Optional[np.ndarray]:
+        """The elastic foundation's stiffness alone at the element's joints (12 x 12 global), None without one: for a
+        member whose own element (hinges, fibers, limits) does not hold it."""
+        K, Kb = np.zeros((12, 12)), np.zeros((12, 12))
+        if not self._add_foundation(K, Kb):
+            return None
+        k = self.kin
+        if self.el.rigid_i or self.el.rigid_j:
+            Kb = k.T_rigid.T @ Kb @ k.T_rigid
+        A = k.R12 @ k.T_off
+        return A.T @ (K + Kb) @ A
+
+    def local_end_forces(self, p_global: np.ndarray) -> np.ndarray:
+        """Forces at the element's joints (12, global) as forces at its ends in its local axes."""
+        k = self.kin
+        return np.linalg.solve((k.R12 @ k.T_off).T, np.asarray(p_global, float))
 
     def _releases(self) -> Tuple[np.ndarray, np.ndarray]:
         """Indices of released DOFs (in the 12-vector) and their partial

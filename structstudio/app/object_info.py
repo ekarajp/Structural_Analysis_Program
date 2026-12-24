@@ -597,14 +597,16 @@ class JointInfoDialog(ObjectInfoDialog):
             ku, kr = m.units.shown("translational_stiffness"), m.units.shown("rotational_stiffness")
             self._row_edit(sf, f"Springs UX, UY, UZ  [{ku}]", "springs", p.springs, "vec")
             self._row_edit(sf, f"Springs RX, RY, RZ  [{kr}]", "rotational_springs", p.rotational_springs, "vec")
-            sg = QtWidgets.QGroupBox("Spring support (elastic)")
+            sg = QtWidgets.QGroupBox("Spring values given on the joint")
             sg.setLayout(sf)
             al.addWidget(sg)
         af = QtWidgets.QFormLayout()
+        self._row_edit(af, "Point spring", "spring_property", p.spring_property or "None", "choice",
+                       ["None"] + list(m.point_spring_properties))
         self._row_edit(af, "Diaphragm", "diaphragm", p.diaphragm, "choice", ["(none)"] + list(m.diaphragms))
         self._row_edit(af, f"Additional mass  [{m.units.shown('mass')}]", "mass", p.mass, "vec")
         self._row_edit(af, "Panel zone", "panel_zone", p.panel_zone, "text")
-        grp2 = QtWidgets.QGroupBox("Diaphragm, mass")
+        grp2 = QtWidgets.QGroupBox("Spring, diaphragm, mass")
         grp2.setLayout(af)
         al.addWidget(grp2)
         al.addStretch(1)
@@ -627,6 +629,8 @@ class JointInfoDialog(ObjectInfoDialog):
             return
         for k, v in changes.items():
             if k == "diaphragm" and v == "(none)":
+                v = None
+            if k == "spring_property" and v == "None":
                 v = None
             if k in ("springs", "rotational_springs", "mass") and v is not None:
                 v = tuple(float(x) for x in v)
@@ -712,11 +716,14 @@ class FrameInfoDialog(ObjectInfoDialog):
                 self._row_edit(f, "Tension limit", "tension_limit", fr.tension_limit, item="force")
                 self._row_edit(f, "Compression limit", "compression_limit", fr.compression_limit, item="force")
             if t == "Beam":
-                self._row_edit(f, f"Frame springs k1, k2, k3 ({m.units.shown('force_per_area')})", "foundation",
-                               fr.foundation, "vec")
+                if any(fr.foundation):
+                    self._row_edit(f, f"Line springs given on the frame k1, k2, k3 ({m.units.shown('force_per_area')})",
+                                   "foundation", fr.foundation, "vec")
                 self._row_edit(f, "Spandrel", "spandrel", fr.spandrel, "text")
             if t == "Column":
                 self._row_edit(f, "Pier", "pier", fr.pier, "text")
+            self._row_edit(f, "Line spring", "spring_property", fr.spring_property or "None", "choice",
+                           ["None"] + list(m.line_spring_properties))
             mods = fr.modifiers
             f.addRow("Property modifiers", QtWidgets.QLabel("none" if mods is None else str(mods)))
         self._row_edit(f, "Group", "group", fr.group, "text")
@@ -777,6 +784,8 @@ class FrameInfoDialog(ObjectInfoDialog):
         for k, v in changes.items():
             if k in ("min_stations", "cardinal_point") and v is not None:
                 v = int(v)
+            if k == "spring_property" and v == "None":
+                v = None
             setattr(fr, k, v)
 
 
@@ -864,7 +873,10 @@ class AreaInfoDialog(ObjectInfoDialog):
         self._row_edit(f, "Auto mesh", "auto_mesh", ar.auto_mesh, "bool")
         self._row_edit(f, "Max mesh size", "max_mesh_size", ar.max_mesh_size, item="coordinates")
         self._row_edit(f, "Fine mesh", "fine_mesh", bool(getattr(ar, "fine_mesh", False)), "bool")
-        self._row_edit(f, f"Area spring ({m.units.shown('weight_per_volume')})", "spring", ar.spring)
+        self._row_edit(f, "Area spring", "spring_property", ar.spring_property or "None", "choice",
+                       ["None"] + list(m.area_spring_properties))
+        if ar.spring:
+            self._row_edit(f, f"Area spring given on the shell ({m.units.shown('weight_per_volume')})", "spring", ar.spring)
         self._row_edit(f, "Pier", "pier", ar.pier, "text")
         self._row_edit(f, "Spandrel", "spandrel", ar.spandrel, "text")
         f.addRow("Property modifiers", QtWidgets.QLabel("none" if ar.modifiers is None else str(ar.modifiers)))
@@ -925,7 +937,7 @@ class AreaInfoDialog(ObjectInfoDialog):
         if ar is None:
             return
         for k, v in changes.items():
-            if k in ("section", "diaphragm") and v == "(none)":
+            if (k in ("section", "diaphragm") and v == "(none)") or (k == "spring_property" and v == "None"):
                 v = None
             setattr(ar, k, v)
 

@@ -363,6 +363,9 @@ def supports_of(model, story: str, floor: Optional[Floor] = None, areas: Optiona
         if abs(p.z - z) > tol or not floor.inside((p.x, p.y)):
             continue
         support = bool(p.restraints[2]) or (p.springs[2] > 0)
+        if not support and p.spring_property in model.point_spring_properties:
+            from ..model.springs import spring_directions
+            support = spring_directions(model, p.spring_property)[2]
         if not support:
             for fn in adj.get(p.name, []):
                 f = model.frames[fn]
@@ -729,6 +732,8 @@ def story_signature(model, story: str):
         p = pts[n]
         if any(p.restraints) or any(p.springs):
             sig.append(("J", r(p.x), r(p.y), tuple(p.restraints), tuple(p.springs)))
+        if p.spring_property in model.point_spring_properties:
+            sig.append(("P", r(p.x), r(p.y), repr(model.point_spring_properties[p.spring_property])))
     for f in model.frames.values():
         if f.point_i in at or f.point_j in at:
             a, b = pts[f.point_i], pts[f.point_j]

@@ -61,6 +61,7 @@ _QUANTITY_EXPONENTS = {
     "translational_stiffness": (1, -1),
     "rotational_stiffness": (1, 1),
     "acceleration": (0, 1),
+    "velocity": (0, 1),  # length / s
     "dimensionless": (0, 0),
     "flexural_rigidity": (1, 2),  # EI, GJ (force*length^2)
     "inverse_length": (0, -1),  # tendon wobble coefficient, curvature
@@ -131,6 +132,8 @@ class UnitSystem:
             if quantity == "per_temperature":
                 return f"1/{t}"
             return t if not le else f"{t}/{self.length}"
+        if quantity == "velocity":
+            return f"{self.length}/s"
         parts = []
         if fe:
             parts.append(self.force if fe == 1 else f"{self.force}^{fe}")

@@ -15,10 +15,13 @@ from typing import Iterable, List, Tuple
 from .base import ModelError
 
 RENAMABLE = ("materials", "shell_sections", "load_patterns", "load_cases", "load_combinations", "diaphragms",
-             "groups")
+             "groups", "point_spring_properties", "line_spring_properties", "area_spring_properties", "link_properties",
+             "soil_profiles")
 WORDS = {"materials": "material", "shell_sections": "slab / wall section", "load_patterns": "load pattern",
          "load_cases": "load case", "load_combinations": "load combination", "diaphragms": "diaphragm",
-         "groups": "group"}
+         "groups": "group", "point_spring_properties": "point spring property",
+         "line_spring_properties": "line spring property", "area_spring_properties": "area spring property",
+         "link_properties": "link property", "soil_profiles": "soil profile"}
 
 # kind -> {class name: its fields that hold such a name (a str, or a list / dict keyed by names)}
 # ("*": the field whatever the class)
@@ -39,6 +42,12 @@ FIELDS = {
                           "DesignPreferences": ("deck_combos",)},
     "diaphragms": {"Point": ("diaphragm",), "Area": ("diaphragm",)},
     "groups": {"*": ("group",)},
+    "point_spring_properties": {"Point": ("spring_property",)},
+    "line_spring_properties": {"Frame": ("spring_property",)},
+    "area_spring_properties": {"Area": ("spring_property",)},
+    "link_properties": {"SpringLink": ("link",), "LineSpringProperty": ("link",), "AreaSpringProperty": ("link",),
+                        "LinkObject": ("property",)},
+    "soil_profiles": {},
 }
 
 
@@ -108,7 +117,9 @@ def _owners(model, kind: str) -> List:
     defs = [m.frame_sections, m.shell_sections, getattr(m, "tendons", {}), m.mass_sources, m.load_cases,
             m.load_combinations, m.design, getattr(m, "hinge_properties", {})]
     objs = [m.points, m.frames, m.areas, m.panel_loads]
-    return {"load_cases": defs, "load_combinations": defs}.get(kind, defs + objs)
+    springs = [m.point_spring_properties, m.line_spring_properties, m.area_spring_properties, m.links]
+    return {"load_cases": defs, "load_combinations": defs, "link_properties": springs, "soil_profiles": []}.get(
+        kind, defs + objs)
 
 
 def check_name(model, kind: str, old: str, new: str) -> str:

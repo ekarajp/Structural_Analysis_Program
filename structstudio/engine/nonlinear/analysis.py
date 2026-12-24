@@ -133,6 +133,9 @@ class _Factor:
         return x
 
 
+ROUND_OFF = 1e-12  # (of the load of the step: the digits a number has, not a tolerance)
+
+
 def _held_solve(K, P, c, rhs, g: float):
     """(24 Dec 2026, Codex D2) The correction (du, dlam) at a held displacement from both conditions at once,
 
@@ -326,9 +329,13 @@ class StaticAnalysis:
             need_k = algorithm in ("Newton", "NewtonLineSearch") or fac0 is None
             R, K, _ = dom.resisting(u, tangent=need_k)
             r = self._F - R
-            if du is not None:
+            if du is None:
+                start = _norm(r)  # (the load of this step)
+            else:
                 ok, _ = self.test.check(du, r, ref_f + _norm(R), _norm(u - u0) + 1e-300)
-                if ok:
+                # (24 Dec 2026) a step that ends with no load at all (loaded, then taken off exactly): there is nothing left
+                # to measure the unbalance against but round-off - zero to the digits of the load just taken off is balance
+                if ok or _norm(r) <= ROUND_OFF * start:
                     dom.u = u
                     self.lam = lam
                     return it

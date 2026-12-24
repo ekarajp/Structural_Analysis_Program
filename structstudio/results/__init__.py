@@ -20,6 +20,8 @@ from ..model.loads import LoadCombination, combo_kind
 DOF_LABELS = ("Ux", "Uy", "Uz", "Rx", "Ry", "Rz")
 REACTION_LABELS = ("FX", "FY", "FZ", "MX", "MY", "MZ")
 FORCE_LABELS = ("P", "V2", "V3", "T", "M2", "M3")
+SPRING_FORCE_LABELS = ("F1", "F2", "F3", "M1", "M2", "M3")  # (in the springs' own axes)
+SPRING_MOVE_LABELS = ("U1", "U2", "U3", "R1", "R2", "R3")
 
 
 def _exact_end(r: CaseResult, eid: int):
@@ -1978,6 +1980,207 @@ class Results:
         st0 = self.frame_forces(frame, combo.items[0].name)
         return FrameStationForces(frame, name, st0.station, env.max, env.min if self.two_valued(name) else None)
 
+    # ----------------------------------------------------------- springs (24 Dec 2026)
+    def _spring_rows(self):
+        from ..engine.springs import SpringRows
+        rows = getattr(self, "_springs", None)
+        if rows is None or rows.am is not self.am:
+            rows = self._springs = SpringRows(self.am, self.engine.asm if self.engine is not None else None)
+        return rows
+
+    def _spring_state(self, r, step: Optional[int] = None):
+        """(deformations, forces) (n, 6), SI, local, of a case that has one state - its last one, or a saved ``step`` of
+        a nonlinear static case."""
+        rows = self._spring_rows()
+        h = r.history if isinstance(r.history, dict) else {}
+        u, mem = r.displacements, h.get("spring_memory")
+        if step is not None:
+            disp, steps = h.get("displacements"), h.get("steps") or []
+            if h.get("kind") != "NonlinearStatic" or disp is None or not -len(disp) <= step < len(disp):
+                raise ModelError("NOT_AVAILABLE", f"Case {r.case!r} has no saved step {step}")
+            u, mem = disp[step], steps[step].get("spring_memory") if len(steps) == len(disp) else None
+        if bool(r.diagnostics.get("nonlinear")) and r.type != "LinearTimeHistory":
+            return rows.deformations(u), rows.laws(u, mem)  # (no ground displacements in these cases: refused)
+        ground = rows.ground_of(self._case_loads(r.case))
+        return rows.deformations(u, ground), rows.linear(u, ground)
+
+    def _case_loads(self, case: str) -> Dict[str, float]:
+        """{load pattern: factor} of a static case."""
+        loads = getattr(self.model.load_cases.get(case), "loads", None)
+        return loads if isinstance(loads, dict) else {}
+
+    def spring_state(self, case: str, step: Optional[int] = None) -> Tuple[Envelope, Envelope]:
+        """Deformation and force (n, 6), SI, in the springs' own axes, of every spring at every joint, for a case, a
+        saved step of it or a combination: force > 0 pulls the object back from its + movement (the reaction is -force).
+        A nonlinear case has the springs' own laws; a linear one, a spectrum or a mode has one-way springs acting both
+        ways."""
+        rows = self._spring_rows()
+        if step is not None:
+            D, F = self._spring_state(self._case(case), step)
+            return Envelope.single(D), Envelope.single(F)
+
+        def of(which):
+            def value_of_u(u):
+                return (rows.deformations(u) if which == "d" else rows.linear(u))
+
+            def of_history(r):
+                env = self._th_env(r) or {}
+                a = env.get(f"spring_{which}_max")
+                return None if a is None else Envelope(a, env[f"spring_{which}_min"])
+            return self._signed_envelope(case, value_of_u, lambda r: self._spring_state(r)[0 if which == "d" else 1],
+                                         of_history)
+        return of("d"), of("f")
+
+    def _nonlinear_springs_in(self, case: str) -> bool:
+        """The case (every item of the combination) took one-way springs by their laws."""
+        if case in self.model.load_combinations:
+            return all(self._nonlinear_springs_in(it.name) for it in self.model.load_combinations[case].items)
+        r = self._case(case)
+        return bool(r.diagnostics.get("nonlinear")) and r.type != "LinearTimeHistory"
+
+    def spring_forces(self, case: str, step: Optional[int] = None) -> List[dict]:
+        """Table "Spring forces": every spring at every joint, model units, the springs' own axes (a joint's: global, or
+        the joint's or link's) - F1 ... M3 the force of the ground on the object (a reaction), U1 ... R3 the movement of
+        the object from the ground; a line: Line force = force / tributary Length, across it (the stiffer of local 2 and
+        3); a shell: Pressure = F3 / tributary Area; State: of the one-way directions.  "-": the spring has no such value."""
+        rows = self._spring_rows()
+        if not rows.n:
+            return []
+        d, f = self.spring_state(case, step)
+        two = self.two_valued(case) and step is None
+        U = self.U
+        fd = np.array([1.0 / U.factor("length")] * 3 + [1.0] * 3)
+        ff = self._force_factor()
+        dmax, dmin = d.max * fd, d.min * fd
+        Fmax, Fmin = 0.0 - f.min * ff, 0.0 - f.max * ff  # (on the object)
+        fixed = self._fixed_link_forces(case, rows, f, step) if any(s.fixed for s in rows.supports) else None
+        if fixed is not None:
+            Fmax, Fmin = Fmax + fixed[0] * ff, Fmin + fixed[1] * ff
+        nl = self._nonlinear_springs_in(case)
+        top = float(max(np.abs(f.max).max(), np.abs(f.min).max(), 1e-300))
+        q = {"Point": None, "Line": ("Line force", "force_per_length", "Length", "length"),
+             "Area": ("Pressure", "force_per_area", "Area", "area")}
+        kinds = {s.kind for s, _sl in rows.parts()}
+        none = {c: "-" for k in ("Line", "Area") if k in kinds
+                for c in ([q[k][0], q[k][0] + "Min"] if two else [q[k][0]]) + [q[k][2]]}
+        out = []
+        for s, sl in rows.parts():
+            p_axis = 2 if s.kind == "Area" else max((1, 2), key=lambda a: s.linear_unit()[a, a])
+            for i in range(sl.start, sl.stop):
+                node = self.am.nodes[rows.node[i]]
+                head = {"Type": s.kind, "Object": s.object, "Property": s.prop or "(own values)", "Spring": s.item,
+                        "Joint": node.point or f"mesh {node.id}", "OutputCase": case}
+                if step is not None:
+                    head["Step"] = step + 1 if step >= 0 else step
+                row = envelope_row(head, SPRING_FORCE_LABELS + SPRING_MOVE_LABELS, np.concatenate([Fmax[i], dmax[i]]),
+                                   np.concatenate([Fmin[i], dmin[i]]), two)
+                row.update(none)
+                t = rows.trib[i]
+                if q[s.kind] and t > 0:
+                    col, unit, share, per = q[s.kind]
+                    k = U.factor("force") / U.factor(unit) / t
+                    row[col] = float(Fmax[i, p_axis] * k)
+                    if two:
+                        row[col + "Min"] = float(Fmin[i, p_axis] * k)
+                    row[share] = float(t / U.factor(per))
+                row["X"], row["Y"], row["Z"] = (float(v) / U.factor("length") for v in node.xyz)
+                row["State"] = self._spring_words(s, d, f, i, i - sl.start, nl, two, top)
+                out.append(row)
+        return out
+
+    @staticmethod
+    def _spring_words(s, d, f, i: int, k: int, nl: bool, two: bool, top: float) -> str:
+        """In contact / Open of the one-way directions; what a linear case did with them."""
+        said = []
+        for a, sign in sorted(s.ways.items()):
+            tag = f"{a + 1}: " if len(s.ways) > 1 else ""
+            if nl:
+                corner = float(s.laws[a].d[1])
+                hi, lo = d.max[i, a], d.min[i, a]
+                opens, closes = (hi > corner, lo < corner) if sign < 0 else (lo < corner, hi > corner)
+                word = "In contact and open" if opens and closes else "Open" if opens else "In contact"
+            else:
+                worst = min(sign * f.max[i, a], sign * f.min[i, a])
+                word = ("Pulled (linear case)" if sign < 0 else "Pushed (linear case)") if worst < -1e-9 * top else "In contact"
+            said.append(tag + word)
+        if s.fixed:
+            said.append("Fixed: " + " ".join(("U1", "U2", "U3", "R1", "R2", "R3")[a] for a in s.fixed))
+        return "; ".join(said) or "-"
+
+    def _fixed_link_forces(self, case, rows, f, step):
+        """(max, min) (n, 6) SI: the force of the ground in the fixed directions of links - the joint's reaction less
+        the springs of the joint (shared equally where two springs fix one joint)."""
+        mx, mn = np.zeros((rows.n, 6)), np.zeros((rows.n, 6))
+        if step is not None:  # (the reactions of a step within a case are not kept: not known, not 0)
+            for s, sl in rows.parts():
+                for d in s.fixed:
+                    mx[sl, d] = mn[sl, d] = np.nan
+            return mx, mn
+        env, ff = self.reaction_envelope(case), self._force_factor()
+        owners: Dict[int, int] = {}
+        for s, sl in rows.parts():
+            if s.fixed:
+                for n in rows.node[sl]:
+                    owners[int(n)] = owners.get(int(n), 0) + 1
+        G = [(rows.B.T @ v.reshape(-1)).reshape(-1, 6) for v in (f.max, f.min)]  # (force on the springs, global)
+        for s, sl in rows.parts():
+            if not s.fixed:
+                continue
+            for k, i in enumerate(range(sl.start, sl.stop)):
+                n = int(rows.node[i])
+                e = env.get(n)
+                if e is None:
+                    continue
+                T = np.zeros((6, 6))
+                T[:3, :3] = T[3:, 3:] = s.axes
+                a, b = T @ (e.max / ff + G[0][n]), T @ (e.min / ff + G[1][n])
+                for d in s.fixed:
+                    mx[i, d], mn[i, d] = max(a[d], b[d]) / owners[n], min(a[d], b[d]) / owners[n]
+        return mx, mn
+
+    def spring_totals(self, case: str, step: Optional[int] = None) -> List[dict]:
+        """Table "Spring totals": the resultant of each object's springs on the structure in the global axes, moments
+        about the global origin, model units; its largest line force / pressure (with its sign) and how many of its one-way
+        joints are open."""
+        rows = self._spring_rows()
+        if not rows.n:
+            return []
+        groups: Dict[tuple, list] = {}
+        for s, sl in rows.parts():
+            groups.setdefault((s.kind, s.object), []).append((s, sl))
+        keys = rows.objects()
+        masks = [np.concatenate([np.arange(sl.start, sl.stop) for _s, sl in groups[k]]) for k in keys]
+        if step is not None:
+            T = Envelope.single(rows.totals(self._spring_state(self._case(case), step)[1]))
+        else:
+            def of_history(r):
+                env = self._th_env(r) or {}
+                return None if "spring_t_max" not in env else Envelope(env["spring_t_max"], env["spring_t_min"])
+            T = self._signed_envelope(case, lambda u: rows.totals(rows.linear(u)),
+                                      lambda r: rows.totals(self._spring_state(r)[1]), of_history)
+        two = self.two_valued(case) and step is None
+        if any(s.fixed for s in rows.supports):  # (two-valued: the extremes of the joints added up)
+            mx, mn = self._fixed_link_forces(case, rows, self.spring_state(case, step)[1], step)
+            a, b = rows.totals(-mx), rows.totals(-mn)
+            T = Envelope(T.max + np.maximum(a, b), T.min + np.minimum(a, b))
+        ff = self._force_factor()
+        table = self.spring_forces(case, step)
+        out = []
+        for j, (kind, obj) in enumerate(keys):
+            head = {"Type": kind, "Object": obj, "Property": ", ".join(dict.fromkeys(
+                s.prop or "(own values)" for s, _ in groups[(kind, obj)])), "OutputCase": case}
+            row = envelope_row(head, REACTION_LABELS, T.max[j] * ff, T.min[j] * ff, two)
+            mine = [table[i] for i in masks[j]]
+            for col in ("Line force", "Pressure"):
+                if col in table[0]:
+                    ps = [v for x in mine for v in (x[col], x.get(col + "Min")) if isinstance(v, float)]
+                    row[col] = float(max(ps, key=abs)) if ps else "-"
+            ways = [i for s, sl in groups[(kind, obj)] if s.ways for i in range(sl.start, sl.stop)]
+            row["Joints"] = len(set(rows.node[masks[j]].tolist()))
+            row["Open"] = sum("Open" in table[i]["State"] or "open" in table[i]["State"] for i in ways) if ways else "-"
+            out.append(row)
+        return out
+
     # ----------------------------------------------------------- tables
     # Every result table of the program, with the columns that hold results: ``values`` are
     # linear in the response (a combination combines them; a two-valued case has a
@@ -1995,6 +2198,9 @@ class Results:
         "Story drifts": {"keys": ("Story", "Tower", "Direction"), "values": (), "magnitude": ("Drift",)},
         "Story shears": {"keys": ("Story", "Tower"), "values": ("VX", "VY", "P")},
         "Base reactions": {"keys": ("Case",), "values": REACTION_LABELS, "steps": True},
+        "Spring forces": {"keys": ("Type", "Object", "Spring", "Joint"), "values": SPRING_FORCE_LABELS + SPRING_MOVE_LABELS,
+                          "springs": True},
+        "Spring totals": {"keys": ("Type", "Object"), "values": REACTION_LABELS, "springs": True},
     }
 
     def table(self, kind: str, case: str, frame: Optional[str] = None):
@@ -2019,6 +2225,10 @@ class Results:
             return self.story_drifts(case)
         if kind == "Story shears":
             return self.story_shears(case)
+        if kind == "Spring forces":
+            return self.spring_forces(case)
+        if kind == "Spring totals":
+            return self.spring_totals(case)
         return self.base_reaction_rows(case)
 
     # ---------------------------------------------------------- export
@@ -2032,6 +2242,7 @@ class Results:
         names = list(cases) if cases else list(self.cases)
         out = {"units": f"{self.U.force}-{self.U.length}",
                "contents": {"cases": "joint_displacements, joint_reactions, base_reaction, frame_forces"
+                                     + (", spring_forces, spring_totals" if self.am.supports else "")
                                      + (", shell_forces" if shells else "") + ", modal tables (modal cases)",
                             "combinations": bool(combinations), "shell_forces": bool(shells),
                             "base_reaction": "FX FY FZ MX MY MZ about the global origin; max and min"},
@@ -2047,6 +2258,12 @@ class Results:
                     entry[key] = fn()
                 except Exception as exc:  # (a result this case does not have)
                     entry.setdefault("not_available", {})[key] = str(exc)
+            if self.am.supports and kind != "Modal":
+                for key, fn in (("spring_forces", self.spring_forces), ("spring_totals", self.spring_totals)):
+                    try:
+                        entry[key] = fn(n)
+                    except Exception as exc:
+                        entry.setdefault("not_available", {})[key] = str(exc)
             return entry
 
         for n in names:

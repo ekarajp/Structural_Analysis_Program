@@ -47,7 +47,7 @@ def _used_outside(m: Model, exclude_areas: Set[str]) -> Set[str]:
         # a merged edge was taken out of the shell with its rotational spring left on it -
         # a support of nothing)
         if any(p.restraints) or p.loads or any(p.springs) or any(p.mass) or any(p.rotational_springs) \
-                or any(p.rotational_mass) or p.ground_displacements:
+                or any(p.rotational_mass) or p.ground_displacements or p.spring_property:
             used.add(n)
     return used
 
@@ -63,7 +63,7 @@ def _panels_of(m: Model, area: str):
 
 # ------------------------------------------------------------- Merge Shells
 _SHAPE_FIELDS = ("name", "points", "label", "story", "mesh_divisions", "edge_releases")
-_FIELD_WORDS = {"spring": "area spring", "loads": "loads", "diaphragm": "diaphragm", "modifiers": "modifiers",
+_FIELD_WORDS = {"spring": "area spring", "spring_property": "area spring property", "loads": "loads", "diaphragm": "diaphragm", "modifiers": "modifiers",
                 "lateral_modifiers": "lateral modifiers", "mass_per_area": "added mass", "angle": "local axes",
                 "pier": "pier", "spandrel": "spandrel", "max_mesh_size": "mesh size", "fine_mesh": "fine mesh",
                 "auto_mesh": "auto mesh", "mesh_type": "mesh type"}
@@ -115,6 +115,10 @@ def _merge_differences(m, a: str, b: str, flip: bool = False) -> List[str]:
             if fl.name in ("spring", "mass_per_area", "max_mesh_size") and va is not None and vb is not None:
                 word += f" ({va:g} / {vb:g})"
             out.append(word)
+    sp = m.area_spring_properties.get(A.spring_property or "")
+    if flip and A.spring_property and A.spring_property == B.spring_property and sp is not None \
+            and (sp.link or sp.nonlinear3 != "None"):
+        out.append("area spring (it faces the other way: the spring would act on its other side)")
     if sorted(_panel_key(p) for p in m.panel_loads.values() if p.area == a) != \
             sorted(_panel_key(p, flip) for p in m.panel_loads.values() if p.area == b):
         out.append("area loads" + (" (it faces the other way: its loads normal to it act the other way)"

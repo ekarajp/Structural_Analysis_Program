@@ -20,6 +20,7 @@ import numpy as np
 from . import area_mesh as am_
 from . import openings as opn
 from . import polygon2d as pg
+from . import supports as SP
 
 from ..model import Model, ModelError
 from ..model.loads import LoadPattern, MassSource
@@ -231,6 +232,11 @@ class Mesher:
                 self._diaphragm_nodes.setdefault((p.diaphragm, p.story, round(node.xyz[2] / self.tol)), set()).add(nid)
             if p.local_axes is not None and any(p.local_axes):
                 node.local_axes = joint_axes(*p.local_axes)
+            if any(p.springs) or any(p.rotational_springs):  # (for the results: in the joint already)
+                k6 = np.concatenate([np.array(p.springs, float) * self.U.factor("translational_stiffness"),
+                                     np.array(p.rotational_springs, float) * self.U.factor("rotational_stiffness")])
+                am.supports.append(SP.SpringSupport("Point", p.name, "", "Stiffness", np.eye(3) if node.local_axes is None
+                                                    else node.local_axes, np.array([nid]), np.ones(1), K=np.diag(k6)))
             for gd in p.ground_displacements:
                 vec = np.concatenate([np.array(gd.translations, float) * self.U.factor("length"),
                                       np.array(gd.rotations, float)])
@@ -315,6 +321,7 @@ class Mesher:
 
         # 4a. line springs -> nodal springs by tributary length along the line
         self._apply_line_springs()
+        self._apply_spring_properties()
         # 4a'. floors resting on walls: their loads on the walls' top edges -> nodal loads
         self._apply_wall_top_loads()
 
@@ -323,7 +330,13 @@ class Mesher:
             base_z = min(am.story_elevations.values())
             for node in am.nodes:
                 if node.point is None and node.id not in self._internal_nodes and abs(node.xyz[2] - base_z) <= self.tol:
+                    if node.has_springs():  # (24 Dec 2026: held solid, a mat / grade beam at the base had no soil under it)
+                        self._base_on_springs = getattr(self, "_base_on_springs", 0) + 1
+                        continue
                     node.restraints[:] = True
+            if getattr(self, "_base_on_springs", 0):
+                am.info.append(f"{self._base_on_springs} mesh joint(s) at the base level rest on springs: not restrained "
+                               "automatically")
 
         # several towers: the tower of every node (from its point / the objects of its
         # elements) and the story of generated nodes at a level of their own tower
@@ -347,7 +360,7 @@ class Mesher:
                         continue
                     for node in am.nodes:
                         if node.point is None and node.tower == t and node.id not in self._internal_nodes \
-                                and abs(node.xyz[2] - zt) <= self.tol:
+                                and abs(node.xyz[2] - zt) <= self.tol and not node.has_springs():
                             node.restraints[:] = True
 
         # 4c. generated nodes at a story level join the diaphragm defined at that level
@@ -399,6 +412,12 @@ class Mesher:
             ts = sorted(hits)
             k = np.array(ls.stiffness, float) * kf
             kr = float(ls.rotational) * rf
+            share = [0.5 * L * ((t - ts[i - 1] if i else 0.0) + (ts[i + 1] - t if i + 1 < len(ts) else 0.0))
+                     for i, t in enumerate(ts)]
+            K6 = np.zeros((6, 6))
+            K6[:3, :3], K6[3:, 3:] = np.diag(k), kr * np.outer(e, e)
+            am.supports.append(SP.SpringSupport("Line", ls.name, "", "Line spring", np.eye(3),
+                                                np.array([hits[t] for t in ts]), np.array(share), K=K6))
             for idx, t in enumerate(ts):
                 lo = ts[idx - 1] if idx > 0 else t
                 hi = ts[idx + 1] if idx + 1 < len(ts) else t
@@ -408,6 +427,69 @@ class Mesher:
                 node.add_global_spring(np.diag(k * trib))
                 if kr:
                     node.add_global_spring(kr * trib * np.outer(e, e), 3)
+
+    def _spring_line(self, f: Frame):
+        """The joints of a frame's mesh, their tributary lengths (m), the arms from them to its axis and its local
+        axes: of its elements, or - a null line - of the joints on the line."""
+        am = self.am
+        elems = [am.frames[e] for e in am.object_to_frames.get(f.name, [])]
+        if elems:
+            order = [elems[0].node_i] + [e.node_j for e in elems]
+            arms = [elems[0].offset_i] + [e.offset_j for e in elems]
+            X = [am.nodes[n].xyz + r for n, r in zip(order, arms)]
+            axes = elems[0].axes
+        else:
+            a, b = self._frame_geom[f.name]
+            hits = {0.0: am.point_to_node[f.point_i], 1.0: am.point_to_node[f.point_j]}
+            for node in am.nodes:
+                if not node.is_master:
+                    t = point_on_segment(node.xyz, a, b, self.tol)
+                    if t is not None:
+                        hits.setdefault(round(t, 12), node.id)
+            order = [hits[t] for t in sorted(hits)]
+            X = [am.nodes[n].xyz for n in order]
+            arms = [np.zeros(3)] * len(order)
+            axes = frame_axes(a, b, f.angle)
+        seg = [float(np.linalg.norm(q - p)) for p, q in zip(X[:-1], X[1:])]
+        trib = 0.5 * (np.array([0.0] + seg) + np.array(seg + [0.0]))
+        A = np.array(arms, float)
+        return np.array(order, int), trib, (A if np.any(np.abs(A) > 1e-12) else None), axes
+
+    def _apply_spring_properties(self):
+        """Define > Spring Properties: the supports of the joints, frames and shells they are assigned to (the shells':
+        gathered as they were meshed), and the springs given on the objects themselves, for the results."""
+        m, am = self.model, self.am
+        todo = []
+        for p in m.points.values():
+            if p.spring_property:
+                todo += SP.point_supports(m, p, am.point_to_node[p.name])
+        for f in m.frames.values():
+            own = any(f.foundation) and am.object_to_frames.get(f.name)
+            if not (f.spring_property or own):
+                continue
+            nodes, trib, arms, axes = self._spring_line(f)
+            if own:  # (in the elements: consistent with their deflected shape; the results tell them at the joints)
+                s = SP.SpringSupport("Line", f.name, "", "Frame springs", axes, nodes, trib, arms=arms, lumped=False,
+                                     K=np.diag(list(np.array(f.foundation, float) * self.U.factor("force_per_area"))
+                                               + [0.0] * 3))
+                s.zones = SP.rigid_zone_springs(am, f.name, len(nodes))
+                am.supports.append(s)
+            if f.spring_property:
+                s = SP.line_support(m, f, axes, nodes, trib, arms)
+                todo.append(s)
+                if len(nodes) < 3 and np.any(s.linear_unit()):
+                    am.warnings.append(f"Frame {f.name}: its line spring acts at its two ends only (auto mesh is off or a null "
+                                       "line with no joints on it) - turn auto mesh on")
+        for own, a, axes, nodes, trib in self.__dict__.get("_area_springs", ()):
+            if own:
+                am.supports.append(SP.SpringSupport(
+                    "Area", a.name, "", "Subgrade modulus", axes, nodes, trib,
+                    K=np.diag([0.0, 0.0, a.spring * self.U.factor("weight_per_volume"), 0.0, 0.0, 0.0])))
+            else:
+                todo.append(SP.area_support(m, a, axes, nodes, trib))
+        for s in todo:
+            SP.put_on_joints(am, s, self.U)
+        am.supports += todo
 
     def _apply_wall_top_loads(self):
         """The loads a membrane floor / a load panel gives to the top edge of a wall
@@ -680,8 +762,8 @@ class Mesher:
         """A horizontal membrane floor on auto mesh (no element in a rigid diaphragm,
         coarse elsewhere - see _mesh_area)."""
         if not self.opts.membrane_coarse or a.type != "Floor" or not a.auto_mesh or a.max_mesh_size \
-                or getattr(a, "fine_mesh", False) or a.mesh_divisions is not None:
-            return False
+                or getattr(a, "fine_mesh", False) or a.mesh_divisions is not None or a.spring or a.spring_property:
+            return False  # (24 Dec 2026: with area springs it is meshed - without elements they were lost, unsaid)
         if a.name not in getattr(self, "_membrane_floors", ()):
             return False
         sec = self.model.shell_sections.get(a.section)
@@ -1107,6 +1189,14 @@ class Mesher:
             if keep[-1] != 1.0:
                 keep[-1] = 1.0
             params = keep
+        if f.spring_property and f.auto_mesh:  # (a line spring acts at the joints of the mesh: enough of them)
+            n = SP.line_pieces(self.model, f, L, (props["E"] * props["I33"], props["E"] * props["I22"]))
+            n = max(1, min(n, int(L / (4.0 * self.tol))))
+            for t0, t1 in list(zip(params[:-1], params[1:])):
+                k = int(math.ceil((t1 - t0) * n - 1e-6))
+                params += [t for t in (t0 + (t1 - t0) * i / k for i in range(1, k))
+                           if not (rigid_i and t <= zi + gap0) and not (rigid_j and t >= zj - gap0)]
+            params = sorted(params)
         hinge_cuts = self._hinge_cuts(f, params, a + off_i, b + off_j, end_off_i, end_off_j, rigid_i, rigid_j)
         params = sorted(params + hinge_cuts)
         if segments > 1 and len(params) - 1 < segments:
@@ -1893,6 +1983,17 @@ class Mesher:
                     el.loads.append(ShellLoad(ld.pattern, "force", np.asarray(direction, float) * value))
             self.am.shells.append(el)
             elem_ids.append(el.id)
+        if a.spring_property or a.spring:  # (kept until every joint is there: _apply_spring_properties)
+            share: Dict[int, float] = {}
+            for c in cells:
+                ids = tuple(int(nid_of[i]) for i in c)
+                if len(set(ids)) == 4:
+                    for nid, ta in zip(ids, quad_tributary_areas(np.array([P3[i] for i in c]))):
+                        share[nid] = share.get(nid, 0.0) + float(ta)
+            nodes, trib = np.array(list(share), int), np.array(list(share.values()), float)
+            for own in (True, False):
+                if a.spring if own else a.spring_property:
+                    self.__dict__.setdefault("_area_springs", []).append((own, a, axes, nodes, trib))
         # area springs -> nodal springs by tributary area (normal direction)
         if a.spring:
             # normal to the area: k A n n^T in global axes (the diagonal alone of a sloping
@@ -2302,7 +2403,7 @@ class Mesher:
             active |= {sp.point_i, sp.point_j}
         for n, pt in m.points.items():
             if pt.loads or any(pt.restraints or ()) or any(pt.springs or ()) or any(pt.rotational_springs or ()) \
-                    or any(pt.mass or ()) or pt.diaphragm or pt.ground_displacements:
+                    or any(pt.mass or ()) or pt.diaphragm or pt.ground_displacements or pt.spring_property:
                 active.add(n)
         self._active_points = active
         self._frame_slab_crossings()
@@ -2787,7 +2888,7 @@ class Mesher:
                     continue
                 pts.update((f.point_i, f.point_j))
             for name, p in m.points.items():
-                if any(p.restraints) or any(p.springs) or any(p.rotational_springs):
+                if any(p.restraints) or any(p.springs) or any(p.rotational_springs) or p.spring_property:
                     pts.add(name)
             X = self._support_xyz = (np.array([self._xyz(m.points[p]) for p in pts if p in m.points])
                                      if pts else np.zeros((0, 3)))
@@ -2982,7 +3083,7 @@ class Mesher:
                 nid = am.point_to_node.get(q)
                 p = self.model.points[q]
                 if nid is not None and nid not in used and not (p.loads or any(p.restraints) or any(p.springs)
-                                                                or any(p.mass)):
+                                                                or any(p.mass) or p.spring_property):
                     am.quiet_nodes.append(nid)
         used.update(n.id for n in am.nodes if n.point is not None)
         for key, nodes in self._diaphragm_nodes.items():

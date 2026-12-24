@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 from structstudio import analyze
 from structstudio.model import FIXED, FrameSection, Model, ModelError, ShellSection
+from structstudio.model.springs import AreaSpringProperty, LineSpringProperty, PointSpringProperty
 from structstudio.results import Results
 
 KINDS = ("LinearAdd", "Envelope", "Absolute", "SRSS", "Range")
@@ -45,7 +46,8 @@ CASES = ("DL", "LL", "WX", "S_pos", "S_neg", "S_nest", "RSX", "RSS", "TH")
 def building() -> Model:
     """Two stories, one bay each way, slabs (shells) on a rigid diaphragm, one stiff
     corner column (torsion); dead, live and wind patterns with joint, frame and area
-    loads; a response spectrum in two directions and a time history."""
+    loads; a response spectrum in two directions and a time history.  (24 Dec 2026) Springs on
+    a joint, a beam and a floor (the tables Spring forces / Spring totals)."""
     m = Model("combos", "kN m")
     m.add_material("C30", E=27e6, nu=0.2, weight_density=24)
     m.add_frame_section(FrameSection.rectangular("B", "C30", 0.5, 0.3))
@@ -64,6 +66,12 @@ def building() -> Model:
             m.add_frame(top[k], top[(k + 1) % 4], "B")
         m.add_area(top, "S", diaphragm="D1", name=f"F{story}")
         lower = top
+    m.point_spring_properties["PS"] = PointSpringProperty("PS", (900.0, 700.0, 4000.0), (50.0, 60.0, 70.0))
+    m.line_spring_properties["LS"] = LineSpringProperty("LS", (80.0, 600.0, 90.0), 10.0)
+    m.area_spring_properties["AS"] = AreaSpringProperty("AS", (30.0, 40.0, 500.0))
+    next(p for p in m.points.values() if p.z == 6).spring_property = "PS"
+    next(f for f in m.frames.values() if f.section == "B").spring_property = "LS"
+    m.areas["FL1"].spring_property = "AS"
     m.add_load_pattern("DL", "Dead", 1.0)
     m.add_load_pattern("LL", "Live", 0.0)
     m.add_load_pattern("WX", "Wind", 0.0)
@@ -409,7 +417,7 @@ def test_the_results_panel_lists_the_tables_of_the_results_and_every_value_has_i
     from structstudio.app.panels import _COLUMN_ITEMS, ResultsPanel
     shown = [t.split(" (")[0] for t in ResultsPanel.TABLES]
     assert sorted(shown) == sorted(Results.TABLES)
-    no_unit = {"Rx", "Ry", "Rz"}  # (radians)
+    no_unit = {"Rx", "Ry", "Rz", "R1", "R2", "R3"}  # (radians)
     for kind, spec in Results.TABLES.items():
         for v in spec["values"]:
             assert v in _COLUMN_ITEMS.get(kind, {}) or v in no_unit, (kind, v)
@@ -791,7 +799,7 @@ COVERED = {
     "story_drifts", "shell_forces", "shell_forces_table", "frame_forces", "frame_forces_at",
     "displacement_envelope", "reaction_envelope", "base_reaction_envelope", "shell_node_values",
     "point_displacement_at", "diaphragm_displacement", "shown_displacements", "displacement_trace",
-    "frame_trace", "shell_trace",
+    "frame_trace", "shell_trace", "spring_forces", "spring_totals",
 }
 EXEMPT = {
     "joint_displacement": "the maximum of displacement_envelope at a point",
@@ -810,6 +818,7 @@ EXEMPT = {
     "time_history_envelope": "a time history's own record",
     "time_history_frame_envelope": "a time history's own record", "story_drift_history": "a time history's own record",
     "shown_displacement_events": "the items' fields shown_displacements chooses between (test_qa1853_outputs)",
+    "spring_state": "the movements and forces spring_forces / spring_totals are made of (24 Dec 2026)",
     "modal": "a modal case", "modal_periods": "a modal case", "modal_participating_mass_ratios": "a modal case",
     "mode_shape": "a modal case", "participation_factors": "a modal case",
 }

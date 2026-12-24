@@ -387,7 +387,7 @@ def test_an_older_pushover_is_told_of_the_drops():
     import json
     for lose, told in ((True, True), (False, False)):
         d = json.loads(S.G._model(prop=S.G._brittle(lose, 1.0), dof="M3", axial=0.0, geometric="None", target=0.3).to_json())
-        assert d["schema_version"] == "2.21" and Model.from_dict(json.loads(json.dumps(d))).older_hinges == []
+        assert d["schema_version"] == "2.22" and Model.from_dict(json.loads(json.dumps(d))).older_hinges == []
         d["schema_version"] = "2.18"
         said = [x for x in Model.from_dict(d).older_hinges if "where it drops" in x]
         assert bool(said) == told and (not told or "PU" in said[0])

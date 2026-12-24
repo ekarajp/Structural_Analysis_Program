@@ -43,7 +43,7 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
                                              hint="Check the name (Define > Load Cases)") for c in unknown[:20]],
                                    "UNKNOWN_CASE")
     report(0, "Preparing the analysis model")
-    springs = any(any(p.springs) or any(p.rotational_springs) for p in model.points.values())
+    springs = any(any(p.springs) or any(p.rotational_springs) or p.spring_property for p in model.points.values())
     if not model.frames and not model.areas and not getattr(model, "links", None) and not springs:
         raise dg.AnalysisError([dg.Issue("error", "The model has no frames, areas, links or "
                                          "joint springs: there is nothing to analyse")], "EMPTY_MODEL")
@@ -113,6 +113,10 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     except (ModelError, ValueError, ArithmeticError) as exc:
         asm = getattr(engine, "asm", None)
         fac = getattr(engine, "_factor", None)
+        if getattr(exc, "code", "") == "NONCONVERGENCE" and any(s.ways for s in am.supports):
+            issues = issues + [dg.Issue("info", "The model stands on one-way springs: where too few stay in contact it lifts off, "
+                                        "slides or turns over, and no equilibrium exists",
+                                        hint="Apply the permanent loads first (Start from case) and check the supports")]
         raise dg.AnalysisError(_located(model, issues + dg.explain(model, am, exc, asm, fac)),
                                getattr(exc, "code", "ANALYSIS_ERROR")) from exc
     report(98, "Collecting results")
@@ -121,6 +125,7 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     for name, r in case_results.items():
         extra += [dg.Issue("warning", f"{name}: {w}") for w in getattr(r, "warnings", [])]
     extra += dg.runaway(model, am, case_results)
+    extra += _spring_notes(model, am, res)
     for name in model.load_combinations:  # (24 Dec 2026, Codex P2-02: a design made from a part of a load)
         part = res.partial(name)
         if part:
@@ -136,6 +141,43 @@ def analyze(model: Model, cases: Optional[Iterable[str]] = None, kernel: Optiona
     res.issues = _located(model, issues + extra)
     report(100, "Analysis complete")
     return res
+
+
+def _spring_notes(model, am, res) -> list:
+    """(24 Dec 2026) One-way springs in the linear cases just run: they act both ways there - where one is pulled the way
+    it cannot act, the result is not the structure's.  In the combinations of linear cases too: contact depends on
+    the whole load, not on each case."""
+    from .. import diagnostics as dg
+    from ..engine.springs import SpringRows, wrong_way
+    from ..model.loads import combo_kind
+    from ..model.springs import case_limits
+    out = [dg.Issue("info", text) for sev, _c, text in case_limits(model) if sev == "info"]
+    if not any(s.ways for s in am.supports):
+        return out
+    rows, bad = SpringRows(am), []
+    linear = [n for n, r in res.cases.items() if r.type in ("LinearStatic", "PDelta") and not r.diagnostics.get("nonlinear")]
+    sums = {}
+    for n in linear:
+        F = rows.linear(res.cases[n].displacements, rows.ground_of(res._case_loads(n)))
+        sums[n] = F
+        k, of = wrong_way(rows, F)
+        if k:
+            bad.append((n, k, of))
+    combos = []
+    for n, c in model.load_combinations.items():
+        items = [it for it in c.items]
+        if combo_kind(c.type) == "linearadd" and items and all(not it.is_combo and it.name in sums for it in items):
+            k, of = wrong_way(rows, sum(it.scale * sums[it.name] for it in items))
+            combos.append((n, k, of))
+    if combos:  # (what the user reads: the combinations; the cases they are made of only when none is formed of them)
+        inside = {it.name for c in model.load_combinations.values() for it in c.items}
+        bad = [b for b in bad if b[0] not in inside] + [c for c in combos if c[1]]
+    if bad:
+        out.append(dg.Issue("warning", "Springs that act one-way are pulled the way they cannot act in linear results: "
+                            + ", ".join(f"{n} ({k} of {of} joints)" for n, k, of in bad[:6]) + (" ..." if len(bad) > 6 else "")
+                            + " - not the real forces. Use a Nonlinear Static case with those loads",
+                            hint="Define > Load Cases: Nonlinear Static"))
+    return out
 
 
 def _folded(am) -> list:
@@ -257,7 +299,8 @@ def mesh_signature(model) -> str:
         "areas": sorted([a.name, a.type, [r(pts[q].xyz) for q in a.points], a.section, round(float(a.angle or 0.0), 6),
                          rounded(list(a.modifiers or ())), rounded(si(a.lateral_modifiers)), bool(a.auto_mesh),
                          a.mesh_type, ln(a.max_mesh_size), rounded(si(a.mesh_divisions)), rounded(si(a.edge_releases)),
-                         a.spring is not None and bool(a.spring), a.diaphragm] for a in model.areas.values()),
+                         a.spring is not None and bool(a.spring), a.diaphragm]
+                        + ([a.spring_property] if a.spring_property else []) for a in model.areas.values()),
         "frames": sorted([f.name, r(pts[f.point_i].xyz), r(pts[f.point_j].xyz), f.section, f.type,
                           round(float(f.angle or 0.0), 6), rounded(si(f.releases_i)), rounded(si(f.releases_j)),
                           ln(f.end_offset_i), ln(f.end_offset_j), f.rigid_factor, f.auto_end_offsets,
@@ -278,6 +321,12 @@ def mesh_signature(model) -> str:
                   for x in getattr(model, t).values() if x.loads],
         "panel_loads": si(model.panel_loads),
     }
+    held = {t: sorted([x.name, x.spring_property] for x in getattr(model, t).values() if x.spring_property)
+            for t in ("points", "frames", "areas")}
+    if any(held.values()):  # (24 Dec 2026; only when there are any: the checks already kept in files stand)
+        data["spring_properties"] = [held] + [
+            {n: si(v) for n, v in sorted(getattr(model, t).items())}
+            for t in ("point_spring_properties", "line_spring_properties", "area_spring_properties", "link_properties")]
     from ..mesh import area_mesh as _am
     if _am.AUTO_RULE != "fine":  # the automatic size rule (a check made with another rule is out of date)
         data["auto"] = [_am.AUTO_RULE, _am.DEFAULT_MAX_SIZE]

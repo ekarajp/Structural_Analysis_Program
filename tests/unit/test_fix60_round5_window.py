@@ -320,7 +320,10 @@ def test_pm_every_command_is_available_by_context_or_planned_and_says_so(app, wi
     # (2026-12-22, on purpose: 218 planned since Assign > Frame > Hinge Overwrites was built)
     # (2026-12-23, on purpose: 217 planned since Analyze > Analysis Model for Nonlinear Hinges was built)
     # (2026-12-23, on purpose: 567 with Display > Nonlinear Case Summary - available)
-    assert s[fs.PLANNED] == 217 and s["commands"] == 567
+    # (2026-12-24, on purpose: 205 planned since Define > Spring Properties - Point, Line, Area Springs and Soil Profiles -,
+    # Assign > Frame > Line Springs and Select / Deselect by them were built; Isolated Column Footings taken out (the owner:
+    # a module of their own); 567 with Define > Spring Properties > Link Properties)
+    assert s[fs.PLANNED] == 205 and s["commands"] == 567
     assert s[fs.AVAILABLE] + s[fs.CONTEXT] + s[fs.PLANNED] == s["commands"]
     paths = [r["path"] for r in rows]
     assert "Analyze > Equilibrium Check..." in paths and "Help > Feature Status..." in paths
@@ -340,14 +343,14 @@ def test_pm_every_command_is_available_by_context_or_planned_and_says_so(app, wi
                 assert "(planned)" not in a.text(), a.text()
     for a in window.menuBar().actions():
         walk(a.menu())
-    assert marked == 217
+    assert marked == 205
     assert "Options > Auto Save Model..." in [r["path"] for r in rows if r["status"] == fs.AVAILABLE]
     off = [r["path"] for r in rows if r["status"] == fs.CONTEXT]
     assert "Edit > Undo" in off and all("(planned)" not in p for p in off)
     d = fs.FeatureStatusDialog(window)
-    assert f"{s['commands']} commands: {s[fs.AVAILABLE]} available, {s[fs.CONTEXT]} by context, 217 planned" in d.head.text()
+    assert f"{s['commands']} commands: {s[fs.AVAILABLE]} available, {s[fs.CONTEXT]} by context, 205 planned" in d.head.text()
     d.show_box.setCurrentText(fs.PLANNED)
-    assert d.table.rowCount() == 217
+    assert d.table.rowCount() == 205
     d.find.setText("equilibrium")
     d.show_box.setCurrentText("All")
     assert d.table.rowCount() == 1 and d.table.item(0, 1).text() == fs.AVAILABLE

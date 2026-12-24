@@ -241,9 +241,10 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
         # (2026-12-20, owner's choice: hinges are not section properties; frame and wall hinges
         # together - assigning them, Auto included, is under Assign)
         ("Nonlinear Hinges", [("Frame Hinges...", "define.hinges"), ("Wall Hinges...", "define.wall_hinges")]),
+        # (2026-12-24, owner's choice: footings are to be a module of their own, not a spring property)
         ("Spring Properties", [("Point Springs...", "define.point_springs"), ("Line Springs...", "define.line_springs"),
-                               ("Area Springs...", "define.area_springs"), ("Soil Profiles...", "define.soil"),
-                               ("Isolated Column Footings...", "define.footings")]),
+                               ("Area Springs...", "define.area_springs"),
+                               ("Link Properties...", "define.link_properties"), ("Soil Profiles...", "define.soil")]),
         ("Diaphragms...", "define.diaphragms"),
         ("Pier Labels...", "define.piers"),
         ("Spandrel Labels...", "define.spandrels"),
@@ -364,7 +365,7 @@ ETABS_MENUS: List[Tuple[str, List[Entry]]] = [
                   ("Diaphragms...", "assign.area_diaphragm"),
                   ("Edge Releases...", "assign.edge_releases"), ("Line Releases...", "assign.line_releases"),
                   ("Local Axes...", "assign.slab_axes"),
-                  ("Area Springs (Subgrade)...", "assign.area_springs"),
+                  ("Area Springs...", "assign.area_springs"),
                   ("Additional Mass...", "assign.slab_mass"),
                   ("Floor Auto Mesh Options...", "assign.floor_mesh"),
                   ("Auto Edge Constraints...", "assign.edge_constraints"),

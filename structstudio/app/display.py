@@ -135,7 +135,7 @@ GROUPS: List[Tuple[str, List[Tuple[str, str]]]] = [
                            ("load_panels", "Load panels (drawn load areas)"),
                            ("design_strips", "Design strips (slab design)"), ("strips_layer_a", "   layer A"),
                            ("strips_layer_b", "   layer B"), ("strip_labels", "   strip names")]),
-    ("Assignments", [("supports", "Joint restraints"), ("springs", "Joint springs"),
+    ("Assignments", [("supports", "Joint restraints"), ("springs", "Springs"),
                      ("releases", "Frame releases"), ("local_axes", "Frame local axes"),
                      ("area_local_axes", "Shell local axes (floors / walls)"),
                      ("frame_ends", "Frame Start / End (direction)"),

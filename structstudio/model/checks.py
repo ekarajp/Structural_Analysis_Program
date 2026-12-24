@@ -394,7 +394,7 @@ def geometry_issues(model) -> List[GeometryIssue]:
                                  f"({', '.join(lonely[:8])}{'...' if len(lonely) > 8 else ''})", points=lonely))
     for check in (_near_misses, _area_overlaps, _base_without_support, _columns_through_floors, _far_away, _section_sizes,
                   _material_moduli, _self_weight, _upward_gravity_loads, _membrane_cantilevers,
-                  _membrane_without_beams, _one_way_not_carried, _stiffness_sets, _reinforcement_marks):
+                  _membrane_without_beams, _one_way_not_carried, _stiffness_sets, _reinforcement_marks, _springs):
         try:
             out += check(model, tol)
         except Exception:  # a check must never stop Check Model / the analysis
@@ -436,7 +436,7 @@ def _near_misses(model, tol, only: Optional[Set[str]] = None) -> List[GeometryIs
         for q in (f.point_i, f.point_j):
             p = model.points.get(q)
             if p is not None and use.get(q) == 1 and not any(p.restraints) and not any(p.springs) \
-                    and not any(getattr(p, "rotational_springs", (0, 0, 0))):
+                    and not any(getattr(p, "rotational_springs", (0, 0, 0))) and not p.spring_property:
                 ends.append((f, q))
     if not ends:
         return []
@@ -629,7 +629,9 @@ def _base_without_support(model, tol) -> List[GeometryIssue]:
     if not zs:
         return []
     z0 = min(zs)
-    if not any(any(p.restraints) or any(p.springs) for p in model.points.values()):
+    from .springs import held_by_springs
+    held = held_by_springs(model)
+    if not held and not any(any(p.restraints) for p in model.points.values()):
         return []  # nothing supported at all: the analysis says so plainly
     bad: Dict[str, str] = {}
     for f in model.frames.values():
@@ -637,15 +639,14 @@ def _base_without_support(model, tol) -> List[GeometryIssue]:
             continue
         for q in (f.point_i, f.point_j):
             p = model.points.get(q)
-            if p is not None and abs(p.z - z0) <= tol and not any(p.restraints) and not any(p.springs) \
-                    and not any(getattr(p, "rotational_springs", (0, 0, 0))):
+            if p is not None and abs(p.z - z0) <= tol and not any(p.restraints) and q not in held:
                 bad.setdefault(q, f.name)
     for a in model.areas.values():
         if a.type != "Wall":
             continue
         for q in a.points:
             p = model.points.get(q)
-            if p is not None and abs(p.z - z0) <= tol and not any(p.restraints) and not any(p.springs):
+            if p is not None and abs(p.z - z0) <= tol and not any(p.restraints) and q not in held:
                 bad.setdefault(q, a.name)
     if not bad:
         return []
@@ -655,6 +656,14 @@ def _base_without_support(model, tol) -> List[GeometryIssue]:
                           + ", ".join(f"{q} ({bad[q]})" for q in pts[:6]) + ("..." if len(pts) > 6 else "")
                           + " - the member hangs from the rest of the structure. Assign > Joint > Restraints",
                           frames=[bad[q] for q in pts if bad[q] in model.frames][:1], points=pts)]
+
+
+def _springs(model, tol) -> List[GeometryIssue]:
+    """(24 Dec 2026) The spring properties: what is assigned but takes nothing, and what the load cases do with one-way and
+    yielding springs (springs.assignment_notes)."""
+    from .springs import assignment_notes
+    return [GeometryIssue(sev, "SPRINGS", text, **({table: names} if table else {}))
+            for sev, table, text, names in assignment_notes(model)]
 
 
 def _columns_through_floors(model, tol) -> List[GeometryIssue]:

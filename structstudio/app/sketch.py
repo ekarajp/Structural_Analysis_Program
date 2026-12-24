@@ -78,7 +78,7 @@ def model_sketch(model) -> Dict[str, list]:
         a, b = _proj(pi.x, pi.y, pi.z), _proj(pj.x, pj.y, pj.z)
         out[kind].append([_r(a[0]), _r(a[1]), _r(b[0]), _r(b[1])])
     for p in pts.values():
-        if any(p.restraints or ()) or any(p.springs or ()) or any(p.rotational_springs or ()):
+        if any(p.restraints or ()) or any(p.springs or ()) or any(p.rotational_springs or ()) or p.spring_property:
             u, v = _proj(p.x, p.y, p.z)
             out["support"].append([_r(u), _r(v)])
     return {k: _thin(v) for k, v in out.items()}

@@ -140,6 +140,14 @@ def least_stiffness(dom, lost_only: bool = False) -> Optional[float]:
         dom.revert()
 
 
+def open_springs(dom) -> tuple:
+    """(open, all) of the joints on one-way springs at the last balance."""
+    c = getattr(dom, "contacts", None)
+    if c is None or not c.m:
+        return 0, 0
+    return int(np.sum(c.law(c.Bf @ dom.u)[1] == 0.0)), int(c.m)
+
+
 def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optional[float], target: Optional[float],
             iterations: int, tolerance: float, P: Optional[np.ndarray], reason: str) -> Dict:
     """Why a static case stopped (see the module)."""
@@ -188,6 +196,11 @@ def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optio
     elif k is not None and k < 0.0:
         cause, text = "limit point", "the structure has lost its stiffness (negative) along the load"
         advice = ["Displacement control follows the curve past the peak", "Check P-Delta and the axial loads"]
+    elif not hs and open_springs(dom)[0]:  # (24 Dec 2026: "more iterations" was the advice for a structure turning over)
+        cause = "springs open"
+        text = "the iterations did not converge; {} of {} joints on one-way springs are open".format(*open_springs(dom))
+        advice = ["Check that the loads' resultant falls within the supports: it may tip, slide or lift off",
+                  "Apply the permanent loads first (Start from case)", "More steps"]
     elif hs and k is not None and k < 0.02:
         cause, text = "mechanism", f"a mechanism with {names(hs)} yielded"
         advice = ["The load is at the structure's capacity", "Displacement control follows the curve past it"]
@@ -211,7 +224,7 @@ def failure(dom, mon: Monitor, *, load_control: bool, lam: float, control: Optio
 KINDS = {"undecided": "No convergence after a strength loss (not decided)", "hinge failed": "Collapse (physical)", "axial capacity": "Collapse (physical)", "mechanism": "Mechanism (physical)",
          "unstable": "Unstable (physical)", "axial limit": "At a member's axial limit (physical)",
          "limit point": "Past the largest load (physical)", "strength loss": "Strength loss, not followed (physical)",
-         "iterations": "No convergence (numerical)"}
+         "springs open": "No convergence with springs open (not decided)", "iterations": "No convergence (numerical)"}
 
 
 def failure_in_time(dom, t: float, reason: str) -> Dict:

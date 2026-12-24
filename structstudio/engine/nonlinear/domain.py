@@ -38,7 +38,8 @@ class NonlinearDomain:
         return self._extent
 
     def __init__(self, asm: Assembler, nl_frames: Dict[int, NLFrame], links: Sequence[Link] = (),
-                 geometry: str = "None", patterns: Iterable[str] = (), walls: Sequence = ()):
+                 geometry: str = "None", patterns: Iterable[str] = (), walls: Sequence = (), linear_springs: bool = False):
+        """``linear_springs``: a linear analysis - one-way and other nonlinear springs act by their linear stiffness."""
         self.asm = asm
         self.am = asm.am
         self.dofs = asm.dofs
@@ -52,6 +53,12 @@ class NonlinearDomain:
         self.faceted = any(type(c).__name__ == "CoupledHinge" for e in self.nl_frames.values()
                            for c in getattr(e, "chinges", ()) or ())
         self.geometry = geometry.lower().replace("-", "")
+        # (24 Dec 2026) the one-way / multilinear elastic springs (engine.springs)
+        from ..springs import Contacts
+        self.linear_springs = bool(linear_springs)
+        self.contacts = None
+        if not linear_springs and any(s.laws for s in self.am.supports):
+            self.contacts = Contacts(self.am)
         d = self.dofs
         T = d.T.tocsc()
         self.Afree = T[:, d.free].tocsr()  # full x free
@@ -82,6 +89,19 @@ class NonlinearDomain:
         n_full = self.n_full
         rows, cols, vals = [], [], []
         self.linear_frames = [fe for fe in asm.frames if fe.el.id not in self.nl_frames]
+        # (24 Dec 2026) the frame springs of members that are elements of their own (hinges, fibers, limits): their
+        # elements have none - they were lost, and the base reaction showed soil that was not in the equations
+        self.nl_foundation = {}
+        for eid in self.nl_frames:
+            fe = asm.frames[eid]
+            Kf = fe.foundation_stiffness_global()
+            if Kf is not None:
+                self.nl_foundation[eid] = Kf
+                dd = asm._element_dofs(fe.el.nodes)
+                r, c = np.meshgrid(dd, dd, indexing="ij")
+                rows.append(r.ravel())
+                cols.append(c.ravel())
+                vals.append(Kf.ravel())
         for fe in self.linear_frames:
             K = fe.stiffness_global()
             dd = asm._element_dofs(fe.el.nodes)
@@ -99,6 +119,9 @@ class NonlinearDomain:
             Kn = Tn.T @ np.diag(node.springs) @ Tn
             if node.spring_global is not None:
                 Kn = Kn + node.spring_global
+            if node.spring_nl is not None and not self.linear_springs:
+                Kn = Kn - node.spring_nl
+                Kn[np.abs(Kn) <= 1e-12 * np.abs(node.spring_nl).max()] = 0.0
             r, c = np.nonzero(Kn)
             rows.append(6 * node.id + r)
             cols.append(6 * node.id + c)
@@ -175,6 +198,9 @@ class NonlinearDomain:
                 Gf.append((cols, E.T @ G @ E))
                 r, c = np.meshgrid(cols, cols, indexing="ij")
                 keys.append(r.ravel().astype(np.int64) * n + c.ravel())
+        if self.contacts is not None:
+            ci, cj = self.contacts.bind(self.Afree)
+            keys.append(ci * n + cj)
         allk = np.unique(np.concatenate(keys)) if keys else np.zeros(0, np.int64)
         rows, cols = allk // n if n else allk, allk % n if n else allk
         self._P_keys = allk
@@ -185,6 +211,8 @@ class NonlinearDomain:
         self._K_lin_data = np.zeros(len(allk))
         self._K_lin_data[np.searchsorted(allk, K.row.astype(np.int64) * n + K.col)] += 0.0
         np.add.at(self._K_lin_data, np.searchsorted(allk, K.row.astype(np.int64) * n + K.col), K.data)
+        if self.contacts is not None:
+            self.contacts.place(np.searchsorted(allk, ci * n + cj), len(allk))
         self.M_data = np.zeros(len(allk))
         np.add.at(self.M_data, np.searchsorted(allk, Mc.row.astype(np.int64) * n + Mc.col), Mc.data)
         for e in self.elements:
@@ -317,6 +345,11 @@ class NonlinearDomain:
                     if cdata is None:
                         cdata = np.zeros_like(data)
                     cdata[e._pos] += (E.T @ c @ E).ravel()
+        if self.contacts is not None:
+            f, k = self.contacts.law(self.contacts.Bf @ u)
+            R += self.contacts.BfT @ f
+            if tangent:
+                data += self.contacts.tangent(k)
         if self._pd:
             N = self._N_free @ u + self._N0
             self._N_lin = N
@@ -336,6 +369,8 @@ class NonlinearDomain:
         R = self.K_lin_full @ uf
         for e in self.elements:
             R[e.dofs] += e.p
+        if self.contacts is not None:
+            R += self.contacts.full_forces(uf)
         if self._pd:
             N = self._N_free @ u + self._N0
             gv = self._G_vals * N[self._G_elem]
@@ -349,6 +384,8 @@ class NonlinearDomain:
             for e in self.elements:
                 E = e._E
                 data[e._pos] += (E.T @ e.initial_stiffness_global() @ E).ravel()
+            if self.contacts is not None:
+                data += self.contacts.tangent(self.contacts.k0)
             self._K_init = self._csr(data)
         return self._K_init
 
@@ -379,6 +416,7 @@ class NonlinearDomain:
             res = res + inertia_full
         out: Dict[int, np.ndarray] = {}
         support_res = self.asm.support_residual(res)
+        law = self.contacts.full_forces(u_full) if self.contacts is not None else None
         for node in am.nodes:
             if np.any(node.restraints) or node.has_springs():
                 Tn = node_transform(node)
@@ -389,6 +427,10 @@ class NonlinearDomain:
                 sel = node.restraints.astype(bool)
                 r[sel] = r_l[sel]
                 g = Tn @ (-node.spring_global @ u_full[sl]) if node.spring_global is not None else np.zeros(6)
+                if node.spring_nl is not None and not self.linear_springs:
+                    g = g + Tn @ (node.spring_nl @ u_full[sl])
+                if law is not None:
+                    g = g - Tn @ law[sl]
                 for k in range(6):
                     if not node.restraints[k]:
                         r[k] = (-node.springs[k] * u_l[k] if node.springs[k] > 0 else 0.0) + g[k]
@@ -407,6 +449,8 @@ class NonlinearDomain:
             eid = fe.el.id
             if eid in self.nl_frames:
                 out[eid] = self.nl_frames[eid].end_forces_local()
+                if eid in self.nl_foundation:  # (with the soil along it, as an elastic member's)
+                    out[eid] = out[eid] + fe.local_end_forces(self.nl_foundation[eid] @ u_full[self.asm._element_dofs(fe.el.nodes)])
             else:
                 d = self.asm._element_dofs(fe.el.nodes)
                 out[eid] = fe.end_forces_local(u_full[d], loads.get(eid, []))

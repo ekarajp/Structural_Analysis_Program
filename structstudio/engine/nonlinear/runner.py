@@ -17,6 +17,7 @@ from ..solvers import _scale_load
 from . import monitor as MON
 from .analysis import (ConvergenceTest, Damping, GroundMotion, StaticAnalysis, StepFailed, TimeLoad, TransientAnalysis,
                        rayleigh_period_pair, EVENT_HALVINGS)
+from ..springs import SpringEnvelope, SpringRows, SupportLink, support_links
 from .elements import ElementNonConvergence
 from .builder import NonlinearBuilder
 from .domain import NonlinearDomain
@@ -94,7 +95,7 @@ class NonlinearRunner:
     def _new_domain(self, geometry: str) -> NonlinearDomain:
         b = NonlinearBuilder(self.model, self.am, self.asm)
         frames = b.frames()
-        links = b.links()
+        links = b.links() + support_links(self.am, b, False)
         from .elements import AxialLimitFrame, ElasticHingeFrame, LimitedHingeFrame
         for fe in self.engine._limited_frames():  # tension / compression limits: an element of the domain
             e = frames.get(fe.el.id)
@@ -190,6 +191,14 @@ class NonlinearRunner:
         res.diagnostics["end_forces_exact"] = True
         res.history = history
         return res
+
+    def _spring_memory(self, dom) -> dict:
+        """The forces of the springs with memory at this state (those without follow from the displacements)."""
+        if not any(isinstance(lk, SupportLink) for lk in dom.links):
+            return {}
+        if getattr(self, "_spring_rows", None) is None:
+            self._spring_rows = SpringRows(self.am, self.asm)
+        return {"spring_memory": self._spring_rows.memory_of(dom.links)}
 
     def _push_pattern(self, case, dom) -> Optional[dict]:
         """(22 Dec 2026) the push's reference lateral load and the lumped mass, summed per level (z), in the
@@ -310,7 +319,7 @@ class NonlinearRunner:
 
         def record():
             uf, react = self._state(dom)
-            st = {"step": len(steps) + 1, "lambda": sa.lam,
+            st = {"step": len(steps) + 1, "lambda": sa.lam, **self._spring_memory(dom),
                   "control": float(ctrl_c @ dom.u) if ctrl_c is not None else None,
                   "base_reaction": self._base_reaction(react, uf), "hinges": dom.hinge_results(),
                   "walls": dom.wall_results()}
@@ -471,6 +480,7 @@ class NonlinearRunner:
             history["unbalance"] = None
         if disps:
             history["displacements"] = np.array(disps)
+        history.update(self._spring_memory(dom))
         res = self._final_result(case, "NonlinearStatic", dom, history)
         if failed:
             res.warnings.append(f"Case {case.name}: stopped before the end - {failed}")
@@ -675,8 +685,9 @@ class NonlinearRunner:
             if case.initial_case:
                 self.am.warnings.append(f"Case {case.name}: a linear time history starts from zero initial "
                                         "conditions; initial case ignored")
-            dom = NonlinearDomain(self.asm, {}, NonlinearBuilder(self.model, self.am, self.asm).linear_links(),
-                                  geometry="None")
+            b = NonlinearBuilder(self.model, self.am, self.asm)
+            dom = NonlinearDomain(self.asm, {}, b.linear_links() + support_links(self.am, b, True), geometry="None",
+                                  linear_springs=True)
             const, ref0 = {}, None
         ground, tloads = self._ground_and_loads(case)
         damp = self._damping(case, dom)
@@ -712,6 +723,7 @@ class NonlinearRunner:
         sta = StationEnvelope(self.asm, self.am)  # section forces at every step
         drifts = DriftEnvelope(self.model, self.am, mon)  # story drifts at every step (not only the saved ones)
         shl = ShellEnvelope(self.asm, case.n_steps, dom.shell_resultants)  # shell resultants at every step (budget)
+        spr = SpringEnvelope(self.am, self.asm, linear=not case.nonlinear)
         bpk = {}  # base resultant at every step (not only the saved ones)
         dt = float(case.dt)
         every = max(int(case.save_every), 1)
@@ -731,6 +743,7 @@ class NonlinearRunner:
             np.minimum(dmin, u6, out=dmin)
             drifts.update(u6)
             shl.update(uf)
+            spr.update(uf, dom.links)
             ef = dom.frame_end_forces(uf)
             fmax = ef.copy() if fmax is None else np.maximum(fmax, ef)
             fmin = ef.copy() if fmin is None else np.minimum(fmin, ef)
@@ -780,7 +793,8 @@ class NonlinearRunner:
                              "react_max": rmax, "react_min": rmin, "stations": sta.as_dict(),
                              "base_max": bpk.get("max"), "base_min": bpk.get("min"),
                              "base_t_max": bpk.get("t_max"), "base_t_min": bpk.get("t_min"), "steps": "all",
-                             **drifts.as_dict(), **shl.as_dict()},
+                             **drifts.as_dict(), **shl.as_dict(), **spr.as_dict()},
+                **self._spring_memory(dom),
                 "hinges": dom.hinge_results(), "fibers": dom.fiber_states(), "hinge_loops": np.array(loops) if loops else None,
                 "walls": dom.wall_results(), "failed": failed, "failure": failure, "log": ta.log[-20:],
                 "iterations": ta.iterations,
@@ -1394,8 +1408,10 @@ class NonlinearRunner:
         drifts = DriftEnvelope(self.model, self.am, mon)
         drifts.update_many(U6.reshape(len(U6), -1))
         shl = ShellEnvelope(asm, len(U6) - 1)
+        spr = SpringEnvelope(self.am, self.asm, linear=True)
         for k in range(len(U6)):
             shl.update(U6[k])
+            spr.update(U6[k])
         for k in range(EF.shape[0]):
             lk = {}
             for fac, el_p in pattern_loads:
@@ -1417,7 +1433,7 @@ class NonlinearRunner:
                              "frame_min": EF.min(0), "react_max": {k: v.max(0) for k, v in RE.items()},
                              "react_min": {k: v.min(0) for k, v in RE.items()}, "stations": sta.as_dict(),
                              "base_max": BR.max(0), "base_min": BR.min(0), "steps": "all", **drifts.as_dict(),
-                             **shl.as_dict()},
+                             **shl.as_dict(), **spr.as_dict()},
                 "modal_damping": z}
         react_end = {nid: r[-1] for nid, r in RE.items()}
         res = CaseResult(case.name, "LinearModalTimeHistory", U6[-1], react_end, EF[-1], final_loads, {})
