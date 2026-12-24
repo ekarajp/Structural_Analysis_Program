@@ -893,12 +893,12 @@ class _RuleCells(QtWidgets.QStyledItemDelegate):
         return super().editorEvent(ev, model, option, index)
 
 
-def _marks(dlg, window, now):
+def _marks(dlg):
     """standard_marks.StandardMarks of a property window, its button at the left of OK; None in a window it makes itself."""
     from .standard_marks import StandardMarks
     if StandardMarks.making:
         return None
-    m = StandardMarks(dlg, window, now)
+    m = StandardMarks(dlg)
     dlg.bb.addButton(m.button, QtWidgets.QDialogButtonBox.ResetRole)
     m.refresh()
     return m
@@ -2248,8 +2248,15 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
                     w.setVisible(False)
             self.setWindowTitle(f"Hinge Property Data for {edit}")
         self._sized = False
-        self.marks = _marks(self, lambda q: HingePropertiesDialog(doc, None, edit=q.name, props={q.name: q}),
-                            lambda: self.props.get(self.current)) if edit is not None else None
+        self.marks = _marks(self) if edit is not None else None
+
+    @classmethod
+    def on(cls, doc, q: HingeProperty):
+        """A window on ``q`` alone (standard_marks: what the fields hold for the standard)."""
+        return cls(doc, None, edit=q.name, props={q.name: q})
+
+    def _now(self) -> Optional[HingeProperty]:
+        return self.props.get(self.current)
 
     def free_ends_back(self, ends: str, lc: float):
         self._ends, self._lv0 = ends, float(lc)
@@ -3850,7 +3857,11 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.table = dict(self.p.table or {})  # (as the window stands)
         self._shown()
         self._fit()
-        self.marks = _marks(self, lambda q: InteractingHingeDialog(doc, None, q.name, {q.name: q}), self._now)
+        self.marks = _marks(self)
+
+    @classmethod
+    def on(cls, doc, q: HingeProperty):
+        return cls(doc, None, q.name, {q.name: q})
 
     def free_ends_back(self, ends: str, lc: float):
         self.table.update(ends=ends, lv_ratio=float(lc))
@@ -4557,7 +4568,11 @@ class ParametricHingeDialog(FitsScreen, QtWidgets.QDialog):
         self._shown()
         self._advanced_shown()
         self._ends = (self.p.par or {}).get("ends", ""), float(self.p.lc_ratio or 0.5)
-        self.marks = _marks(self, lambda q: ParametricHingeDialog(doc, None, q.name, {q.name: q}), self._now)
+        self.marks = _marks(self)
+
+    @classmethod
+    def on(cls, doc, q: HingeProperty):
+        return cls(doc, None, q.name, {q.name: q})
 
     def free_ends_back(self, ends: str, lc: float):
         self._ends = ends, float(lc)

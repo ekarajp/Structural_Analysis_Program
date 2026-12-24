@@ -355,15 +355,15 @@ def pressed_back(ev, rect) -> bool:
 
 
 class StandardMarks(QtCore.QObject):
-    """Follows a property window: ``window(q)`` makes another of its kind on a property ``q`` (not shown); ``now()`` the property
-    as the window stands; ``skip`` the fields that choose the standard, not values of it."""
+    """Follows a property window: its ``on(doc, q)`` makes another of its kind on a property ``q`` (not shown), its ``_now()`` gives
+    the property as the window stands.  It keeps no reference to the window: a window held by its own helper would not be
+    released when closed (dialog_release)."""
 
     SKIP = {"show_acc", "advanced", "checked", "source", "dof", "rot", "pick", "kind", "w[limits]", "w[pg]"}
     making = False  # (a window made only to read the standard's values has no marks of its own)
 
-    def __init__(self, dlg, window: Callable, now: Callable):
+    def __init__(self, dlg):
         super().__init__(dlg)
-        self.dlg, self.window, self.now = dlg, window, now
         self._asked = False
         self._std, self._radio, self._pts, self._ends, self._key, self._said = {}, set(), {}, "", 0, 0
         self.button = QtWidgets.QPushButton("Back to Standard")
@@ -395,6 +395,10 @@ class StandardMarks(QtCore.QObject):
             self.cells.tab.itemChanged.connect(self.later)
         self.refresh()
 
+    @property
+    def dlg(self):
+        return self.parent()
+
     def later(self, *_):
         self._timer.start()
 
@@ -418,7 +422,7 @@ class StandardMarks(QtCore.QObject):
             self._ends = (q.table or {}).get("ends", "") or (q.par or {}).get("ends", "")
             StandardMarks.making = True
             try:
-                d = self.window(q)
+                d = type(self.dlg).on(self.dlg.doc, q)
             finally:
                 StandardMarks.making = False
             got = fields_of(d, self.SKIP)
@@ -432,7 +436,7 @@ class StandardMarks(QtCore.QObject):
     def changed(self) -> List[str]:
         """The places of the fields, seen, that are not the standard's."""
         from .hinge_dialogs import _Input
-        std, out = self._standard_now(self.now()), []
+        std, out = self._standard_now(self.dlg._now()), []
         for k, w in self.fields.items():
             if k not in std or not w.isVisibleTo(self.dlg) or not w.isEnabled():
                 continue
@@ -485,7 +489,7 @@ class StandardMarks(QtCore.QObject):
 
     def _values(self, shape):
         """The standard's numbers in the cells left to it: worked out again when what they follow from has changed."""
-        p = self.now()
+        p = self.dlg._now()
         key = None if p is None else repr(without_set(p))
         if key == self._said:
             return
