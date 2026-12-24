@@ -507,5 +507,5 @@ def test_main_installs_the_guard():
 
     from structstudio.app import main
     text = inspect.getsource(main.main)
-    assert "fit.install_guard(app)" in text and "shut_down(app, windows)" in text
+    assert "fit.install_guard(app)" in text and "shut_down(app, windows, background)" in text
     assert math.isfinite(1.0) and QtGui is not None
