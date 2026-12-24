@@ -1535,14 +1535,12 @@ class _KinematicPoint:
         k, fy = m.iwan_k, m.iwan_fy
         if getattr(m, "iwan_kn", None) is not None:
             # (23 Dec 2026) paired springs of an unsymmetric curve: k+ / k- by the sign of the elastic part
-            kn, fyn = m.iwan_kn, m.iwan_fyn
+            kn, dyp, dyn = m.iwan_kn, m.iwan_dp, m.iwan_dn
             u = d - self.Cep
-            pos = u >= 0.0
-            ke = np.where(pos, k, kn)
-            f = ke * u
-            up, dn_ = f > fy, f < -fyn
-            fs = np.where(up, fy, np.where(dn_, -fyn, f))
-            self.Tep = np.where(up, d - fy / k, np.where(dn_, d + fyn / kn, self.Cep))
+            ke = np.where(u >= 0.0, k, kn)
+            up, dn_ = u > dyp, u < -dyn
+            fs = np.where(up, fy, np.where(dn_, -kn * dyn, ke * u))
+            self.Tep = np.where(up, d - dyp, np.where(dn_, d + dyn, self.Cep))
             s = float(fs.sum())
             kl = m.k_last if d >= 0.0 else m.k_last_n
             kt = float(np.sum(np.where(up | dn_, 0.0, ke))) + kl
@@ -1606,9 +1604,9 @@ class HingeMaterial(_ScalarGroup):
 
     @staticmethod
     def _iwan_side(points):
-        """(springs' stiffness, springs' yield deformation, last slope, deformation of the peak) of the hardening
-        (non-decreasing force) part of one side's backbone, magnitudes: an Iwan spring k_i = s_(i-1) - s_i yields
-        at breakpoint d_i; the last slope is a linear spring."""
+        """The hardening (non-decreasing force) part of one side's backbone, magnitudes: its points' deformations from 0 to the
+        peak, {point: loss of slope there}, the last slope, whether no slope is steeper than the one before.  An Iwan spring of
+        stiffness k_i = s_(i-1) - s_i yields at point i; the last slope is a linear spring."""
         d, f = [0.0], [0.0]
         for dd, ff in points:
             if abs(ff) < f[-1]:
@@ -1618,45 +1616,40 @@ class HingeMaterial(_ScalarGroup):
         d, f = np.array(d), np.array(f)
         slopes = np.diff(f) / np.diff(d)
         if len(slopes) == 1:  # elastic - perfectly plastic beyond B handled by the cap
-            return [float(slopes[0])], [float(d[1])], 0.0, float(d[-1]), True
-        ks, ds, ok = [], [], True
-        for i in range(1, len(slopes)):
-            ki = slopes[i - 1] - slopes[i]
-            if ki > 0:
-                ks.append(float(ki))
-                ds.append(float(d[i]))
-            else:
-                ok = False
-        if not ks:
-            ks, ds = [float(slopes[0])], [float(d[1])]
-        return ks, ds, float(slopes[-1]), float(d[-1]), ok
+            return d, {1: float(slopes[0])}, 0.0, True
+        lost = {i: float(slopes[i - 1] - slopes[i]) for i in range(1, len(slopes))}
+        tiny = 1e-12 * float(np.max(np.abs(slopes)))
+        return d, {i: max(k, 0.0) for i, k in lost.items()}, float(slopes[-1]), all(k >= -tiny for k in lost.values())
 
     def _build_iwan(self):
         bb = self.backbone
-        kp, dp, klp, self.d_peak_p, okp = self._iwan_side(bb.pos_points())
-        kn, dn, kln, dpk_n, okn = self._iwan_side(bb.neg_points())
-        self.d_peak_n = -dpk_n
-        self.iwan_k = np.array(kp)
-        self.iwan_fy = np.array(kp) * np.array(dp)
-        self.k_last = klp
+        dp, kp, klp, okp = self._iwan_side(bb.pos_points())
+        dn, kn, kln, okn = self._iwan_side(bb.neg_points())
+        self.d_peak_p, self.d_peak_n = float(dp[-1]), -float(dn[-1])
+        tiny = 1e-12 * max(bb.k0p, bb.k0n)
+        self.k_last = self.k_last_n = klp
         # (23 Dec 2026) both sides (CSI: "symmetrical pairs of points will be linked, even if the curve is not
-        # symmetrical"): spring i of the positive side paired with spring i of the negative side - each spring
-        # elastic with k_i+ / k_i- by the sign of its elastic deformation, yielding at +F_i+ / -F_i-; reloading
-        # the other way, a spring yields again after d_i+ + d_i- (the loaded segment and its counterpart).
-        # Equal sides: the classic (Masing) model.  None when the sides do not pair (other number of hardening
-        # segments): the positive side is used (builder warns).
-        self.iwan_kn = self.iwan_fyn = None
-        self.k_last_n = klp
+        # symmetrical"): the spring of point i of the positive side is that of point i of the negative one - elastic with
+        # k_i+ / k_i- by the sign of its elastic deformation, yielding at d_i+ / -d_i-; reloading the other way, it yields
+        # again after d_i+ + d_i- (the loaded segment and its counterpart).  Equal sides: the classic (Masing) model.
+        # (24 Dec 2026) sides that harden over different numbers of points too: a point one side does not have is linked to
+        # its peak, with no stiffness of its own (before, the positive side served both: the weaker one was too strong)
+        self.iwan_kn = None
         self.iwan_paired = True
-        same = len(kp) == len(kn) and np.allclose(kp, kn, rtol=1e-12, atol=0.0) and np.allclose(dp, dn, rtol=1e-12) \
-            and abs(klp - kln) <= 1e-12 * max(abs(klp), 1.0)
-        if not same:
-            if len(kp) == len(kn) and okp and okn:
-                self.iwan_kn = np.array(kn)
-                self.iwan_fyn = np.array(kn) * np.array(dn)
-                self.k_last_n = kln
-            else:
-                self.iwan_paired = False
+        one = [i for i in sorted(kp) if kp[i] > tiny]
+        k1, d1 = np.array([kp[i] for i in one]), np.array([dp[i] for i in one])
+        other = [i for i in sorted(kn) if kn[i] > tiny]
+        same = one == other and np.allclose(k1, [kn[i] for i in one], rtol=1e-12, atol=0.0) \
+            and np.allclose(d1, [dn[i] for i in one], rtol=1e-12) and abs(klp - kln) <= 1e-12 * max(abs(klp), 1.0)
+        if not same and okp and okn:
+            both = sorted(set(one) | set(other))
+            k1, d1 = np.array([kp.get(i, 0.0) for i in both]), np.array([dp[min(i, len(dp) - 1)] for i in both])
+            self.iwan_kn = np.array([kn.get(i, 0.0) for i in both])
+            self.iwan_dn = np.array([dn[min(i, len(dn) - 1)] for i in both])
+            self.k_last_n = kln
+        elif not same:  # (a side that stiffens: no such springs - the positive side's serve both, the builder warns)
+            self.iwan_paired = False
+        self.iwan_k, self.iwan_dp, self.iwan_fy = k1, d1, k1 * d1
 
     def params(self):
         return dict(pos=self.pos, neg=self.neg, hysteresis=self.hysteresis, drop=self.drop, residual=self.residual,
@@ -2185,17 +2178,15 @@ class _DegradingPoint:
     TdMin = property(lambda self: min(self.CdMin, self.Tstrain))
 
     def _mate(self, x):
-        """The counterpart (magnitude and sign) of a deformation on the other side's backbone: point i of one side goes with
-        point i of the other, in proportion between and beyond them - no further than that side's largest force (a side
+        """The counterpart (magnitude and sign) of a deformation on the other side's backbone: the points linked (the springs'
+        yield deformations and the peaks) and in proportion between them - no further than that side's largest force (a side
         that has not lost strength yet follows its backbone past it)."""
-        bb = self.m.backbone
-        a, b = np.abs(bb.pd), np.abs(bb.nd)
-        if x < 0.0:
-            a, b = b, a
-        if len(a) != len(b) or not self.m.iwan_paired:  # (sides that do not pair: the positive side's springs serve both)
+        m = self.m
+        if m.iwan_kn is None:
             y = abs(x)
         else:
-            y = abs(x) * b[-1] / a[-1] if abs(x) > a[-1] else float(np.interp(abs(x), a, b))
+            a, b = np.r_[0.0, m.iwan_dp, m.d_peak_p], np.r_[0.0, m.iwan_dn, -m.d_peak_n]
+            y = float(np.interp(abs(x), a, b) if x >= 0.0 else np.interp(abs(x), b, a))
         return max(-y, self.m.d_peak_n) if x >= 0.0 else min(y, self.m.d_peak_p)
 
     def revert(self):

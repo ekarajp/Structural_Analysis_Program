@@ -632,6 +632,43 @@ def read_older_held(model) -> List[str]:
             + ", ".join(names[:6]) + (" ..." if len(names) > 6 else "")]
 
 
+def read_older_loops(model) -> List[str]:
+    """A file of before schema 2.23 (24 Dec 2026): the hinges whose loops are followed another way now, where a case can turn them
+    back - Pivot; Concrete with an energy factor above 0; Degrading; BRB Hardening by the accumulated deformation; Kinematic, BRB
+    Hardening and Degrading with sides that harden over unlike numbers of points - and the cases controlled by a rotation, whose
+    target a change of the model's units took for a length."""
+    P, names = model.hinge_properties, []
+
+    def rises(pts):
+        n = 0
+        for a, b in zip(pts, pts[1:]):
+            if abs(b[1]) < abs(a[1]):
+                break
+            n += 1
+        return n
+    for n in dict.fromkeys(h.property for f in model.frames.values() for h in f.hinges or () if h.property in P):
+        p, rule, hp = P[n], (P[n].hysteresis or "").lower(), P[n].hyst_params or {}
+        if p.is_pmm or p.is_interacting or p.behavior == "brittle":
+            continue
+        accumulated = any(float(hp.get(k) or 0.0) > 0.0 for k in ("a_pos", "a_neg"))
+        unlike = bool(p.points_neg) and rises(p.points) != rises(p.points_neg)
+        if rule in ("pivot", "degrading") or rule == "concrete" and float(hp.get("f") or 0.0) > 0.0 \
+                or rule == "brb hardening" and accumulated or rule in ("kinematic", "brb hardening") and unlike:
+            names.append(n)
+    cases = [c for c in model.load_cases.values() if isinstance(c, NonlinearStaticCase)]
+    back = any(c.initial_case and str(c.control).lower().startswith("disp") for c in cases) or \
+        any(type(c).__name__ == "TimeHistoryCase" for c in model.load_cases.values())
+    out = []
+    if names and back:
+        out.append("The loops of these hinges were not followed right in earlier versions - run the analysis again: "
+                   + ", ".join(names[:6]) + (" ..." if len(names) > 6 else ""))
+    turned = [c.name for c in cases if str(c.control).lower().startswith("disp") and c.field_quantity("target_displacement")]
+    if turned:
+        out.append("Check the target rotation (rad) of these cases: earlier versions scaled it when the model's length unit was changed: "
+                   + ", ".join(turned[:6]) + (" ..." if len(turned) > 6 else ""))
+    return out
+
+
 @dataclass
 class FrameHingeAssignment:
     """A hinge on a frame (Assign > Frame > Hinges).  22 Dec 2026 (Codex's ETABS 21.1 check: ETABS
