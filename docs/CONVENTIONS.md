@@ -884,6 +884,23 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   hinge length. The ACI surface of interacting hinges (`pmm_hinge._aci_surface`): 32 directions of the neutral axis in the
   section's proportions, each with the depths its curve needs - about 1 % at most under the section's strength (before:
   up to 3.5 %, 9 % near Po); worked out once for a section and its bars.
+- No hinge is left out (24 Dec 2026, Codex P0-01, P0-02; before: a fiber hinge took the place of the other hinges of its
+  element, of end releases, and a tension / compression limit was not applied with hinges - warnings nobody had to read). In
+  series with fibers: V2, V3, T, and bending where the member has no fibers (`elements.SeriesHingeFrame`: f_h(h) = b q_core(v -
+  b^T h) + c); limits with M, V, T hinges (`LimitedHingeFrame`). What has no model stops the run: `hinge_place.conflicts`, one
+  rule for Assign, Check Model (HINGE_CONFLICT), Generated Hinges and the solver. Generated Hinges > Status: used, used but not
+  as given (`changes`: given, used, why), or stops the run.
+- First choices of a new concrete hinge (24 Dec 2026, owner: the best for use, nothing to set): strengths expected - 1.50 f'c,
+  1.25 fy (ASCE 41-17 7.5.1.3, Table 10-1), table input "strength"; a member with a free end told by itself ("ends": "auto" -
+  LC = L, Cb 1; an LC typed goes before); columns P-M2-M3 with Takeda's energy in their loops (`par["loops"]`): the unloading
+  stiffness My / ((1 - e) th_p), e = (mu - mu^0.5) / (2 (mu - 1)) of the e-p-p loop (Takeda, Sozen, Nielsen 1970; alpha 0.5, beta
+  0: Priestley et al. 2007), mu = 1 + th_p / th_y, th_y = My LC / (3 EI). A push one way is the same. Properties made before
+  have none of the three and keep their results.
+- The curve of a hinge counts x - q / kh, its deformation less its first elastic part (`CoupledHinge.plastic`), whatever its
+  unloading stiffness is by then (24 Dec 2026: parametric hinges with energy degradation looked for C at x - q / kd - a one-way
+  push lost its strength at 0.046 rad in place of 0.030).
+- Model windows are made when first opened (24 Dec 2026: each starts the graphics driver again); what they will show is kept
+  in `ViewportArea.waiting`. structstudio.log says where the time of a start went.
 - A hinge acts where it is put (22 Dec 2026, Codex P0-01; before: at the nearest element end). Within the clear length the
   mesher gives the member a joint of the hinge's own (`mesher._hinge_cuts`: joined to nothing else, in no diaphragm, no
   restraint); at a face, or nearer than 2 % of the member to a joint or a face, it is a row of the element's section forces

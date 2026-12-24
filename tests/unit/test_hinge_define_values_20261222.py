@@ -125,7 +125,7 @@ def test_p_and_v_of_a_load_case_or_combination(app):
     P = HL.case_force(m, None, "C0", "N", "P")
     assert P == pytest.approx(500.0, rel=0.02)  # (what the beam carries across: small)
     assert HL.case_force(m, None, "C0", "1.4N", "P") == pytest.approx(1.4 * P, rel=1e-9)
-    q = dataclasses.replace(p, table=dict(p.table, inputs={"P": "case:1.4N"}))
+    q = dataclasses.replace(p, table=dict(p.table, inputs=dict(p.table["inputs"], P="case:1.4N")))
     a, b = _built(m, "C0", q), _built(m, "C0", p, P=1.4 * P)
     assert a["own"]["M3"] == pytest.approx(b["own"]["M3"], rel=1e-9)
     assert q.convert_units(m.units, UnitSystem("N", "mm")).table["inputs"]["P"] == "case:1.4N"
@@ -166,7 +166,9 @@ def test_the_windows_keep_what_is_typed(app):
         d.accept()
         q = P[name]
         t = q.par if q.dof == "PARS" else q.table
-        assert "set" not in t and "inputs" not in t  # (nothing typed: nothing kept)
+        # (nothing typed: nothing kept; 24 Dec 2026, on purpose: concrete starts at its expected strength)
+        first = {"strength": "expected"} if "Concrete" in name else None
+        assert "set" not in t and t.get("inputs") == first and t["ends"] == "auto"
         d = make()
         s, two = d.shape, name.endswith("Beam")
         fill(s, two)
@@ -178,7 +180,7 @@ def test_the_windows_keep_what_is_typed(app):
         want = dict(SET, rot=0.9)
         if two:
             want.update(my=1.1, neg={"C": 0.012})
-        assert t["set"] == want and t["inputs"] == {"V" if kind == "beam" else "P": "case:Dead"}
+        assert t["set"] == want and t["inputs"] == dict(first or {}, **{"V" if kind == "beam" else "P": "case:Dead"})
         json.dumps(t)
         d = make()  # (opened again: shown)
         assert d.shape.values() == (want, t["inputs"])

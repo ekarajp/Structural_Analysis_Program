@@ -943,7 +943,7 @@ class RuleValues(QtWidgets.QWidget):
         v.addWidget(gs)
         # (22 Dec 2026: gravity P is a row of concrete columns and of steel - each its own box; before, the one of columns
         # was shown but not read)
-        self.boxes, self._in = {}, {"concrete": {}, "steel": {}}
+        self.boxes, self._in, self._twins = {}, {"concrete": {}, "steel": {}}, []
         for use, title in (("beam", "Table inputs, beams"), ("column", "Table inputs, columns"), ("steel", "Table inputs")):
             b = self.boxes[use] = QtWidgets.QGroupBox(title)
             bg = QtWidgets.QGridLayout(b)
@@ -957,7 +957,13 @@ class RuleValues(QtWidgets.QWidget):
                     w._auto = w._first = "Each member's"
                     w.how.setItemText(0, w._auto)
                 w.changed.connect(self._edited)
-                self._in["steel" if use == "steel" else "concrete"][key] = w
+                kept = self._in["steel" if use == "steel" else "concrete"]
+                if key in kept:  # (of beams and of columns: one value, shown in both boxes)
+                    self._twins.append((kept[key], w))
+                    w.changed.connect(lambda a=kept[key], b=w: a.how.setCurrentIndex(b.how.currentIndex()))
+                    kept[key].changed.connect(lambda a=kept[key], b=w: b.how.setCurrentIndex(a.how.currentIndex()))
+                else:
+                    kept[key] = w
                 bg.addWidget(QtWidgets.QLabel(lab.format(f=(_du() or units).label("force"))), n // 2, 2 * (n % 2))
                 bg.addWidget(w, n // 2, 2 * (n % 2) + 1)
             bg.setColumnStretch(1, 1)
@@ -996,6 +1002,8 @@ class RuleValues(QtWidgets.QWidget):
         for rows in self._in.values():
             for key, w in rows.items():
                 w.set((inputs or {}).get(key), None, self._k(key))
+        for a, b in self._twins:
+            b.set((inputs or {}).get(a.key), None)
         self._loading = False
         self._show()
 
@@ -1190,6 +1198,8 @@ MEMBER_INPUTS = (
     ("beam_condition", "Controlled by", (("Program", None), ("Flexure", "i"), ("Shear", "ii"),
                                          ("Development or splicing (iii)", "iii"), ("Embedment in the joint (iv)", "iv")),
      "Table 10-7; iii and iv are not found by the program", ("beam",)),
+    ("strength", "Strength", (("Specified", None), ("Expected: 1.5 f'c, 1.25 fy", "expected")),
+     "ASCE 41-17 7.5.1.3, Table 10-1: expected for what yields", ("beam", "column")),
     ("K", "K", (), "Effective length factor", ("steel",)),
     ("LC", "LC / L", (), "Critical section to the point of contraflexure / length: 0.5 double curvature, 1 a cantilever",
      ("beam", "column", "steel")),
@@ -1452,6 +1462,8 @@ def as_user_defined(p: HingeProperty, data_P: float, got, material: str, units) 
     member's."""
     a, b = got
     p.source_info = dict(p.source_info or {}, material=material)
+    if ((p.table or {}).get("inputs") or {}).get("strength") == "expected":  # (My stays of the same strengths)
+        p.par = dict(p.par or {}, strength="expected")
     p.table, p.generated = {}, ""
     P = data_P / units.factor("force")
     if p.is_interacting:
@@ -2322,13 +2334,19 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
                 "detailing": self.t_detail.isChecked(), "expression": self.t_expr.currentData(),
                 "av": self.t_av.value(), "lv_ratio": self.t_lv.value(),
                 "lb_ratio": self.t_lb.value(), "cap_table": self.t_cap.isChecked()}
+        if self._ends and t["standard"] in HD.MEMBER_STANDARDS and abs(t["lv_ratio"] - self._lv0) < 1e-9:
+            # (a free end told by itself, until LC is typed)
+            t["ends"] = self._ends
         if HD.member_based(t):  # (what the property sets itself, and the inputs typed for every member)
             for k, x in zip(("set", "inputs"), self.shape.values()):
                 if x and (k == "set" or t["standard"] in HD.MEMBER_STANDARDS):
                     t[k] = x
         return t
 
+    _ends = ""
+
     def _set_table(self, tb: dict):
+        self._ends, self._lv0 = (tb or {}).get("ends", ""), float((tb or {}).get("lv_ratio", 0.5) or 0.5)
         self.shape.load((tb or {}).get("set"), (tb or {}).get("inputs"))
         t = dict(HD.TABLE_DEFAULTS)
         t.update(tb or {})
@@ -3238,13 +3256,17 @@ def _default_hinge(name: str, kind: str, dof: str = "M3") -> HingeProperty:
                              source_info={"defaults": "concrete: EN 1998-3 Annex A, each member", "defaults_kind": kind})
     if kind in ("recommended", "aisc342", "asce4117") and (
             dof in ("M2", "M3") or dof in INTERACTING_DOFS and dof not in ("PARS", "PARC")):
-        # (22 Dec 2026, owner) each member's own values by the table for its material (design.hinge_limits)
+        # (22 Dec 2026, owner) each member's own values by the table for its material (design.hinge_limits); 24 Dec 2026:
+        # as the ready ones (recommended_kinds) - a free end told by itself, concrete at its expected strength
+        more = {"inputs": {"strength": "expected"}} if kind == "asce4117" else {}
         return HingeProperty(name, dof, [(0.0, 1.0), (0.0, 1.0), (0.0, 0.0), (0.0, 0.0)], force_sf=0.0,
                              deformation_sf=1.0, pm_axial_hardening=False, hysteresis="Isotropic" if dof in
                              INTERACTING_DOFS else "Kinematic" if kind == "aisc342" else "Takeda",
                              pm_surface="ACI 318 phi 1" if conc else "AISC 342-22", yield_factor=1.10,
                              yield_from_member=not conc or dof in ("M2", "M3"),
-                             table={"standard": HD.MEMBER_TABLE, "lb_ratio": 1.0},  # (not known to be braced: at its ends)
+                             table={"standard": HD.MEMBER_TABLE, "lb_ratio": 1.0, "ends": "auto", **more},  # (not known to
+                             # be braced: at its ends)
+                             par={"loops": "takeda"} if kind == "asce4117" and dof in INTERACTING_DOFS else {},
                              source_info={"defaults": HD.MEMBER_TABLE, "defaults_kind": kind})
     if kind == "dpt" and dof in INTERACTING_DOFS and dof not in ("PARS", "PARC"):
         # (22 Dec 2026) a column's row of the table (conforming, P/(Ag f'c) 0.1) on the section's surface
@@ -3558,9 +3580,15 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.drop = QtWidgets.QCheckBox("Drop after point E")
         self.drop.setChecked(bool(p.drop_after_e))
         ol.addWidget(self.drop, 2, 0, 1, 2)
-        self.hyst = QtWidgets.QLabel("Hysteresis: Isotropic")
-        self.hyst.setToolTip("Interacting hinges use the isotropic model")
-        ol.addWidget(self.hyst, 3, 0, 1, 2)
+        self.hyst = QtWidgets.QComboBox()
+        self.hyst.addItem("Isotropic", "")
+        self.hyst.addItem("Isotropic, Takeda energy", "takeda")
+        self.hyst.setToolTip("Unloading. Takeda energy: softer with the rotation reached, so that a loop takes the energy of "
+                             "Takeda's for concrete columns; a push one way is the same")
+        self.hyst.setCurrentIndex(max(self.hyst.findData((p.par or {}).get("loops", "")), 0))
+        self.hyst_label = QtWidgets.QLabel("Hysteresis")
+        ol.addWidget(self.hyst_label, 3, 0)
+        ol.addWidget(self.hyst, 3, 1)
         left.addWidget(go)
         left.addStretch(1)
         # ---- curves
@@ -3748,7 +3776,9 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
 
     def _surface_par(self, par) -> dict:
         """``par`` with the symmetry and the scale factors of the typed surface."""
-        out = {k: v for k, v in (par or {}).items() if not k.startswith("surf_")}
+        out = {k: v for k, v in (par or {}).items() if not k.startswith("surf_") and k != "loops"}
+        if self.hyst.currentData():
+            out["loops"] = self.hyst.currentData()
         if self.surf.currentData() == "User":
             if self.surf_sym:
                 out["surf_symmetry"] = self.surf_sym
@@ -4044,6 +4074,8 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, self.windowTitle(), self.shape.problem())
             return
         p.pm_surface = self.surf.currentData()
+        if abs(self.lc.value() - float(self.table.get("lv_ratio", 0.5) or 0.5)) > 1e-9:
+            self.table.pop("ends", None)  # (LC typed: a free end no longer told by itself)
         for k, x in zip(("set", "inputs"), self.shape.values()):
             self.table.pop(k, None)
             if x:
@@ -4657,6 +4689,8 @@ class ParametricHingeDialog(FitsScreen, QtWidgets.QDialog):
                                                   f"Cyclic degradation: bending {lab} deformations must not decrease.")
                     return
         p = self.p
+        if (p.par or {}).get("ends") and par["limits"] != "typed" and abs(self.lc.value() - float(p.lc_ratio or 0.5)) < 1e-9:
+            par["ends"] = p.par["ends"]  # (a free end told by itself, until LC is typed)
         p.par = par
         p.lc_ratio = self.lc.value()
         p.curve_kind = "curvature" if curv else ""
@@ -5515,7 +5549,7 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
     the IO / LS / CP it is built with (a hinge from its member: My of that member end).  To change
     one, change its property (Define > Frame Hinges)."""
 
-    COLS = ("Name", "Frame", "End", "Type", "Property", "Source", "Given", "Rel. clear", "From I")
+    COLS = ("Name", "Frame", "End", "Type", "Property", "Source", "Given", "Rel. clear", "From I", "Status")
 
     def __init__(self, model, parent=None, doc=None, on_convert=None):
         super().__init__(parent)
@@ -5534,9 +5568,15 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
             "No hinges assigned (or the model cannot be meshed yet).")
         self.head.setWordWrap(True)
         v.addWidget(self.head)
+        from ..engine.nonlinear.hinge_place import case_changes
+        # (24 Dec 2026, Codex P0-02: what was given and what the analysis takes, before the run)
+        self.cases = QtWidgets.QLabel("\n".join(f"{c}: {a} given, {b} used - {why}" for c, a, b, why in case_changes(model)))
+        self.cases.setStyleSheet("color: rgb(178, 106, 0)")
+        self.cases.setVisible(bool(self.cases.text()))
+        v.addWidget(self.cases)
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         cols = list(self.COLS)
-        cols[-1] = f"From I ({self._lu})"
+        cols[8] = f"From I ({self._lu})"
         self.table = QtWidgets.QTableWidget(len(self.rows), len(cols))
         self.table.setHorizontalHeaderLabels(cols)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
@@ -5549,12 +5589,16 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
             prop = model.hinge_properties.get(r["property"])
             src = HingeListDialog.source_words(prop, model) if prop is not None else "?"
             vals = [r["name"], r["frame"], r["end"], type_words(r["dof"]), r["property"], src,
-                    location_text(r, self._lu, self._lk), _num(r["rd"]), _num(r["x"] / Lf * self._lk)]
+                    location_text(r, self._lu, self._lk), _num(r["rd"]), _num(r["x"] / Lf * self._lk), self.status(r)]
             for k, x in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(str(x))
                 if r.get("error"):
                     it.setForeground(QtGui.QColor(200, 30, 30))
                     it.setToolTip(r["error"])
+                elif r.get("changed"):
+                    it.setToolTip(self.changed_words(r))
+                    if k == len(vals) - 1 and x != "Used":
+                        it.setForeground(QtGui.QColor(178, 106, 0))
                 self.table.setItem(i, k, it)
         self.table.resizeColumnsToContents()
         split.addWidget(self.table)
@@ -5619,6 +5663,16 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
             self.table.selectRow(0)
         else:
             self._show()
+
+    @staticmethod
+    def status(r) -> str:
+        # (a free end's LC is the property's own rule: told below, no warning)
+        return "Stops the run" if r.get("error") else "Used, not as given" if any(
+            c[0] != "LC / L" for c in r.get("changed") or ()) else "Used"
+
+    @staticmethod
+    def changed_words(r) -> str:
+        return "; ".join(f"{w}: {a} given, {b} used - {why}" for w, a, b, why in r.get("changed") or ())
 
     def convert(self) -> Optional[str]:
         i = self.table.currentRow()
@@ -5685,7 +5739,8 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
     def export_list(self) -> List[dict]:
         out = []
         for r in self.rows:
-            base = {"Name": r["name"], "Frame": r["frame"], "End": r["end"], "DOF": r["dof"], "Property": r["property"]}
+            base = {"Name": r["name"], "Frame": r["frame"], "End": r["end"], "DOF": r["dof"], "Property": r["property"],
+                    "Status": self.status(r)}
             if r.get("param"):
                 vals = [(n,) + self._shown(q, x) + (src,) for n, q, x, src in r["param"]]
             elif r.get("used"):
@@ -5693,6 +5748,7 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
                         for side, x in ((" +", xp), (" -", xn)) if x is not None]
             else:
                 vals = [("Note", r.get("error") or r.get("note") or "", "", "")]
+            vals += [(f"{w}, given", a, "", why) for w, a, _b, why in r.get("changed") or ()]
             out += [dict(base, Item=n, Value=float(f"{x:.12g}") if isinstance(x, float) else x, Unit=u, Source=src) for n, x, u, src in vals]
         return out
 
@@ -5828,6 +5884,12 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
         return lines
 
     def _show(self):
+        self._fill_detail()
+        i = self.table.currentRow()
+        if 0 <= i < len(self.rows) and self.rows[i].get("changed"):
+            self.note.setText(self.changed_words(self.rows[i]))
+
+    def _fill_detail(self):
         i = self.table.currentRow()
         t = self.detail
         self.graph.setVisible(False)
@@ -6272,6 +6334,16 @@ class AssignHingesDialog(FitsScreen, QtWidgets.QDialog):
             out += targets(self.doc.model, am, fr, self.final(fr))
         return out
 
+    def clashes(self) -> List[str]:
+        """What of the hinges after OK the analysis has no model for (hinge_place.conflicts)."""
+        from ..engine.nonlinear.hinge_place import conflicts
+        am, hp = self.doc.analysis_mesh(), self._hp()
+        out = []
+        for fr in self.frames:
+            hs = self.final(fr)
+            out += [c["message"] for c in conflicts(self.doc.model, am, fr, [hp.get(h.property) for h in hs], hs)]
+        return out
+
     def _check(self):
         rows = self.placed()
         n_new = len(self.items)
@@ -6446,6 +6518,12 @@ class AssignHingesDialog(FitsScreen, QtWidgets.QDialog):
                     f"{r['frame']} {r['name']}: {self._where_text(r)} (clear length "
                     f"{_num(r['clear'] / self.doc.model.units.factor('length') * self._lk)} {self._lu})"
                     for r in bad[:12]))
+            self.tabs.setCurrentIndex(1)
+            return
+        clash = self.clashes() if placed else []
+        if clash:  # (24 Dec 2026, Codex P0-01: a hinge the analysis has no place for - here, not at the run)
+            QtWidgets.QMessageBox.warning(self, "Frame Hinges", "\n\n".join(clash[:6]) + (
+                f"\n\n... and {len(clash) - 6} more" if len(clash) > 6 else ""))
             self.tabs.setCurrentIndex(1)
             return
         rd_of = {(r["frame"], r["index"]): r["rd"] for r in placed}
@@ -6694,6 +6772,8 @@ class AutoHingesDialog(FitsScreen, QtWidgets.QDialog):
         self.tabs.dofs.currentIndexChanged.connect(self._dofs_changed)
         self.tabs.sdofs.currentIndexChanged.connect(self._dofs_changed)
         v.addWidget(self.tabs)
+        self.standard.currentIndexChanged.connect(self._strengths)
+        self._strengths()
         self.standard.currentIndexChanged.connect(self._standard_changed)
         self.steel_std.currentIndexChanged.connect(self._standard_changed)
         if not cases:  # (from Assign > Frame > Hinges: the hinges only)
@@ -6743,6 +6823,13 @@ class AutoHingesDialog(FitsScreen, QtWidgets.QDialog):
         two = self.tabs.dofs.currentData() == "M2+M3"
         self.pm_cols.setEnabled(two)
         self.tabs.f_cols.setRowVisible(self.pm_cols, two)
+
+    def _strengths(self, *_):
+        """(24 Dec 2026) The standard's expected / specified strengths of concrete: ASCE 41 Table 10-1 (6-4 of 41-06); 1 else."""
+        from ..design.hinge_limits import EXPECTED
+        fc, fy = EXPECTED if str(self.standard.currentData()).startswith("ASCE 41") else (1.0, 1.0)
+        self.fc_f.setValue(fc)
+        self.fy_f.setValue(fy)
 
     def _standard_changed(self, *_):
         std, steel = str(self.standard.currentData()), str(self.steel_std.currentData())

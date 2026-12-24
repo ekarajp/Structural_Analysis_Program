@@ -400,7 +400,7 @@ def test_recommended_hinges_by_material_and_use():
     # (a free end: one curvature; nothing said of bracing: held at the ends only, Cb 1)
     assert given["C"] == ["Steel Column Cantilever"]
     p = props["Steel Column Cantilever"]
-    assert p.dof == "PARS" and p.par == {"limits": "table", "lb": 0.99} and p.lc_ratio == 1.0
+    assert p.dof == "PARS" and p.par == {"limits": "table", "lb": 0.99, "ends": "auto"} and p.lc_ratio == 1.0
     assert HL.cb_linear(1.0, 0.99) == 1.0 and p.pm_surface == "AISC 342-22"
     m.frames["C0"].rebar = None  # (no bars: none given, and why)
     _p, given, none = HL.recommended(m, list(m.frames))

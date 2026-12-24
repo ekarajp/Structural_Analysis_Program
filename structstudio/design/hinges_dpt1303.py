@@ -207,11 +207,12 @@ def table_points(vals) -> List[Tuple[float, float]]:
     return [(0.0, 1.0), (a, 1.0), (a, c), (max(b, a), c)]
 
 
-def member_yield(model, frame: str, dof: str, end: str, table: dict) -> Tuple[float, float]:
+def member_yield(model, frame: str, dof: str, end: str, table: dict, strength=(1.0, 1.0)) -> Tuple[float, float]:
     """(My+, My-) in N m of a table hinge whose yield force comes from its member (ETABS's "Use
     Yield Force"): the nominal moments of the member's section with its bars at that end (phi 1,
     specified strengths) - beams at P = 0 (M3: + sagging, the bottom bars in tension), columns at
-    P = P/(Ag f'c) of the table row.  Raises ValueError with the reason when it cannot."""
+    P = P/(Ag f'c) of the table row.  ``strength``: (f'c, fy) factors, expected / specified.  Raises ValueError with the
+    reason when it cannot."""
     from .interaction import ColumnSection, NotSupported, column_section
     t = dict(TABLE_DEFAULTS)
     t.update(table or {})
@@ -230,6 +231,9 @@ def member_yield(model, frame: str, dof: str, end: str, table: dict) -> Tuple[fl
         except NotSupported as exc:
             raise ValueError(str(exc)) from None
         P = float(t["p_ratio"]) * cs.Ag * cs.fc
+        if tuple(strength) != (1.0, 1.0):
+            cs = copy.deepcopy(cs)
+            cs.fc, cs.fy = cs.fc * float(strength[0]), cs.fy * float(strength[1])
         return mn_at(cs, P, th[0]), mn_at(cs, P, th[1])
     from ..model.beam_lines import beam_lines
     sec = model.frame_sections.get(fr.section)
@@ -243,8 +247,8 @@ def member_yield(model, frame: str, dof: str, end: str, table: dict) -> Tuple[fl
     bm = _mat(model, r.long_material)
     if bm is None or not bm.fy:
         raise ValueError("the beam bars have no material with fy")
-    cs = ColumnSection(_rect((sec.t2 or 0.0) * L, (sec.t3 or 0.0) * L), bars, mat.fc * S, bm.fy * S,
-                       (bm.E or 0.0) * S or 200e9)
+    cs = ColumnSection(_rect((sec.t2 or 0.0) * L, (sec.t3 or 0.0) * L), bars, mat.fc * S * float(strength[0]),
+                       bm.fy * S * float(strength[1]), (bm.E or 0.0) * S or 200e9)
     return mn_at(cs, 0.0, th[0]), mn_at(cs, 0.0, th[1])
 
 
@@ -342,7 +346,8 @@ def generated_hinges(model) -> List[dict]:
                         f"theta_y {sp.theta_y:.4g}, NC {sp.theta_pl:.4g}, SD {sp.sd_pl:.4g} (plastic)"
                         + ("" if abs(sn.theta_pl - sp.theta_pl) < 1e-9 else f"; - NC {sn.theta_pl:.4g}, SD {sn.sd_pl:.4g}")))
                 else:
-                    mp, mn = member_yield(model, fname, hp.dof, end, hp.table)
+                    from .hinge_limits import concrete_factors
+                    mp, mn = member_yield(model, fname, hp.dof, end, hp.table, concrete_factors(getattr(hp, "par", None)))
                     row.update(my_pos=mp / fM, my_neg=mn / fM)
             except ValueError as exc:
                 row["error"] = str(exc)
@@ -499,6 +504,9 @@ class AutoOptions:
         """The first choices (ASCE 41-17, AISC 342-22) with nothing of the tables changed: the hinges then follow the
         model (hinge_limits.recommended)."""
         own = {k for k in self.changed() if not k.startswith(("en_", "brace_", "brb"))}
+        from .hinge_limits import EXPECTED
+        if (self.fc_factor, self.fy_factor) == EXPECTED:  # (ASCE 41-17's own)
+            own -= {"fc_factor", "fy_factor"}
         return self.standard == "ASCE 41-17" and self.steel_standard == AISC_342 and self.col_dofs == "P-M2-M3" and \
             self.steel_dofs == PARAMETRIC and not own - {"standard", "steel_standard", "replace", "ends", "offset", "col_dofs",
                                                          "steel_dofs"}
@@ -730,7 +738,7 @@ def _parametric(model, cols, opt: "AutoOptions", rep: "AutoReport") -> None:
     ASCE 41-17, steel AISC 342-22), or by its section (``rotations``); tried here for each."""
     from types import SimpleNamespace
     from ..model.nonlinear import HingeProperty
-    from .hinge_limits import is_steel, member_hinge
+    from .hinge_limits import EXPECTED, is_steel, member_hinge
     am = SimpleNamespace()
     how = "section" if opt.rotations == "section" else "table"
     std = MEMBER_SECTION if how == "section" else MEMBER_TABLE
@@ -738,6 +746,8 @@ def _parametric(model, cols, opt: "AutoOptions", rep: "AutoReport") -> None:
         steel = is_steel(model, f)
         name = f"AUTO Parametric {'Steel' if steel else 'Concrete'}"
         par = {"limits": how, "lb": 1.0}
+        if not steel and (opt.fc_factor, opt.fy_factor) == EXPECTED:
+            par["inputs"] = {"strength": "expected"}
         try:
             P0 = option_P(opt, model, f, 0.0)[0] if opt.col_p != "auto" else None
             if opt.col_p == "user":
@@ -747,7 +757,7 @@ def _parametric(model, cols, opt: "AutoOptions", rep: "AutoReport") -> None:
                 continue
             if P0 is not None:
                 am._gravity_QG = ({"given": 1.0}, {f: P0})
-            t = {"standard": std, "lv_ratio": opt.lc_ratio, "lb_ratio": 1.0}
+            t = {"standard": std, "lv_ratio": opt.lc_ratio, "lb_ratio": 1.0, "inputs": par.get("inputs") or {}}
             for dof in ("M3", "M2"):
                 for end in ("I", "J"):
                     a, b, P, _s = member_hinge(model, am, f, end, dof, t, opt.steel_factor)
@@ -836,19 +846,22 @@ def _by_options(model, rep: "AutoReport", opt: "AutoOptions") -> None:
 def _recommended(model, frames, opt: AutoOptions, grav) -> AutoReport:
     """(22 Dec 2026, owner) hinge_limits.recommended for beams and columns; braces by ASCE 41-17."""
     import dataclasses
-    from .hinge_limits import recommended
+    from .hinge_limits import EXPECTED, recommended
+    expected = (opt.fc_factor, opt.fy_factor) == EXPECTED
     fr = [f for f in frames if f in model.frames]
     br = [f for f in fr if model.frames[f].type == "Brace"]
     rep = _table_hinges(model, br, dataclasses.replace(opt, standard="ASCE 41-17"), grav) if br else AutoReport()
     rows = []
-    rep.props, rep.given, none = recommended(model, [f for f in fr if f not in br], rows=rows)
+    rep.props, rep.given, none = recommended(model, [f for f in fr if f not in br], rows=rows, expected=expected)
     rep.skipped += list(none.items())
     for f, dof, end, my, lim, P in rows:
         v = [(x.C, x.E, x.c, x.io, x.ls, x.cp) for x in lim]
         rep.shown.append(AutoHinge(f, end, dof, f"{f}-{dof}-{end}", my[0], my[1], v[0], v[1], lim[0].text,
                                    [w for w in {x.warn for x in lim} if w], p_gravity=P, source=MEMBER_TABLE))
     rep.notes.append("concrete by ASCE 41-17, steel by AISC 342-22, at each member's gravity axial force; the values "
-                     "follow the model when a section or its bars change; strengths as the materials give them")
+                     "follow the model when a section or its bars change; "
+                     + ("concrete and bars at 1.50 f'c, 1.25 fy (ASCE 41-17 Table 10-1)" if expected else
+                        "strengths as the materials give them"))
     return rep
 
 
@@ -1136,7 +1149,7 @@ def _table_hinges(model, frames: Sequence[str], opt: AutoOptions, grav=None) -> 
         tie_a = (sizes[r.tie_size].area * L * L) if (r is not None and r.tie_size in sizes) else 0.0
         s = ((r.tie_spacing_end or r.tie_spacing) * L) if r is not None else 0.0
         tm = _mat(model, getattr(r, "tie_material", "")) or _mat(model, getattr(r, "long_material", ""))
-        fyt = (tm.fy * S if tm is not None and tm.fy else cs.fy) * opt.fy_factor
+        fyt = tm.fy * S * opt.fy_factor if tm is not None and tm.fy else cs.fy  # (cs: times the factor already)
         sq = math.sqrt(cs.fc / 1e6)
         s0 = s
         for dof, theta, depth_dim, width_dim, legs in (
@@ -1621,7 +1634,7 @@ def _interacting(model, h: AutoHinge, opt, curve, more, text):
     side = ", ".join(f"{n} {x.my_pos / 1e3:.1f}" for n, x in (("M3", m3), ("M2", m2)) if x is not None)
     return HingeProperty(h.name, dof, curves[0]["points"], force_sf=0.0, deformation_sf=1.0,
                          acceptance=curves[0]["acceptance"], hysteresis="Isotropic", pm_curves=curves,
-                         pm_axial_hardening=False, par={"measure": "rotation"},
+                         pm_axial_hardening=False, par={"measure": "rotation"} if steel else {"measure": "rotation", "loops": "takeda"},
                          generated=f"Auto ({h.source}): My {side} kN m at P{text}", **k, **more)
 
 

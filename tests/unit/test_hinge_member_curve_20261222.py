@@ -71,14 +71,14 @@ def test_table_inputs_change_the_row_as_the_standard_says(app):
     m, p = _mixed(), _make("concrete", "Column")
     from structstudio.design.interaction import column_section
     cs = column_section(m, "C0")
-    P = 0.25 * cs.Ag * cs.fc / m.units.factor("force")
+    P = 0.25 * cs.Ag * 1.5 * cs.fc / m.units.factor("force")  # (24 Dec 2026, on purpose: a new column at the expected f'c)
     x = {"P": P, "NUD": 1.2 * P, "rho_t": 0.0100, "ratio": 0.5}
     n = 0.30
     a = 0.042 - 0.043 * n + 0.63 * 0.0100 - 0.023 * 0.5
     d = HL.member_curve(m, None, "C0", HL.with_inputs(p, x), "M3")
-    assert "inputs" not in p.table and d["pos"]["points"][1][0] == pytest.approx(a, rel=1e-9)
+    assert p.table["inputs"] == {"strength": "expected"} and d["pos"]["points"][1][0] == pytest.approx(a, rel=1e-9)
     assert d["pos"]["points"][2][1] / d["pos"]["My"] == pytest.approx(0.24 - 0.4 * n, rel=1e-9)
-    assert d["P"] == pytest.approx(0.25 * cs.Ag * cs.fc) and d["used"]["rho_t"] == 0.0100
+    assert d["P"] == pytest.approx(0.25 * cs.Ag * 1.5 * cs.fc) and d["used"]["rho_t"] == 0.0100
     row = _built(m, "C0", p, **x)
     assert row["own"]["M3"][0] == pytest.approx(a, rel=1e-9)  # (the analysis too)
     # only that frame: another with the same property keeps the program's
@@ -160,7 +160,8 @@ def test_values_are_seen_and_typed_in_assign(app, monkeypatch):
     def use(self):
         c = self.curve
         assert [c.frame.itemText(i) for i in range(c.frame.count())] == ["C0"]
-        assert {k for k, w in c.rows.items() if not w.isHidden()} == {"P", "NUD", "ratio", "rho_t", "s_d", "hooks", "condition"}
+        assert {k for k, w in c.rows.items() if not w.isHidden()} == {
+            "P", "NUD", "ratio", "rho_t", "s_d", "hooks", "condition", "strength"}
         seen["a0"] = c.data["pos"]["points"][1][0]
         w = c.rows["rho_t"]
         assert float(w.edit.text()) == pytest.approx(c.data["used"]["rho_t"], rel=1e-3) and w.edit.isReadOnly()
@@ -176,7 +177,7 @@ def test_values_are_seen_and_typed_in_assign(app, monkeypatch):
     assert seen["a1"] > seen["a0"] and "typed values" in d.list.topLevelItem(0).text(1)
     d.accept()
     m = doc.model
-    assert [h.inputs for h in m.frames["C0"].hinges] == [{"rho_t": 0.01}] * 2 and "inputs" not in m.hinge_properties[p.name].table
+    assert [h.inputs for h in m.frames["C0"].hinges] == [{"rho_t": 0.01}] * 2 and m.hinge_properties[p.name].table["inputs"] == {"strength": "expected"}
     rows = [r for r in _generated(m) if r["frame"] == "C0"]
     assert [r["own"]["M3"][0] for r in rows] == pytest.approx([seen["a1"]] * 2)
     # kept through the window, copies and the file; the program's again with Program Values
