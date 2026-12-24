@@ -447,6 +447,9 @@ class InteractionDialog(QtWidgets.QDialog):
         self.head = QtWidgets.QLabel("")
         self.head.setWordWrap(True)
         right.addWidget(self.head)
+        from .partial_note import PartialNote
+        self.partial_note = PartialNote(self, "The D/C is not one to design by")
+        right.addWidget(self.partial_note)
         self.table = QtWidgets.QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(("Combination", "Station", f"Pu ({self.lP})", f"Mu2 ({self.lM})",
                                               f"Mu3 ({self.lM})", "D/C", "delta2", "delta3", "Note"))
@@ -545,6 +548,7 @@ class InteractionDialog(QtWidgets.QDialog):
                            f"{len(self.demands)} force(s); the largest D/C "
                            f"{_dc_text(self.demands[0][5])}" if self.demands else "No forces for this column.")
                           + (f" Slenderness: {why}" if why else ""))
+        self.partial_note.show_for(self.results, [d[0] for d in self.demands])
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.demands))
         du = DisplayUnits.of(self.model)

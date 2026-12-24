@@ -218,7 +218,10 @@ class Results:
             h = r.history if r is not None and isinstance(getattr(r, "history", None), dict) else {}
             share = self.reached(n)
             if h.get("failed"):
-                out[n] = "stopped early" + (f" at {100 * share:.3g} % of what was asked" if share is not None else "")
+                from ..engine.nonlinear.monitor import KINDS
+                kind = KINDS.get((h.get("failure") or {}).get("cause"), "")
+                out[n] = "stopped early" + (f" at {100 * share:.3g} % of what was asked" if share is not None else "") + (
+                    f" - {kind[0].lower() + kind[1:]}" if kind else "")
             elif h.get("no_strength"):
                 out[n] = "collapsed on the way"
         return dict(sorted(out.items()))

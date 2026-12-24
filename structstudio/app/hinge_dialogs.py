@@ -7301,6 +7301,9 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
         self.steps_info = QtWidgets.QLabel("")
         self.steps_info.setWordWrap(True)
         v.addWidget(self.steps_info)
+        from .partial_note import PartialNote
+        self.partial_note = PartialNote(self, "The curve ends there")
+        v.addWidget(self.partial_note)
         self.table = QtWidgets.QTableWidget()
         self.table.verticalHeader().setVisible(False)  # (its numbers are not the steps')
         v.addWidget(self.table, 1)
@@ -7764,6 +7767,7 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
             self.force.setCurrentIndex(self.force.findData(self.axes["force"]))  # (the load along the control)
             self.force.blockSignals(False)
             self.steps_info.setText(self._steps_text(name))
+            self.partial_note.show_for(self.doc.results, name)
             from ..design.target_dpt1303 import LATERAL
             lateral = self.axes["control"] in LATERAL
             self.t_btn.setEnabled(lateral)
@@ -7991,6 +7995,9 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         self.summary = QtWidgets.QLabel("")
         self.summary.setWordWrap(True)
         v.addWidget(self.summary)
+        from .partial_note import PartialNote
+        self.partial_note = PartialNote(self, "The steps are those reached")
+        v.addWidget(self.partial_note)
         split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         self.table = QtWidgets.QTableWidget()
         self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
@@ -8079,6 +8086,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         if not name:
             self.summary.setText("No nonlinear results: run the analysis with a nonlinear case.")
             return
+        self.partial_note.show_for(self.doc.results, name)
         n = self.n_steps()
         self.fibers_btn.setVisible(bool(self.doc.results.cases[name].history.get("fibers")))
         from . import scene as _sc
@@ -8744,6 +8752,10 @@ class PerformanceCheckDialog(FitsScreen, QtWidgets.QDialog):
         self.summary = QtWidgets.QLabel("")
         self.summary.setWordWrap(True)
         v.addWidget(self.summary)
+        from .partial_note import PartialNote
+        note_ = PartialNote(self, "The check is of a step reached")
+        v.addWidget(note_)
+        note_.show_for(doc.results, case)
         self.table = QtWidgets.QTableWidget()
         v.addWidget(self.table, 1)
         self.jtable = QtWidgets.QTableWidget()

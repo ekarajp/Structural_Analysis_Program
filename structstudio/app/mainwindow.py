@@ -3602,10 +3602,12 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         code, text = self.doc.results_status()
         lbl.setText(text)
         lbl.setProperty("state", code)
-        lbl.setStyleSheet("color: #c0392b; font-weight: 600" if code in ("changed", "partial") else "")
+        lbl.setStyleSheet("color: #c0392b; font-weight: 600" if code in ("changed", "partial", "stopped") else "")
         lbl.setToolTip({"changed": "The model changed after the analysis: its results were dropped. Run the "
                                    "analysis again.",
                         "partial": "Some load cases of the model have no results.",
+                        "stopped": "A nonlinear case stopped before its end, or collapsed on the way: Display > Nonlinear Case "
+                                   "Summary says how far and why.",
                         "current": "The results are of the model as it is now.",
                         "none": "The model has not been analysed.", "running": ""}.get(code, ""))
 

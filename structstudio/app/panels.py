@@ -1233,6 +1233,9 @@ class ResultsPanel(QtWidgets.QWidget):
         self.export_btn.clicked.connect(self.export_table)
         top.addWidget(self.export_btn)
         layout.addLayout(top)
+        from .partial_note import PartialNote
+        self.partial_note = PartialNote(self)
+        layout.addWidget(self.partial_note)
         self._rows: List[dict] = []
         # a view on the rows (cell text made when a cell is drawn): a shell-forces
         # table of a large model has hundreds of thousands of rows
@@ -1282,6 +1285,7 @@ class ResultsPanel(QtWidgets.QWidget):
         self._dirty = False
         res = self.doc.results
         case = self.case_box.currentText()
+        self.partial_note.show_for(res, case or ())
         if res is None or not case:
             return
         kind = self.table_box.currentText()

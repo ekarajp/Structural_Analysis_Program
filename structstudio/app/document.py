@@ -1142,6 +1142,12 @@ class Document:
             missing = []
         if missing:
             return "partial", f"Results: {len(want) - len(missing)} of {len(want)} cases"
+        try:  # (24 Dec 2026, Codex P1-02: all the time, whatever is shown)
+            short = [n for n in res.case_names if n not in self.model.load_combinations and res.partial(n)]
+        except Exception:
+            short = []
+        if short:
+            return "stopped", f"Results: {', '.join(short[:2])}{' ...' if len(short) > 2 else ''} not complete"
         return "current", "Results: current"
 
     def set_results(self, results: Results, lock: bool = True):

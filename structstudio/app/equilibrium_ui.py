@@ -59,6 +59,9 @@ class EquilibriumDialog(QtWidgets.QDialog):
         self.head.setTextFormat(QtCore.Qt.PlainText)
         self.head.setWordWrap(True)
         pl.addWidget(self.head)
+        from .partial_note import PartialNote
+        self.partial_note = PartialNote(self)
+        pl.addWidget(self.partial_note)
         self.holder = QtWidgets.QVBoxLayout()
         pl.addLayout(self.holder, 1)
         self.verdict = QtWidgets.QLabel()
@@ -99,6 +102,7 @@ class EquilibriumDialog(QtWidgets.QDialog):
 
     def show_case(self, case: str):
         self.last = {"case": case, "checked": False}
+        self.partial_note.show_for(self.results, case or ())
         self.go_panels.hide()
         self.head.clear()
         self.verdict.clear()

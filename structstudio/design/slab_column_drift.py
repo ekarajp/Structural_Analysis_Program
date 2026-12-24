@@ -644,6 +644,10 @@ class _Checker:
                 rep.errors.append("No load combination contains an earthquake case - define the strength "
                                   "combinations with E (or choose the combinations in the preferences)")
         rep.combos, rep.drift_cases = combos, drift_cases
+        part = {}  # (24 Dec 2026, Codex P1-02: made of a case that did not come to its end)
+        for n in list(combos) + list(drift_cases):
+            part.update(self.res.partial(n) if hasattr(self.res, "partial") else {})
+        rep.warnings += [f"{c} {t}: the check is of the part reached, not one to design by" for c, t in sorted(part.items())]
         if rep.errors:
             return rep
         amp = {c: float(self.dm.load_cases[c].cd) / float(getattr(self.dm.load_cases[c], "ie", 1.0) or 1.0)
