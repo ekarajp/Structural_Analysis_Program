@@ -808,7 +808,7 @@ EXEMPT = {
     "frame_end_forces": "the first and last stations of frame_forces",
     "shell_element_envelope": "the stack of shell_forces_table as a dict",
     "diaphragm_cm_displacement": "point_displacement_at at the centre of mass",
-    "pushover_curve": "a nonlinear case's own history", "hinge_results": "a nonlinear case's own history",
+    "pushover_curve": "a nonlinear case's own history", "pushover_axes": "a nonlinear case's own directions", "hinge_results": "a nonlinear case's own history",
     "hinge_loop": "a time history's own record (23 Dec 2026)",
     "hinge_fibers": "a case's own last state, fiber by fiber (23 Dec 2026)",
     "reached": "how far a nonlinear case's own run came (24 Dec 2026)",
