@@ -235,7 +235,7 @@ def test_what_one_loses_the_other_carries(lose):
             u, V = _curve(r, case)
             assert r.cases[case].history["failed"] is None
             whole = (np.abs(u) < UY * (1 - 1e-6)) if lose and case == "PU" else np.full(len(u), not lose)
-            on = np.abs(np.abs(u) - UY) > 0.001 / 60  # (at the drop itself, found to 1/64 of a step of 1 mm: both)
+            on = np.abs(np.abs(u) - UY) > 0.001 / 60  # (at the drop itself, found within the step: both)
             assert np.abs(V).max() <= T.K * max(2 * UY + 0.001 / 60, 0.02 * (1 if lose else 2)) * (1 + 1e-6)
             assert np.abs(V)[on] == pytest.approx((T.K * np.abs(u) * np.where(whole, 2.0, 1.0))[on], rel=2e-3, abs=0.02)
             assert u[-1] == pytest.approx(0.02 if case == "PU" else -0.02, rel=1e-9)
@@ -387,7 +387,7 @@ def test_an_older_pushover_is_told_of_the_drops():
     import json
     for lose, told in ((True, True), (False, False)):
         d = json.loads(S.G._model(prop=S.G._brittle(lose, 1.0), dof="M3", axial=0.0, geometric="None", target=0.3).to_json())
-        assert d["schema_version"] == "2.20" and Model.from_dict(json.loads(json.dumps(d))).older_hinges == []
+        assert d["schema_version"] == "2.21" and Model.from_dict(json.loads(json.dumps(d))).older_hinges == []
         d["schema_version"] = "2.18"
         said = [x for x in Model.from_dict(d).older_hinges if "where it drops" in x]
         assert bool(said) == told and (not told or "PU" in said[0])

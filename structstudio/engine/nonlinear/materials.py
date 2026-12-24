@@ -1663,35 +1663,61 @@ class HingeMaterial(_ScalarGroup):
                     vertical=self.vertical, hparams=self.hparams)
 
     # ---- vertical drops (static cases) ------------------------------------
+    # (24 Dec 2026) how far a point has been is kept here, not taken from the hysteresis rules: some start their largest
+    # deformation at the yield point (a drop at yield was let go before the hinge had come to it), some keep none (a drop within
+    # a step was not found)
+    @staticmethod
+    def _been(pt, sgn, trial=False):
+        far = getattr(pt, "far", (0.0, 0.0))[0 if sgn > 0 else 1]
+        return max(far, sgn * pt.Tstrain) if trial else far
+
+    def commit(self):
+        super().commit()
+        for pt in self._pts:
+            pt.far = (max(self._been(pt, 1.0), pt.Cstrain), max(self._been(pt, -1.0), -pt.Cstrain))
+
+    def _drops(self):
+        """(point, side, key, deformation) of every drop not released in full (static cases)."""
+        if self.vertical is not None and self.drop_mode == "redistribute":
+            for pt in self._pts:
+                for sgn, side in ((1.0, "drops_pos"), (-1.0, "drops_neg")):
+                    for i, d in enumerate(self.vertical[side]):
+                        if pt.levels.get((sgn, i), 0.0) < 1.0:
+                            yield pt, sgn, (sgn, i), d[0]
+
     def pending_drops(self):
         """Drops passed by the committed state and not fully released: [(point, key, level)]."""
-        out = []
-        if self.vertical is None or self.drop_mode != "redistribute":
-            return out
-        for pt in self._pts:
-            for sgn, key in ((1.0, "drops_pos"), (-1.0, "drops_neg")):
-                ext = pt.CdMax if sgn > 0 else -pt.CdMin
-                for i, (di, dF, eps) in enumerate(self.vertical[key]):
-                    lev = pt.levels.get((sgn, i), 0.0)
-                    if ext >= di and lev < 1.0:
-                        out.append((pt, (sgn, i), lev))
-        return out
+        return [(pt, key, pt.levels.get(key, 0.0)) for pt, sgn, key, di in self._drops() if self._been(pt, sgn) >= di]
 
     def set_level(self, pt, key, level):
         pt.levels[key] = float(level)
         pt._dirty = True
 
+    def drop_shares(self):
+        """[(committed, trial, passed)] of the drops not passed yet: the deformation as a share of the drop's."""
+        return [(sgn * pt.Cstrain / di, sgn * pt.Tstrain / di, self._been(pt, sgn, True) >= di)
+                for pt, sgn, _key, di in self._drops() if self._been(pt, sgn) < di]
+
     @property
     def dropping(self) -> bool:
         """(23 Dec 2026) The trial state passes a drop the committed one had not come to (static cases, vertical drops)."""
-        if self.vertical is None or self.drop_mode != "redistribute":
-            return False
+        return any(self._been(pt, sgn) < di <= self._been(pt, sgn, True) for pt, sgn, _key, di in self._drops())
+
+    # ---- first yield --------------------------------------------------------
+    def yield_shares(self):
+        """[(committed, trial, passed)] of each point and side that has not yielded: the deformation as a share of the yield
+        point's."""
+        out = []
         for pt in self._pts:
-            for sgn, key in ((1.0, "drops_pos"), (-1.0, "drops_neg")):
-                t, c = (getattr(pt, "TdMax", pt.CdMax), pt.CdMax) if sgn > 0 else (-getattr(pt, "TdMin", pt.CdMin), -pt.CdMin)
-                if any(t >= d[0] > c and pt.levels.get((sgn, i), 0.0) < 1.0 for i, d in enumerate(self.vertical[key])):
-                    return True
-        return False
+            for sgn, dy in ((1.0, self.backbone.pd[1]), (-1.0, -self.backbone.nd[1])):
+                if dy > 0.0 and self._been(pt, sgn) <= dy:
+                    out.append((sgn * pt.Cstrain / dy, sgn * pt.Tstrain / dy, sgn * pt.Tstrain > dy))
+        return out
+
+    @property
+    def yielded(self) -> bool:
+        """The committed state is past the yield point, or was."""
+        return any(self._been(pt, 1.0) > self.backbone.pd[1] or self._been(pt, -1.0) > -self.backbone.nd[1] for pt in self._pts)
 
     @property
     def breaking(self) -> bool:

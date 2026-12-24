@@ -371,6 +371,23 @@ class NonlinearRunner:
                                                            "a hinge strength drop (mechanism)")
             raise ModelError("NONCONVERGENCE", "hinge strength drops: too many redistribution sub-steps")
 
+        events = []
+
+        def note(kind, hinges):
+            """(24 Dec 2026, Codex P1-3) What happened and where on the curve, whatever the number of steps."""
+            uf, react = self._state(dom)
+            events.append({"kind": kind, "lambda": sa.lam, "control": float(ctrl_c @ dom.u) if ctrl_c is not None else None,
+                           "base_reaction": self._base_reaction(react, uf),
+                           "hinges": [dict(h, frame=self.am.frames[h["element"]].object) for h in hinges]})
+
+        def on_yield():
+            note("first yield", dom.yielded())
+
+        if dom.yielded():  # (in the case it goes on from)
+            events.append({"kind": "first yield", "before": True})
+        else:
+            sa.on_yield = on_yield
+
         def on_drop():
             """A hinge at a drop within the step: that state kept, the drop let go there."""
             record()
@@ -435,7 +452,7 @@ class NonlinearRunner:
         history = {"kind": "NonlinearStatic", "steps": steps, "control_dof": case.monitored_dof,
                    "push_pattern": push_pattern,
                    "monitored_point": case.monitored_point, "failed": failed, "failure": failure, "log": sa.log[-20:],
-                   "iterations": sa.iterations, "hinge_unloading": "Redistribute" if redistribute else "Regularised",
+                   "events": events, "iterations": sa.iterations, "hinge_unloading": "Redistribute" if redistribute else "Regularised",
                    "drop_substeps": n_released[0], "asked": asked, "tolerance": case.tolerance, "halvings": sa.halvings,
                    "arc_steps": sum("arc-length: control" in x for x in sa.log)}
         try:  # (the unbalance of the last state, over the forces in it)

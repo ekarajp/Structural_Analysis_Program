@@ -675,6 +675,25 @@ class CoupledHinge:
         return self.drop_mode == "redistribute" and self.brittle is not None and self.brittle["lose"] and self.fall_k is None \
             and self.C["yield"] is None and self.T["yield"] is not None
 
+    def drop_shares(self):
+        """[(committed, trial, passed)]: the share of its strength taken up, no end to it once passed."""
+        if self.drop_mode != "redistribute" or self.brittle is None or not self.brittle["lose"] or self.fall_k is not None \
+                or self.C["yield"] is not None:
+            return []
+        past = self.T["yield"] is not None
+        return [(self.share(self.C["q"]), 1e300 if past else self.share(self.T["q"]), past)]
+
+    def yield_shares(self):
+        """As ``drop_shares``, of the first yield: any interacting hinge."""
+        if self.C["yield"] is not None:
+            return []
+        past = self.T["yield"] is not None
+        return [(self.share(self.C["q"]), 1e300 if past else self.share(self.T["q"]), past)]
+
+    @property
+    def yielded(self) -> bool:
+        return self.C["yield"] is not None
+
     @property
     def gone(self) -> bool:
         """Its strength, or a part of it, is lost."""

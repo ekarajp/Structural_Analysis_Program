@@ -104,6 +104,20 @@ def summary(results, case: str) -> List[Tuple[str, str, object, str]]:
             row(g, "- of a hinge's strength let go", int(h["drop_substeps"]))
         if h.get("arc_steps"):
             row(g, "Steps followed by arc length", int(h["arc_steps"]))
+        first = next((e for e in h.get("events") or [] if e["kind"] == "first yield"), None)  # (24 Dec 2026, Codex P1-3)
+        if first and first.get("before"):
+            row(g, "First yield", "In the case it goes on from")
+        elif first:
+            hs = first["hinges"]
+            row(g, "First yield, hinge", ", ".join(f"{x['frame']} ({x['name']}, {x['end']})" for x in hs[:3])
+                + (f" +{len(hs) - 3} more" if len(hs) > 3 else ""))
+            row(g, "- load factor", first["lambda"])
+            dof = str(h.get("control_dof") or "UX").upper()
+            if first.get("control") is not None:
+                row(g, f"- {dof} of {h.get('monitored_point')}", first["control"] / (fL if dof.startswith("U") else 1.0),
+                    U.length if dof.startswith("U") else "rad")
+            if dof in ("UX", "UY", "UZ"):
+                row(g, "- base force", -first["base_reaction"][("UX", "UY", "UZ").index(dof)] / fF, U.force)
         cap = (h.get("capacity_points") or {}).get("peak")
         if cap:
             row(g, "Largest load factor", cap["lambda"])

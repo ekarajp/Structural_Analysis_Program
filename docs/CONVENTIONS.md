@@ -963,7 +963,7 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   lose it) / "Lost". A hinge over CP is never shown elastic, whatever its State. A case that did not reach what it was asked is
   "Stopped early" (run window, pushover, summary) with its kind: collapse (physical), no convergence (numerical) ...
   (`engine/nonlinear/monitor.KINDS`); Display > Nonlinear Case Summary (`results/nonlinear_summary.py`).
-- Pushovers let a hinge's strength go where it drops, within 1/64 of a step (schema 2.19; files before are told when opened).
+- Pushovers let a hinge's strength go where it drops, found to 1e-5 of its deformation whatever the steps (schema 2.19, 2.21; files before are told when opened). The first yield is found as well: Nonlinear Case Summary > First yield.
 - A push that goes on to its target with no load left on it is "Collapsed on the way" in the summary, and warned.
 - Until schema 2.19 an interacting hinge beside a hinge of one component on the same element read the signs of other rows
   (`ElasticHingeFrame.csgn`): files before are told which members.

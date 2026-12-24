@@ -43,7 +43,10 @@ class _Event(Exception):
 
 
 EVENT_HALVINGS = 6  # (a time step with such a change: down to 1/64 of it)
-DROP_SHARE = 1.0 / 64.0  # a static step in which a hinge comes to a drop of its strength is halved down to this share of it
+# (24 Dec 2026, Codex P1-3) where in a static step a hinge comes to a drop of its strength: reckoned from how far each hinge has
+# come to its drop, to this share of it (at least ten times the tolerance of balance: hinges that are alike drop together)
+DROP_NEAR = 1e-5
+DROP_SHARE = 1.0 / 64.0  # (the share of the step it goes on with after the drop, then doubled)
 DAMPING_JUMP = 0.02  # (of the largest force so far, by the share of the time step it acts over)
 
 
@@ -356,6 +359,8 @@ class StaticAnalysis:
     # and the step goes on from what is left.  Without it the hinge held on to the end of the step: a structure with another
     # path for the load carried up to a step more than it can, and one that falls was said to have come to the step's end.
     on_drop = None
+    # (24 Dec 2026, Codex P1-3) called once, where the first hinge yields: that state is found as a drop's is
+    on_yield = None
 
     def _arc_until(self, c, target, u_before, max_steps: int = 400) -> int:
         dom = self.dom
@@ -367,6 +372,7 @@ class StaticAnalysis:
         # along the load alone, a push the other way set out from it)
         n_it = 0
         near = 1e-9 * max(abs(target - float(c @ u_before)), 1e-12)
+        close, seek, tries = min(max(DROP_NEAR, 10.0 * self.test.tol), 1e-3), None, 0  # (24 Dec 2026: as _with_subdivision)
         for _ in range(max_steps):
             if sign * (float(c @ dom.u) - target) >= -near:
                 self.log.append("arc-length: control displacement recovered")
@@ -403,12 +409,39 @@ class StaticAnalysis:
             self._freeze(False)
             if not done:
                 raise ModelError("NONCONVERGENCE", "Arc-length continuation failed after a strength drop")
+            if self.on_drop is not None:
+                a, b, over = dom.drop_shares()
+                if over.any() and tries < 40 and b[over].max() > 1.0 + 2.0 * close and a[over].max() < 1.0 - 2.0 * close:
+                    # past a drop of a hinge's strength: the step again, up to it
+                    tries += 1
+                    at = float(np.min((1.0 - 0.5 * close - a[over]) / (b[over] - a[over])))
+                    seek = dl if seek is None else seek
+                    dl = _norm(du) * (at if 1e-6 < at < 1.0 else 0.5)
+                    dom.revert()
+                    self.lam = lam0
+                    self._set_lambda(lam0)
+                    continue
+                if seek is not None and not over.any():  # (before it: on at this rate)
+                    dom.commit()
+                    prev_dir = self._last_du = du
+                    go = b > a + 1e-14
+                    aim = np.where(b[go] < 1.0 - 2.0 * close, 1.0 - close, 1.0 + close)
+                    k = float(np.min((aim - b[go]) / (b[go] - a[go]))) if go.any() else 1.0
+                    tries += 1
+                    dl = min(_norm(du) * k, seek) if k > 0.0 and tries < 40 else seek
+                    continue
             dom.commit()
             prev_dir = du
             self._last_du = du
-            if self.on_substep is not None:
+            if self.on_yield is not None and dom.yielded():
+                self.on_yield()
+                self.on_yield = None
+            if self.on_drop is not None and dom.pending_drops():
+                self.on_drop()
+            elif self.on_substep is not None:
                 self.on_substep()
-            dl = min(dl * 1.5, 4.0 * dl0)
+            dl = min((seek or dl) * 1.5, 4.0 * dl0)
+            seek, tries = None, 0
         raise ModelError("NONCONVERGENCE", "Arc-length continuation did not recover the control displacement")
 
     def _land(self, c, target, u0, lam0, dl, prev_dir, alg, near):
@@ -582,7 +615,12 @@ class StaticAnalysis:
     # ------------------------------------------------------------ robustness
     def _with_subdivision(self, increment, max_sub: Optional[int] = None,
                           algorithms: Optional[Sequence[str]] = None) -> int:
-        """Try the algorithms on the full increment, then on halves, quarters ..."""
+        """Try the algorithms on the full increment, then on halves, quarters ...
+
+        With ``on_drop``, an increment in which a hinge passes a drop of its strength is taken again up to that drop: where
+        it is follows from the share of the way each hinge has come at the ends of the increment (``dom.drop_shares``) -
+        a chord from past the drop, then the rate of the last increment before it.  So too, with ``on_yield``, the first
+        yield of a hinge."""
         dom = self.dom
         max_sub = self.max_sub if max_sub is None else max_sub
         algorithms = self.algorithms if algorithms is None else list(algorithms)
@@ -592,9 +630,15 @@ class StaticAnalysis:
         frac = 1.0
         mon = getattr(dom, "monitor", None)
         dropping = getattr(dom, "dropping", None) if self.on_drop is not None else None
+        near = min(max(DROP_NEAR, 10.0 * self.test.tol), 1e-3)
+
+        def ahead():
+            """The shares of what is looked for: the drops, and the yield points until one has yielded."""
+            got = ([dom.drop_shares()] if dropping is not None else []) + ([dom.yield_shares()] if self.on_yield is not None else [])
+            return [np.concatenate(x) for x in zip(*got)]
+        hi, tries, take = None, 0, False  # (an increment known to pass a drop; how often looked for; taken as it comes)
         while frac_left > 1e-12:
             frac = min(frac, frac_left)
-            event = False
             if mon is not None:
                 mon.level, mon.left = level, frac_left
             ok = False
@@ -604,11 +648,6 @@ class StaticAnalysis:
                     with np.errstate(over="raise", invalid="raise"):
                         n_iter += increment(frac, alg)
                     ok = True
-                    if dropping is not None and frac > DROP_SHARE and dropping():
-                        event = True  # (taken again in halves, to where the drop is)
-                        dom.revert()
-                        self.lam = lam0
-                        self._set_lambda(self.lam)
                     break
                 except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError,
                         OverflowError) as exc:
@@ -616,17 +655,49 @@ class StaticAnalysis:
                     dom.revert()
                     self.lam = lam0
                     self._set_lambda(self.lam)
-            if event:
-                frac /= 2.0
-            elif ok:
+            if ok and (dropping is not None or self.on_yield is not None):
+                c, t, over = ahead()
+                past = bool(over.any())
+                tries += past or hi is not None
+                if past and not (take or tries > 40 or frac <= 1e-9 or t[over].max() <= 1.0 + 2.0 * near
+                                 or c[over].max() >= 1.0 - 2.0 * near):
+                    dom.revert()
+                    self.lam = lam0
+                    self._set_lambda(self.lam)
+                    at = float(np.min((1.0 - 0.5 * near - c[over]) / (t[over] - c[over])))
+                    # (no share to go by past the strength of an interacting hinge, or the chord falls short: halves)
+                    at = 0.5 if not 1e-6 < at < 1.0 or (hi is not None and frac > 0.5 * hi) else at
+                    hi = frac
+                    frac *= at
+                    continue
+                if not past and hi is not None:  # (before the drop: from here on at this rate)
+                    hi -= frac
+                    go = t > c + 1e-14
+                    aim = np.where(t[go] < 1.0 - 2.0 * near, 1.0 - near, 1.0 + near)
+                    nxt = frac * float(np.min((aim - t[go]) / (t[go] - c[go]))) if go.any() else hi
+                    dom.commit()
+                    frac_left -= frac
+                    frac = nxt if 0.0 < nxt < hi else 0.5 * hi if tries % 3 else hi
+                    continue
+            if ok:
                 dom.commit()
                 frac_left -= frac
+                found = hi is not None
+                if self.on_yield is not None and dom.yielded():
+                    self.on_yield()
+                    self.on_yield = None
                 if frac_left > 1e-12:
+                    if found and not (dropping is not None and dom.pending_drops()):
+                        frac = 1.0 if level == 0 else max(frac, 2.0 ** -level)  # (a yield alone: on as before it)
                     if dropping is not None and dom.pending_drops():
                         self.on_drop()
+                        frac = max(frac, DROP_SHARE / 2.0)
                     if level > 0 or frac < 1.0:
                         frac = min(frac * 2.0, frac_left)
                         level = max(level - 1, 0)
+                hi, tries, take = None, 0, False
+            elif hi is not None:  # (no balance found that close to the drop: the increment that had one)
+                frac, hi, take = hi, None, True
             else:
                 level += 1
                 self.halvings += 1

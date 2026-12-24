@@ -470,6 +470,33 @@ class NonlinearDomain:
         """(23 Dec 2026) A hinge passes a drop of its strength in the trial state (static cases)."""
         return any(getattr(m, "dropping", False) for m in self.hinge_materials())
 
+    def drop_shares(self):
+        """(24 Dec 2026) How far each hinge has come to a drop of its strength it has not passed yet, 1 at the drop: arrays
+        (committed state, trial state, whether the trial passes it)."""
+        out = [x for m in self.hinge_materials() for x in m.drop_shares()]
+        a = np.array(out, float).reshape(-1, 3)
+        return a[:, 0], a[:, 1], a[:, 2] > 0.0
+
+    def _yielding(self):
+        """(element, hinge, what holds its state) of the hinges whose first yield can be told (not the fibers')."""
+        for e in self.nl_frames.values():
+            for hg in getattr(e, "hinges", ()):
+                if hasattr(hg.material, "yield_shares"):
+                    yield e, hg, hg.material
+            for c in getattr(e, "chinges", ()):
+                if hasattr(c, "yield_shares"):
+                    yield e, c, c
+
+    def yield_shares(self):
+        """As ``drop_shares``, of the yield points (24 Dec 2026)."""
+        out = [x for _e, _h, m in self._yielding() for x in m.yield_shares()]
+        a = np.array(out, float).reshape(-1, 3)
+        return a[:, 0], a[:, 1], a[:, 2] > 0.0
+
+    def yielded(self) -> List[dict]:
+        """The hinges past their yield point in the committed state."""
+        return [{"element": e.id, "name": h.name, "dof": h.dof, "end": h.end} for e, h, m in self._yielding() if m.yielded]
+
     def breaking(self) -> bool:
         """(23 Dec 2026) A force-controlled hinge reaches its strength in the trial state: its loss belongs at that instant, not
         at the end of the time step."""

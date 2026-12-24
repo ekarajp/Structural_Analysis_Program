@@ -108,11 +108,14 @@ Phase 5 targets this gap.
   curve.  The curve therefore shows vertical steps as in ETABS, and the other
   hinges pick up the released load.  Under load control a drop that the
   structure cannot redistribute stops the case (mechanism) with a warning.
-  A step in which a hinge passes a drop is taken again in halves, down to 1/64
-  of it (`analysis.DROP_SHARE`), the drop released there and the step carried on
-  (23 Dec 2026, schema 2.19; before, it was released at the end of the step: a
-  redundant frame carried up to a step more than it can, and one that falls was
-  said to have come to the step's end).  Time history cannot hold time still, so
+  A step in which a hinge passes a drop is taken again up to it, the drop
+  released there and the step carried on (23 Dec 2026, schema 2.19).  Where it
+  is follows from how far each hinge has come to its drop, to 1e-5 of it or ten
+  times the tolerance of balance (`analysis.DROP_NEAR`; 24 Dec 2026: before, the
+  step was halved down to 1/64, and the peak of a frame hung on the number of
+  steps by as much).  Arc-length steps do the same.  The first yield of a hinge
+  is found in the same way and kept, with the losses' own steps, in the
+  history's `events`.  Time history cannot hold time still, so
   drops keep a finite slope `k_member / drop_regularisation` (default 10, the
   force drops over a plastic rotation of 10 ΔF / (4EI/L)); the same applies to
   static cases with `hinge_unloading="Regularised"` (the previous behaviour).

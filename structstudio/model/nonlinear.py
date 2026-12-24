@@ -608,6 +608,30 @@ def read_older_together(model) -> List[str]:
     return out
 
 
+def read_older_held(model) -> List[str]:
+    """A file of before schema 2.21 (24 Dec 2026, Codex P1-3): the pushovers with hinges whose drop of strength was not taken where
+    their curve has it - a drop at the yield point itself (Isotropic, Takeda, Pivot: gone before the hinge had come to it), any
+    drop of a Concrete or Elastic hinge (held to the end of the step)."""
+    P, names = model.hinge_properties, []
+    for n in dict.fromkeys(h.property for f in model.frames.values() for h in f.hinges or () if h.property in model.hinge_properties):
+        p, rule = P[n], (P[n].hysteresis or "").lower()
+        if p.is_pmm or p.is_interacting or p.behavior == "brittle":
+            continue
+        curves = [c for c in (p.points, p.points_neg) if c]
+        if rule in ("concrete", "elastic"):
+            hit = not curves or p.drop_after_e or any(abs(b[1]) < abs(a[1]) for c in curves for a, b in zip(c, c[1:]))
+        else:
+            hit = rule in ("isotropic", "takeda", "pivot") and any(
+                len(c) > 1 and abs(c[1][0] - c[0][0]) <= 1e-12 and abs(c[1][1]) < abs(c[0][1]) for c in curves)
+        if hit:
+            names.append(n)
+    if not names or not any(isinstance(c, NonlinearStaticCase) and str(c.hinge_unloading or "").lower().startswith("redis")
+                            for c in model.load_cases.values()):
+        return []
+    return ["Pushovers lost these hinges' strength too early or too late in earlier versions - run the analysis again: "
+            + ", ".join(names[:6]) + (" ..." if len(names) > 6 else "")]
+
+
 @dataclass
 class FrameHingeAssignment:
     """A hinge on a frame (Assign > Frame > Hinges).  22 Dec 2026 (Codex's ETABS 21.1 check: ETABS
