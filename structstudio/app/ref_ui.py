@@ -1749,15 +1749,14 @@ class ReferenceCommandsMixin:
 
     def _window_for(self, spec: dict):
         """A window of the plan of the story / the elevation of a reference to be placed,
-        turned there (the active one when it is of that kind)."""
+        turned there (the active one when it is of that kind).  Of the open windows (24 Dec 2026: a closed one was
+        taken, and the drawing went where nobody saw it); none of that kind: the active one is turned."""
         view = spec.get("view", "plan")
         vp = self.viewport if self.viewport.config.kind == view else \
-            next((w for w in self.views.viewports if w.config.kind == view), None)
+            next((w for w in self.views.visible_viewports() if w.config.kind == view), None)
         if vp is None:
             vp = self.viewport if self.viewport.config.kind != "3d" else \
-                next((w for w in self.views.viewports if w.config.kind != "3d"), None)
-        if vp is None:
-            return None
+                next((w for w in self.views.visible_viewports() if w.config.kind != "3d"), self.viewport)
         if view == "plan":
             st = (spec.get("stories") or [None])[0]
             if st:
@@ -1919,8 +1918,9 @@ class ReferenceCommandsMixin:
         level = v["level"]
         if v["view"] == "plan" and not v["stories"]:
             level = pl.value if (pl is not None and kind == "plan") else 0.0
-        # a window that shows it: the active one when it is a plan / elevation, else the first plan
-        target = vp if kind == v["view"] else next((w for w in self.views.viewports if w.config.kind == v["view"]), None)
+        # a window that shows it: the active one when it is a plan / elevation, else an open one of that kind, else the
+        # active one turned to it
+        target = vp if kind == v["view"] else self._window_for({"view": v["view"], "stories": v["stories"], "level": level})
         if target is not None:
             if v["view"] == "plan":
                 if v["stories"] and target.config.story not in v["stories"]:

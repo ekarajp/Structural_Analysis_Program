@@ -212,3 +212,21 @@ def test_the_arrange_window_reads_the_waiting_ones(start, app):
     d.accept()
     app.processEvents()
     assert [v.config.kind for v in w.views.visible_viewports()] == ["plan", "3d", "yz"]
+
+
+@gui
+def test_what_needs_a_kind_of_view_takes_an_open_window(start, app):
+    """A drawing for an elevation, 3-D Cut: in a window that is open - not in a closed one, where nobody sees it."""
+    w = start()
+    w.views.set_layout("4")
+    w.views.set_layout("2")  # (the elevations made, and closed)
+    app.processEvents()
+    w.views.set_active(w.views.viewports[0])
+    vp = w._window_for({"view": "xz", "level": 5.0})
+    assert vp in w.views.visible_viewports() and vp.config.kind == "xz" and vp.config.ordinate == 5.0
+    w.views.set_layout("1")
+    app.processEvents()
+    vp = w._limits_window()
+    assert vp in w.views.visible_viewports() and vp.config.kind == "3d"
+    vp = w._window_for({"view": "plan", "stories": ["Story1"]})  # (only a 3-D window open)
+    assert vp in w.views.visible_viewports() and (vp.config.kind, vp.config.story) == ("plan", "Story1")

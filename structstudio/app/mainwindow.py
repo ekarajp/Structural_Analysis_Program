@@ -302,7 +302,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         of the layout, else this one turned to 3-D."""
         vp = vp or self.views.active
         if vp.config.kind != "3d":
-            other = next((v for v in self.views.viewports if v.config.kind == "3d"), None)
+            other = next((v for v in self.views.visible_viewports() if v.config.kind == "3d"), None)
             if other is not None:
                 vp = other
                 vp.activate()
