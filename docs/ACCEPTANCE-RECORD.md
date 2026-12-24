@@ -4,8 +4,8 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 
 ## Build and machine
 
-- Build: Structural Studio 0.1.0, build `92a5c61850d1`
-- Recorded: 2026-12-25T02:31:09+07:00
+- Build: Structural Studio 0.1.0, build `4fdcaf891edb`
+- Recorded: 2026-12-25T03:50:09+07:00
 - System: Linux 6.18.44-fc-v5705 (x86_64)
 - Python: 3.13.18
 - Solver: SciPy SuperLU (single thread)
@@ -22,7 +22,7 @@ OK     openpyxl: 3.1.5
 OK     pypdf: 6.17.0
 note   pypardiso: not installed (ModuleNotFoundError): the faster solver; without it the SciPy solver is used
 note   pyodbc: not installed (ModuleNotFoundError): Access databases; other files need nothing
-OK     Program: Structural Studio 0.1.0, build 92a5c61850d1 - /home/claude/studio/structstudio
+OK     Program: Structural Studio 0.1.0, build 4fdcaf891edb - /home/claude/studio/structstudio
 OK     Program files: whole
 OK     Program folder: all of the program is read from its own folder
 note   Kind of copy: a source folder under version control (a development copy)
@@ -37,12 +37,12 @@ This checks this machine; it is not the test of a clean installation.
 
 ## Tests
 
-From `full122.xml`: 6064 passed, 0 failed, 436 skipped (6500 in all, 68.8 min of test time).
+From `full123.xml`: 6139 passed, 1 failed, 453 skipped (6593 in all, 71.1 min of test time).
 
 | Folder | Passed | Failed | Skipped |
 |---|---|---|---|
 | `(a file not collected)` | 0 | 0 | 1 |
-| `tests/unit` | 5899 | 0 | 430 |
+| `tests/unit` | 5974 | 1 | 447 |
 | `tests/verification` | 150 | 0 | 5 |
 | `tests/xcheck` | 15 | 0 | 0 |
 
@@ -58,14 +58,16 @@ Verification and cross-check sets, by file:
 
 Skipped, by reason:
 
-- 320 x runs in the child interpreter (test_gui_in_subprocess)
+- 325 x runs in the child interpreter (test_gui_in_subprocess)
 - 56 x desktop test: run in the child interpreter
 - 14 x runs in the child interpreter (test_nav_render_in_subprocess)
 - 13 x runs in the child interpreter (test_sections_in_subprocess)
 - 11 x runs in the child interpreter (test_window_cases_in_subprocess)
+- 10 x runs in the child interpreter (test_on_a_working_area)
 - 7 x runs in the child interpreter (test_wizard_in_subprocess)
 - 4 x could not import 'pypardiso': No module named 'pypardiso'
 - 2 x no mass along the track: no mode
+- 2 x runs in the child interpreter (test_two_monitors)
 - 1 x collection skipped
 - 1 x MKL PARDISO not available
 - 1 x a Qt application exists in this process
@@ -78,7 +80,7 @@ Skipped, by reason:
 
 Failed:
 
-- none
+- `tests.unit.test_springs_older_files_20261224::test_every_schema_with_springs_is_here`
 
 ## What the build does and does not do
 
