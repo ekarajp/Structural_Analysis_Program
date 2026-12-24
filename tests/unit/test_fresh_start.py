@@ -97,8 +97,8 @@ def test_started_again_the_windows_show_the_defaults(app, tmp_path):
     # started again with the same settings: the kinds of view as they were, all else the defaults
     w = _window(QtCore.QSettings(ini, QtCore.QSettings.IniFormat))
     app.processEvents()
-    kinds = [v.config.kind for v in w.views.viewports]
-    assert kinds[:len(saved)] == [c["kind"] for c in saved]
+    # (24 Dec 2026: the closed windows are made when they are opened; config_of: what they will show)
+    assert [w.views.config_of(k).kind for k in range(len(saved))] == [c["kind"] for c in saved]
     w0 = _window(QtCore.QSettings(str(tmp_path / "first.ini"), QtCore.QSettings.IniFormat))  # (a first start)
     app.processEvents()
     first = {v.config.kind: v.config for v in w0.views.viewports}

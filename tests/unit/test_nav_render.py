@@ -310,8 +310,12 @@ def test_hidden_window_builds_its_scene_when_first_shown(app, tmp_path):
         w.resize(1400, 900)
         w.show()
         app.processEvents()
+        # (24 Dec 2026: the closed windows of a layout are not even made at the start; two made here, not opened)
+        assert all(v.isVisible() for v in w.views.viewports)
+        w.views._new_window()
+        w.views._new_window()
         hidden = [(i, v) for i, v in enumerate(w.views.viewports) if not v.isVisible()]
-        assert hidden, "the default layout keeps hidden windows"
+        assert len(hidden) == 2
         assert all(v._dirty >= {"scene"} and not v._scene_actors for _, v in hidden)
         doc.edit(lambda m: m.add_point(20.0, 20.0, 0.0))  # while hidden: marked only
         app.processEvents()
