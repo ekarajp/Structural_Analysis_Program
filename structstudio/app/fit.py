@@ -79,6 +79,9 @@ class WholeHeaders(QtCore.QObject):
         t, hh = self.table, self.table.horizontalHeader()
         fm, out = hh.fontMetrics(), []
         for c in range(t.columnCount()):
+            if t.isColumnHidden(c):
+                out.append(0)
+                continue
             it = t.horizontalHeaderItem(c)
             text = it.text() if it is not None else ""
             if it is not None and not it.toolTip():
@@ -96,8 +99,9 @@ class WholeHeaders(QtCore.QObject):
         if self._room:
             self.table.setMinimumWidth(min(sum(need) + 2 * self.table.frameWidth(), self._room))
         extra = max(self.table.viewport().width() - sum(need), 0)
-        for c, w in enumerate(need):
-            self.table.setColumnWidth(c, w + extra // len(need) + (extra % len(need) if c == len(need) - 1 else 0))
+        seen = [c for c in range(len(need)) if not self.table.isColumnHidden(c)]  # (a hidden one takes no part)
+        for c in seen:
+            self.table.setColumnWidth(c, need[c] + extra // len(seen) + (extra % len(seen) if c == seen[-1] else 0))
 
     def eventFilter(self, obj, ev):  # noqa: N802 (Qt)
         if ev.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show, QtCore.QEvent.FontChange):

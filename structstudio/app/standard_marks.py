@@ -1,0 +1,502 @@
+"""(25 Dec 2026, owner: what is not the standard's any more is to be seen, and one press puts it back) In the windows of a hinge
+property: the fields that are not what its standard gives stand out, each with a button back, one for all; and what the standard
+gives, worked out on the model's members, is shown in the cells left to it."""
+from __future__ import annotations
+
+import copy
+import dataclasses
+import math
+import time
+from typing import Callable, Dict, List, Optional
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from ..design import hinges_dpt1303 as HD
+
+CHANGED_BG, CHANGED_FG = QtGui.QColor(255, 226, 170), QtGui.QColor(84, 46, 0)
+BACK = "\u21ba"
+KEYS = ("hard", "C", "c", "E", "io", "ls", "cp")
+
+
+# ---------------------------------------------------------------------- what the standard gives
+def members_for(p, model, material: str = "", most: int = 500) -> List[str]:
+    """The frames a property's values can be worked out on: the hinge's own, else those of its material and use."""
+    from ..design.hinge_limits import is_steel
+    own = [n for n, f in model.frames.items() if any(h.property == p.name for h in f.hinges or ())]
+    if own:
+        return own[:most]
+    use = str((p.table or {}).get("member", "")) if (p.table or {}).get("standard") == "EN 1998-3" else ""
+    first = {"beam": ("Beam",), "column": ("Column",)}.get(use) or (
+        ("Beam", "Column") if p.dof == "M3" and not p.pm_interaction else ("Column", "Beam") if not use else ())
+    fit = [n for n, f in model.frames.items() if f.type in first and (not material or is_steel(model, n) == (material == "steel"))]
+    return sorted(fit, key=lambda n: first.index(model.frames[n].type))[:most]
+
+
+def without_set(p):
+    """``p`` with the standard's own values (its inputs kept: they choose the row)."""
+    q = copy.copy(p)
+    q.table = {k: v for k, v in (p.table or {}).items() if k != "set"}
+    q.par = {k: v for k, v in (p.par or {}).items() if k != "set"}
+    return q
+
+
+def standard_values(doc, p, material: str = "", budget: float = 0.6) -> dict:
+    """What the standard gives ``p`` on the model's members: {"pos" / "neg": {key: (smallest, largest)}, "on": members worked out,
+    "of": members it suits}.  Beams first where it suits both; no more members than ``budget`` seconds take."""
+    from ..design.hinge_limits import member_curve
+    m = doc.model
+    names = members_for(p, m, material)
+    kinds = {m.frames[n].type for n in names}
+    if len(kinds) > 1 and not any(any(h.property == p.name for h in m.frames[n].hinges or ()) for n in names):
+        names = [n for n in names if m.frames[n].type == m.frames[names[0]].type]
+    q, out, on, t0 = without_set(p), {"pos": {}, "neg": {}}, 0, time.perf_counter()
+    dof = q.dof.upper()
+    axes = (dof,) if dof in ("M2", "M3") else (dof[-2:],) if dof in ("P-M2", "P-M3") else ("M2", "M3")
+    am = None
+    if names:
+        try:
+            am = doc.analysis_mesh() if hasattr(doc, "analysis_mesh") else None
+        except Exception:  # noqa: BLE001 (a model that cannot be meshed yet)
+            am = None
+    for n in names:
+        if on and time.perf_counter() - t0 > budget:
+            break
+        done = False
+        for ax in axes:
+            try:
+                d = member_curve(m, am, n, q, ax)
+            except Exception:  # noqa: BLE001 (what the member lacks: no bars, no table for it)
+                continue
+            done = True
+            for side in ("pos", "neg"):
+                v, my = d[side]["points"], d[side]["My"] or 1.0
+                got = (v[1][1] / my, v[1][0], v[2][1] / my, v[3][0], *d[side]["acceptance"])
+                for k, x in zip(KEYS, got):
+                    if math.isfinite(x):
+                        a, b = out[side].get(k, (x, x))
+                        out[side][k] = (min(a, x), max(b, x))
+        on += done
+    return dict(out, on=on, of=len(names))
+
+
+def range_words(r, fmt=lambda x: f"{x:.3g}") -> str:
+    """"0.025" of members alike, "0.018 - 0.025" of others."""
+    if r is None:
+        return ""
+    a, b = fmt(r[0]), fmt(r[1])
+    return a if a == b else f"{a} \u2013 {b}"
+
+
+# ---------------------------------------------------------------------- the property as its standard has it
+def standard_property(p, model, material: str = ""):
+    """``p`` as New Hinge Property makes it by its standard, member and type; None for one with no standard (User Defined)."""
+    from ..design.hinge_limits import recommended_kinds
+    from .hinge_dialogs import default_hinge
+    if p.is_pmm or p.generated:
+        return None
+    dof, std = p.dof.upper(), (p.table or {}).get("standard", "")
+    steel, info = material == "steel", p.source_info or {}
+    if dof in ("PARS", "PARC"):
+        how = (p.par or {}).get("limits") or "typed"
+        if how == "typed":
+            return None
+        q = recommended_kinds()[("Column", True, False)][0] if dof == "PARS" else default_hinge(p.name, "asce4117", "PARC", model.units)
+        q = dataclasses.replace(copy.deepcopy(q), name=p.name)
+        q.par = dict(q.par or {}, limits=how)
+        return q
+    if std in HD.MEMBER_STANDARDS:
+        if dof == "M3" and not p.pm_interaction:
+            q = recommended_kinds()[("Beam", steel, False)][0]
+        elif dof == "IPMM" and not steel:
+            q = recommended_kinds()[("Column", False, False)][0]
+        else:
+            q = default_hinge(p.name, "aisc342" if steel else "asce4117", dof, model.units)
+        q = copy.deepcopy(q)
+        q.table = dict(q.table or {}, standard=std)
+    elif std.startswith("EN") or std == HD.SOURCE:
+        q = default_hinge(p.name, "en" if std.startswith("EN") else "dpt", dof if dof in ("M2", "M3") else "M3", model.units)
+        q.table = dict(p.table) if std == HD.SOURCE else {k: v for k, v in p.table.items() if k not in ("set", "inputs", "lv_ratio")}
+        if std != HD.SOURCE:
+            q.table["lv_ratio"] = default_hinge(p.name, "en", "M3").table["lv_ratio"]
+        if std == HD.SOURCE:  # (its row picked: the row's values)
+            vals, _row = HD.table_values(q.table)
+            q.points, q.acceptance = HD.table_points(vals), tuple(vals[3:6])
+    elif not std and info.get("defaults_kind") in ("concrete", "steel", "dpt", "asce4117", "aisc342") and "typed" not in str(info.get("defaults")):
+        q = default_hinge(p.name, info["defaults_kind"], dof, model.units)
+        if (q.table or {}).get("standard"):  # (each member's values then; typed over: a curve of one's own)
+            return None
+    else:
+        return None
+    q.name, q.pm_interaction = p.name, p.pm_interaction
+    return q
+
+
+# ---------------------------------------------------------------------- the fields that are not the standard's
+def paint(w: QtWidgets.QWidget, on: bool) -> None:
+    """A field changed from the standard: its own colours; back to the theme's when it is the standard's again."""
+    if bool(w.property("changed")) == on:
+        return
+    w.setProperty("changed", on)
+    name = "QComboBox" if isinstance(w, QtWidgets.QComboBox) else "QAbstractSpinBox" if isinstance(w, QtWidgets.QAbstractSpinBox) else \
+        "QLineEdit" if isinstance(w, QtWidgets.QLineEdit) else ""
+    bg, fg = CHANGED_BG.name(), CHANGED_FG.name()
+    w.setStyleSheet("" if not on else f"{name} {{ background-color: {bg}; color: {fg}; font-weight: 600; }}" if name else
+                    f"background-color: {bg}; color: {fg};")
+
+
+class _Back(QtWidgets.QToolButton):
+    """The button back, inside its field at the right."""
+
+    def __init__(self, field: QtWidgets.QWidget, act: Callable):
+        super().__init__(field)
+        self.field = field
+        self.setText(BACK)
+        self.setAutoRaise(True)
+        self.setCursor(QtCore.Qt.ArrowCursor)
+        self.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.setStyleSheet(f"QToolButton {{ border: none; background: transparent; color: {CHANGED_FG.name()}; font-weight: 700; }}")
+        self.clicked.connect(act)
+        field.installEventFilter(self)
+        self.hide()
+
+    def place(self):
+        f = self.field
+        arrows = 22 if isinstance(f, QtWidgets.QComboBox) else 18 if isinstance(f, QtWidgets.QAbstractSpinBox) and \
+            f.buttonSymbols() != QtWidgets.QAbstractSpinBox.NoButtons else 2
+        self.setGeometry(f.width() - arrows - 18, 1, 18, max(f.height() - 2, 8))
+        self.raise_()
+
+    def eventFilter(self, obj, ev):  # noqa: N802 (Qt)
+        if ev.type() in (QtCore.QEvent.Resize, QtCore.QEvent.Show):
+            self.place()
+        return False
+
+
+def mark(w: QtWidgets.QWidget, on: bool, act: Callable, tip: str = "") -> None:
+    """``w`` (a field or an _Input) marked as changed, with its button back - or as it was."""
+    from .hinge_dialogs import _Input
+    for part in ([w.how] + ([w.edit] if w.edit is not None else []) if isinstance(w, _Input) else [w]):
+        paint(part, on)
+    if isinstance(w, (QtWidgets.QCheckBox, QtWidgets.QRadioButton)):  # (one press puts it back anyway)
+        return
+    b = getattr(w, "_back", None)
+    if b is None:
+        if not on:
+            return
+        b = w._back = _Back(w.how if isinstance(w, _Input) else w, act)
+    if on:
+        if isinstance(w, QtWidgets.QAbstractSpinBox) and w.minimumWidth() < 72:  # (room for its number and the way back)
+            w.setMaximumWidth(max(w.maximumWidth(), 72))
+            w.setMinimumWidth(72)
+        b.setToolTip(tip)
+        b.place()
+    b.setVisible(on)
+
+
+def _value(w):
+    """What a field holds, to compare; None for one that shows the program's own number."""
+    from .hinge_dialogs import _Input
+    if isinstance(w, _Input):
+        return ("input", w.value())
+    if isinstance(w, QtWidgets.QComboBox):
+        d = w.currentData()
+        return ("combo", w.currentText() if d is None else d)
+    if isinstance(w, QtWidgets.QAbstractSpinBox):
+        return ("spin", None if getattr(w, "_own", False) else round(float(w.value()), 9))
+    return ("on", w.isChecked())
+
+
+KINDS = (QtWidgets.QComboBox, QtWidgets.QAbstractSpinBox, QtWidgets.QCheckBox, QtWidgets.QRadioButton)
+
+
+def fields_of(dlg, skip=()) -> Dict[str, QtWidgets.QWidget]:
+    """{its place in the window's own attributes: field} - alike in two windows of one kind."""
+    from .hinge_dialogs import _Input
+    out = {}
+
+    def add(path, v, deep):
+        if path in skip:
+            return
+        if isinstance(v, (_Input,) + KINDS):
+            out[path] = v
+        elif deep and isinstance(v, dict):
+            for k, x in v.items():
+                add(f"{path}[{k}]", x, isinstance(x, dict))
+        elif deep and isinstance(v, (list, tuple)):
+            for k, x in enumerate(v):
+                add(f"{path}[{k}]", x, False)
+    for name, v in vars(dlg).items():
+        if name not in skip and not name.startswith("_"):
+            add(name, v, True)
+    sh = getattr(dlg, "shape", None)
+    if sh is not None:
+        add("shape.f", sh.f, True)
+        for use, box in sh._in.items():
+            for k, x in box.items():
+                add(f"shape.in[{use}][{k}]", x, False)
+        for k, (_a, b) in enumerate(sh._twins):
+            add(f"shape.twin[{k}]", b, False)
+        add("shape.sym", sh.sym, True)
+    return out
+
+
+class PointCells(QtWidgets.QStyledItemDelegate):
+    """A table of points as numbers, from a standard's row (ATC-40, FEMA 273, DPT 1303-57): the cells changed stand out, each with
+    a way back.  ``std``: {(point, column): text}, a point's name being in the first column or in the header at the left."""
+
+    def __init__(self, tab):
+        super().__init__(tab)
+        self.tab, self.std = tab, {}
+        self.first = tab.columnCount() == 3  # (names in the first column)
+
+    def name(self, row: int) -> str:
+        it = self.tab.item(row, 0) if self.first else self.tab.verticalHeaderItem(row)
+        return it.text() if it is not None else ""
+
+    def texts(self) -> Dict[tuple, str]:
+        t = self.tab
+        return {(self.name(r), c): t.item(r, c).text() for r in range(t.rowCount()) for c in range(self.first, t.columnCount())
+                if t.item(r, c) is not None}
+
+    def standard(self, index) -> Optional[str]:
+        return self.std.get((self.name(index.row()), index.column()))
+
+    def own(self, index) -> bool:
+        s = self.standard(index)
+        return s is not None and bool(index.flags() & QtCore.Qt.ItemIsEditable) and str(index.data() or "") != s
+
+    def any(self) -> bool:
+        t = self.tab
+        return not t.isHidden() and any(self.own(t.model().index(r, c)) for r in range(t.rowCount())
+                                        for c in range(t.columnCount()))
+
+    def all_back(self):
+        for r in range(self.tab.rowCount()):
+            for c in range(self.tab.columnCount()):
+                i = self.tab.model().index(r, c)
+                if self.own(i):
+                    self.tab.model().setData(i, self.standard(i))
+
+    def initStyleOption(self, option, index):  # noqa: N802 (Qt)
+        super().initStyleOption(option, index)
+        if self.own(index):
+            changed_look(option)
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if self.own(index):
+            draw_back(painter, option.rect, str(index.data() or ""), self.standard(index))
+
+    def editorEvent(self, ev, model, option, index):  # noqa: N802 (Qt)
+        if self.own(index) and pressed_back(ev, option.rect):
+            if ev.type() == QtCore.QEvent.MouseButtonRelease:
+                model.setData(index, self.standard(index))
+            return True
+        return super().editorEvent(ev, model, option, index)
+
+
+# ---------------------------------------------------------------------- a changed cell
+BACK_W = 18
+
+
+def changed_look(option) -> None:
+    option.backgroundBrush = QtGui.QBrush(CHANGED_BG)
+    for role, c in ((QtGui.QPalette.Text, CHANGED_FG), (QtGui.QPalette.HighlightedText, CHANGED_FG),
+                    (QtGui.QPalette.Highlight, CHANGED_BG)):
+        option.palette.setColor(role, c)
+    option.font.setBold(True)
+
+
+def draw_back(painter, rect, text: str = "", standard: str = "") -> None:
+    """The way back at the right of a cell; before it the ``standard``'s value, where there is room beside ``text``."""
+    painter.save()
+    if standard:
+        fm = painter.fontMetrics()
+        side = rect.adjusted(int(1.2 * fm.horizontalAdvance(text)) + 10, 0, -BACK_W, 0)
+        if fm.horizontalAdvance(f"({standard})") <= side.width():
+            painter.setPen(QtGui.QColor(120, 90, 50))
+            painter.drawText(side, QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, f"({standard})")
+    painter.setPen(CHANGED_FG)
+    painter.drawText(rect.adjusted(rect.width() - BACK_W, 0, 0, 0), QtCore.Qt.AlignCenter, BACK)
+    painter.restore()
+
+
+def pressed_back(ev, rect) -> bool:
+    return ev.type() in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease) and \
+        ev.position().x() >= rect.right() - BACK_W
+
+
+class StandardMarks(QtCore.QObject):
+    """Follows a property window: ``window(q)`` makes another of its kind on a property ``q`` (not shown); ``now()`` the property
+    as the window stands; ``skip`` the fields that choose the standard, not values of it."""
+
+    SKIP = {"show_acc", "advanced", "checked", "source", "dof", "rot", "pick", "kind", "w[limits]", "w[pg]"}
+    making = False  # (a window made only to read the standard's values has no marks of its own)
+
+    def __init__(self, dlg, window: Callable, now: Callable):
+        super().__init__(dlg)
+        self.dlg, self.window, self.now = dlg, window, now
+        self._std, self._radio, self._pts, self._ends, self._key, self._said = {}, set(), {}, "", 0, 0
+        self.button = QtWidgets.QPushButton("Back to Standard")
+        self.button.setAutoDefault(False)
+        self.button.setToolTip("Every value back to the standard's; what it does not give, to the program's default")
+        self.button.clicked.connect(self.all_back)
+        self._timer = QtCore.QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(0)
+        self._timer.timeout.connect(self.refresh)
+        self.fields = fields_of(dlg, self.SKIP)
+        for w in self.fields.values():
+            for sig in ("changed", "currentIndexChanged", "valueChanged", "toggled"):
+                s = getattr(w, sig, None)
+                if s is not None and hasattr(s, "connect"):
+                    s.connect(self.later)
+                    break
+        for name in ("source", "rot"):
+            if getattr(dlg, name, None) is not None:
+                getattr(dlg, name).currentIndexChanged.connect(self.later)
+        if "limits" in getattr(dlg, "w", {}):
+            dlg.w["limits"].currentIndexChanged.connect(self.later)
+        if getattr(dlg, "shape", None) is not None:
+            dlg.shape.changed.connect(self.later)
+        self.cells = self._point_cells(dlg)
+        if self.cells is not None:
+            self.cells.tab.setItemDelegate(self.cells)
+            self.cells.tab.itemChanged.connect(self.later)
+        self.refresh()
+
+    def later(self, *_):
+        self._timer.start()
+
+    @staticmethod
+    def _point_cells(d) -> Optional[PointCells]:
+        """The window's table of points typed as numbers."""
+        t = getattr(d, "pts", None) or getattr(d, "tab", None)
+        return PointCells(t) if isinstance(t, QtWidgets.QTableWidget) else None
+
+    def _standard_now(self, p) -> dict:
+        """The fields' values by the standard, read from a window made on it (kept while the standard is the same)."""
+        try:
+            q = None if p is None else standard_property(p, self.dlg.doc.model, getattr(self.dlg, "material", ""))
+        except ValueError:  # (a row that cannot be: said by the window itself)
+            q = None
+        key = None if q is None else repr(q)
+        if key == self._key:
+            return self._std
+        self._key, self._std, self._radio, self._pts, self._ends = key, {}, set(), {}, ""
+        if q is not None:
+            self._ends = (q.table or {}).get("ends", "") or (q.par or {}).get("ends", "")
+            StandardMarks.making = True
+            try:
+                d = self.window(q)
+            finally:
+                StandardMarks.making = False
+            got = fields_of(d, self.SKIP)
+            self._std = {k: _value(w) for k, w in got.items()}
+            self._radio = {k for k, w in got.items() if isinstance(w, QtWidgets.QRadioButton) and w.isChecked()}
+            cells = self._point_cells(d)
+            self._pts = cells.texts() if cells is not None and not q.table else {}
+            d.deleteLater()
+        return self._std
+
+    def changed(self) -> List[str]:
+        """The places of the fields, seen, that are not the standard's."""
+        from .hinge_dialogs import _Input
+        std, out = self._standard_now(self.now()), []
+        for k, w in self.fields.items():
+            if k not in std or not w.isVisibleTo(self.dlg) or not w.isEnabled():
+                continue
+            v = _value(w)
+            if v == std[k] or (v[1] is None or std[k][1] is None) and not isinstance(w, _Input):
+                continue
+            if isinstance(w, QtWidgets.QRadioButton) and not w.isChecked():
+                continue  # (the one picked is marked, not the one left)
+            out.append(k)
+        return out
+
+    def _shape(self):
+        sh = getattr(self.dlg, "shape", None)
+        return sh if sh is not None and sh.isVisibleTo(self.dlg) else None
+
+    def _cells_changed(self) -> bool:
+        sh = self._shape()
+        if sh is not None and sh.typed_cells():
+            return True
+        return self.cells is not None and self.cells.any()
+
+    def refresh(self):
+        now = set(self.changed())
+        for k, w in self.fields.items():
+            mark(w, k in now, lambda _=False, k=k: self.back(k), f"Back to {self._words(k, w)}" if k in now else "")
+        if self.cells is not None:
+            self.cells.std = self._pts
+            self.cells.tab.viewport().update()
+        sh = self._shape()
+        if sh is not None:
+            self._values(sh)
+        self.button.setVisible(bool(self._std))
+        self.button.setEnabled(bool(now) or self._cells_changed())
+
+    def _words(self, k, w) -> str:
+        from .hinge_dialogs import _Input
+        kind, x = self._std[k]
+        if kind == "combo":
+            i = w.findData(x)
+            return w.itemText(i) if i >= 0 else str(x)
+        if isinstance(w, _Input):
+            i = w.how.findData(x) if x is not None else 0
+            return w.how.itemText(max(i, 0))
+        return f"{x:g}" if kind == "spin" else "on" if x else "off"
+
+    def _values(self, shape):
+        """The standard's numbers in the cells left to it: worked out again when what they follow from has changed."""
+        p = self.now()
+        key = None if p is None else repr(without_set(p))
+        if key == self._said:
+            return
+        self._said = key
+        shape.standard(None if p is None else standard_values(self.dlg.doc, p, getattr(self.dlg, "material", "")))
+
+    def back(self, k: str):
+        """One field back to the standard's."""
+        w, (kind, x) = self.fields[k], self._std[k]
+        from .hinge_dialogs import _Input
+        if self._ends and k in ("t_lv", "lc") and hasattr(self.dlg, "free_ends_back"):
+            self.dlg.free_ends_back(self._ends, x)  # (LC the standard's: a free end told by itself again)
+        if isinstance(w, _Input):
+            w.set(x, None, w.factor)
+            w.changed.emit()
+        elif kind == "combo":
+            i = w.findData(x)
+            w.setCurrentIndex(i if i >= 0 else w.findText(str(x)))
+        elif kind == "spin":
+            if x is not None:
+                w.setValue(x)
+        elif not isinstance(w, QtWidgets.QRadioButton):
+            w.setChecked(bool(x))
+        else:  # (the one of its group that the standard has)
+            for o in self._radio:
+                if self.fields[o].parent() is w.parent():
+                    self.fields[o].setChecked(True)
+        self.later()
+
+    def all_back(self):
+        """Every field and cell: what picks others first, then the numbers; again for those that come into use by it."""
+        sh = self._shape()
+        if sh is not None:
+            sh.clear()
+        for _ in range(3):
+            now = self.changed()
+            if not now:
+                break
+            for k in sorted(now, key=lambda k: isinstance(self.fields[k], QtWidgets.QAbstractSpinBox)):
+                self.back(k)
+        if self.cells is not None:
+            pick = getattr(self.dlg, "pick", None)  # (the curves of an interacting hinge, one shown at a time)
+            for k in range(pick.count() if pick is not None else 1):
+                if pick is not None:
+                    pick.setCurrentIndex(k)
+                self.cells.all_back()
+                for f in self.changed():
+                    self.back(f)
+        self.refresh()

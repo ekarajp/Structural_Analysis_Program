@@ -115,7 +115,7 @@ class _Source(QtWidgets.QWidget):
     def __init__(self, own: str, cases: Sequence[str], spins: Sequence[Tuple[str, QtWidgets.QDoubleSpinBox]], extra=(),
                  tip: str = "", case: bool = True, auto: str = "auto"):
         super().__init__()
-        self.what = _combo([(own, auto)] + ([("Case / combination", "case")] if case else []) + [("Typed", "user")]
+        self.what = _combo([(own, auto)] + ([("Case / combination", "case")] if case else []) + [("User Defined", "user")]
                            + list(extra), tip)
         if case and not cases:  # (nothing run yet)
             it = self.what.model().item(self.what.findData("case"))
@@ -148,7 +148,7 @@ class _Ratio(QtWidgets.QWidget):
 
     def __init__(self, hi: float, val: float, dec: int, tip: str, own: str = "From the model"):
         super().__init__()
-        self.what = _combo([(own, None), ("Typed", "user")], tip)
+        self.what = _combo([(own, None), ("User Defined", "user")], tip)
         self.val = _spin(-hi if dec < 4 else 0.0, hi, dec, val, tip)
         h = QtWidgets.QHBoxLayout(self)
         h.setContentsMargins(0, 0, 0, 0)

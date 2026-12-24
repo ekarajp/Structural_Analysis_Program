@@ -858,13 +858,50 @@ class FibersDialog(FitsScreen, QtWidgets.QDialog):
 
 
 class _RuleCells(QtWidgets.QStyledItemDelegate):
-    """An empty cell reads "standard" in grey: the value is the standard's."""
+    """An empty cell is the standard's: its value on the model's members in grey ("standard" before it is worked out).  A cell
+    typed in stands out, with a button back to the standard at its right (25 Dec 2026, owner)."""
+
+    def __init__(self, tab, words):
+        super().__init__(tab)
+        self.words = words  # ((row, column) -> the standard's value in words)
+
+    @staticmethod
+    def own(index) -> bool:
+        return bool(index.column() and index.data() and index.flags() & QtCore.Qt.ItemIsEditable)
 
     def initStyleOption(self, option, index):  # noqa: N802 (Qt)
+        from .standard_marks import changed_look
         super().initStyleOption(option, index)
-        if index.column() and not index.data() and index.flags() & QtCore.Qt.ItemIsEditable:
-            option.text = "standard"
-            option.palette.setColor(QtGui.QPalette.Text, QtGui.QColor(140, 140, 140))
+        if self.own(index):
+            changed_look(option)
+        elif index.column() and not index.data() and index.flags() & QtCore.Qt.ItemIsEditable:
+            option.text = self.words(index.row(), index.column()) or "standard"
+            option.palette.setColor(QtGui.QPalette.Text, QtGui.QColor(110, 110, 110))
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if self.own(index):
+            from .standard_marks import draw_back
+            draw_back(painter, option.rect, str(index.data()), self.words(index.row(), index.column()))
+
+    def editorEvent(self, ev, model, option, index):  # noqa: N802 (Qt)
+        from .standard_marks import pressed_back
+        if self.own(index) and pressed_back(ev, option.rect):
+            if ev.type() == QtCore.QEvent.MouseButtonRelease:
+                model.setData(index, "")
+            return True
+        return super().editorEvent(ev, model, option, index)
+
+
+def _marks(dlg, window, now):
+    """standard_marks.StandardMarks of a property window, its button at the left of OK; None in a window it makes itself."""
+    from .standard_marks import StandardMarks
+    if StandardMarks.making:
+        return None
+    m = StandardMarks(dlg, window, now)
+    dlg.bb.addButton(m.button, QtWidgets.QDialogButtonBox.ResetRole)
+    m.refresh()
+    return m
 
 
 class RuleValues(QtWidgets.QWidget):
@@ -888,11 +925,12 @@ class RuleValues(QtWidgets.QWidget):
         g = QtWidgets.QGridLayout(gb)
         g.setContentsMargins(6, 4, 6, 4)
         self.tab = QtWidgets.QTableWidget(7, 5)
-        self.tab.setItemDelegate(_RuleCells(self.tab))
+        self._std = None  # (standard_marks.standard_values)
+        self.tab.setItemDelegate(_RuleCells(self.tab, self._std_words))
         self.tab.verticalHeader().setVisible(False)
         self.tab.verticalHeader().setDefaultSectionSize(21)
         WholeHeaders(self.tab)
-        self.tab.setToolTip("Empty: the standard's. Type a number to set it for every member; clear it to go back")
+        self.tab.setToolTip("Grey: the standard's. Type a number to set it for every member; \u21ba, or clearing it, goes back")
         for r, n in enumerate(list(POINT_NAMES) + ["IO", "LS", "CP"]):
             it = QtWidgets.QTableWidgetItem(n)
             it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
@@ -906,7 +944,7 @@ class RuleValues(QtWidgets.QWidget):
                     self.tab.setItem(r, 1 + 2 * side + c, it)
         self.tab.setFixedHeight(self.tab.horizontalHeader().sizeHint().height() + 7 * 21 + 6)
         g.addWidget(self.tab, 0, 0, QtCore.Qt.AlignTop)
-        self.tab.setMinimumWidth(255)
+        self.tab.setMinimumWidth(330)
         self.plot = XYPlot(min_size=(250, 175))
         self.plot.schematic = True
         g.addWidget(self.plot, 0, 1)
@@ -916,6 +954,9 @@ class RuleValues(QtWidgets.QWidget):
         self.text = QtWidgets.QLabel("")
         g.addWidget(self.sym, 1, 0)
         g.addWidget(self.text, 1, 1)
+        self.of = QtWidgets.QLabel("")  # (whose values the grey ones are)
+        self.of.setStyleSheet("color: gray")
+        g.addWidget(self.of, 2, 0, 1, 2)
         g.setColumnStretch(0, 3)
         g.setColumnStretch(1, 2)
         v.addWidget(gb)
@@ -951,7 +992,7 @@ class RuleValues(QtWidgets.QWidget):
             bg.setVerticalSpacing(3)
             for n, (key, lab, choices, tip, _who) in enumerate(self._inputs(use)):
                 ch = [("Each member's" if t == "Program" else t, d) for t, d in choices] if choices else (
-                    ("Each member's", None), ("Typed", "typed"))
+                    ("Each member's", None), ("User Defined", "typed"))
                 w = _Input(key, choices and ch, tip)
                 if not choices:
                     w._auto = w._first = "Each member's"
@@ -989,6 +1030,40 @@ class RuleValues(QtWidgets.QWidget):
         from ..design.hinge_limits import INPUT_FORCES
         du = _du()
         return self.units.factor("force") / du.factor("force") if du and key in INPUT_FORCES else 1.0
+
+    def _std_words(self, r_, col) -> str:
+        """The standard's value of a cell: one number, or the smallest and the largest of the members."""
+        from .standard_marks import range_words
+        key = self.CELLS.get((r_, (col - 1) % 2))
+        if not self._std or key is None:
+            return ""
+        got = [self._std[s].get(key) for s in (("pos", "neg") if self.sym.isChecked() else (("pos", "neg")[(col - 1) // 2],))]
+        got = [x for x in got if x]
+        return range_words((min(x[0] for x in got), max(x[1] for x in got))) if got else ""
+
+    def standard(self, values: Optional[dict]):
+        """The standard's values to show (standard_marks.standard_values), None: none to work out."""
+        self._std = values if values and values["on"] else None
+        n, of = (values or {}).get("on", 0), (values or {}).get("of", 0)
+        self.of.setText("" if values is None else "Grey: no member of this model to work the standard's values out on" if not n else
+                        f"Grey: the standard's, on {n if n == of else f'{n} of {of}'} member{'s' if of != 1 else ''} of this model")
+        for (r_, c) in self.CELLS:
+            for side in (0, 1):
+                it, w = self.tab.item(r_, 1 + 2 * side + c), self._std_words(r_, 1 + 2 * side + c)
+                self._loading, was = True, self._loading
+                it.setToolTip(f"Standard: {w}" if w else "")
+                self._loading = was
+        self.tab.viewport().update()
+
+    def typed_cells(self) -> int:
+        """How many cells seen are not the standard's."""
+        return sum(bool(self.tab.item(r_, 1 + 2 * side + c).text()) for r_, c in self.CELLS for side in (0, 1)
+                   if not self.tab.isColumnHidden(1 + 2 * side + c))
+
+    def clear(self):
+        """Every cell the standard's, both sides alike (the inputs of the table stay)."""
+        self.load(None, self.values()[1])
+        self.changed.emit()
 
     def load(self, set_: Optional[dict], inputs: Optional[dict]):
         self._loading = True
@@ -1052,7 +1127,7 @@ class RuleValues(QtWidgets.QWidget):
         two = self._sides and not self.sym.isChecked()
         self.tab.setHorizontalHeaderLabels(["Point"] + (["M+ / My", "Rot.+ rad", "M- / My", "Rot.- rad"] if two else
                                                         ["M / My", "Rotation (rad)", "", ""]))
-        self.tab.setMinimumWidth(420 if two else 255)
+        self.tab.setMinimumWidth(560 if two else 330)
         for c in (3, 4):
             self.tab.setColumnHidden(c, not two)
         self._heads[0].setVisible(two)
@@ -1093,7 +1168,7 @@ class _Input(QtWidgets.QWidget):
         h.setContentsMargins(0, 0, 0, 0)
         self.how = QtWidgets.QComboBox()
         self.edit = None
-        for text, data in choices or (("Program", None), ("Typed", "typed")):
+        for text, data in choices or (("Program", None), ("User Defined", "typed")):
             self.how.addItem(text, data)
         self._auto = self._first = self.how.itemText(0)
         h.addWidget(self.how, 1)
@@ -1108,7 +1183,7 @@ class _Input(QtWidgets.QWidget):
         self._program = ""
 
     def cases(self, names):
-        """The load cases and combinations the force can be of, listed after "Typed"."""
+        """The load cases and combinations the force can be of, listed after "User Defined"."""
         cur = self.how.currentData()
         self.how.blockSignals(True)
         while self.how.count() > 2:
@@ -1237,7 +1312,7 @@ class MemberCurve(QtWidgets.QWidget):
         row.addWidget(self.axis)
         self.head = QtWidgets.QLabel("")
         row.addWidget(self.head, 1)
-        self.typed = QtWidgets.QPushButton("Edit as User-defined")
+        self.typed = QtWidgets.QPushButton("Edit as User Defined")
         self.typed.setToolTip("This member's curve as typed points, to change any of them")
         self.typed.clicked.connect(self.to_user)
         row.addWidget(self.typed)
@@ -1274,17 +1349,8 @@ class MemberCurve(QtWidgets.QWidget):
 
     def members(self, p: HingeProperty) -> List[str]:
         """The frames whose curve can be shown: the hinge's own, else those of its material and use."""
-        m = self.doc.model
-        own = [n for n, f in m.frames.items() if any(h.property == p.name for h in f.hinges or ())]
-        if own:
-            return own[:self.MOST]
-        from ..design.hinge_limits import is_steel
-        mat = prop_material(p, m)
-        use = str((p.table or {}).get("member", "")) if (p.table or {}).get("standard") == "EN 1998-3" else ""
-        first = {"beam": ("Beam",), "column": ("Column",)}.get(use) or (
-            ("Beam", "Column") if p.dof == "M3" and not p.pm_interaction else ("Column", "Beam") if not use else ())
-        fit = [n for n, f in m.frames.items() if f.type in first and (not mat or is_steel(m, n) == (mat == "steel"))]
-        return sorted(fit, key=lambda n: first.index(m.frames[n].type))[:self.MOST]
+        from .standard_marks import members_for
+        return members_for(p, self.doc.model, prop_material(p, self.doc.model), self.MOST)
 
     def show_for(self, p: HingeProperty, frames: Optional[Sequence[str]] = None, inputs: Optional[dict] = None):
         """``p`` on ``frames`` (None: those it is on or suits) with ``inputs`` typed."""
@@ -1337,7 +1403,13 @@ class MemberCurve(QtWidgets.QWidget):
         self.grid.setColumnStretch(1, 1)
         self.grid.setColumnStretch(3, 1)
 
+    def _back(self, key: str):
+        """An input back to what the property gives."""
+        self.rows[key].set(None, None, self.rows[key].factor)
+        self.rows[key].changed.emit()
+
     def _fill(self):
+        from .standard_marks import mark
         used = dict((self.data or {}).get("used") or {})
         t, par = self.p.table or {}, self.p.dof in ("PARS", "PARC")  # (LC, Lb: the property's)
         used.update(LC=self.p.lc_ratio if par else t.get("lv_ratio", 0.5),
@@ -1353,6 +1425,7 @@ class MemberCurve(QtWidgets.QWidget):
                 w.set(v, x if x is None else x / U.factor("force"), self._shown_force())
             else:
                 w.set(v, x)
+            mark(w, v is not None, lambda _=False, k=k: self._back(k), "Back to the property's value")
         self.facts.setText("" if "PPye" not in used else "bf/2tf {bt:.3g}, h/tw {hw:.3g}, L/ry {Lr:.3g}, P/Pye {PPye:.3g}"
                            .format(**used))
 
@@ -1503,7 +1576,7 @@ class HingeValuesDialog(FitsScreen, QtWidgets.QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         n = len(self.frames)
-        self.applies = QtWidgets.QLabel(f"Typed values: for the {n} frames picked" if n > 1 else "")
+        self.applies = QtWidgets.QLabel(f"User Defined values: for the {n} frames picked" if n > 1 else "")
         self.applies.setVisible(n > 1)
         v.addWidget(self.applies)
         v.addWidget(bb)
@@ -1548,7 +1621,7 @@ class HingeValuesDialog(FitsScreen, QtWidgets.QDialog):
         return None if row.get("error") else row
 
     def _user(self):
-        """Edit as User-defined: a new property with this member's curve as typed points, opened to change."""
+        """Edit as User Defined: a new property with this member's curve as typed points, opened to change."""
         par = self.p.dof in ("PARS", "PARC")
         got = self._row() if par else self.curve.typed_curve()
         if got is None:
@@ -1711,7 +1784,7 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         self.name = QtWidgets.QLineEdit()
         self.name.setReadOnly(edit is None)  # (one property's window: its name can be changed there)
         self.source = QtWidgets.QComboBox()
-        self.source.addItem("User-defined", "user")
+        self.source.addItem("User Defined", "user")
         for s_ in HD.TABLE_STANDARDS:
             self.source.addItem(member_words(s_, ""), s_)
         self.source.setToolTip("Take a, b, c and IO / LS / CP from a standard's table, from each member's own section, "
@@ -1902,7 +1975,7 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         fl = QtWidgets.QGridLayout(fg)
         self.f_sec = QtWidgets.QComboBox()
         self.f_sec.addItem("From the member", "")
-        self.f_sec.addItem("Typed fibers", TYPED_FIBERS)
+        self.f_sec.addItem("User Defined fibers", TYPED_FIBERS)
         for n in sorted(getattr(doc.model, "fiber_sections", {}) or {}):
             self.f_sec.addItem(n, n)
         self.f_sec.setToolTip("From the member: a steel member's section, a concrete column's section and bars (concrete and bar curves of their "
@@ -2145,6 +2218,7 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         self.note.setStyleSheet("color: palette(dark);")
         right.addWidget(self.note)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.bb = bb
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         right.addWidget(bb)
@@ -2167,6 +2241,11 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
                     w.setVisible(False)
             self.setWindowTitle(f"Hinge Property Data for {edit}")
         self._sized = False
+        self.marks = _marks(self, lambda q: HingePropertiesDialog(doc, None, edit=q.name, props={q.name: q}),
+                            lambda: self.props.get(self.current)) if edit is not None else None
+
+    def free_ends_back(self, ends: str, lc: float):
+        self._ends, self._lv0 = ends, float(lc)
 
     def showEvent(self, ev):  # noqa: N802 (Qt)
         super().showEvent(ev)
@@ -2418,9 +2497,12 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         brittle = self.b_brittle.isChecked()
         self.tablegroup.setVisible(on)
         self.tgroup.setVisible(on)
-        for g in (self.dgroup, self.agroup, self.typegroup, self.egroup, self.hgroup):
+        each = on and not brittle and HD.member_based({"standard": self.source.currentData()})  # (the curve of each member)
+        for g in (self.egroup, self.hgroup):
             g.setVisible(not brittle)
-        self.sfgroup.setVisible(True)
+        for g in (self.dgroup, self.agroup, self.typegroup):  # (25 Dec 2026: once - shown and hidden again, they made the
+            g.setVisible(not brittle and not each)            # window grow at the first value changed)
+        self.sfgroup.setVisible(not each or self.material != "concrete")
         self.bgroup.setVisible(brittle)
         self.b_brittle.setEnabled(not on)
         k = self._dof_kind()
@@ -2465,13 +2547,7 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         if en and not self.yield_member.isChecked():
             self.yield_member.setChecked(True)
         self.yield_member.setEnabled(not en)
-        for g in (self.dgroup, self.agroup, self.typegroup, self.egroup):
-            g.setVisible(not brittle)
-        each = en and not brittle  # (each member's own: the curve of one of them)
         self.shape.setVisible(each)
-        if each:
-            for g in (self.dgroup, self.agroup, self.typegroup):
-                g.setVisible(False)
         # (22 Dec 2026, owner: no clutter) what the material does not use is not shown
         mat = self.material
         self.use_yd.setVisible(not each and not brittle and mat != "concrete")
@@ -2482,7 +2558,6 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
             w = self._sf_grid.itemAt(i).widget()
             if w is not None and w not in (self.yfac, self.yfac_label, self.use_yd):
                 w.setVisible(not each)
-        self.sfgroup.setVisible(not each or mat != "concrete")
         show[self.t_lb] = own and mat != "concrete"
         self.b_ductile.setVisible(not each)
         self.b_brittle.setVisible(not each)
@@ -2703,7 +2778,7 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
     @staticmethod
     def _kind_text(p: HingeProperty) -> str:
         if p.is_pmm:
-            return f"Fiber P-M2-M3 · {p.fiber_section or ('typed' if p.fibers and not p.fiber_from_member else 'from the member')}"
+            return f"Fiber P-M2-M3 · {p.fiber_section or ('User Defined' if p.fibers and not p.fiber_from_member else 'from the member')}"
         std = (p.table or {}).get("standard", "")
         src = "Auto" if p.generated else (std if std in HD.MEMBER_STANDARDS else f"{std} table" if p.table else "User")
         if p.dof.upper() in ("PARS", "PARC") and not p.generated:
@@ -2805,7 +2880,10 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         cur = (p.table or {}).get("standard", "user")
         self.source.blockSignals(True)
         self.source.clear()
-        self.source.addItem("User-defined", "user")
+        began = (p.source_info or {}).get("defaults_kind") if not p.table and not p.generated else None
+        began = {"concrete": "ATC-40", "steel": "FEMA 273", "dpt": "DPT 1303-57", "asce4117": "ASCE 41-17",
+                 "aisc342": "AISC 342-22"}.get(began, "") if "typed" not in str((p.source_info or {}).get("defaults")) else ""
+        self.source.addItem(f"User Defined, from {began}" if began else "User Defined", "user")
         # (not known - User Defined: the two materials' standards apart; the one picked says the material)
         for s_ in HD.TABLE_STANDARDS:
             if self.material != "steel" and (s_ != HD.MEMBER_TABLE or self.material):
@@ -2981,6 +3059,11 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
     def _changed(self, *_):
         if self._loading or window_of(self.dof.currentText()):  # (another window's type: pick_type opens it)
             return
+        if self.sym.isChecked():  # (25 Dec 2026: the negative side's IO, LS, CP, greyed, showed the values of before)
+            for a, b in zip(self.acc_pos, self.acc_neg):
+                b.blockSignals(True)
+                b.setValue(a.value())
+                b.blockSignals(False)
         self._store()
         self._shown()
         self._refresh()
@@ -3507,7 +3590,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.surf.setCurrentIndex(max(i, 0))
         gl.addWidget(self.surf, 0, 0, 1, 3)
         self.from_member = QtWidgets.QRadioButton("A Fye, Z Fye of the member")
-        self.typed = QtWidgets.QRadioButton("Typed strengths")
+        self.typed = QtWidgets.QRadioButton("User Defined strengths")
         (self.from_member if p.yield_from_member else self.typed).setChecked(True)
         gl.addWidget(self.from_member, 1, 0, 1, 3)
         gl.addWidget(self.typed, 2, 0, 1, 3)
@@ -3629,7 +3712,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         # (22 Dec 2026) the rotations typed, or each member's own
         self.rot = QtWidgets.QComboBox()
         for lab, code in ((member_words(HD.MEMBER_TABLE, mat), HD.MEMBER_TABLE), (HD.MEMBER_SECTION, HD.MEMBER_SECTION),
-                          ("Typed", "")):
+                          ("User Defined", "")):
             self.rot.addItem(lab, code)
         self.rot.setCurrentIndex(max(self.rot.findData((p.table or {}).get("standard", "")), 0) if p.table else 2)
         rr.addWidget(QtWidgets.QLabel("Values from"))
@@ -3644,7 +3727,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         cl.addWidget(apply_btn, 0, 2, 2, 1)
         self._typed_only = [self.p_edit, self.a_edit, apply_btn]
         # (22 Dec 2026, owner: no fewer choices than ETABS's form) what the typed curves are in, and what they stand for
-        gt = self.type_box = QtWidgets.QGroupBox("Typed curves")
+        gt = self.type_box = QtWidgets.QGroupBox("User Defined curves")
         tl = QtWidgets.QGridLayout(gt)
         self.ctype = QtWidgets.QComboBox()
         self.ctype.addItem("Moment - Rotation", "")
@@ -3729,6 +3812,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.note.setWordWrap(True)
         v.addWidget(self.note)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.bb = bb
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
@@ -3759,6 +3843,22 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.table = dict(self.p.table or {})  # (as the window stands)
         self._shown()
         self._fit()
+        self.marks = _marks(self, lambda q: InteractingHingeDialog(doc, None, q.name, {q.name: q}), self._now)
+
+    def free_ends_back(self, ends: str, lc: float):
+        self.table.update(ends=ends, lv_ratio=float(lc))
+
+    def _now(self) -> HingeProperty:
+        """The property as the window stands: its standard and the inputs of its table."""
+        q_ = copy.copy(self.p)
+        std = self.rot.currentData() if self.b_ductile.isChecked() else ""
+        got = {k: x for k, x in zip(("set", "inputs"), self.shape.values()) if x}
+        t = {k: x for k, x in self.table.items() if k not in ("set", "inputs")}
+        if abs(self.lc.value() - float(self.table.get("lv_ratio", 0.5) or 0.5)) > 1e-9:
+            t.pop("ends", None)
+        q_.table = dict(t, standard=std, lv_ratio=self.lc.value(), lb_ratio=self.lb.value(),
+                        cap_table=self.cap.isChecked(), **got) if std else {}
+        return q_
 
     def show_surface(self):
         """The typed surface (a formula's is each member's: Assign > Frame > Hinges > Values)."""
@@ -4262,7 +4362,7 @@ class ParametricHingeDialog(FitsScreen, QtWidgets.QDialog):
                                                               "41-17 Table 10-5"))
         f.addRow(self.use_d)
         if not self.steel:
-            num(f, "stiff_P", f"Gravity P, typed [{fu}]", 0.0, 1e12, 3,
+            num(f, "stiff_P", f"Gravity P, User Defined [{fu}]", 0.0, 1e12, 3,
                 "Compression +, for EI and the rotations of a table or the section. EI = 0.3 EcIg up to 0.1 Ag f'c, "
                 "0.7 EcIg from 0.5 (ASCE 41-17 Table 10-5)")
         for k, lab, un in (("dsf_Pt", "Tension", lu), ("dsf_Pc", "Compression", lu), ("dsf_M2", "Bending, axis 2", "rad"),
@@ -4307,16 +4407,16 @@ class ParametricHingeDialog(FitsScreen, QtWidgets.QDialog):
         # (22 Dec 2026) C, E, D / B and IO, LS, CP in bending: typed, a standard's table or the member's own section
         combo(self.simple, "limits", "Values from", ((
             "AISC 342-22" if self.steel else "ASCE 41-17", "table"),
-            ("Section analysis", "section"), ("Typed", "typed")))
+            ("Section analysis", "section"), ("User Defined", "typed")))
         self.w["limits"].setToolTip(
             "Table: " + ("AISC 342-22 Table C3.6 (columns, braces), C2.2 (beams)" if self.steel else
                          "ASCE 41-17 Table 10-8, 10-9 (columns)")
             + "\nSection analysis: moment - curvature of the member's own section" + ("" if self.steel else " and bars")
             + " (Priestley et al. 2007)" + ("" if self.steel else ", with its shear strength") + "")
-        combo(f, "pg", "Gravity P", (("Each member's own", "auto"), ("Typed", "typed")))
+        combo(f, "pg", "Gravity P", (("Each member's own", "auto"), ("User Defined", "typed")))
         self.w["pg"].setToolTip("QD + 0.25 QL + QS, a linear analysis of the model (ASCE 41-17 Eq. 7-3)")
         if self.steel:
-            num(f, "stiff_P", f"Gravity P, typed [{fu}]", -1e12, 1e12, 3, "Compression +")
+            num(f, "stiff_P", f"Gravity P, User Defined [{fu}]", -1e12, 1e12, 3, "Compression +")
         self.lc = _dspin(0.05, 1.0, 3, "Critical section to the point of contraflexure / member length: 0.5 double "
                                        "curvature, 1.0 a cantilever", width=110)
         self.lc.setValue(float(getattr(self.p, "lc_ratio", 0.5) or 0.5))
@@ -4425,6 +4525,7 @@ class ParametricHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.checked.setChecked(bool(par.get("checked")))
         v.addWidget(self.checked)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        self.bb = bb
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
@@ -4448,6 +4549,19 @@ class ParametricHingeDialog(FitsScreen, QtWidgets.QDialog):
         self.advanced.toggled.connect(self._advanced_shown)
         self._shown()
         self._advanced_shown()
+        self._ends = (self.p.par or {}).get("ends", ""), float(self.p.lc_ratio or 0.5)
+        self.marks = _marks(self, lambda q: ParametricHingeDialog(doc, None, q.name, {q.name: q}), self._now)
+
+    def free_ends_back(self, ends: str, lc: float):
+        self._ends = ends, float(lc)
+
+    def _now(self) -> HingeProperty:
+        """The property as the window stands."""
+        q_ = copy.copy(self.p)
+        q_.par, q_.lc_ratio = self.values(), self.lc.value()
+        if self._ends[0] and abs(self.lc.value() - self._ends[1]) < 1e-9:
+            q_.par["ends"] = self._ends[0]
+        return q_
 
     def _advanced_shown(self, *_):
         on = self.advanced.isChecked()
@@ -4690,8 +4804,8 @@ class ParametricHingeDialog(FitsScreen, QtWidgets.QDialog):
                                                   f"Cyclic degradation: bending {lab} deformations must not decrease.")
                     return
         p = self.p
-        if (p.par or {}).get("ends") and par["limits"] != "typed" and abs(self.lc.value() - float(p.lc_ratio or 0.5)) < 1e-9:
-            par["ends"] = p.par["ends"]  # (a free end told by itself, until LC is typed)
+        if self._ends[0] and par["limits"] != "typed" and abs(self.lc.value() - self._ends[1]) < 1e-9:
+            par["ends"] = self._ends[0]  # (a free end told by itself, until LC is typed)
         p.par = par
         p.lc_ratio = self.lc.value()
         p.curve_kind = "curvature" if curv else ""
@@ -6221,7 +6335,7 @@ class AssignHingesDialog(FitsScreen, QtWidgets.QDialog):
 
         self.items: List[FrameHingeAssignment] = []
         self.given: Dict[str, dict] = {}  # {property: what was typed in Values, for every frame picked}
-        self.made: Dict[str, HingeProperty] = {}  # (Values > Edit as User-defined)
+        self.made: Dict[str, HingeProperty] = {}  # (Values > Edit as User Defined)
         first = doc.model.frames[self.frames[0]].hinges if self.frames else []
         same = all([self._spec(h) for h in doc.model.frames[fr].hinges] == [self._spec(h) for h in first]
                    for fr in self.frames)
@@ -6315,7 +6429,7 @@ class AssignHingesDialog(FitsScreen, QtWidgets.QDialog):
             typed = any(x.inputs for x in f0 if x.property == h.property)
             dof = type_words(hp[h.property].dof) if h.property in hp else "?"
             self.list.addTopLevelItem(QtWidgets.QTreeWidgetItem([self._where_text(h), h.property + (
-                " (typed values)" if typed else ""), dof]))
+                " (User Defined values)" if typed else ""), dof]))
         self.list.resizeColumnToContents(1)
         self._draw()
         self._check()
@@ -7328,7 +7442,7 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
         self.t_soil.setCurrentText("D")
         self.t_soil.setToolTip("Soil class: a = 130 (A, B), 90 (C), 60 (D, E, F) in C1")
         self.t_sa_src = QtWidgets.QComboBox()
-        self.t_sa_src.addItem("Typed Sa", "")
+        self.t_sa_src.addItem("User Defined Sa", "")
         from ..model.loads import ResponseSpectrumFunction
         for n, fn in self.doc.model.functions.items():
             if isinstance(fn, ResponseSpectrumFunction):
@@ -8726,7 +8840,7 @@ class PerformanceCheckDialog(FitsScreen, QtWidgets.QDialog):
         self.partial = QtWidgets.QComboBox()
         self.partial.addItem("5.2.4(2): persistent (1.5, 1.15)", "persistent")
         self.partial.addItem("5.2.4(3): accidental (1.2, 1.0)", "accidental")
-        self.partial.addItem("Typed (National Annex)", "typed")
+        self.partial.addItem("User Defined (National Annex)", "typed")
         self.partial.setToolTip("Partial factors of EN 1998-1 5.2.4 for EN 1998-3 shear and joints of primary members "
                                 "(A.3.3.1(6)); EN 1992-1-1 Table 2.1N recommended values")
         self.g_c = QtWidgets.QDoubleSpinBox()

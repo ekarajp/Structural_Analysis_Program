@@ -132,7 +132,7 @@ def curve_problem(points) -> str:
     return ""
 
 
-HINGE_LENGTH_RULES = {"": "Typed", "REL": "Part of the member's length", "PP1992": "Paulay & Priestley 1992, Eq. 3.60",
+HINGE_LENGTH_RULES = {"": "User Defined", "REL": "Part of the member's length", "PP1992": "Paulay & Priestley 1992, Eq. 3.60",
                       "PCK2007": "Priestley, Calvi & Kowalsky 2007, Eq. 4.30-4.31"}
 
 

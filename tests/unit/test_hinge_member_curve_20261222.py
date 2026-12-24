@@ -118,8 +118,8 @@ def test_each_material_shows_its_own(app):
         return [d.source.itemText(i) for i in range(d.source.count())]
     s, c, u = (HG.HingePropertiesDialog(doc, None, edit=n, props=P) for n in ("Steel Beam", "Concrete Beam", "U"))
     try:
-        assert src(s) == ["User-defined", "AISC 342-22", "Section analysis"]
-        assert src(c) == ["User-defined", "DPT 1303-57", "EN 1998-3", "ASCE 41-17", "Section analysis"]
+        assert src(s) == ["User Defined", "AISC 342-22", "Section analysis"]
+        assert src(c) == ["User Defined", "DPT 1303-57", "EN 1998-3", "ASCE 41-17", "Section analysis"]
         for d in (s, c):  # (the rule: a shape with no member's number, drawn without a member too)
             assert not d.shape.isHidden() and d.shape.plot.series and d.shape.plot.schematic
         assert "AISC 342-22" in s.shape.text.text() and "ASCE 41-17" in c.shape.text.text()
@@ -130,7 +130,7 @@ def test_each_material_shows_its_own(app):
         assert u.material == "steel" and u.shape.plot.series
         u.source.setCurrentText("DPT 1303-57")
         assert u.material == "concrete" and P["U"].table["standard"] == "DPT 1303-57"
-        u.source.setCurrentText("User-defined")
+        u.source.setCurrentText("User Defined")
         assert u.material == "" and P["U"].table == {}
         for d in (s, c, u):  # (no words of explanation in the way)
             text = " ".join(w.text() for w in d.findChildren(QtWidgets.QLabel) if not w.isHidden())
@@ -174,7 +174,7 @@ def test_values_are_seen_and_typed_in_assign(app, monkeypatch):
         return self.result()
     monkeypatch.setattr(HG.HingeValuesDialog, "exec", use)
     d.values()
-    assert seen["a1"] > seen["a0"] and "typed values" in d.list.topLevelItem(0).text(1)
+    assert seen["a1"] > seen["a0"] and "User Defined values" in d.list.topLevelItem(0).text(1)
     d.accept()
     m = doc.model
     assert [h.inputs for h in m.frames["C0"].hinges] == [{"rho_t": 0.01}] * 2 and m.hinge_properties[p.name].table["inputs"] == {"strength": "expected"}
@@ -261,7 +261,7 @@ def test_inputs_of_steel_reach_the_analysis(app, use, frame, inputs):
 @pytest.mark.parametrize("material,use,frame", [("concrete", "Beam", "B0"), ("steel", "Beam", "SB"),
                                                 ("concrete", "Column", "C0")])
 def test_edit_as_user_defined_keeps_the_hinge(app, monkeypatch, material, use, frame):
-    """Assign > Values > Edit as User-defined: a new property with the member's curve as typed points, for this frame."""
+    """Assign > Values > Edit as User Defined: a new property with the member's curve as typed points, for this frame."""
     m, p = _mixed(), _make(material, use)
     before = _built(m, frame, p)
     m.frames[frame].hinges = []
