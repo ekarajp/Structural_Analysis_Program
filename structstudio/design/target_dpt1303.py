@@ -38,7 +38,8 @@ def lateral_curve(control: str, d: Sequence[Optional[float]], v: Sequence[float]
     first the state it starts from, as the curve the target displacement methods take: from that state (under the vertical loads),
     in the direction pushed: D = sign (d - d0), V = sign (v - v0).  They are methods for one lateral push (DPT 1303-57 5.3.3,
     ASCE 41 7.4.3, FEMA 440 6, EN 1998-1 Annex B): ValueError, with the reason, for a control that is not a lateral displacement,
-    a push that starts under a lateral load, or one whose base shear or movement turns round."""
+    a push that starts under a lateral load, or one that turns round.  Where the base shear is gone after the peak (a collapse:
+    held at its displacement the structure pushes the other way) the curve ends."""
     if str(control).upper() not in LATERAL:
         raise ValueError(f"the control is {str(control).upper()}: these methods are for a lateral displacement (UX or UY)")
     if len(d) < 3 or any(x is None for x in d):
@@ -52,9 +53,13 @@ def lateral_curve(control: str, d: Sequence[Optional[float]], v: Sequence[float]
         raise ValueError("the case starts under a lateral load (it goes on from another push): these methods take one push from the "
                          "vertical loads alone")
     D, V = [s * (x - d0) for x in d], [s * (x - v0) for x in v]
-    if min(V) < -0.01 * top or D[-1] < 0.5 * max(D):
+    if D[-1] < 0.5 * max(D):
         raise ValueError("the push turns round: these methods take one push in one direction")
-    return D, V, s, d0
+    pk = max(range(len(V)), key=lambda i: V[i])
+    if V[pk] <= 0.0 or min(V[:pk + 1]) < -0.01 * top:
+        raise ValueError("the base shear is not against the push: these methods take one push in one direction")
+    end = next((i for i in range(pk + 1, len(V)) if V[i] < 0.0), len(V))
+    return D[:end], V[:end], s, d0
 
 
 def _interp_v(D: Sequence[float], V: Sequence[float], d: float) -> float:

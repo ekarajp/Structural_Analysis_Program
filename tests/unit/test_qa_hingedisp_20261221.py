@@ -381,10 +381,10 @@ def test_h05_case_to_dt_ends_at_dt(app, pushed):
     d.t_sa.setValue(0.6)
     r = d.calc_target()
     QtWidgets.QMessageBox.information = staticmethod(lambda *a, **k: None)
+    d0 = doc.results.pushover_curve("PUSH+X")[0]["Displacement"]
     name = d.make_case_to_dt()
     c = doc.model.load_cases[name]
     # (24 Dec 2026, Codex X1: dt is counted from where the push starts, under the vertical loads - before, from 0)
-    d0 = doc.results.pushover_curve("PUSH+X")[0]["Displacement"]
     assert c.target_displacement == pytest.approx(d0 + r.dt) and c.initial_case == "NLGRAV"
     res = analyze(doc.model, ["Modal", "NLGRAV", name])
     c = res.pushover_curve(name)

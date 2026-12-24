@@ -274,6 +274,22 @@ A complete example: `examples/nonlinear_rc_frame.py`.
   error relative to the largest term.  It is zero to rounding for a linear model with
   Newmark average acceleration; above 5 % a warning is given (numerical dissipation of
   the integrator, or a time step too coarse for the nonlinear response).
+* **The static curve** (`Results.pushover_curve(case, direction, about, response)`, Display > Static Pushover Curve; 24 Dec 2026):
+  signed, one row per state; step 0 is the state the case starts from (`history["start"]`), read along the case's own control
+  direction.  The load is the resultant at the base along the control - UX: FX ... RZ: MZ - the reaction with its sign changed;
+  moments about the global origin, a joint or a point named; `response="increment"`: less the values at step 0.  An unknown
+  direction is an error, never another direction.  A rotation is in radians in every unit system, its target too.  The target
+  displacement methods take `design.target_dpt1303.lateral_curve`: UX or UY, from the state under the vertical loads, in the
+  direction pushed; a push from another push, one that turns round, a vertical or a rotation control are refused with the reason.
+* **Peak and collapse of a case that starts with load on it**: judged by that load and the load factor together
+  (`load_on_at_start`, "total" of `capacity_points`), and only while the structure goes on the way it is pushed.
+* **Loops of single hinges** (one test for every rule: `test_hysteresis_all_20261224.py`): any number of steps, no jump of force, never
+  over the backbone.  Pivot by the paper's rules in order (Dowell, Seible and Wilson 1998, p. 610; the pinching point past the peak:
+  F_max / F_t beta, the strength at the peak).  Readings where the reference gives a picture and no rule: Concrete - a reversal at no
+  force goes back up along a line from the unloading pivot to the reloading secant; Degrading - the diagonal of a side not loaded yet
+  ends at the counterpart of the other side's largest deformation; Kinematic, BRB Hardening, Degrading - a point one side does not
+  have is linked to its peak.  Interacting hinges: Isotropic, or Takeda's energy (columns); parametric: degradation of the energy;
+  no pinching rule for either (no reference with equations at hand).
 * **Where a pushover has failed** – `history["capacity_points"]` gives the peak
   (largest load factor), `strength_loss_20` (first later step at or below 80 % of the
   peak: the conventional ultimate / failure point), `first_branch_hold` (first step

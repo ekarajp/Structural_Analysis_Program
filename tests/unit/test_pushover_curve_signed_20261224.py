@@ -312,10 +312,13 @@ def test_the_curve_for_a_target_displacement():
     for control, d, v, why in (("RY", d, v, "lateral displacement"), ("UZ", d, v, "lateral displacement"),
                                ("UX", [0.05, 0.02, -0.05], [100.0, -50.0, -100.0], "lateral load"),
                                ("UX", [0.0, 0.05, 0.01], [0.0, 100.0, 1.0], "turns round"),
-                               ("UX", [0.0, 0.05, 0.04], [0.0, 100.0, -20.0], "turns round"),
+                               ("UX", [0.0, 0.05, 0.06], [0.0, -60.0, 100.0], "not against the push"),
                                ("UX", [None, None, None], [0.0, 1.0, 2.0], "too few")):
         with pytest.raises(ValueError, match=why):
             lateral_curve(control, d, v)
+    # after a collapse the structure has to be held back: the curve ends where its shear is gone
+    D, V, _s, _d = lateral_curve("UY", [0.0, -0.01, -0.05, -0.06, -0.07], [0.0, -100.0, -60.0, 12.0, 8.0])
+    assert D == pytest.approx([0.0, 0.01, 0.05]) and V == pytest.approx([0.0, 100.0, 60.0])
 
 
 # ------------------------------------------------------------------ the window, its table and its files

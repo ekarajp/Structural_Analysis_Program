@@ -7584,6 +7584,8 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
                          "the push follows the fundamental mode (5.3.3.2.4).")
         if c0 is not None and abs(self.t_c0.value() - c0) > 1e-4 * max(c0, 1.0):
             lines.append(f"C0 typed ({self.t_c0.value():.4g}); from the mode: {c0:.4g}.")
+        if len(D) < len(rows):
+            lines.append(f"The curve is taken to step {rows[len(D) - 1]['Step']}: past it the base shear is gone.")
         h = res.cases[name].history if name in getattr(res, "cases", {}) else {}
         if h.get("failed"):
             lines.append(f"The analysis stopped early ({h['failed']}): the curve ends at step "
