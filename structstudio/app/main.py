@@ -114,6 +114,10 @@ def _install_excepthook():
         text = "".join(traceback.format_exception(exc_type, exc, tb))
         _log(text)
         try:
+            _log(version_line())  # (an error before the window: the build is not in the log yet)
+        except Exception:
+            pass
+        try:
             from PySide6 import QtWidgets
             if QtWidgets.QApplication.instance() is not None:
                 QtWidgets.QMessageBox.critical(None, "Structural Studio - error",
@@ -137,6 +141,12 @@ def _warm_new_model(settings):
         d = {}
 
     def work():
+        try:  # (here, not before the window: every file of the program is read for it - 4 s of one start on Windows)
+            _log(version_line())
+        except Exception as exc:
+            _log(f"build number: {exc!r}")
+        if stop.is_set():
+            return
         try:
             from .templates import warm_region_properties
             warm_region_properties(d.get("region") or "thailand", d.get("steel_db"), stop)
@@ -185,6 +195,8 @@ def start_look() -> None:
 
 
 def main(argv=None) -> int:
+    import time
+    begin = time.perf_counter()
     argv = list(sys.argv if argv is None else argv)
     if "--version" in argv[1:]:  # (no window: what a launcher or a check asks first)
         print(version_line())
@@ -198,6 +210,7 @@ def main(argv=None) -> int:
 
     from .document import Document
     from .mainwindow import MainWindow
+    loaded = time.perf_counter()
 
     argv = list(sys.argv if argv is None else argv)
     start_look()
@@ -210,12 +223,20 @@ def main(argv=None) -> int:
     fit.install_guard(app)  # (every window on its screen, its buttons in sight)
     enter_guard.install(app)  # (Enter finishes a field; it never presses a window's OK)
     _log(f"start {' '.join(argv)}")
-    _log(version_line())
     background = [_start_hang_watchdog(app)]
     doc = Document()
     settings = QtCore.QSettings("StructuralStudio", "StructuralStudio")
+    before = time.perf_counter()
     win = MainWindow(doc, settings)
+    made = time.perf_counter()
     win.show()
+    shown = time.perf_counter()
+    each = list(win.views.made_in)
+    # (where the start's time goes on this machine, for a slow one)
+    QtCore.QTimer.singleShot(0, lambda: _log(
+        f"start took {time.perf_counter() - begin:.1f} s: program files {loaded - begin:.1f}, model windows "
+        f"{' + '.join(f'{t:.1f}' for t in each)}, rest of the window {made - before - sum(each):.1f}, shown "
+        f"{shown - made:.1f}, first answer {time.perf_counter() - shown:.1f}"))
     background.append(_warm_new_model(settings))
     QtCore.QTimer.singleShot(0, win.offer_recovery)  # (work a crash left: shown before anything else)
     path = file_asked(argv)

@@ -266,10 +266,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         point_ops.CONFLICT_RESOLVER = self._ask_merge_choices
         self.setCentralWidget(self.views)
         for vp in self.views.viewports:
-            vp.object_info_requested.connect(self.show_object_info)
-            vp.background_menu_requested.connect(self.show_background_menu)
-            vp.panel_requested.connect(self.add_panel_load)
-            vp.intercept_right_click = self._pending_right_click
+            self._join_window(vp)
+        self.views.window_made.connect(self._join_window)
         self._build_docks()
         self._build_actions()
         self._build_menus()
@@ -288,6 +286,16 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._worker: Optional[AnalysisWorker] = None
         self._on_doc_change("model")
         self._sync_display_actions()
+
+    def _join_window(self, vp):
+        """A model window's right clicks and drawn panels come to the program.  (24 Dec 2026: only the four windows made
+        at the start were joined - windows 5 to 9 had no right-click menus.)"""
+        vp.object_info_requested.connect(self.show_object_info)
+        vp.background_menu_requested.connect(self.show_background_menu)
+        vp.panel_requested.connect(self.add_panel_load)
+        vp.intercept_right_click = self._pending_right_click
+        if hasattr(self, "act_axes") and not self.act_axes.isChecked():
+            vp.orientation.SetEnabled(False)
 
     def _limits_window(self, vp=None):
         """The 3-D window the view limits are for: this one if it is 3-D, else a 3-D window

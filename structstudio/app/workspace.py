@@ -10,12 +10,16 @@ out as a window of its own (another screen), close it with its x.  The quick
 layouts (1, 2 side by side, 2 stacked, 3, 4 ... 9) arrange the first windows in a
 grid.  The arrangement, the number of windows and what each one shows are kept in
 QSettings.  A window is never destroyed while the program runs (VTK widgets are
-not re-created); a closed window is only hidden.
+not re-created); a closed window is only hidden.  A window that is not open when the
+program starts is made when it is first opened (24 Dec 2026: each one starts the
+graphics driver again - most of the program's start on Windows went into two windows
+nobody saw); until then only what it will show is kept (``ViewportArea.waiting``).
 """
 from __future__ import annotations
 
 import json
 import math
+import time
 from typing import Dict, List, Optional
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -186,6 +190,7 @@ class ViewportArea(QtWidgets.QWidget):
     active_changed = QtCore.Signal(object)
     layout_changed = QtCore.Signal(str)
     display_applied = QtCore.Signal()  # display options of some window changed
+    window_made = QtCore.Signal(object)  # a window opened for the first time (after the start)
 
     def __init__(self, document: Document, state: ViewState, settings: Optional[QtCore.QSettings] = None,
                  parent=None):
@@ -223,8 +228,11 @@ class ViewportArea(QtWidgets.QWidget):
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(400)
         self._save_timer.timeout.connect(self.save)
-        for cfg in configs:
-            self._new_window(cfg)
+        self.made_in: List[float] = []  # seconds each window took to make (the start's log)
+        # what the windows not made yet will show, in order (window k + 1 is always configs[k])
+        self.waiting: List[ViewConfig] = list(configs)
+        for _ in range(self._open_at_start(layout_name, dock_state)):
+            self._new_window()
         self.active = self.viewports[0]
         restored = False
         if dock_state is not None:
@@ -237,16 +245,55 @@ class ViewportArea(QtWidgets.QWidget):
             if restored and isinstance(open_n, list):
                 for k, d in enumerate(self.docks):
                     d.setVisible(k in open_n)
-                if not any(d.isVisible() for d in self.docks):
+                # (24 Dec 2026: isHidden, not isVisible - nothing is visible before the program's own window is, so the
+                # arrangement of the last time was never taken back)
+                if all(d.isHidden() for d in self.docks):
                     restored = False
             if restored:
-                self.layout_name = layout_name if layout_name in LAYOUTS else "custom"
+                shown = [k for k, d in enumerate(self.docks) if not d.isHidden()]
+                self.layout_name = layout_name if shown == list(range(LAYOUTS.get(layout_name, 0))) else "custom"
         if not restored:
             self.set_layout(layout_name if layout_name in LAYOUTS else DEFAULT_LAYOUT)
         self.set_active(self.visible_viewports()[0] if self.visible_viewports() else self.viewports[0])
 
     # ----------------------------------------------------------- windows
-    def _new_window(self, config: ViewConfig) -> ModelViewport:
+    def _open_at_start(self, layout_name: str, dock_state: Optional[dict]) -> int:
+        """How many windows are made at the start: up to the last one that was open."""
+        n = LAYOUTS.get(layout_name, LAYOUTS[DEFAULT_LAYOUT])
+        opened = (dock_state or {}).get("open")
+        if isinstance(opened, list):
+            ks = [k for k in opened if isinstance(k, int) and 0 <= k < len(self.waiting)]
+            if ks:
+                n = max(ks) + 1
+        return max(1, min(n, MAX_WINDOWS))
+
+    def config_of(self, k: int) -> ViewConfig:
+        """What window ``k + 1`` shows, or will show when it is opened."""
+        if k < len(self.viewports):
+            return self.viewports[k].config
+        k -= len(self.viewports)
+        return self.waiting[k] if k < len(self.waiting) else _default_config(k + len(self.viewports))
+
+    def _new_window(self) -> ModelViewport:
+        t0 = time.perf_counter()
+        config = self.config_of(len(self.viewports))
+        del self.waiting[:1]
+        later = getattr(self, "active", None) is not None  # (the program is already open)
+        if later:
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            vp = self._make_window(config)
+        finally:
+            if later:
+                QtWidgets.QApplication.restoreOverrideCursor()
+        self.made_in.append(time.perf_counter() - t0)
+        if later:
+            if vp.config.kind == "3d":
+                vp.set_highlight_plane(self.highlight_target())
+            self.window_made.emit(vp)
+        return vp
+
+    def _make_window(self, config: ViewConfig) -> ModelViewport:
         k = len(self.viewports)
         vp = ModelViewport(self.doc, self.state, config)
         vp.activated.connect(self.set_active)
@@ -335,7 +382,7 @@ class ViewportArea(QtWidgets.QWidget):
         if closed:
             k = closed[0]
         elif len(self.viewports) < MAX_WINDOWS:
-            self._new_window(config or _default_config(len(self.viewports)))
+            self._new_window()
             k = len(self.viewports) - 1
         else:
             return None
@@ -596,12 +643,14 @@ class ViewportArea(QtWidgets.QWidget):
             if hasattr(vp, "_sync_hidden_button"):
                 vp._sync_hidden_button()
             vp.set_config(fresh_config(vp.config))
+        self.waiting = [fresh_config(c) for c in self.waiting]
 
     def save(self):
         if self.qsettings is None or not getattr(self, "docks", None):
             return
         self.qsettings.setValue("windows/layout", self.layout_name)
-        self.qsettings.setValue("windows/configs", json.dumps([vp.config.to_dict() for vp in self.viewports]))
+        self.qsettings.setValue("windows/configs", json.dumps(
+            [c.to_dict() for c in [vp.config for vp in self.viewports] + self.waiting]))
         state = bytes(self.host.saveState(STATE_VERSION).toBase64()).decode("ascii")
         self.qsettings.setValue("windows/docks", json.dumps({
             "version": STATE_VERSION, "count": len(self.docks), "state": state,
@@ -650,7 +699,7 @@ class ViewportArea(QtWidgets.QWidget):
 
     def _grid(self, name: str, n: int):
         while len(self.viewports) < n:
-            self._new_window(_default_config(len(self.viewports)))
+            self._new_window()
         self.layout_name = name
         for d in self.docks:
             d.setFloating(False)
@@ -750,6 +799,9 @@ class ViewportArea(QtWidgets.QWidget):
     def apply_display(self, options: DisplayOptions, vp: Optional[ModelViewport] = None, all_windows: bool = False):
         for v in (self.viewports if all_windows else [vp or self.active]):
             v.set_display_options(options)
+        if all_windows:
+            for c in self.waiting:
+                c.display = options.to_dict()
         self._update_highlight()
         self.save()
         self.display_applied.emit()
@@ -760,6 +812,10 @@ class ViewportArea(QtWidgets.QWidget):
             o = v.display_options
             setattr(o, name, value)
             v.set_display_options(o)
+        for c in self.waiting:
+            o = DisplayOptions.from_dict(c.display)
+            setattr(o, name, value)
+            c.display = o.to_dict()
         self._update_highlight()
         self.save()
         self.display_applied.emit()
@@ -822,7 +878,7 @@ class WindowsDialog(QtWidgets.QDialog):
         m = area.doc.model
         stories = [s.name for s in m.stories_bottom_up()][::-1]
         for slot in range(MAX_WINDOWS):
-            cfg = area.viewports[slot].config if slot < len(area.viewports) else _default_config(slot)
+            cfg = area.config_of(slot)
             kind = QtWidgets.QComboBox()
             for key, label in (("plan", "Plan"), ("3d", "3D"), ("xz", "Elevation X-Z"), ("yz", "Elevation Y-Z")):
                 kind.addItem(label, key)
@@ -883,7 +939,7 @@ class WindowsDialog(QtWidgets.QDialog):
             elif k in ("xz", "yz"):
                 cfg.grid = where.currentText() or None
             while len(self.area.viewports) <= slot:
-                self.area._new_window(_default_config(len(self.area.viewports)))
+                self.area._new_window()
             self.area.configure(slot, cfg)
         how = self.layout_box.currentData()
         if how == "custom":
