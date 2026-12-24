@@ -113,6 +113,8 @@ class Document:
         self.suggested_path: Optional[str] = None
         self._blob_hold: Dict[str, object] = {}  # the embedded copies the undo history refers to
         self.notes: List[Tuple[str, str]] = []  # (level, text) said by the last command
+        self.springs_moved: List[dict] = []  # (what became of the spring values the file's objects held themselves)
+        self._moved_in = None  # (the model that list is of)
         # duplicate / overlapping members made by the last command (drawing, copy, move,
         # mirror ...): the window warns and offers to undo it
         self.check_duplicates = True
@@ -393,6 +395,8 @@ class Document:
         """Another document took this one's place (new / open / import)."""
         self.generation += 1
         self.results_lost = False  # (another project: it has no results yet, it did not lose any)
+        if self._moved_in is not self.model:  # (the list is of the model it was made for)
+            self.springs_moved = []
         self.suggested_path = None  # (where Save As starts for a model opened as a copy)
         self._blob_hold = {}  # (the last model's embedded copies: let go - the new one holds its own)
         self._place_undo, self._place_redo, self._place_diff = [], [], {}
@@ -977,10 +981,11 @@ class Document:
         return self.set_imported(res.model, res.report, gather_springs)
 
     def _springs_to_properties(self) -> None:
-        """Spring values that joints and shells hold themselves -> spring properties (one place for them), said."""
+        """Spring values that joints and shells hold themselves -> spring properties (one place for them), said; what
+        became of each: ``springs_moved`` (Define > Spring Properties > Moved Values), while this model is open."""
         from ..model.springs import own_values, own_values_to_properties
         m = self.model
-        if not any(own_values(k, o) for k, t in (("point", m.points), ("area", m.areas)) for o in t.values()):
+        if not any(own_values(k, o) for k, t in (("point", m.points), ("frame", m.frames), ("area", m.areas)) for o in t.values()):
             return
         from ..api import mesh_signature
         checked = m.options.fine_mesh_signature  # (the same springs: a mesh check that stood still stands)
@@ -988,6 +993,7 @@ class Document:
         res = own_values_to_properties(m)
         if stood:
             m.options.fine_mesh_signature = mesh_signature(m)
+        self.springs_moved, self._moved_in = res["rows"], m
         for text, level in springs_notes(res):
             self.note(text, level)
 
@@ -1197,14 +1203,15 @@ def column_sets_note(res: dict) -> str:
 def springs_notes(res: dict) -> list:
     """[(message, level)] of :func:`structstudio.model.springs.own_values_to_properties`."""
     out = []
-    for kind, word, where in (("point", "joint", "Point Springs"), ("area", "shell", "Area Springs")):
-        made, left = res[kind], res["left"][kind]
+    for kind, word, where in (("point", "joint", "Point Springs"), ("area", "shell", "Area Springs"), ("frame", "frame", "")):
+        made, left = res.get(kind) or {}, res["left"][kind]
         if made:
             some = ", ".join(f"{p} ({len(n)} {word}{'s' if len(n) != 1 else ''})" for p, n in list(made.items())[:8])
             out.append((f"Springs: the values given on {word}s are now in Define > Spring Properties > {where}: {some}"
-                        f"{' ...' if len(made) > 8 else ''}. The springs are the same. The file changes when it is saved", "info"))
+                        f"{' ...' if len(made) > 8 else ''}. The springs are the same. The list: Moved Values... there. The file "
+                    "changes when it is saved", "info"))
         if left:
+            why = "; ".join(dict.fromkeys(r["why"] for r in res["rows"] if r["kind"] == kind and r["why"]))
             out.append((f"Springs: {len(left)} {word}(s) keep the values given on them ({', '.join(left[:8])}"
-                        f"{' ...' if len(left) > 8 else ''}): a property cannot hold them, or there are too many different ones",
-                        "info"))
+                        f"{' ...' if len(left) > 8 else ''}): {why}", "info"))
     return out

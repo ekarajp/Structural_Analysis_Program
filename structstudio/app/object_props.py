@@ -436,8 +436,12 @@ class ObjectPropertiesPanel(QtWidgets.QWidget):
             if w.layout() is not None:
                 w.layout().activate()
             hint = w.sizeHint()
-            scroll.setMinimumSize(min(hint.width() + 24, 1100), min(hint.height() + 8, 640))
             win = self.window()
+            from .fit import client_room
+            room = client_room(win)  # (what stands around the form - the hint, Apply / OK / Cancel - keeps its place)
+            around = win.minimumSizeHint().height() - scroll.minimumHeight() if win.isVisible() else 150
+            scroll.setMinimumSize(min(hint.width() + 24, 1100, max(room.width() - 30, 200)),
+                                  min(hint.height() + 8, 640, max(room.height() - min(max(around, 120), 220), 80)))
             if hasattr(win, "_fit") and win.isVisible():
                 win._fit()
         fit_scroll()
@@ -789,13 +793,14 @@ class AssignWindow(QtWidgets.QDialog):
             lay.invalidate()
             lay.activate()
         want = self.sizeHint()
-        scr = (self.screen() or QtWidgets.QApplication.primaryScreen()).availableGeometry()
+        from .fit import client_room  # (its title bar counted; its form scrolls inside)
+        room = client_room(self)
         # (another command: the width of its own form - the window only ever grew before)
         cmd = getattr(self.state.tool, "name", "")
         wide = self.width() if cmd == getattr(self, "_fitted", None) else 360
         self._fitted = cmd
-        w = min(max(wide, want.width()), int(scr.width() * 0.9))
-        h = min(max(want.height(), 200), int(scr.height() * 0.9))
+        w = min(max(wide, want.width()), room.width())
+        h = min(max(want.height(), 200), room.height())
         self.resize(w, h)
 
     def _tool_changed(self, _name: str):
@@ -821,7 +826,8 @@ class AssignWindow(QtWidgets.QDialog):
     def _keep_on_screen(self):
         """The whole window on its screen (a tall form on a small or enlarged screen: moved up
         so its buttons are in reach)."""
-        scr = (self.screen() or QtWidgets.QApplication.primaryScreen()).availableGeometry()
+        from .fit import available_rect
+        scr = available_rect(self)
         g = self.frameGeometry()
         x = min(max(g.x(), scr.left()), max(scr.left(), scr.right() - g.width() + 1))
         y = min(max(g.y(), scr.top()), max(scr.top(), scr.bottom() - g.height() + 1))

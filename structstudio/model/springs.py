@@ -327,9 +327,19 @@ def own_values_to_properties(model) -> dict:
     objects with the same values; with a property already there, one with both.  The springs are the same ones, so the
     results are too.  What a property cannot say stays on the object: values along the turned axes of a joint, a modulus
     beside a link or a one-way spring - and line springs (in the frame's own stiffness, not at its joints).
-    Returns {"point": {property: [objects]}, "area": {...}, "left": {"point": [...], "area": [...], "frame": [...]}}."""
+    Returns {"point": {property: [objects]}, "area": {...}, "left": {"point": [...], "area": [...], "frame": [...]},
+    "rows": [{"kind", "property" (None: left where it was), "was" (the property it had), "objects", "values" (as given, model
+    units), "why" (left: the reason)}]}."""
     colors = ("#2ca02c", "#17a2b8", "#1f77b4", "#9467bd", "#7f7f7f", "#d9a400", "#e377c2", "#d62728")
-    out: dict = {"point": {}, "area": {}, "left": {"point": [], "area": [], "frame": []}}
+    out: dict = {"point": {}, "area": {}, "left": {"point": [], "area": [], "frame": []}, "rows": []}
+
+    def stays(kind, names, objs, why):
+        same: Dict[tuple, List[str]] = {}
+        for n in names:
+            same.setdefault((objs[n].spring_property, own_values(kind, objs[n])), []).append(n)
+        out["left"][kind] += names
+        out["rows"] += [{"kind": kind, "property": None, "was": was, "objects": ns, "values": v, "why": why}
+                        for (was, v), ns in same.items()]
     for kind, objs, prefix, cls in (("point", model.points, "PS", PointSpringProperty), ("area", model.areas, "AS", AreaSpringProperty)):
         table = getattr(model, SPRING_TABLES[kind])
         groups: Dict[tuple, List[str]] = {}
@@ -340,13 +350,19 @@ def own_values_to_properties(model) -> dict:
             p = table.get(o.spring_property) if o.spring_property else None
             turned = kind == "point" and o.local_axes and any(o.local_axes) and \
                 not (v[0] == v[1] == v[2] and v[3] == v[4] == v[5])
-            if not _numbers(v) or min(v) < 0 or turned or (o.spring_property and p is None) or (
-                    kind == "area" and (o.is_opening or (p is not None and (p.link is not None or p.nonlinear3 != "None")))):
-                out["left"][kind].append(n)
+            why = ("Not a stiffness: negative or not a number" if not _numbers(v) or min(v) < 0 else
+                   "Along the turned axes of the joint; a property acts in the global axes" if turned else
+                   f"Its property {o.spring_property} is not defined" if o.spring_property and p is None else
+                   "On an opening: not used" if kind == "area" and o.is_opening else
+                   f"Beside {p.name}, a link or a one-way spring: both act" if kind == "area" and p is not None and (
+                       p.link is not None or p.nonlinear3 != "None") else "")
+            if why:
+                stays(kind, [n], objs, why)
                 continue
             groups.setdefault((o.spring_property or None, tuple(float(f"{x:.12g}") for x in v)), []).append(n)
         if len(groups) > MOST_MADE:
-            out["left"][kind] += [n for names in groups.values() for n in names]
+            stays(kind, [n for names in groups.values() for n in names], objs,
+                  f"{len(groups)} different values, more than {MOST_MADE}")
             continue
         k = 0
         for (prop, _v), names in groups.items():
@@ -363,11 +379,13 @@ def own_values_to_properties(model) -> dict:
             else:
                 new.stiffness = (new.stiffness[0], new.stiffness[1], new.stiffness[2] + v[0])
             table[new.name] = new
+            out["rows"].append({"kind": kind, "property": new.name, "was": prop, "objects": names, "values": v, "why": ""})
             for n in names:
                 objs[n].spring_property = new.name
                 clear_own_values(kind, objs[n])
             out[kind][new.name] = names
-    out["left"]["frame"] = [n for n, f in model.frames.items() if own_values("frame", f)]
+    stays("frame", [n for n, f in model.frames.items() if own_values("frame", f)], model.frames,
+          "Along the whole frame, in its own stiffness; Line Springs act at its joints")
     return out
 
 

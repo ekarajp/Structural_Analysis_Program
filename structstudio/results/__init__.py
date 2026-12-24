@@ -2181,6 +2181,46 @@ class Results:
             out.append(row)
         return out
 
+    def spring_summary(self, case: str) -> dict:
+        """What the spring tables of a case say together, model units: ``total`` [FX FY FZ MX MY MZ] of every spring on the
+        structure, moments about the global origin (r x F of every joint is in each row of Spring totals) - None for an
+        envelope, whose largest values are not of one moment (``why``); ``springs``: joints with one-way directions, and of them
+        ``open`` / ``contact`` / ``wrong`` (a linear case loading them the way they do not hold); ``extremes``: {"Line force" /
+        "Pressure" / "Force": (largest, row, smallest, row)}, rows of Spring forces."""
+        rows = self.spring_forces(case)
+        if not rows:
+            return {}
+        two = self.two_valued(case)
+        out = {"total": None, "why": "Envelope: the largest values are not at one time, no total" if two else "",
+               "springs": 0, "open": 0, "contact": 0, "wrong": 0, "extremes": {}, "linear": not self._nonlinear_springs_in(case)}
+        if not two:
+            t = self.spring_totals(case)
+            out["total"] = [float(sum(r[c] for r in t)) for c in REACTION_LABELS]
+        for r in rows:
+            s = r["State"].lower()
+            if "contact" in s or "open" in s or "linear case" in s:
+                out["springs"] += 1
+                if "linear case" in s:
+                    out["wrong"] += 1
+                elif "open" in s:
+                    out["open"] += 1
+                else:
+                    out["contact"] += 1
+        for col, kind in (("Pressure", "Area"), ("Line force", "Line")):
+            v = [(x, r) for r in rows if r["Type"] == kind for x in (r.get(col), r.get(col + "Min")) if isinstance(x, float)]
+            if v:
+                hi, lo = max(v, key=lambda a: a[0]), min(v, key=lambda a: a[0])
+                out["extremes"][col] = (hi[0], hi[1], lo[0], lo[1])
+        v = []
+        for r in rows:
+            if r["Type"] in ("Area", "Line"):
+                continue
+            v += [(x, r, f"F{k}") for k in (1, 2, 3) for x in (r.get(f"F{k}"), r.get(f"F{k}Min")) if isinstance(x, float) and x == x]
+        if v:
+            hi, lo = max(v, key=lambda a: a[0]), min(v, key=lambda a: a[0])
+            out["extremes"]["Force"] = (hi[0], dict(hi[1], Component=hi[2]), lo[0], dict(lo[1], Component=lo[2]))
+        return out
+
     # ----------------------------------------------------------- tables
     # Every result table of the program, with the columns that hold results: ``values`` are
     # linear in the response (a combination combines them; a two-valued case has a

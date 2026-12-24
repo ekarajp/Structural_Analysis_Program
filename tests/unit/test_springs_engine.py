@@ -697,3 +697,27 @@ def test_the_ground_under_a_joint_spring_settles(given):
     row = r.table("Spring forces", "P")[0]
     assert abs(row["F1" if given == "link" else "F3"]) == pytest.approx(abs(kb * u), rel=1e-6)
     assert abs(row["U1" if given == "link" else "U3"]) == pytest.approx(0.01 + u, rel=1e-6)
+
+
+def test_one_way_springs_under_a_mat_of_many_pieces():
+    """24 Dec 2026: more than 46 340 equations - the place of a spring in the tangent, row x n + column, passed 2^31 and a
+    Nonlinear Static case with one-way springs stopped ("index pointer should start with 0").  A stiff mat, evenly loaded, on
+    8 281 one-way springs: it goes down q / k, every pressure is q."""
+    m = Model("large", "kN m")
+    m.add_material("C", E=25e6, nu=0.2, weight_density=0.0)
+    m.add_shell_section(ShellSection("S", "C", thickness=0.5))
+    m.add_load_pattern("P", "Other")
+    for n, (x, y) in {"A": (0, 0), "B": (18, 0), "C": (18, 18), "D": (0, 18)}.items():
+        m.add_point(x, y, 0, name=n)
+    a = m.add_area(["A", "B", "C", "D"], "S", name="MAT", type="Floor")
+    a.mesh_divisions = (90, 90)
+    m.area_spring_properties["AS"] = AreaSpringProperty("AS", (100.0, 100.0, 20000.0), nonlinear3="Compression Only")
+    a.spring_property = "AS"
+    m.add_area_load("MAT", "P", 60.0)
+    m.add_nonlinear_static_case("NL", {"P": 1.0}, n_steps=1, geometric_nonlinearity="None")
+    res = analyze(m, cases=["NL"])
+    rows = res.spring_forces("NL")
+    assert len(rows) == 91 * 91 and 6 * len(rows) > 46340
+    assert [r["Pressure"] for r in rows] == pytest.approx([60.0] * len(rows), rel=1e-6)
+    assert res.joint_displacement("A", "NL")[2] == pytest.approx(-0.003, rel=1e-6)
+    assert res.spring_totals("NL")[0]["FZ"] == pytest.approx(60.0 * 18 * 18, rel=1e-8)

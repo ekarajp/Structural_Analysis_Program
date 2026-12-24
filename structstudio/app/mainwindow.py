@@ -361,6 +361,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.explorer = ModelExplorer(self.doc)
         self.tree = self.explorer.tree
         self.results = ResultsPanel(self.doc)
+        self.results.object_marked.connect(self._spring_row_marked)
         self.logger = LogPanel()
         from .object_props import ObjectPropertiesPanel
         self.object_props = ObjectPropertiesPanel(self.state, self.doc)
@@ -764,6 +765,24 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.menu_builder = MenuBuilder(self, acts, cmds, self.menu_fillers(), self._make)
         self.menus = self.menu_builder.build(self.menuBar())
         self.menu_actions = self.menu_builder.actions
+        self._menu_icons()
+
+    MENU_ICONS = {"define.point_springs": "spring_point", "define.line_springs": "spring_line", "define.area_springs": "spring_area",
+                  "define.link_properties": "spring_link", "define.soil": "soil_profile", "assign.point_springs": "spring_point",
+                  "assign.line_springs": "spring_line", "assign.area_springs": "spring_area", "assign.wall_springs": "spring_area"}
+
+    def _menu_icons(self):
+        """(24 Dec 2026, the owner's ask) The spring commands have their picture in the menus - the same where a spring is
+        defined and where it is assigned."""
+        for cid, name in self.MENU_ICONS.items():
+            a = self.menu_actions.get(cid)
+            if a is not None and not a.property("planned") and not a.property("icon_name"):
+                a.setIcon(icon(name))
+                a.setProperty("icon_name", name)
+        for a in self.menus["Define"].actions():
+            if a.menu() is not None and a.text().replace("&", "") == "Spring Properties":
+                a.setIcon(icon("spring_point"))
+                a.setProperty("icon_name", "spring_point")
 
     def _build_toolbars(self):
         """Top toolbars, one per category, in the order of the work (as the ETABS /
@@ -1891,10 +1910,22 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             vp.set_story(story)
         self.statusBar().showMessage(f"Plan view: {story}", 5000)
 
+    def _spring_row_marked(self, kind: str, name: str, joint: str):
+        """A row of the spring tables: its object is selected and shown (the view stays as large as it is)."""
+        attr = {"Point": "points", "Line": "frames", "Area": "areas"}.get(kind)
+        if attr is None:  # (a link to the ground: its joint)
+            attr, name = "points", joint
+        if name in getattr(self.doc.model, attr):
+            self._locate_issue(attr, name, zoom=False)
+
     def _selection_changed(self):
         st = self.state
         if len(st.frames) == 1 and not st.areas and not st.points:
             self.results.set_frame(next(iter(st.frames)))
+        if len(st.frames) + len(st.areas) + len(st.points) == 1:
+            for attr in ("points", "frames", "areas"):
+                for n in getattr(st, attr):
+                    self.results.mark_object(attr, n)
         # one joint picked with the deformed shape on: what the picture shows there (P-F)
         if len(st.points) == 1 and not st.frames and not st.areas:
             point = next(iter(st.points))

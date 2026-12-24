@@ -199,7 +199,8 @@ class NonlinearDomain:
                 r, c = np.meshgrid(cols, cols, indexing="ij")
                 keys.append(r.ravel().astype(np.int64) * n + c.ravel())
         if self.contacts is not None:
-            ci, cj = self.contacts.bind(self.Afree)
+            # (64-bit, as every key here: row * n + column passes 2^31 from 46 341 equations on - a mat of 88 x 88 pieces)
+            ci, cj = (np.asarray(v, dtype=np.int64) for v in self.contacts.bind(self.Afree))
             keys.append(ci * n + cj)
         allk = np.unique(np.concatenate(keys)) if keys else np.zeros(0, np.int64)
         rows, cols = allk // n if n else allk, allk % n if n else allk
