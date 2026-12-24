@@ -68,6 +68,8 @@ class DataclassForm(QtWidgets.QWidget):
             lab = QtWidgets.QLabel(rich(field_label(f, unit)))
             lab.setTextFormat(QtCore.Qt.RichText)
             self.form.addRow(lab, editor)
+        self.form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapLongRows if any(getattr(e, "wide", False) for e in self.editors.values())
+                                   else QtWidgets.QFormLayout.DontWrapRows)
         self.show_if = ShowIf(self.form, obj, self.editors)
         self._type_defaults_hook(obj)
         self._auto_values_hook(obj)

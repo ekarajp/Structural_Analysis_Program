@@ -705,6 +705,8 @@ def make_time_load_editor(model, value, tables=None) -> TimeLoadTable:
     t = TimeLoadTable(value, list(pats), [n for n, f in fns.items() if isinstance(f, TimeHistoryFunction)],
                       f"{model.units.length}/s2")
     t.g = 9.80665 / model.units.factor("acceleration")
+    t.heads.ask_room(440)
+    t.wide = True  # (its form puts it below its label where both do not fit side by side)
     return t
 
 

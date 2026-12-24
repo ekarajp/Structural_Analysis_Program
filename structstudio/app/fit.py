@@ -66,6 +66,13 @@ class WholeHeaders(QtCore.QObject):
         self._soon.setSingleShot(True)
         self._soon.timeout.connect(self.fit)
         table.model().rowsInserted.connect(lambda *_: self._soon.start(0))
+        self._room = 0
+        self.fit()
+
+    def ask_room(self, most: int):
+        """The table asks its form for the width its columns need, up to ``most`` (24 Dec 2026, Codex B8: "Angle [deg]" was
+        beyond the edge until scrolled to)."""
+        self._room = most
         self.fit()
 
     def needed(self) -> list:
@@ -86,6 +93,8 @@ class WholeHeaders(QtCore.QObject):
 
     def fit(self):
         need = self.needed()
+        if self._room:
+            self.table.setMinimumWidth(min(sum(need) + 2 * self.table.frameWidth(), self._room))
         extra = max(self.table.viewport().width() - sum(need), 0)
         for c, w in enumerate(need):
             self.table.setColumnWidth(c, w + extra // len(need) + (extra % len(need) if c == len(need) - 1 else 0))
