@@ -57,6 +57,7 @@ def _start_hang_watchdog(app):
 
     beat = [time.monotonic()]
     timer = QtCore.QTimer(app)
+    timer.setTimerType(QtCore.Qt.PreciseTimer)  # (a coarse one comes last on Windows: a program busy with windows was "not answering")
     timer.timeout.connect(lambda: beat.__setitem__(0, time.monotonic()))
     timer.start(500)
     app._hang_timer = timer  # (kept alive)
@@ -103,7 +104,8 @@ def _start_hang_watchdog(app):
             elif stale < 2.0:
                 dumped = False
 
-    threading.Thread(target=watch, name="hang-watchdog", daemon=True).start()
+    stop.thread = threading.Thread(target=watch, name="hang-watchdog", daemon=True)
+    stop.thread.start()
     return stop  # .set() ends the watchdog
 
 
@@ -123,11 +125,12 @@ def _install_excepthook():
     sys.excepthook = hook
 
 
-def _warm_new_model(settings) -> None:
+def _warm_new_model(settings):
     """In the background, right after the window opens: the region's catalog steel
-    sections (their properties take a moment to work out), so New Model opens at once."""
+    sections (their properties take a moment to work out), so New Model opens at once.  -> the event that ends it."""
     import json
     import threading
+    stop = threading.Event()
     try:
         d = json.loads(settings.value("new_model/defaults", "") or "{}")
     except (TypeError, ValueError):
@@ -136,10 +139,12 @@ def _warm_new_model(settings) -> None:
     def work():
         try:
             from .templates import warm_region_properties
-            warm_region_properties(d.get("region") or "thailand", d.get("steel_db"))
+            warm_region_properties(d.get("region") or "thailand", d.get("steel_db"), stop)
         except Exception as exc:  # only a head start: New Model works them out itself otherwise
             _log(f"New Model warm-up skipped: {exc!r}")
-    threading.Thread(target=work, name="new-model-warm-up", daemon=True).start()
+    stop.thread = threading.Thread(target=work, name="new-model-warm-up", daemon=True)
+    stop.thread.start()
+    return stop
 
 
 def version_line() -> str:
@@ -148,6 +153,25 @@ def version_line() -> str:
     from ..provenance import build_text
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     return f"Structural Studio {build_text()} - {root}"
+
+
+QT_VALUES = {"platform", "style", "stylesheet", "geometry", "platformpluginpath", "platformtheme", "plugin", "qwindowgeometry",
+             "qwindowicon", "qwindowtitle", "session", "display"}  # (Qt's own options, each with a value after it)
+
+
+def file_asked(argv) -> str:
+    """The model to open of a command line ("" for none): the first word that is no option.  (24 Dec 2026, Codex P1-04:
+    ``--no-wizard`` alone was opened as a file - "Import failed", after every reader had been loaded.)  After ``--``
+    whatever follows is a file."""
+    words = iter(argv[1:])
+    for w in words:
+        if w == "--":
+            return next(words, "")
+        if not w.startswith("-") or len(w) == 1:
+            return w
+        if w.lstrip("-") in QT_VALUES:
+            next(words, None)
+    return ""
 
 
 def start_look() -> None:
@@ -187,15 +211,16 @@ def main(argv=None) -> int:
     enter_guard.install(app)  # (Enter finishes a field; it never presses a window's OK)
     _log(f"start {' '.join(argv)}")
     _log(version_line())
-    _start_hang_watchdog(app)
+    background = [_start_hang_watchdog(app)]
     doc = Document()
     settings = QtCore.QSettings("StructuralStudio", "StructuralStudio")
     win = MainWindow(doc, settings)
     win.show()
-    _warm_new_model(settings)
+    background.append(_warm_new_model(settings))
     QtCore.QTimer.singleShot(0, win.offer_recovery)  # (work a crash left: shown before anything else)
-    if len(argv) > 1:
-        win._open(argv[1])
+    path = file_asked(argv)
+    if path:
+        win._open(path)
     elif "--no-wizard" not in argv:
         # the start page (New Model / Browse / Import / recent models), unless switched off
         from .start_page import StartDialog
@@ -205,14 +230,20 @@ def main(argv=None) -> int:
     del doc
     windows = [win]
     del win
-    shut_down(app, windows)
+    shut_down(app, windows, background)
     return rc
 
 
-def shut_down(app, windows: list) -> None:
+def shut_down(app, windows: list, background=()) -> None:
     """(23 Dec 2026, Codex P1-04) The windows go before the application, while Python runs and its event loop is there: left to
     the interpreter's own end they went in no set order - forms after the application they were made in.  ``windows``: the
-    caller's list, emptied here."""
+    caller's list, emptied here.  ``background``: the events that end the threads started with the program, waited for (24 Dec
+    2026: closed within its first second, Python was cut off with the New Model warm-up still at work - exit code 120, "an
+    integer is required", one time in ten)."""
+    for stop in background:
+        stop.set()
+    for stop in background:
+        stop.thread.join(10.0)
     import gc
 
     from PySide6 import QtCore, QtWidgets

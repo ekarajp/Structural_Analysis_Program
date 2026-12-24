@@ -3,10 +3,15 @@ _close_program.py, which opens them all within one event.  Each window here is a
 opens them, so what is measured is the program's: per round the time, the longest the loop stood still and in which window,
 memory, threads, windows and widgets alive; then the exit code.
 
-    python tests/unit/_close_rounds.py tests/unit ROUNDS [main | own]
+    python tests/unit/_close_rounds.py tests/unit ROUNDS [main | own | bare]
 
 main: through structstudio.app.main, which ends with shut_down.  own: a QApplication of a harness's own that calls shut_down in
-its ``finally`` - what a harness has to do, for a form without a parent is nobody's to delete before the interpreter ends."""
+its ``finally`` - what a harness has to do, for a form without a parent is nobody's to delete before the interpreter ends - and lets go of
+closed forms as the program does (dialog_release.install, which MainWindow calls).  bare: own without that install, as it was
+until 24 Dec 2026: what the program's release of closed forms is worth.
+
+First line, ``start``: seconds from the start to the first round (of it: the models analysed) and what
+window, if any, stood open over the program's own."""
 import gc
 import json
 import sys
@@ -23,6 +28,7 @@ from structstudio.app import hinge_dialogs as HG  # noqa: E402
 from structstudio.app import main as MAIN  # noqa: E402
 from structstudio.app.mainwindow import MainWindow  # noqa: E402
 
+T0 = time.perf_counter()
 WAYS = ("accept", "reject", "escape", "close")
 
 
@@ -50,7 +56,11 @@ class Rounds(QtCore.QObject):
     def __init__(self, win, done):
         super().__init__(win)
         self.win, self.done = win, done
+        t = time.perf_counter()
         self.doc, self.d2, self.windows = M.ready()
+        print("start", json.dumps({"mode": MODE, "to_first_round_s": round(time.perf_counter() - T0, 2),
+                                   "of_it_models_s": round(time.perf_counter() - t, 2),
+                                   "modal": type(QtWidgets.QApplication.activeModalWidget()).__name__}), flush=True)
         self.round = self.at = 0
         self.beat = QtCore.QTimer(self)
         self.beat.timeout.connect(self._beat)
@@ -147,6 +157,9 @@ def by_main() -> int:
 
 def by_own() -> int:
     app = QtWidgets.QApplication(["studio"])
+    if MODE != "bare":
+        from structstudio.app import dialog_release
+        dialog_release.install()
     left = [QtWidgets.QWidget()]
     left[0].show()
     try:
@@ -159,6 +172,6 @@ def by_own() -> int:
 
 
 if __name__ == "__main__":
-    rc = by_own() if MODE == "own" else by_main()
+    rc = by_main() if MODE == "main" else by_own()
     print("main", rc, "left", len(QtWidgets.QApplication.topLevelWidgets()), flush=True)
     sys.exit(rc)

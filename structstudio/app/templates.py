@@ -237,11 +237,13 @@ def _steel_section(name: str, std: str, material: str, temperature: str) -> Opti
     return _STEEL_SECTIONS[key]
 
 
-def warm_region_properties(region: str = "thailand", steel_db: Optional[str] = None) -> None:
+def warm_region_properties(region: str = "thailand", steel_db: Optional[str] = None, stop=None) -> None:
     """Works out the region's catalog steel sections ahead (the program does it in the
-    background after it opens, so New Model opens at once)."""
+    background after it opens, so New Model opens at once).  ``stop``: an event that ends it between two sections."""
     std, names = REGIONS[steel_db or region]["steel_sections"]
     for n in dict.fromkeys(names):
+        if stop is not None and stop.is_set():
+            return
         _steel_section(n, std, REGIONS[region]["steel"], "C")
 
 
