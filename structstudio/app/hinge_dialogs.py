@@ -6336,12 +6336,15 @@ class AssignHingesDialog(FitsScreen, QtWidgets.QDialog):
 
     def clashes(self) -> List[str]:
         """What of the hinges after OK the analysis has no model for (hinge_place.conflicts)."""
+        return [c["message"] for _fr, c in self._clashes()]
+
+    def _clashes(self) -> List[tuple]:
         from ..engine.nonlinear.hinge_place import conflicts
         am, hp = self.doc.analysis_mesh(), self._hp()
         out = []
         for fr in self.frames:
             hs = self.final(fr)
-            out += [c["message"] for c in conflicts(self.doc.model, am, fr, [hp.get(h.property) for h in hs], hs)]
+            out += [(fr, c) for c in conflicts(self.doc.model, am, fr, [hp.get(h.property) for h in hs], hs)]
         return out
 
     def _check(self):
@@ -6351,16 +6354,21 @@ class AssignHingesDialog(FitsScreen, QtWidgets.QDialog):
         t.setRowCount(len(rows))
         Lf = self.doc.model.units.factor("length")
         bad = 0
+        why = {}  # (24 Dec 2026, Codex C5: what OK would refuse, here too)
+        for fr, c in self._clashes() if rows else []:
+            for n in c["names"]:
+                why.setdefault((fr, n), c["message"])
         for i, r in enumerate(rows):
+            stop = r["problem"] or why.get((r["frame"], r["name"]))
             vals = [r["frame"], r["name"], r["property"], self._where_text(r), _num(r["rd"]),
                     _num(r["x"] / Lf * self._lk), _num(r["clear"] / Lf * self._lk)]
             for k, x in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(str(x))
-                if r["problem"]:
+                if stop:
                     it.setForeground(QtGui.QColor(200, 30, 30))
-                    it.setToolTip(r["problem"])
+                    it.setToolTip(stop)
                 t.setItem(i, k, it)
-            bad += bool(r["problem"])
+            bad += bool(stop)
         t.resizeColumnsToContents()
         n_fr = len(self.frames)
         if rows:
@@ -6370,7 +6378,7 @@ class AssignHingesDialog(FitsScreen, QtWidgets.QDialog):
         else:
             txt = "After OK: no hinges"
         if bad:
-            txt += f" - {bad} beyond the clear length (red)"
+            txt += f" - {bad} cannot be analysed (red)"
         self.count.setText(txt)
         self.tabs.setTabText(1, f"Check ({len(rows)})")
 

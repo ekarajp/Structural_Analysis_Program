@@ -3343,8 +3343,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                                    hint="Set them in Define > Frame Hinges"))
         # (22 Dec 2026, owner) hinges that take each member's own values and cannot have them - before the run
         from ..engine.nonlinear.hinge_place import conflict_issues, left_elastic, member_value_issues
-        for fr, msg in conflict_issues(m):  # (24 Dec 2026, Codex P0-01: a hinge the solver has no place for)
-            issues.append(dg.Issue("error", f"HINGE_CONFLICT: {msg}", "frames", fr, hint="Assign > Frame > Hinges"))
+        for fr, msg, code in conflict_issues(m):  # (24 Dec 2026, Codex P0-01: a hinge the solver has no place for)
+            issues.append(dg.Issue("error", f"{code}: {msg}", "frames", fr, hint="Assign > Frame > Hinges"))
         for fr, msg in member_value_issues(m):
             issues.append(dg.Issue("error", f"HINGE_VALUES: {msg}", "frames", fr,
                                    hint="Assign > Frame > Hinges, or Define > Frame Hinges"))

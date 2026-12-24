@@ -270,29 +270,10 @@ class NonlinearBuilder:
                 sec[end] = self.fiber_section(prop.fiber_section, fe)
             if prop.dof.upper() == "FPM3":  # (CSI Fiber P-M3: P and M3 from the fibers, M2 elastic)
                 sec[end] = sec[end].pm3(el.E * el.I22)
-            lpe = prop.hinge_length * L
-            rule = getattr(prop, "hinge_length_rule", "") or ""
-            if rule == "REL":  # (22 Dec 2026: Relative Length, of the clear length)
-                lpe = float(prop.curve_length_rel) * self._clear_length(prop.name, frame_obj, fe)
-                info_note = f"{prop.curve_length_rel:g} L"
-            elif rule:
-                lpe, why = self._rule_hinge_length(prop, rule, frame_obj, Lf)
-                info_note = why
-            else:
-                info_note = ""
-            if lpe <= 0.0:
-                fs = self.model.frame_sections.get(frame_obj.section) if frame_obj is not None else None
-                depth = (fs.t3 * L) if fs is not None and getattr(fs, "t3", None) else 0.1 * Lf
-                lpe = 0.5 * depth
-            lp[end] = lpe
+            lp[end], info_note = self.fiber_length(prop, frame_obj, Lf, fe)
             info.append({"end": end, "name": prop.name, "acceptance": prop.acceptance, "lp_note": info_note,
                          "dof": "FPM3" if prop.dof.upper() == "FPM3" else "PMM"})
-        if lp["I"] + lp["J"] > Lf * (1.0 + 1e-9):  # (nothing left to take it: said with the lengths)
-            # (24 Dec 2026, Codex P0-02: before, cut to it with a warning not to use the result)
-            u = f" {self.U.length}"
-            raise ModelError("HINGE_LENGTH", f"Frame {frame_obj.name if frame_obj else el.object}: its fiber hinges are "
-                             f"{(lp['I'] + lp['J']) / L:.3g}{u} long and the piece they are on {Lf / L:.3g}{u} - shorter hinges, or "
-                             "fewer joints on the member")
+        # (longer than the piece they are on: hinge_place.conflicts, before this)
         if 4.0 * (lp["I"] + lp["J"]) >= 0.9 * Lf:
             bi = S.hinge_ends(lp["I"], lp["J"], Lf)
         else:
@@ -305,6 +286,21 @@ class NonlinearBuilder:
         e.fiber_hinges = info
         e.EIz, e.EIy = el.E * el.I33, el.E * el.I22
         return e
+
+    def fiber_length(self, prop, frame_obj, Lf: float, fe=None) -> Tuple[float, str]:
+        """(the length of a fiber hinge (m), how it was found) on a piece of the member ``Lf`` (m) long between its rigid
+        zones: typed, a part of the clear length, by a rule, else half the section's depth."""
+        L = self.U.factor("length")
+        lpe, note = prop.hinge_length * L, ""
+        rule = getattr(prop, "hinge_length_rule", "") or ""
+        if rule == "REL":  # (22 Dec 2026: Relative Length, of the clear length)
+            lpe, note = float(prop.curve_length_rel) * self._clear_length(prop.name, frame_obj, fe), f"{prop.curve_length_rel:g} L"
+        elif rule:
+            lpe, note = self._rule_hinge_length(prop, rule, frame_obj, Lf)
+        if lpe <= 0.0:
+            fs = self.model.frame_sections.get(frame_obj.section) if frame_obj is not None else None
+            lpe = 0.5 * ((fs.t3 * L) if fs is not None and getattr(fs, "t3", None) else 0.1 * Lf)
+        return lpe, note
 
     def _rule_hinge_length(self, prop, rule, frame_obj, Lf):
         """(22 Dec 2026) the hinge length of a fiber hinge by a rule (hinges.plastic_hinge_length) from
@@ -469,7 +465,7 @@ class NonlinearBuilder:
                 raise ModelError("UNKNOWN_HINGE", f"Frame {name}: hinge property {asg.property!r} is not defined")
         clash = conflicts(self.model, self.am, name, [self.model.hinge_properties[a.property] for a in fr.hinges])
         if clash:
-            raise ModelError("HINGE_CONFLICT", "; ".join(c["message"] for c in clash))
+            raise ModelError(clash[0]["code"], "; ".join(c["message"] for c in clash))
         for t in targets(self.model, self.am, name):
             try:
                 prop = assigned(self.model, fr.hinges[t["index"]], self.am, name)

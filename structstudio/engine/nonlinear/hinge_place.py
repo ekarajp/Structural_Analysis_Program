@@ -21,6 +21,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from ...model.base import ModelError
+
 # the starting curve of a hinge with no source of its own (points (plastic rotation, M / My) B to E; IO, LS, CP):
 # to be set by the user, not a standard's
 USER_START = dict(points=[(0.0, 1.0), (0.015, 1.1), (0.015, 0.2), (0.025, 0.2)], acceptance=(0.003, 0.012, 0.015))
@@ -131,6 +133,13 @@ def _element_at(els, L: float, x: float, oi: float, longest: bool = False):
     return el, "I" if xi <= 0.5 else "J", xi, x
 
 
+def _flexible(model, am, frame: str, el) -> float:
+    """The length of a piece of the member between its rigid zones (m), as engine.elements.frame has it."""
+    span = frame_span(am, frame)
+    L = (el.rel_end - el.rel_start) * span[0]
+    return max(L - float(el.rigid_i) - float(el.rigid_j), 0.01 * L)
+
+
 def targets(model, am, frame: str, hinges=None) -> List[dict]:
     """Every hinge of a frame (or of the list ``hinges`` it would get): {index, name (generated),
     property, location, distance (model units), rd (clear, 0..1), x (m from the I joint), clear
@@ -177,7 +186,7 @@ def _label(dof: str) -> str:
 
 def conflicts(model, am, frame: str, props, hinges=None) -> List[dict]:
     """(24 Dec 2026, Codex P0-01, P0-02) The hinges of a frame the analysis has no model for, together or where they are:
-    [{names: the generated names, message: what, where and what to do}].  One rule for Assign, Check Model, the generated
+    [{names: the generated names, message: what, where and what to do, code}].  One rule for Assign, Check Model, the generated
     hinges and the solver: such a run stops - it never leaves a hinge out.  ``props``: the property of each assignment.
 
     Fibers hold P, M2, M3 (Fiber P-M3: P, M3) where they are; V2, V3, T beside them are hinges in series
@@ -192,8 +201,9 @@ def conflicts(model, am, frame: str, props, hinges=None) -> List[dict]:
 
     out = []
 
-    def say(ts_, why, do):
-        out.append({"names": [t["name"] for t in ts_], "message": f"Frame {frame}: {' and '.join(one(t) for t in ts_)}: {why} - {do}"})
+    def say(ts_, why, do, code="HINGE_CONFLICT"):
+        out.append({"names": [t["name"] for t in ts_], "message": f"Frame {frame}: {' and '.join(one(t) for t in ts_)}: {why} - {do}",
+                    "code": code})
     for t in ts:
         if t["problem"]:
             say([t], t["problem"], f"0 to 1, or a distance within the clear length ({t['clear'] / U.factor('length'):.4g} {U.length})")
@@ -229,6 +239,21 @@ def conflicts(model, am, frame: str, props, hinges=None) -> List[dict]:
                     n = "axial force P" if "P" in both else "torsion T"
                     say([a, b], f"both yield in the {n}, one force along the member", f"keep {n[-1]} in one of them")
         if fibers:
+            # (24 Dec 2026, Codex C5: longer than the piece they are on - before, told by the solver alone.  Up to the whole of
+            # it: the weights of the hinges' sections and of the elastic part between add up to the piece's length)
+            from .builder import NonlinearBuilder
+            f, piece = U.factor("length"), _flexible(model, am, frame, el)
+            lp = []
+            for t in fibers:
+                try:
+                    lp.append(NonlinearBuilder(model, am, None).fiber_length(props[t["index"]], fr, piece)[0])
+                except ModelError:  # (a rule that cannot be applied says so itself)
+                    lp.append(0.0)
+            if sum(lp) > piece * (1.0 + 1e-9):
+                each = f" ({' + '.join(f'{x / f:.6g}' for x in lp)})" if len(lp) > 1 else ""
+                say(fibers, f"its fiber hinges are {sum(lp) / f:.6g} {U.length} long{each} and the piece they are on {piece / f:.6g} "
+                    f"{U.length}", "shorter hinges" + (", or fewer joints on the member" if len(am.object_to_frames.get(frame, [])) > 1
+                                                       else ""), "HINGE_LENGTH")
             for t in items:
                 if getattr(props[t["index"]], "pm_interaction", False):
                     say([t], "its moment follows the axial force, which the fibers beside it have too", "a fiber hinge there too, or "
@@ -565,8 +590,8 @@ def surface_sections(model, prop, frame: str, surface=None) -> dict:
     return out
 
 
-def conflict_issues(model) -> List[Tuple[str, str]]:
-    """[(frame, message)] for Check Model, before the run: ``conflicts`` of every frame with more than one hinge, a hinge on a
+def conflict_issues(model) -> List[Tuple[str, str, str]]:
+    """[(frame, message, code)] for Check Model, before the run: ``conflicts`` of every frame with more than one hinge, a hinge on a
     fiber member or on one with limits, or one placed outside."""
     rows = [n for n, f in model.frames.items() if f.hinges]
     if not rows:
@@ -579,7 +604,7 @@ def conflict_issues(model) -> List[Tuple[str, str]]:
     out = []
     for n in rows:
         for c in conflicts(model, am, n, [model.hinge_properties.get(a.property) for a in model.frames[n].hinges]):
-            out.append((n, c["message"]))
+            out.append((n, c["message"], c["code"]))
     return out
 
 
