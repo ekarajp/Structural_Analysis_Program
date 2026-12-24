@@ -8345,12 +8345,14 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
 
 def fiber_rows(doc, case: str) -> List[dict]:
     """The fibers of a case's fiber hinges (display units, named in the headings)."""
-    du = _du() or doc.model.units
-    kL, kf = (du.factor(q) / doc.model.units.factor(q) for q in ("length", "stress"))
-    L, f = du.label("length"), du.label("stress")
+    # (24 Dec 2026, Codex B3: ``DisplayUnits.factor`` is from the model's units, which ``hinge_fibers`` gives; divided by the
+    # unit's SI value once more, stresses in kN/m² came out 1000 times too small)
+    from ..display_units import DisplayUnits
+    du = _du() or DisplayUnits.of(doc.model)
+    (kL, L), (kA, A), (kf, f) = ((du.factor(q), du.label(q)) for q in ("section_dim", "section_area", "stress"))
     return [{"Case": case, "Step": "end", "Frame": r["Frame"], "Name": r["Name"], "Property": r["Hinge"], "End": r["End"],
              "Material": r["Material"], "Fiber": r["Fiber"], f"Coord 2 ({L})": r["Coord2"] * kL, f"Coord 3 ({L})": r["Coord3"] * kL,
-             f"Area ({L}^2)": r["Area"] * kL * kL, "Strain (tension +)": r["Strain"], f"Stress ({f}, tension +)": r["Stress"] * kf}
+             f"Area ({A})": r["Area"] * kA, "Strain (tension +)": r["Strain"], f"Stress ({f}, tension +)": r["Stress"] * kf}
             for r in doc.results.hinge_fibers(case)]
 
 

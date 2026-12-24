@@ -952,10 +952,13 @@ class Results:
         """(23 Dec 2026) The fibers of the case's fiber hinges at its last step (model units, tension +): where, how large and what
         each takes.  [] when it has none (or they were not kept)."""
         L, f = self.U.factor("length"), self.U.factor("stress")
-        names, out = self._hinge_names(), []
+        names, out, last = self._hinge_names(), [], {}
         for g in self._hist(case).get("fibers") or []:
+            at = (g["element"], g["end"], g["name"])
+            n0 = last.get(at, 0)  # (numbered through the hinge, not material by material)
+            last[at] = n0 + len(g["rows"])
             ts = names.get((g["element"], g["end"], g["name"])) or [{"name": ""}]
-            for k, (y, z, a, eps, sig) in enumerate(np.asarray(g["rows"], float).tolist(), 1):
+            for k, (y, z, a, eps, sig) in enumerate(np.asarray(g["rows"], float).tolist(), n0 + 1):
                 out.append({"Frame": self.am.frames[g["element"]].object, "Name": ts[0]["name"], "Hinge": g["name"], "End": g["end"],
                             "Material": g["material"], "Fiber": k, "Coord2": y / L, "Coord3": z / L, "Area": a / L ** 2,
                             "Strain": eps, "Stress": sig / f})
