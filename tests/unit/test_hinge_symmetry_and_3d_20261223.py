@@ -69,6 +69,8 @@ def test_the_analysis_uses_the_symmetry_and_the_factors():
         m.frames["F"].hinge_no_drop = False
         r = analyze(m, ["G", "PU"])
         assert max(abs(q["BaseForce"]) for q in r.pushover_curve("PU")) == pytest.approx(20.0, rel=1e-5)
+        # (24 Dec 2026, Codex P2-03: its strength lost, nothing carries the 500 kN: a collapse there)
+        assert r.cases["G"].history["failed"] is None and r.cases["PU"].history["failure"]["cause"] == "hinge failed"
 
 
 def test_circular_curves_are_the_first_angles_everywhere():

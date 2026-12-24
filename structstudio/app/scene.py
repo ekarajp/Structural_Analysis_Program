@@ -3682,22 +3682,30 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
     scheme = scheme or DISPLAY.get("hinges", "performance")
     if scheme not in HC.SCHEMES:
         return []
-    every, shown = hinge_all(model, results, case, scale, frames, scheme)
+    marks, shown = hinge_marks(model, results, case, scale, frames, scheme)
     if not shown:
         return []
-    marks = [x for x in every if x[0] is not None]
     out: List[vtk.vtkProp] = []
     order = HC.order(scheme)
-    worst = {}  # one dot per member end (M2 and M3 at a column end: the most severe)
-    places: Dict[tuple, list] = {}  # (24 Dec 2026, Codex P2-01: every hinge of a place, to be told at the pointer)
-    for cat, xyz, r in every:
-        k = (r.get("Element"), r.get("End"), round(float(r.get("Distance") or 0.0), 6)) if r.get("Element") is not None else \
+
+    def place(r, xyz=(0.0, 0.0, 0.0)):
+        return (r.get("Element"), r.get("End"), round(float(r.get("Distance") or 0.0), 6)) if r.get("Element") is not None else \
             tuple(np.round(np.asarray(xyz, float), 9))
-        places.setdefault(k, [np.asarray(xyz, float), []])[1].append(r)
-        if cat is None:
-            continue
+    worst = {}  # one dot per member end (M2 and M3 at a column end: the most severe)
+    for cat, xyz, r in marks:
+        k = place(r, xyz)
         if k not in worst or order.index(cat) > order.index(worst[k][0]):
             worst[k] = (cat, xyz)
+    # (24 Dec 2026, Codex P2-01: every hinge of a place, the elastic ones too, to be told at the pointer)
+    places: Dict[tuple, list] = {k: [np.asarray(xyz, float), []] for k, (_c, xyz) in worst.items()}
+    pick = DISPLAY.get("hinge_pick")  # (Hinge Results: the hinge picked there - marked though it is elastic)
+    if pick:
+        for _c, xyz, r in hinge_all(model, results, case, scale, frames, scheme)[0]:
+            if (r["Frame"], r.get("Name", "")) == tuple(pick):
+                places.setdefault(place(r, xyz), [np.asarray(xyz, float), []])
+    for r in shown:
+        if place(r) in places:
+            places[place(r)][1].append(r)
     for cat in order:
         pts = [xyz for c, xyz in worst.values() if c == cat]
         if not pts:
@@ -3722,7 +3730,6 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
     if len(many) <= MANY_PLACES:  # (how many hinges the one dot stands for)
         for xyz, rows in many:
             out.append(_beside(f"\u00d7{len(rows)}", xyz, COLORS["text"]))
-    pick = DISPLAY.get("hinge_pick")  # (Hinge Results: the hinge picked there)
     for xyz, rows in places.values() if pick else ():
         if any((r["Frame"], r.get("Name", "")) == tuple(pick) for r in rows):
             out.append(_halo(xyz))
@@ -3758,9 +3765,7 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
         y -= dy
         out.append(_legend_text(f"{len(marks)} yielded hinges at {len(worst)} place{'s' if len(worst) != 1 else ''}: "
                                 "one dot per place, the most severe", COLORS["text"], 0.01, y, bold=False, size=11))
-    # (what the window looks through under the pointer: only the places with a dot or the halo)
-    out[0].hinge_places = [v for k, v in places.items() if k in worst or (pick and any(
-        (r["Frame"], r.get("Name", "")) == tuple(pick) for r in v[1]))]
+    out[0].hinge_places = [v for v in places.values() if v[1]]  # (what the window looks through under the pointer)
     return out
 
 

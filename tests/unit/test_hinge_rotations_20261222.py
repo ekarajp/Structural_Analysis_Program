@@ -235,7 +235,10 @@ def test_the_hinge_takes_the_tables_rotations():
     A, _z3, _z2, _i3, i2 = _z(W1)
     q = 1 - P / (A * FYE)
     a = 5.5 / 26.8 ** 0.95 / math.sqrt(H / math.sqrt(i2 / A)) * q ** 2.4
-    rows = _rows(analyze(_steel("table", n=160, target=0.24), ["GR", "PUSH"]))
+    res = analyze(_steel("table", n=160, target=0.24), ["GR", "PUSH"])
+    # (24 Dec 2026, Codex P2-03: it falls past E under its axial load, before the target - a collapse, not a solution that failed)
+    assert res.cases["PUSH"].history["failure"]["cause"] == "hinge failed"
+    rows = _rows(res)
     rot, st = [abs(r["PlasticDeformation"]) for r in rows], [r["State"] for r in rows]
     before = [x for x, s in zip(rot, st) if s == "B to C"]
     after = [x for x, s in zip(rot, st) if s in ("C to D", "D to E")]

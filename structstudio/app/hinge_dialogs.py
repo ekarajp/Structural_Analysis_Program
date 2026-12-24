@@ -6399,8 +6399,11 @@ class AssignHingesDialog(FitsScreen, QtWidgets.QDialog):
             txt = f"After OK: {n_new} hinge(s) on each of {n_fr} frame(s)"
         else:
             txt = "After OK: no hinges"
-        if bad:
-            txt += f" - {bad} cannot be analysed (red)"
+        far = sum(bool(r["problem"]) for r in rows)
+        if far:
+            txt += f" - {far} beyond the clear length (red)"
+        if bad > far:
+            txt += f" - {bad - far} cannot be analysed (red)"
         self.count.setText(txt)
         self.tabs.setTabText(1, f"Check ({len(rows)})")
 

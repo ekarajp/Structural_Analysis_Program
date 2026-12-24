@@ -1047,7 +1047,9 @@ class ElasticHingeFrame(NLFrame):
                 break
         g, f, kh, qel = self._residual(v, h)
         scale = np.abs(Bh @ qel).max() + np.abs(f).max() + 1.0
-        if np.abs(g).max() <= 1e-8 * scale:
+        # (as _solve_coupled: next to no strength left, the round-off of the elastic trial forces)
+        trial = float(np.abs(Bh @ (K @ v + self.q0) + self.ch).max())
+        if np.abs(g).max() <= max(1e-8 * scale, 1e-10 * trial):
             return h, f, kh
         return None
 

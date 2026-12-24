@@ -385,7 +385,7 @@ class StaticAnalysis:
     # and the step goes on from what is left.  Without it the hinge held on to the end of the step: a structure with another
     # path for the load carried up to a step more than it can, and one that falls was said to have come to the step's end.
     on_drop = None
-    # (24 Dec 2026, Codex P1-3) called once, where the first hinge yields: that state is found as a drop's is
+    # (24 Dec 2026, Codex P1-3) called once in the state in which the first hinge yields, not committed
     on_yield = None
 
     def _arc_until(self, c, target, u_before, max_steps: int = 400) -> int:
@@ -459,9 +459,6 @@ class StaticAnalysis:
             dom.commit()
             prev_dir = du
             self._last_du = du
-            if self.on_yield is not None and dom.yielded():
-                self.on_yield()
-                self.on_yield = None
             if self.on_drop is not None and dom.pending_drops():
                 self.on_drop()
             elif self.on_substep is not None:
@@ -663,8 +660,7 @@ class StaticAnalysis:
 
         With ``on_drop``, an increment in which a hinge passes a drop of its strength is taken again up to that drop: where
         it is follows from the share of the way each hinge has come at the ends of the increment (``dom.drop_shares``) -
-        a chord from past the drop, then the rate of the last increment before it.  So too, with ``on_yield``, the first
-        yield of a hinge."""
+        a chord from past the drop, then the rate of the last increment before it."""
         dom = self.dom
         max_sub = self.max_sub if max_sub is None else max_sub
         algorithms = self.algorithms if algorithms is None else list(algorithms)
@@ -675,11 +671,6 @@ class StaticAnalysis:
         mon = getattr(dom, "monitor", None)
         dropping = getattr(dom, "dropping", None) if self.on_drop is not None else None
         near = min(max(DROP_NEAR, 10.0 * self.test.tol), 1e-3)
-
-        def ahead():
-            """The shares of what is looked for: the drops, and the yield points until one has yielded."""
-            got = ([dom.drop_shares()] if dropping is not None else []) + ([dom.yield_shares()] if self.on_yield is not None else [])
-            return [np.concatenate(x) for x in zip(*got)]
         hi, tries, take = None, 0, False  # (an increment known to pass a drop; how often looked for; taken as it comes)
         while frac_left > 1e-12:
             frac = min(frac, frac_left)
@@ -699,8 +690,12 @@ class StaticAnalysis:
                     dom.revert()
                     self.lam = lam0
                     self._set_lambda(self.lam)
-            if ok and (dropping is not None or self.on_yield is not None):
-                c, t, over = ahead()
+            if ok and self.on_yield is not None and dom.yield_shares()[2].any():
+                n_iter += self._first_yield(increment, frac, alg, lam0, near)
+                self.on_yield = None
+                continue  # (the increment again, as it was)
+            if ok and dropping is not None:
+                c, t, over = dom.drop_shares()
                 past = bool(over.any())
                 tries += past or hi is not None
                 if past and not (take or tries > 40 or frac <= 1e-9 or t[over].max() <= 1.0 + 2.0 * near
@@ -726,13 +721,7 @@ class StaticAnalysis:
             if ok:
                 dom.commit()
                 frac_left -= frac
-                found = hi is not None
-                if self.on_yield is not None and dom.yielded():
-                    self.on_yield()
-                    self.on_yield = None
                 if frac_left > 1e-12:
-                    if found and not (dropping is not None and dom.pending_drops()):
-                        frac, level = 2.0 ** -level, 0  # (a yield alone: on as before it, to be halved anew)
                     if dropping is not None and dom.pending_drops():
                         self.on_drop()
                         frac = max(frac, DROP_SHARE / 2.0)
@@ -753,6 +742,49 @@ class StaticAnalysis:
             mon.level, mon.left = 0, 1.0
         self.iterations.append(n_iter)
         return n_iter
+
+
+    def _first_yield(self, increment, frac: float, alg: str, lam0: float, near: float) -> int:
+        """Where within an increment the first hinge yields, found as a drop is but told alone (``on_yield``): nothing is
+        committed, and the increment is then taken as if this had not been - results do not hang on it."""
+        dom = self.dom
+
+        def back():
+            dom.revert()
+            self.lam = lam0
+            self._set_lambda(lam0)
+        c, t, over = dom.yield_shares()
+        c, lo, slo, hi, n = c.copy(), 0.0, c.copy(), frac, 0
+        for k in range(30):
+            if t[over].max() <= 1.0 + 2.0 * near or hi - lo <= max(4.0 * near * hi, 1e-9 * frac):
+                break
+            back()
+            # from the last state before it: its rate from the start of the increment, else the chord to the state past it
+            go = slo > c + 1e-14
+            x = lo * float(np.min(((np.where(slo < 1.0 - 2.0 * near, 1.0 - near, 1.0 + near) - c) / np.where(go, slo - c, 1.0))[go])) \
+                if lo > 0.0 and go.any() else lo + (hi - lo) * float(np.min((1.0 - 0.5 * near - slo[over]) / (t[over] - slo[over])))
+            if not lo < x < hi or k % 4 == 3:
+                x = 0.5 * (lo + hi)
+            try:
+                with np.errstate(over="raise", invalid="raise"):
+                    n += increment(x, alg)
+            except (StepFailed, ElementNonConvergence, np.linalg.LinAlgError, FloatingPointError, OverflowError):
+                back()
+                return n  # (no state of balance that close: not told)
+            _c, s, past = dom.yield_shares()
+            if past.any():
+                hi, t, over = x, s, past
+            else:
+                lo, slo = x, s
+        else:
+            back()
+            return n
+        if k:  # (the state found is the last one past it: again, when a state before it was looked at since)
+            back()
+            n += increment(hi, alg)
+        self.on_yield()
+        back()
+        return n
 
 
 # ============================================================================

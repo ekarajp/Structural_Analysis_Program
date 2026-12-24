@@ -381,7 +381,7 @@ class NonlinearRunner:
                            "hinges": [dict(h, frame=self.am.frames[h["element"]].object) for h in hinges]})
 
         def on_yield():
-            note("first yield", dom.yielded())
+            note("first yield", dom.yielded(trial=True))
 
         if dom.yielded():  # (in the case it goes on from)
             events.append({"kind": "first yield", "before": True})
@@ -396,6 +396,13 @@ class NonlinearRunner:
             except ModelError as exc:
                 exc.final = True  # (no way on: not to be followed by arc length)
                 raise
+
+        def yielded_late():
+            """Yielded where it could not be found (a step followed by its arc length): at the end of that step."""
+            if sa.on_yield is not None and dom.yielded():
+                note("first yield", dom.yielded())
+                events[-1]["within_step"] = True
+                sa.on_yield = None
 
         if redistribute:
             sa.on_drop = on_drop
@@ -420,12 +427,14 @@ class NonlinearRunner:
                     if len(steps) == before or abs(float(ctrl_c @ dom.u) - steps[-1]["control"]) > 1e-12:
                         record()
                     release_drops(True)
+                    yielded_late()
             else:
                 for k_step in range(n):
                     mon.step = k_step + 1
                     sa.load_step(1.0 / n)
                     record()
                     release_drops(False)
+                    yielded_late()
         except ModelError as exc:
             if exc.code != "NONCONVERGENCE":
                 if case.stop_on_failure or not steps:

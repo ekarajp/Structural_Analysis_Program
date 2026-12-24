@@ -493,9 +493,10 @@ class NonlinearDomain:
         a = np.array(out, float).reshape(-1, 3)
         return a[:, 0], a[:, 1], a[:, 2] > 0.0
 
-    def yielded(self) -> List[dict]:
-        """The hinges past their yield point in the committed state."""
-        return [{"element": e.id, "name": h.name, "dof": h.dof, "end": h.end} for e, h, m in self._yielding() if m.yielded]
+    def yielded(self, trial: bool = False) -> List[dict]:
+        """The hinges past their yield point in the committed state (``trial``: that pass it in the trial one)."""
+        return [{"element": e.id, "name": h.name, "dof": h.dof, "end": h.end} for e, h, m in self._yielding()
+                if (any(x[2] for x in m.yield_shares()) if trial else m.yielded)]
 
     def breaking(self) -> bool:
         """(23 Dec 2026) A force-controlled hinge reaches its strength in the trial state: its loss belongs at that instant, not
