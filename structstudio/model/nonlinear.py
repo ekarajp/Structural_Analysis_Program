@@ -816,6 +816,17 @@ class NonlinearStaticCase:
     hinge_unloading: str = field(default="Redistribute", metadata={"choices": ("Redistribute", "Regularised")})
     type: str = field(default="NonlinearStatic", metadata={"form": False})
 
+    # (24 Dec 2026, Codex X2) the target of a rotation is an angle: it was put in other units as a length
+    def field_quantity(self, name: str) -> Optional[str]:
+        """What a field measures here, where that is not its class's: "angle" for the target of a rotation; else None."""
+        return "angle" if name == "target_displacement" and str(self.monitored_dof).upper().startswith("R") else None
+
+    def convert_units(self, src, dst) -> "NonlinearStaticCase":
+        out = convert_tagged(self, src, dst)
+        if out is not self and self.field_quantity("target_displacement"):
+            out = dataclasses.replace(out, target_displacement=self.target_displacement)
+        return out
+
 
 @dataclass
 class TimeHistoryLoad:

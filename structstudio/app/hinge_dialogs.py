@@ -7244,9 +7244,15 @@ def _nl_cases(doc, kind: str) -> List[str]:
     return push if kind == "push" else push + other
 
 
+STATE_KEYS = ("A to B", "B to C", "C to D", "D to E", ">E", "<IO", "IO to LS", "LS to CP", ">CP")
+# (24 Dec 2026) the resultants at the base, as the curve and its table name them
+BASE_LOADS = {"FX": "Base shear FX", "FY": "Base shear FY", "FZ": "Vertical force FZ", "MX": "Base moment MX", "MY": "Base moment MY",
+              "MZ": "Base torsion MZ"}
+
+
 class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
-    """Display > Static Pushover Curve: base shear against the control displacement, the hinges
-    in each state and range at each step, and the target displacement of DPT 1303-57.
+    """Display > Static Pushover Curve: the load at the base against the control displacement or rotation (signed, from the
+    state the case starts from), the hinges in each state and range at each step, and the target displacement of DPT 1303-57.
 
     21 Dec 2026 (QA): a result is never shown for inputs it was not worked out with (H01: any
     input changed clears it at once, and a failed Calculate leaves none); the hinges "at dt" are
@@ -7267,11 +7273,30 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
         self.case.addItems(_nl_cases(doc, "push"))
         row.addWidget(QtWidgets.QLabel("Case"))
         row.addWidget(self.case, 1)
+        # (24 Dec 2026, Codex X1 / X2) which load at the base, moments about where, from where the values are counted
+        self.force = QtWidgets.QComboBox()
+        for k in BASE_LOADS:
+            self.force.addItem(BASE_LOADS[k], k)
+        self.force.setToolTip("Resultant of the loads at the base (the reactions, sign changed). A member's or a hinge's own forces: "
+                              "Display > Hinge Results")
+        self.about = QtWidgets.QComboBox()
+        self.about.addItem("About the global origin", "origin")
+        self.about.addItem("About the control joint", "joint")
+        self.response = QtWidgets.QComboBox()
+        self.response.addItem("Total", "total")
+        self.response.addItem("From the case's start", "increment")
+        self.response.setToolTip("Total: from the unloaded structure. From the case's start: less the values at step 0")
+        row.addWidget(QtWidgets.QLabel("Load"))
+        row.addWidget(self.force)
+        row.addWidget(self.about)
+        row.addWidget(QtWidgets.QLabel("Values"))
+        row.addWidget(self.response)
         v.addLayout(row)
         mid = QtWidgets.QHBoxLayout()
         self.plot = XYPlot(min_size=(560, 300))
         mid.addWidget(self.plot, 3)
-        mid.addWidget(self._target_group(), 2)
+        self.t_group = self._target_group()
+        mid.addWidget(self.t_group, 2)
         v.addLayout(mid, 2)
         self.steps_info = QtWidgets.QLabel("")
         self.steps_info.setWordWrap(True)
@@ -7279,9 +7304,14 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
         self.table = QtWidgets.QTableWidget()
         v.addWidget(self.table, 1)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        self.export_btn = bb.addButton("Export...", QtWidgets.QDialogButtonBox.ActionRole)
+        self.export_btn.setAutoDefault(False)
+        self.export_btn.clicked.connect(self.export)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
         self.case.currentTextChanged.connect(self._show)
+        for w in (self.force, self.about, self.response):
+            w.currentIndexChanged.connect(self._load_changed)
         self.table.currentCellChanged.connect(lambda r, *_: self._mark(r))
         self._show()
 
@@ -7500,14 +7530,21 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
             return None
         if not name or not self.rows:
             return fail("no pushover results for this case.")
+        axes = self.doc.results.pushover_axes(name)
+        if axes["control"] not in TD.LATERAL:
+            return fail(f"the control is {axes['control']}; these methods are for a lateral displacement (UX or UY).")
         info = self._modal_of(name)
         if info is None:
             return fail("no modal results for the push's mode: Ti, C0 and Cm need the modal case (Analyze with it).")
         Ti, c0, cm, mode, W, k_dir, modal, dom = info
         res = self.doc.results
         lu, fu = self.doc.model.units.length, self.doc.model.units.label("force")
-        D = [abs(r.get("Displacement") or 0.0) for r in self.rows]
-        V = [abs(r.get("BaseForce") or 0.0) for r in self.rows]
+        rows = res.pushover_curve(name)  # (the shear in the control direction, total, whatever is shown)
+        try:
+            D, V, sign, d0 = TD.lateral_curve(res.pushover_axes(name)["control"], [r["Displacement"] for r in rows],
+                                              [r["BaseForce"] for r in rows])
+        except ValueError as exc:
+            return fail(str(exc))
         fn = self.doc.model.functions.get(self.t_sa_src.currentData() or "")
         sa_of = (lambda T: fn.value(T)) if fn is not None else (lambda T: self.t_sa.value())
         ug = 9.80665 / res.U.factor("length")
@@ -7569,9 +7606,9 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
                                  f"{self._counts(pr)}")
                 lines.append("Hinge states are not interpolated between steps: for those at dt itself use "
                              "New Case to dt.")
-        self.target = r
+        self.target, self._from = r, (sign, d0, rows[0]["BaseForce"])
         self.t_case_btn.setEnabled(True)
-        self.t_check_btn.setEnabled(k is not None)
+        self.t_check_btn.setEnabled(k is not None and k > 0)
         self._dt_row = k
         self.t_out.setText("\n".join(lines))
         self._draw()
@@ -7677,9 +7714,10 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
         c = self.doc.model.load_cases.get(name)
         if r is None or c is None or not self.rows:
             return None
-        last = self.rows[-1].get("Displacement") or 0.0
-        sign = -1.0 if last < 0 else 1.0
-        total = abs(last) or 1.0
+        sign, d0, _v0 = self._from
+        last = self.doc.results.pushover_curve(name)[-1]["Displacement"]
+        total = abs(last - d0) or 1.0
+        to = d0 + sign * r.dt  # (dt is counted from where the push starts)
         n = max(5, int(_m.ceil(max(int(getattr(c, "n_steps", 10)), 1) * r.dt / total)))
         new = f"{name} to dt"
         k = 2
@@ -7688,11 +7726,11 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
             k += 1
         nc = _copy.deepcopy(c)
         nc.name = new
-        nc.target_displacement = sign * r.dt
+        nc.target_displacement = to
         nc.n_steps = n
         self.doc.edit(lambda m: m.load_cases.__setitem__(new, nc))
         QtWidgets.QMessageBox.information(self, "New Case to dt",
-                                          f"Case {new!r} made: as {name!r}, to {sign * r.dt:.4g} "
+                                          f"Case {new!r} made: as {name!r}, to {to:.4g} "
                                           f"{self.doc.model.units.length} in {n} steps. Run the analysis, then "
                                           "read its last step in Display > Hinge Results.")
         return new
@@ -7714,14 +7752,73 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
         name = self.case.currentText()
         self.target = None
         self.t_case_btn.setEnabled(False)
+        self.t_check_btn.setEnabled(False)
         self.t_out.setText("")
         self._target_defaults(name)
-        self.rows = []
+        self.rows, self.axes = [], None
         self.steps_info.setText("")
         if name:
-            self.rows = self.doc.results.pushover_curve(name)
+            self.axes = self.doc.results.pushover_axes(name)
+            self.force.blockSignals(True)
+            self.force.setCurrentIndex(self.force.findData(self.axes["force"]))  # (the load along the control)
+            self.force.blockSignals(False)
             self.steps_info.setText(self._steps_text(name))
+            from ..design.target_dpt1303 import LATERAL
+            lateral = self.axes["control"] in LATERAL
+            self.t_btn.setEnabled(lateral)
+            if not lateral:
+                self.t_out.setText(f"The control is {self.axes['control']}: a target displacement is worked out for a lateral "
+                                   "displacement (UX or UY).")
+        self._load_changed()
+
+    def _load_changed(self, *_):
+        """The rows of the case, the load and the values chosen."""
+        name = self.case.currentText()
+        if name:
+            res, about = self.doc.results, None
+            f = self.force.currentData()
+            self.about.setVisible(f.startswith("M"))
+            if f.startswith("M") and self.about.currentData() == "joint":
+                about = res.pushover_axes(name)["joint"]
+            self.axes = res.pushover_axes(name, f)
+            self.rows = res.pushover_curve(name, f, about, self.response.currentData())
         self._draw()
+
+    def _scales(self):
+        """(factor, label) of the control and of the load, as shown."""
+        du, u = _du(), self.doc.model.units
+        ax = self.axes
+        c = (1.0, "rad") if ax["quantity"] == "angle" else (du.factor("coordinates"), du.label("coordinates")) if du else (1.0, u.length)
+        q = ax["force_quantity"]
+        return c, ((du.factor(q), du.label(q)) if du else (1.0, u.label(q)))
+
+    def _names(self):
+        """The headings of the control and of the load, with their units."""
+        (_fc, uc), (_ff, uf) = self._scales()
+        ax, more = self.axes, "" if self.response.currentData() == "total" else ", from the start"
+        what = "Rotation" if ax["quantity"] == "angle" else "Displacement"
+        load = BASE_LOADS[ax["force"]]
+        if ax["force_quantity"] == "moment":
+            load += " about " + ("the control joint" if self.about.currentData() == "joint" else "the origin")
+        return f"{what} {ax['control']} of {ax['joint'] or '-'}{more} ({uc})", f"{load}{more} ({uf})"
+
+    def export_list(self) -> List[dict]:
+        """The curve as shown: every step, signed, with the load factor and the hinges in each state."""
+        if not self.rows:
+            return []
+        (fc, _uc), (ff, _uf) = self._scales()
+        nx, ny = self._names()
+        return [{"Case": self.case.currentText(), "Step": r["Step"], "Load factor": r["LoadFactor"],
+                 nx: None if r["Displacement"] is None else r["Displacement"] * fc, ny: r["BaseForce"] * ff,
+                 **{k: r.get(k, 0) for k in STATE_KEYS}} for r in self.rows]
+
+    def export(self):
+        rows = self.export_list()
+        if not rows:
+            return None
+        path, _f = QtWidgets.QFileDialog.getSaveFileName(self, "Export pushover curve", "pushover_curve.csv",
+                                                         "CSV (*.csv);;Excel (*.xlsx)")
+        return _export(self, path, rows, "Static Pushover Curve", self.case.currentText()) if path else None
 
     def _steps_text(self, name) -> str:
         """(QA note) the steps of the case and the sub-steps the analysis added, told apart."""
@@ -7754,32 +7851,38 @@ class PushoverCurveDialog(FitsScreen, QtWidgets.QDialog):
             self.table.clear()
             self.table.setRowCount(0)
             return
-        du = _du()
-        fL = du.factor("coordinates") if du else 1.0
-        fF = du.factor("force") if du else 1.0
-        xs = [abs((r.get("Displacement") or 0.0)) * fL for r in rows]
-        ys = [abs(r.get("BaseForce") or 0.0) * fF for r in rows]
-        lu = du.label("coordinates") if du else self.doc.model.units.length
-        fu = du.label("force") if du else self.doc.model.units.label("force")
-        series = [(xs, ys, QtGui.QColor(30, 90, 200), "")]
+        (fL, _uc), (fF, _uf) = self._scales()
+        nx, ny = self._names()
+        no_x = any(r["Displacement"] is None for r in rows)
+        xs = [0.0 if no_x else r["Displacement"] * fL for r in rows]
+        ys = [r["BaseForce"] * fF for r in rows]
         marks = []
-        if self.target is not None and rows:
-            b, d0 = self.target.bilinear, abs(rows[0].get("Displacement") or 0.0) * fL
-            series.append(([d0, d0 + b.Dy * fL, d0 + b.Dd * fL], [0.0, b.Vy * fF, b.Vd * fF],
+        series = [(xs, ys, QtGui.QColor(30, 90, 200), "")]
+        shear = self.axes["force"] == "F" + self.axes["control"][-1] and self.axes["control"].startswith("U")
+        if self.target is not None and rows and shear:
+            # (worked out from the state the push starts from, in the direction pushed: back to the axes shown)
+            sign, d0, v0 = self._from
+            if self.response.currentData() == "increment":
+                d0 = v0 = 0.0
+            b = self.target.bilinear
+            series.append(([(d0 + sign * d) * fL for d in (0.0, b.Dy, b.Dd)], [(v0 + sign * v) * fF for v in (0.0, b.Vy, b.Vd)],
                            QtGui.QColor(200, 90, 30), "idealised"))
-            dt = d0 + self.target.dt * fL
             from ..design.target_dpt1303 import _interp_v
-            marks.append((dt, _interp_v(xs, ys, dt) if dt <= xs[-1] else ys[-1], "dt", QtGui.QColor(200, 30, 30)))
-        self.plot.set_data(series, f"Control displacement ({lu})", f"Base shear ({fu})", marks)
-        keys = ["A to B", "B to C", "C to D", "D to E", ">E", "<IO", "IO to LS", "LS to CP", ">CP"]
-        cols = ["Step", f"Displacement ({lu})", f"Base shear ({fu})"] + keys
+            D, V = [sign * (x / fL - d0) for x in xs], [sign * (y / fF - v0) for y in ys]
+            dt = self.target.dt
+            marks.append(((d0 + sign * dt) * fL, (v0 + sign * (_interp_v(D, V, dt) if dt <= D[-1] else V[-1])) * fF, "dt",
+                          QtGui.QColor(200, 30, 30)))
+        self.plot.set_data([] if no_x else series, nx, ny, marks,
+                           message="The case has no control joint: nothing to plot the load against" if no_x else "")
+        keys = list(STATE_KEYS)
+        cols = ["Step", nx, ny] + keys
         t = self.table
         t.clear()
         t.setColumnCount(len(cols))
         t.setRowCount(len(rows))
         t.setHorizontalHeaderLabels(cols)
         for i, (r, x, y) in enumerate(zip(rows, xs, ys)):
-            vals = [str(r.get("Step", i)), _num(x), _num(y)] + [str(r.get(k, 0)) for k in keys]
+            vals = [str(r.get("Step", i)), "-" if no_x else _num(x), _num(y)] + [str(r.get(k, 0)) for k in keys]
             for k, s in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(s)
                 it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)

@@ -451,8 +451,9 @@ def test_pushover_window_fema440_with_a_spectrum():
     d.t_sa_src.setCurrentIndex(d.t_sa_src.findData("RS"))
     r = d.calc_target()
     assert r is not None, d.t_out.text()
-    D = [abs(x["Displacement"]) for x in d.rows]
-    V = [abs(x["BaseForce"]) for x in d.rows]
+    # (24 Dec 2026, Codex X1: from the state the push starts from, under the vertical loads - before, from 0)
+    D = [x["Displacement"] - d.rows[0]["Displacement"] for x in d.rows]
+    V = [x["BaseForce"] - d.rows[0]["BaseForce"] for x in d.rows]
     W = d._modal_of("PUSH+X")[4]
     e = F.equivalent_linearization(D, V, W, d.t_c0.value(), d.t_cm.value(), m.functions["RS"].value,
                                    d.t_beta0.value(), units_g=9.80665 / res.U.factor("length"))

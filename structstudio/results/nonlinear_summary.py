@@ -118,12 +118,16 @@ def summary(results, case: str) -> List[Tuple[str, str, object, str]]:
             if first.get("control") is not None:
                 row(g, f"- {dof} of {h.get('monitored_point')}", first["control"] / (fL if dof.startswith("U") else 1.0),
                     U.length if dof.startswith("U") else "rad")
-            if dof in ("UX", "UY", "UZ"):
-                row(g, "- base force", -first["base_reaction"][("UX", "UY", "UZ").index(dof)] / fF, U.force)
+            k = ("UX", "UY", "UZ", "RX", "RY", "RZ").index(dof)
+            row(g, "- base force" if k < 3 else f"- base moment {'MX MY MZ'.split()[k - 3]}, about the origin",
+                -first["base_reaction"][k] / (fF if k < 3 else fF * fL), U.force if k < 3 else U.label("moment"))
         cap = (h.get("capacity_points") or {}).get("peak")
         if cap:
-            row(g, "Largest load factor", cap["lambda"])
-            row(g, "Load factor at the end", last.get("lambda"))
+            on = float(h.get("load_on_at_start") or 0.0)
+            row(g, "Largest load factor", cap["lambda"] + on)
+            row(g, "Load factor at the end", None if last.get("lambda") is None else last["lambda"] + on)
+            if on:
+                row(g, "- of it on when the case starts", on)
     else:
         t = np.asarray(h.get("time") if h.get("time") is not None else [0.0], float)
         n, dt = int(asked.get("steps") or 0), float(asked.get("dt") or 0.0)

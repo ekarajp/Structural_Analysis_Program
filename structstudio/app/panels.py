@@ -903,6 +903,9 @@ def field_unit(obj, f):
     du = display_units()
     if not q or du is None:
         return 1.0, None
+    own = getattr(obj, "field_quantity", None)
+    if callable(own) and own(f.name) == "angle":
+        return 1.0, "rad"
     item = item_of(q, type(obj).__name__, f.name)
     return du.factor(item, q), du.label(item, q)
 

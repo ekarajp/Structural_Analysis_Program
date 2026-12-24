@@ -73,6 +73,27 @@ class DataclassForm(QtWidgets.QWidget):
         self.show_if = ShowIf(self.form, obj, self.editors)
         self._type_defaults_hook(obj)
         self._auto_values_hook(obj)
+        self._control_unit_hook(obj)
+
+    def _control_unit_hook(self, obj):
+        """(24 Dec 2026, Codex X2) A nonlinear static case: the target's unit follows the control direction - a length for UX, UY,
+        UZ, radians for RX, RY, RZ.  The number typed stays: it is of the direction now chosen."""
+        dof, target = self.editors.get("monitored_dof"), self.editors.get("target_displacement")
+        if not hasattr(obj, "field_quantity") or dof is None or target is None:
+            return
+        from .panels import field_label, field_unit
+        from .symbols import rich
+        f = next(x for x in dataclasses.fields(obj) if x.name == "target_displacement")
+
+        def changed(*_):
+            probe = dataclasses.replace(obj, monitored_dof=dof.currentText())
+            k, unit = field_unit(probe, f)
+            if k != self.scales["target_displacement"][0]:
+                self.scales["target_displacement"] = (k, None)  # (read again, by its new unit)
+            lab = self.form.labelForField(target)
+            if lab is not None:
+                lab.setText(rich(field_label(f, unit)))
+        dof.currentIndexChanged.connect(changed)
 
     def _auto_values_hook(self, obj):
         """The value a blank "auto" field takes, shown in it (grey): G = E / 2(1 + nu) and

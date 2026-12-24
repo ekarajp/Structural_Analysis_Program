@@ -25,8 +25,13 @@ from .domain import NonlinearDomain
 _DOF = {"UX": 0, "UY": 1, "UZ": 2, "RX": 3, "RY": 4, "RZ": 5, "U1": 0, "U2": 1, "U3": 2, "R1": 3, "R2": 4, "R3": 5}
 
 
-def _capacity_points(steps):
+def _capacity_points(steps, on=0.0, way=0.0):
     """Where a pushover curve peaks and where it has failed.
+
+    ``on``: the share of the case's own load that is on when it starts (left by the case it goes on from): the load is that
+    and the load factor, "total" of each point (24 Dec 2026, Codex X1: the load factor alone is what the case adds - a hinge
+    that failed in a second case was not seen, and a way back was no loss of strength).  ``way``: with ``on``, the sign of the
+    control's movement under the load: strength is lost only while the structure goes on the way it is pushed.
 
     ``peak``: the step of the largest load factor (the capacity); ``strength_loss_20``: the
     first later step whose load factor is at or below 80 % of the peak (the conventional
@@ -38,13 +43,22 @@ def _capacity_points(steps):
         return {"peak": None, "strength_loss_20": None, "first_branch_hold": None, "last": None}
 
     def pt(st):
-        return {"step": st["step"], "lambda": float(st["lambda"]), "control": st["control"]}
-    lam = [abs(float(st["lambda"])) for st in steps]
+        return {"step": st["step"], "lambda": float(st["lambda"]), "total": on + float(st["lambda"]), "control": st["control"]}
+    lam = [abs(on + float(st["lambda"])) for st in steps]
     k = max(range(len(lam)), key=lam.__getitem__)
-    loss = next((steps[j] for j in range(k + 1, len(steps)) if lam[j] <= 0.8 * lam[k]), None) if lam[k] > 1e-12 else None
+    loss = next((steps[j] for j in range(k + 1, len(steps)) if lam[j] <= 0.8 * lam[k] and _pushed_on(steps, k, j, on, way)),
+                None) if lam[k] > 1e-12 else None
     hold = next((st for st in steps if st.get("branch_hold")), None)
     return {"peak": pt(steps[k]), "strength_loss_20": pt(loss) if loss else None,
             "first_branch_hold": pt(hold) if hold else None, "last": pt(steps[-1])}
+
+
+def _pushed_on(steps, k, j, on, way) -> bool:
+    """Whether step ``j`` is further along the way the load at step ``k`` pushes (a case that starts with load on it)."""
+    if not on:
+        return True
+    a, b = steps[k]["control"], steps[j]["control"]
+    return a is not None and b is not None and way * (on + float(steps[k]["lambda"])) * (b - a) > 0.0
 
 
 ENERGIES = ("external_work", "internal_work", "damping_work", "kinetic")  # (kept step by step: ``energies`` of a history)
@@ -298,6 +312,12 @@ class NonlinearRunner:
                             ref_vector=ref_vec if np.any(ref_vec) else None, const_vector=ref0)
         sa._set_lambda(0.0)
         push_pattern = self._push_pattern(case, dom)
+        P, F0 = sa.ref_load(), None
+        sa._set_lambda(0.0)
+        F0 = sa._F
+        PP = float(P @ P)
+        on = float(F0 @ P) / PP if case.initial_case and PP > 0.0 else 0.0  # (of this case's load, on already)
+        on = 0.0 if abs(on) < 1e-9 else on
         steps = []
         disps = []
         ctrl_c = None
@@ -306,6 +326,12 @@ class NonlinearRunner:
             if nid is None:
                 raise ModelError("UNKNOWN_POINT", f"Case {case.name!r}: monitored point {case.monitored_point!r}")
             ctrl_c = dom.free_row(nid, _DOF[case.monitored_dof.upper()])
+        way = 1.0  # (the control's movement under the load: by the load on it, else by the load's resultant that way)
+        if on and ctrl_c is not None:
+            w = float(ctrl_c @ P)
+            if w == 0.0:
+                w = float(dom.influence(case.monitored_dof.upper()) @ P)
+            way = -1.0 if w < 0.0 else 1.0
         failed = None
         failure = None
         n = max(int(case.n_steps), 1)
@@ -317,12 +343,19 @@ class NonlinearRunner:
 
         held = [0]
 
-        def record():
+        def state_now(k):
             uf, react = self._state(dom)
-            st = {"step": len(steps) + 1, "lambda": sa.lam, **self._spring_memory(dom),
-                  "control": float(ctrl_c @ dom.u) if ctrl_c is not None else None,
-                  "base_reaction": self._base_reaction(react, uf), "hinges": dom.hinge_results(),
-                  "walls": dom.wall_results()}
+            return uf, {"step": k, "lambda": sa.lam, **self._spring_memory(dom),
+                        "control": float(ctrl_c @ dom.u) if ctrl_c is not None else None,
+                        "base_reaction": self._base_reaction(react, uf), "hinges": dom.hinge_results(),
+                        "walls": dom.wall_results()}
+
+        # (24 Dec 2026, Codex X1) the state the case starts from, as it is: at the end of the case before, along this case's
+        # own control direction
+        start_state = state_now(0)[1]
+
+        def record():
+            uf, st = state_now(len(steps) + 1)
             if len(sa.branch_events) > held[0]:  # this step follows an arc-length branch hold
                 held[0] = len(sa.branch_events)
                 st["branch_hold"] = True
@@ -467,7 +500,7 @@ class NonlinearRunner:
                     raise ModelError("NONCONVERGENCE", f"Case {case.name}: stopped at {failed} [{exc.message}]") from exc
         finally:
             dom.monitor = None
-        history = {"kind": "NonlinearStatic", "steps": steps, "control_dof": case.monitored_dof,
+        history = {"kind": "NonlinearStatic", "start": start_state, "steps": steps, "control_dof": case.monitored_dof,
                    "push_pattern": push_pattern,
                    "monitored_point": case.monitored_point, "failed": failed, "failure": failure, "log": sa.log[-20:],
                    "events": events, "iterations": sa.iterations, "hinge_unloading": "Redistribute" if redistribute else "Regularised",
@@ -492,20 +525,20 @@ class NonlinearRunner:
                 f"Case {case.name}: {len(fell)} hinge(s) lost strength within one step, where the member unloads into them "
                 f"faster than their curve falls (snap-back) - the steps have no point on that part of the curve: "
                 + ", ".join(f"{a} ({b})" for a, b in fell[:4]) + (" ..." if len(fell) > 4 else ""))
-        cap = _capacity_points(steps)
-        history["capacity_points"] = cap
+        cap = _capacity_points(steps, on, way)
+        history["capacity_points"], history["load_on_at_start"] = cap, on
         history["fibers"] = dom.fiber_states()
-        if cap.get("peak") and steps and abs(cap["peak"]["lambda"]) > 0:
+        if cap.get("peak") and steps and abs(cap["peak"]["total"]) > 0:
             # (23 Dec 2026, Codex's retest) held at its displacement a structure without strength is still "in balance" - with
             # no load on it: the case goes on to its target, but that is no capacity
-            none = 1e-6 * abs(cap["peak"]["lambda"])
+            none = 1e-6 * abs(cap["peak"]["total"])
             k = len(steps)
-            while k > 0 and abs(steps[k - 1]["lambda"]) <= none:
+            while k > 0 and abs(on + steps[k - 1]["lambda"]) <= none:
                 k -= 1
-            if cap["peak"]["step"] <= k < len(steps):
+            if cap["peak"]["step"] <= k < len(steps) and _pushed_on(steps, cap["peak"]["step"] - 1, k, on, way):
                 st = steps[k]
                 history["no_strength"] = {"step": k + 1, "control": st["control"]}
-                res.warnings.append(f"Case {case.name}: nothing carries the load from step {k + 1} on (load factor 0) - a collapse, "
+                res.warnings.append(f"Case {case.name}: nothing carries the load from step {k + 1} on - a collapse, "
                                     "though the target displacement was reached")
         if cap.get("peak") and (cap.get("strength_loss_20") or cap.get("first_branch_hold")):
             is_u = case.monitored_dof.upper().startswith("U")
@@ -514,7 +547,8 @@ class NonlinearRunner:
 
             def at(pt):
                 d = "" if pt["control"] is None else f", displacement {pt['control'] / fl:.4g} {unit}".rstrip()
-                return f"step {pt['step']}{d}, load factor {pt['lambda']:.4g}"
+                more = f" ({pt['total']:.4g} with the load on at the start)" if on else ""
+                return f"step {pt['step']}{d}, load factor {pt['lambda']:.4g}{more}"
             msg = f"Case {case.name}: peak capacity at {at(cap['peak'])}"
             if cap.get("strength_loss_20"):
                 msg += (f"; the strength has dropped to 80% of the peak at {at(cap['strength_loss_20'])} - the usual "

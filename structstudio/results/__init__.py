@@ -859,33 +859,77 @@ class Results:
             raise ModelError("NOT_NONLINEAR", f"Case {case!r} has no step / time history")
         return r.history
 
-    def pushover_curve(self, case: str, direction: str = "auto") -> List[dict]:
-        """Capacity curve of a nonlinear static case: one row per step with the
-        monitored displacement, the base reaction (model units; base shear is the
-        negative of the reaction) and the number of hinges in each state /
-        performance range (CSI "Pushover Curve" table)."""
+    # (24 Dec 2026, Codex X1 / X2) the control directions, and the resultant at the base that goes with each
+    _DIRECTIONS = {"UX": "FX", "UY": "FY", "UZ": "FZ", "RX": "MX", "RY": "MY", "RZ": "MZ"}
+
+    def _direction(self, name) -> str:
+        """"FX" ... "MZ" of a control direction or a force name; an error for any other (never another direction for it)."""
+        n = str(name or "").upper()
+        n = self._DIRECTIONS.get(n, n)
+        if n not in self._DIRECTIONS.values():
+            raise ModelError("DIRECTION", f"{name!r}: a direction is one of UX, UY, UZ, RX, RY, RZ, or a force FX, FY, FZ, MX, MY, MZ")
+        return n
+
+    def _about(self, about):
+        """The point moments are taken about, SI: None - the global origin; a joint's name; (x, y, z) in model units."""
+        if about is None:
+            return np.zeros(3)
+        if isinstance(about, str):
+            pt = self.model.points.get(about)
+            if pt is None:
+                raise ModelError("UNKNOWN_POINT", f"Point {about!r} is not in the model")
+            about = (pt.x, pt.y, pt.z)
+        return np.asarray(about, float) * self.U.factor("length")
+
+    def pushover_axes(self, case: str, direction: str = "auto") -> dict:
+        """What the curve of :meth:`pushover_curve` is of: "control" (UX ... RZ) and "joint", "quantity" of the control
+        ("length" or "angle") and its "unit"; "force" (FX ... MZ), its "force_quantity" ("force" or "moment") and "force_unit"."""
         h = self._hist(case)
-        fF = self.U.factor("force")
-        fL = self.U.factor("length")
-        fM = self.U.factor("moment")
-        dof = (h.get("control_dof") or "UX").upper()
-        rows = [{"Step": 0, "Displacement": 0.0, "BaseForce": 0.0}]
-        if direction == "auto":
-            direction = dof if dof in ("UX", "UY", "UZ") else "UX"
-        k = ("UX", "UY", "UZ").index(direction)
-        for st in h["steps"]:
-            br = st["base_reaction"]
-            row = {"Step": st["step"], "LoadFactor": st["lambda"],
-                   "Displacement": (st["control"] / (fL if dof.startswith("U") else 1.0)) if st["control"] is not None else None,
-                   "BaseForce": -br[k] / fF, "FX": br[0] / fF, "FY": br[1] / fF, "FZ": br[2] / fF,
-                   "MX": br[3] / fM, "MY": br[4] / fM, "MZ": br[5] / fM}
+        dof = str(h.get("control_dof") or "UX").upper()
+        self._direction(dof)
+        f = self._direction(dof if direction == "auto" else direction)
+        lin, q = dof.startswith("U"), "force" if f.startswith("F") else "moment"
+        return {"control": dof, "joint": h.get("monitored_point"), "quantity": "length" if lin else "angle",
+                "unit": self.U.length if lin else "rad", "force": f, "force_quantity": q, "force_unit": self.U.label(q)}
+
+    def pushover_curve(self, case: str, direction: str = "auto", about=None, response: str = "total") -> List[dict]:
+        """The curve of a nonlinear static case, one row per state, signed, model units (CSI "Pushover Curve" table).
+
+        "Step" 0 is the state the case starts from - at rest, or the end of the case it goes on from, read along this case's own
+        control direction.  "Displacement": of the control joint in the control direction (a rotation control: the rotation, rad).
+        "BaseForce": the load at the base in ``direction`` ("auto": the one of the control - UX: FX ... RZ: MZ), the reaction
+        with its sign changed.  "FX" ... "MZ": the reactions; moments about ``about`` (None: the global origin; a joint; a
+        point).  ``response``: "total", or "increment" - each value less the one at step 0.  Then the number of hinges in each
+        state / performance range."""
+        if response not in ("total", "increment"):
+            raise ModelError("RESPONSE", f"{response!r}: total or increment")
+        h, ax = self._hist(case), self.pushover_axes(case, direction)
+        fF, fM = self.U.factor("force"), self.U.factor("moment")
+        kc = self.U.factor("length") if ax["quantity"] == "length" else 1.0
+        c, f = self._about(about), ax["force"]
+        start = h.get("start")
+        if start is None and not getattr(self.model.load_cases.get(case), "initial_case", None):
+            start = {"step": 0, "lambda": 0.0, "control": 0.0, "base_reaction": np.zeros(6), "hinges": []}
+        rows = []
+        for st in ([start] if start is not None else []) + list(h["steps"]):
+            br = np.asarray(st["base_reaction"], float).copy()
+            br[3:] -= np.cross(c, br[:3])
+            got = dict(zip(("FX", "FY", "FZ", "MX", "MY", "MZ"), (br / np.repeat((fF, fM), 3)).tolist()))
+            rows.append({"Step": st["step"], "LoadFactor": st["lambda"],
+                         "Displacement": None if st["control"] is None else st["control"] / kc, "BaseForce": -got[f], **got})
+        if response == "increment" and rows:
+            first = dict(rows[0])
+            for row in rows:
+                for k in ("Displacement", "BaseForce", "FX", "FY", "FZ", "MX", "MY", "MZ"):
+                    if row[k] is not None:
+                        row[k] -= first[k]
+        for row, st in zip(rows, ([start] if start is not None else []) + list(h["steps"])):
             counts = {}
             for hg in st["hinges"]:
                 counts[hg["state"] or "n/a"] = counts.get(hg["state"] or "n/a", 0) + 1
                 if hg["performance"]:
                     counts[hg["performance"]] = counts.get(hg["performance"], 0) + 1
             row.update(counts)
-            rows.append(row)
         return rows
 
     def frame_end_forces_at(self, frame: str, case: str, step: int = -1) -> Optional[np.ndarray]:
