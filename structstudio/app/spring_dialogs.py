@@ -7,6 +7,7 @@ undo step.  Cancel leaves what was there, at every level.  The objects keep thei
 from __future__ import annotations
 
 import copy
+import html
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -16,7 +17,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..model import ModelError
 from ..model import springs as SM
 from ..model.nonlinear import LinkDOF, LinkProperty
-from .fit import FitsScreen
+from .fit import FitsScreen, Said
 from .numbers import get_number, parse_number, set_number
 
 TABLES = {"point": "point_spring_properties", "frame": "line_spring_properties", "area": "area_spring_properties",
@@ -241,7 +242,7 @@ class AxesPicture(QtWidgets.QWidget):
         c = QtCore.QPointF(self.width() * 0.46, self.height() * 0.56)
         return c + QtCore.QPointF(s * (0.86 * x + 0.60 * y), s * (0.38 * x - 0.42 * y - 1.0 * z))
 
-    def _arrow(self, p, a, b, color, label="", dashed=False, width=2.2):
+    def _arrow(self, p, a, b, color, label="", dashed=False, width=2.2, beside=False):
         A, B = self._at(a), self._at(b)
         pen = QtGui.QPen(QtGui.QColor(color), width)
         if dashed:
@@ -257,8 +258,8 @@ class AxesPicture(QtWidgets.QWidget):
             p.setBrush(QtGui.QColor(color))
             p.drawPolygon(QtGui.QPolygonF([B, B - u * 9 + w * 4, B - u * 9 - w * 4]))
             if label:
-                p.drawText(QtCore.QRectF(B.x() + u.x() * 11 - 40, B.y() + u.y() * 11 - 9, 80, 18), QtCore.Qt.AlignCenter,
-                           label)
+                at = B - u * 12 + w * 11 if beside else B + u * 11
+                p.drawText(QtCore.QRectF(at.x() - 40, at.y() - 9, 80, 18), QtCore.Qt.AlignCenter, label)
 
     def paintEvent(self, _ev):
         p = QtGui.QPainter(self)
@@ -283,8 +284,9 @@ class AxesPicture(QtWidgets.QWidget):
                 e = np.zeros(3)
                 e[k] = 1.45
                 self._arrow(p, np.zeros(3), e, grey.name(QtGui.QColor.HexArgb), n, width=1.2)
-        for k in range(3):
-            self._arrow(p, np.zeros(3), self.axes[k] * 1.05, self.AXIS[k], str(k + 1))
+        for k in range(3):  # (along a global axis the numeral stands beside its arrow, not on the letter)
+            on_axis = self.kind not in ("area", "frame") and np.max(self.axes[k]) > 0.97
+            self._arrow(p, np.zeros(3), self.axes[k] * 1.05, self.AXIS[k], str(k + 1), beside=on_axis)
         for k, sign in self.ways.items():  # the side that bears: a heavy arrow into it and the ground
             e = self.axes[k] * sign
             self._arrow(p, e * 0.25, e * 0.95, self.AXIS[k], width=4.5)
@@ -325,12 +327,13 @@ class _Form(FitsScreen, QtWidgets.QDialog):
         top.addWidget(self.notes_btn)
         self.lay.addLayout(top)
         self.message = QtWidgets.QLabel("")
-        self.message.setWordWrap(True)
         self.message.setTextFormat(QtCore.Qt.RichText)
+        self.said = Said(self.message)
+        self.always_seen = [self.said]
         self.build()
         if not self.GROWS:
             self.lay.addStretch(1)
-        self.lay.addWidget(self.message)
+        self.lay.addWidget(self.said)
         self.lay.addWidget(_ok_cancel(self))
         self.name.textChanged.connect(lambda *_: self.check())
         self.check()
@@ -368,8 +371,41 @@ class _Form(FitsScreen, QtWidgets.QDialog):
         self.message.setText("<br>".join(
             f"<span style='color:{ERROR if s == 'error' else WARN if s == 'warning' else 'gray'}'>"
             f"{t[:1].upper() + t[1:]}</span>".replace("&", "&amp;") for s, t in found))
-        self.message.setVisible(bool(found))
+        self.said.refit()
         return found
+
+    PICTURE = None  # (its size on a small screen)
+
+    def closer_together(self, room: QtCore.QSize):
+        """On a small screen: the same fields and words, closer to each other - nothing left out, no letter smaller."""
+        self.lay.setContentsMargins(8, 6, 8, 6)
+        self.lay.setSpacing(4)
+        for g in self.findChildren(QtWidgets.QGroupBox):
+            if g.layout() is not None:
+                g.layout().setContentsMargins(8, 4, 8, 4)
+                g.layout().setSpacing(4)
+        table, picture = getattr(self, "table", None), getattr(self, "picture", None)
+        if table is not None:  # (it scrolls itself: three rows are seen at least)
+            rows = 3 * table.verticalHeader().defaultSectionSize()
+            table.setMinimumSize(280, table.horizontalHeader().sizeHint().height() + rows + 2 * table.frameWidth())
+        if picture is not None and self.PICTURE:
+            picture.setMinimumSize(*self.PICTURE)
+            picture.setMaximumHeight(16777215)
+        beside = getattr(self, "beside", None)
+        if beside is not None:
+            self.lay.activate()
+            if self.minimumSizeHint().width() > room.width():  # (too narrow for the picture beside the values: under them)
+                beside.setDirection(QtWidgets.QBoxLayout.TopToBottom)
+
+    def show_wrong(self):
+        """The field that is wrong, in sight and with the keyboard."""
+        fields = [n for n in self.findChildren(Num) if n.isVisibleTo(self) and n.isEnabled() and not n.ok()]
+        name = self.name.text().strip()
+        if not name or name in self.taken or name.lower() in ("none", "(varies)"):
+            fields.insert(0, self.name)
+        if fields:
+            fields[0].setFocus(QtCore.Qt.OtherFocusReason)
+            fields[0].selectAll()
 
     def shown(self, prop):
         """What the window shows of the values (a picture)."""
@@ -378,6 +414,7 @@ class _Form(FitsScreen, QtWidgets.QDialog):
         found = self.check()
         if any(s == "error" for s, _t in found):
             QtWidgets.QApplication.beep()
+            self.show_wrong()
             return
         twice = [t for s, t in found if s == "warning" and "times" in t]
         if twice and QtWidgets.QMessageBox.question(
@@ -420,17 +457,22 @@ def link_combo(form: _Form, current: Optional[str]) -> QtWidgets.QComboBox:
     c = QtWidgets.QComboBox()
     c.setObjectName("links")
     c.setAccessibleName("Link property")
+    c.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)  # (a long name does not widen the window)
+    c.setMinimumContentsLength(12)
     fill_links(c, form.draft, current)
+    c.setToolTip(c.currentText())
+    c.currentTextChanged.connect(c.setToolTip)
     c.currentIndexChanged.connect(form.check)
     return c
 
 
 class PointSpringForm(_Form):
     GROWS = True
+    PICTURE = (180, 140)
 
     def build(self):
         U, p = self.draft.units, self.prop
-        row = QtWidgets.QHBoxLayout()
+        row = self.beside = QtWidgets.QHBoxLayout()
         g = QtWidgets.QGroupBox("Stiffness - global axes")
         gl = QtWidgets.QGridLayout(g)
         self.k: List[Num] = []
@@ -530,6 +572,7 @@ class _DistributedForm(_Form):
     """Line and area springs: a stiffness per length / area with its one-way options, or a link property."""
 
     AXES: Tuple[Tuple[int, str], ...] = ()
+    PICTURE = (200, 170)
 
     def build(self):
         U, p = self.draft.units, self.prop
@@ -542,7 +585,7 @@ class _DistributedForm(_Form):
         row.addWidget(self.by_link)
         row.addStretch(1)
         self.lay.addLayout(row)
-        mid = QtWidgets.QHBoxLayout()
+        mid = self.beside = QtWidgets.QHBoxLayout()
         left = QtWidgets.QVBoxLayout()
         self.values_box = QtWidgets.QGroupBox("Per unit length - local axes of the frame" if line
                                               else "Per unit area - local axes of the shell")
@@ -648,7 +691,211 @@ class LineSpringForm(_DistributedForm):
 
 
 class AreaSpringForm(_DistributedForm):
-    pass
+    def build(self):
+        super().build()
+        row = self.values_box.layout()
+        self.soil_btn = _button("From Soil Profile...", self.from_soil, "Stiffness of the ground under a mat or slab")
+        row.addWidget(self.soil_btn, row.rowCount(), 0, 1, 4, QtCore.Qt.AlignLeft)
+
+    def from_soil(self):
+        d = SoilSpringDialog(self, self.draft, self.plan())
+        if d.exec() != QtWidgets.QDialog.Accepted:
+            return
+        name = self.name.text().strip() or self.prop.name
+        for n, v in zip(self.k, d.values[0]):
+            n.set(v)
+        self.by_values.setChecked(True)
+        note = d.note()
+        self.notes = (self.notes + "\n" if self.notes.strip() else "") + note
+        t = self.draft.tables["area"]
+        made = []
+        for word, v in zip(("Ends", "Sides", "Corners"), d.values[1:]):  # (the strips: properties beside this one)
+            q = copy.deepcopy(self.prop)
+            q.link, q.stiffness, q.notes, q.color = None, tuple(v), note, PALETTE[(len(t) + 1) % len(PALETTE)]
+            q.nonlinear3 = self.ways[2].currentData()
+            q.name, k = f"{name} {word}", 2
+            while q.name in t or q.name in self.taken:
+                q.name, k = f"{name} {word} {k}", k + 1
+            t[q.name] = q
+            made.append(q.name)
+        self.check()
+        if made:
+            QtWidgets.QMessageBox.information(self, "From Soil Profile", f"Made too: {', '.join(made)}.\n\n{d.where()}")
+
+    def plan(self) -> dict:
+        """The shells that have this property: their size along the local axes and their elevation (model units)."""
+        from ..mesh.geometry import shell_axes
+        m = self.draft.model
+        was = self.draft.origin["area"].get(self.prop.name)
+        names = SM.users_of(m, "area", was) if was else []
+        P = [np.array([m.points[q].xyz for q in m.areas[n].points], float) for n in names if not m.areas[n].is_opening]
+        if not P:
+            return {}
+        try:
+            X = shell_axes(P[0], m.areas[names[0]].angle)
+        except ValueError:
+            return {}
+        A = np.vstack(P)
+        if abs(X[2][2]) < 0.99 or np.ptp(A[:, 2]) > 1e-6:
+            return {}
+        return {"side_1": float(np.ptp(A @ X[0])), "side_2": float(np.ptp(A @ X[1])), "base": float(A[:, 2].min()), "names": names}
+
+
+class SoilSpringDialog(FitsScreen, QtWidgets.QDialog):
+    """Stiffness per area of a mat or slab on a soil profile: what is typed, what comes out of it, and where the formulas are
+    from (:mod:`structstudio.engine.soil_springs`).  ``values``: [(k1, k2, k3)] in the unit of an area spring; with strips
+    also those of the ends, the sides and the corners."""
+
+    def __init__(self, parent, draft: Draft, plan: dict):
+        super().__init__(parent)
+        self.draft, self.plan = draft, plan
+        self.values: List[Tuple[float, float, float]] = []
+        self.springs = None
+        self.setWindowTitle("From Soil Profile")
+        U = draft.units
+        lay = QtWidgets.QVBoxLayout(self)
+        g = QtWidgets.QGridLayout()
+        self.profile = QtWidgets.QComboBox()
+        self.profile.setAccessibleName("Soil profile")
+        self.profile.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.profile.setMinimumContentsLength(14)
+        self._profiles()
+        g.addWidget(QtWidgets.QLabel("Soil profile"), 0, 0)
+        g.addWidget(self.profile, 0, 1)
+        g.addWidget(_button("Soil Profiles...", self.define), 0, 2)
+        self.fields: Dict[str, Num] = {}
+        rows = (("side_1", "Side along local 1", U.length, plan.get("side_1"), False, "The whole base, not one slab panel"),
+                ("side_2", "Side along local 2", U.length, plan.get("side_2"), False, "The whole base, not one slab panel"),
+                ("base", "Elevation of the base", U.length, plan.get("base"), False, ""),
+                ("embed", "Embedment counted", U.length, 0.0, False, "0: not counted, the safe side"),
+                ("period", "Period", "s (blank: static)", None, True, "Of the building on its springs: for the dashpots"))
+        for i, (key, text, unit, v, optional, tip) in enumerate(rows, 1):
+            n = Num(v, text, optional=optional)
+            n.setToolTip(tip)
+            n.textChanged.connect(self.work)
+            g.addWidget(QtWidgets.QLabel(text), i, 0)
+            g.addWidget(n, i, 1)
+            g.addWidget(QtWidgets.QLabel(unit), i, 2)
+            self.fields[key] = n
+        self.strips = QtWidgets.QCheckBox("Stiffer edge strips, width / half side")
+        self.strips.setToolTip("So that the base has its rocking stiffness too")
+        self.re = Num(0.3, "Strip width ratio")
+        self.re.textChanged.connect(self.work)
+        self.strips.toggled.connect(self.work)
+        g.addWidget(self.strips, len(rows) + 1, 0)
+        g.addWidget(self.re, len(rows) + 1, 1)
+        g.addWidget(QtWidgets.QLabel("0.3 to 0.5"), len(rows) + 1, 2)
+        lay.addLayout(g)
+        self.out = QtWidgets.QLabel("")
+        self.out.setTextFormat(QtCore.Qt.RichText)
+        self.out.setWordWrap(True)
+        self.out.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        lay.addWidget(self.out)
+        lay.addStretch(1)
+        self.message = QtWidgets.QLabel("")
+        self.message.setStyleSheet(f"color: {ERROR}")
+        self.said = Said(self.message, 3)
+        self.always_seen = [self.said]
+        lay.addWidget(self.said)
+        self.box = _ok_cancel(self)
+        lay.addWidget(self.box)
+        self.profile.currentIndexChanged.connect(self.work)
+        self.work()
+
+    def _profiles(self, keep: Optional[str] = None):
+        self.profile.blockSignals(True)
+        self.profile.clear()
+        for n in self.draft.tables["soil"]:
+            self.profile.addItem(n, n)
+        self.profile.setCurrentIndex(max(0, self.profile.findData(keep)))
+        self.profile.blockSignals(False)
+
+    def define(self):
+        d = SpringListDialog(None, "soil", self, draft=self.draft, select=self.profile.currentData(), use=True)
+        if d.exec() == QtWidgets.QDialog.Accepted:
+            self._profiles(d.used or self.profile.currentData())
+        self.work()
+
+    def work(self, *_):
+        from ..engine import soil_springs as SS
+        self.re.setEnabled(self.strips.isChecked())
+        self.springs, self.values = None, []
+        try:
+            p = self.draft.tables["soil"].get(self.profile.currentData() or "")
+            if p is None:
+                raise ValueError("Define a soil profile first")
+            bad = [t for s, t in SM.soil_problems(p, self.draft.units) if s == "error"]
+            if bad:
+                raise ValueError(f"{p.name}: {bad[0]}")
+            v = {k: n.value() for k, n in self.fields.items()}
+            r = SS.foundation(p, self.draft.units, v["side_1"], v["side_2"], v["base"], v["embed"], v["period"],
+                              self.re.value() if self.strips.isChecked() else None)
+        except ValueError as exc:
+            self.message.setText(str(exc)[:1].upper() + str(exc)[1:])
+            self.said.refit()
+            self.out.setText("")
+            self.box.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(False)
+            return
+        self.message.setText("")
+        self.said.refit()
+        self.springs = r
+        fk = self.draft.units.factor("weight_per_volume")
+        k = tuple(x / fk for x in r.k)
+        self.values = [k] + ([(k[0], k[1], k[2] * f) for f in (r.ends, r.sides, r.corners)] if r.ends is not None else [])
+        self.box.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(True)
+        self.out.setText(self._say(r))
+        self._room_for_it()
+
+    def _room_for_it(self):
+        """All of what it says is seen: the window grows with it (and scrolls where the screen has no more)."""
+        w = self.out.width() if self.isVisible() else 480
+        self.out.setMinimumHeight(self.out.heightForWidth(w) if self.out.text() else 0)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if ev.size().width() != ev.oldSize().width():
+            self._room_for_it()
+
+    def _say(self, r) -> str:
+        from ..engine import soil_springs as SS
+        U = self.draft.units
+        fl, fs, fv, fk = U.factor("length"), U.factor("stress"), U.factor("velocity"), U.factor("weight_per_volume")
+        n = lambda v: f"{v:,.4g}" if abs(v) < 1e4 else f"{v:,.0f}"  # noqa: E731
+        unit = _unit(U, "area")
+        names = ", ".join(f"{html.escape(a)} {n(h / fl)}" for a, h, _v in r.ground.used)
+        rows = [("Ground counted", f"{n(r.ground.depth / fl)} {U.length} under the base: {names}"),
+                ("Mean", f"Vs {n(r.ground.vs / fv)} {U.shown('velocity')}, G {n(r.g / fs)} {U.shown('stress')} (reduced), "
+                         f"Poisson's ratio {r.ground.nu:.3g}")]
+        rows.append(("Per area", ", ".join(f"K{i + 1} {n(v)}" for i, v in enumerate(self.values[0])) + f" {unit}"))
+        if r.ends is not None:
+            rows.append(("Strips, K3", ", ".join(f"{w} {n(v[2])}" for w, v in zip(("ends", "sides", "corners"), self.values[1:]))
+                         + f" {unit}<br>{html.escape(self.where())}"))
+        if r.c is not None:
+            f = fk  # (N s/m per m2 -> force s / length / length2)
+            rows.append(("Dashpots", ", ".join(f"C{i + 1} {n(v / f)}" for i, v in enumerate(r.c))
+                         + f" {U.force}·s/{U.length}/{U.length}² - for a link property, not in this spring"))
+        if r.notes:
+            rows.append(("Note", "<br>".join(html.escape(t) for t in r.notes)))
+        rows.append(("Source", SS.SOURCE))
+        return "<table cellspacing='0' cellpadding='2'>" + "".join(
+            f"<tr><td style='padding-right:8px'><b>{a}</b></td><td>{b}</td></tr>" for a, b in rows) + "</table>"
+
+    def where(self) -> str:
+        """Where the strips are, in the shell's axes."""
+        r, U = self.springs, self.draft.units
+        fl = U.factor("length")
+        one = self.fields["side_1"].value() >= self.fields["side_2"].value()
+        return (f"Ends: {r.Re * r.L / fl:.4g} {U.length} at both ends of local {1 if one else 2}; sides: {r.Re * r.B / fl:.4g} "
+                f"{U.length} along both edges across it. Divide the slab there and assign them")
+
+    def note(self) -> str:
+        """Kept with the property: from what its values were worked out."""
+        from ..engine import soil_springs as SS
+        U, f = self.draft.units, self.fields
+        text = (f"From soil profile {self.profile.currentData()}: {f['side_1'].text()} x {f['side_2'].text()} {U.length}, base at "
+                f"{f['base'].text()} {U.length}, embedment {f['embed'].text()} {U.length}, "
+                + (f"period {f['period'].text()} s" if f["period"].text().strip() else "static"))
+        return text + (f", strips {self.re.text()}" if self.strips.isChecked() else "") + f". {SS.SOURCE}"
 
 
 # ------------------------------------------------------------------ link properties
@@ -682,7 +929,9 @@ class MatrixDialog(FitsScreen, QtWidgets.QDialog):
         lay.addStretch(1)
         self.message = QtWidgets.QLabel("")
         self.message.setStyleSheet(f"color: {ERROR}")
-        lay.addWidget(self.message)
+        self.said = Said(self.message, 3)
+        self.always_seen = [self.said]
+        lay.addWidget(self.said)
         lay.addWidget(_ok_cancel(self))
         self.matrix = [list(r) for r in M]
 
@@ -695,6 +944,11 @@ class MatrixDialog(FitsScreen, QtWidgets.QDialog):
                         M[i][j] = M[j][i] = self.cells[(i, j)].value()
         except ValueError as exc:
             self.message.setText(str(exc))
+            self.said.refit()
+            bad = [n for n in self.findChildren(Num) if n.isEnabled() and not n.ok()]
+            if bad:
+                bad[0].setFocus(QtCore.Qt.OtherFocusReason)
+                bad[0].selectAll()
             return
         self.matrix = M
         super().accept()
@@ -723,7 +977,9 @@ class CurveDialog(FitsScreen, QtWidgets.QDialog):
         lay.addLayout(row)
         self.message = QtWidgets.QLabel("")
         self.message.setStyleSheet(f"color: {ERROR}")
-        lay.addWidget(self.message)
+        self.said = Said(self.message, 3)
+        self.always_seen = [self.said]
+        lay.addWidget(self.said)
         lay.addWidget(_ok_cancel(self))
         start = dof.points or ([(-0.01, -1.0), (0.0, 0.0), (0.01, 1.0)] if self.both else [(0.01, 1.0), (0.05, 1.2)])
         for d, f in start:
@@ -744,6 +1000,11 @@ class CurveDialog(FitsScreen, QtWidgets.QDialog):
                 raise ValueError("The deformations must increase down the table")
         except ValueError as exc:
             self.message.setText(str(exc))
+            self.said.refit()
+            bad = [n for n in self.findChildren(Num) if n.isEnabled() and not n.ok()]
+            if bad:
+                bad[0].setFocus(QtCore.Qt.OtherFocusReason)
+                bad[0].selectAll()
             return
         self.points = pts
         super().accept()
@@ -989,6 +1250,7 @@ class SoilPicture(QtWidgets.QWidget):
 
 class SoilForm(_Form):
     GROWS = True
+    PICTURE = (150, 140)
 
     COLUMNS = (("name", "Layer", None), ("top", "Top elevation", "length"), (None, "Thickness", "length"),
                ("unit_weight", "Unit weight", "weight_per_volume"), ("shear_modulus", "Shear modulus G", "stress"),
@@ -1036,7 +1298,7 @@ class SoilForm(_Form):
         for n in (self.g_red, self.damp):
             n.textChanged.connect(self.check)
         self.lay.addLayout(f)
-        note = QtWidgets.QLabel("Data of the site: no spring stiffness is worked out from it.")
+        note = QtWidgets.QLabel("Used by Area Springs > From Soil Profile...")
         note.setStyleSheet("color: gray")
         self.lay.addWidget(note)
         self._fill(0)
@@ -1200,6 +1462,99 @@ def summary(kind: str, p, units) -> str:
     return text or "no stiffness"
 
 
+def details(kind: str, p, units, links) -> str:
+    """What is about to be assigned, in groups (rich text, read only): every stiffness with its unit - zeros too -, the
+    links with their axes, and how a one-way spring acts in which cases."""
+    esc = lambda t: html.escape(str(t))  # noqa: E731
+    num = lambda v: f"{v:.6g}"  # noqa: E731
+    rows: List[Tuple[str, str]] = []
+    one, memory = SM.one_way_dofs(SimpleLinks(links), kind, p), False
+    if kind == "point":
+        rows.append(("Translational", ", ".join(f"K{a} {num(v)}" for a, v in zip("XYZ", p.stiffness)) + f" {_unit(units, 'kt')}"))
+        rows.append(("Rotational", ", ".join(f"KR{a} {num(v)}" for a, v in zip("XYZ", p.rotational)) + f" {_unit(units, 'kr')}"))
+        said = [f"{esc(r.link)}: axis 1 {r.axis}, angle {r.angle:g}°" for r in p.links]
+        if said:
+            rows.append(("Links", "<br>".join(said[:6]) + (f"<br>... {len(said)} in all" if len(said) > 6 else "")))
+        names = [r.link for r in p.links]
+    elif p.link is not None:
+        lk = links.get(p.link)
+        rows.append(("Link", esc(p.link) + (f": {esc(summary('link', lk, units))}" if lk is not None else " (not defined)")))
+        names = [p.link]
+    else:
+        ways = [getattr(p, f"nonlinear{i}", "None") for i in (1, 2, 3)]
+        rows.append(("Per length" if kind == "frame" else "Per area", ", ".join(
+            f"K{i + 1} {num(v)}" + (f" ({w.split()[0].lower()} only)" if w != "None" else "")
+            for i, (v, w) in enumerate(zip(p.stiffness, ways))) + f" {_unit(units, 'line' if kind == 'frame' else 'area')}"))
+        if kind == "frame":
+            rows.append(("About axis 1", f"KR1 {num(p.rotational)} {_unit(units, 'line_r')}"))
+        names = []
+    memory = any(d.type in ("Wen", "ElasticPP", "MultiLinear", "Damper") for n in names if n in links for d in links[n].dofs)
+    if one or memory:
+        rows.append(("Linear cases", "both ways, elastic"))
+        rows.append(("Nonlinear cases", " and ".join(t for t, on in (("one way", one), ("yielding / damping law", memory)) if on)))
+    return "<table cellspacing='0' cellpadding='1'>" + "".join(
+        f"<tr><td style='padding-right:8px'><b>{a}</b></td><td>{b}</td></tr>" for a, b in rows) + "</table>"
+
+
+class SimpleLinks:
+    """The link definitions, as :func:`structstudio.model.springs.one_way_dofs` asks a model for them."""
+
+    def __init__(self, links):
+        self.link_properties = links
+
+
+class MovedValuesDialog(FitsScreen, QtWidgets.QDialog):
+    """What became of the spring values the objects of an older file or an import held themselves: the property made of
+    them, or why they stay.  Values as they were given, in the units of the model."""
+
+    WORDS = {"point": "Joints", "frame": "Frames", "area": "Shells"}
+
+    def __init__(self, rows: Sequence[dict], units, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Moved Values")
+        self.resize(760, 360)
+        lay = QtWidgets.QVBoxLayout(self)
+        made = {r["property"] for r in rows if r["property"]}
+        moved = sum(len(r["objects"]) for r in rows if r["property"])
+        left = sum(len(r["objects"]) for r in rows if not r["property"])
+        self.head = QtWidgets.QLabel(f"{len(made)} properties made, {moved} objects moved, {left} left as they were")
+        lay.addWidget(self.head)
+        self.table = t = QtWidgets.QTableWidget(len(rows), 5)
+        t.setHorizontalHeaderLabels(["Property", "Objects", "Names", "Values given", "Note"])
+        t.verticalHeader().setVisible(False)
+        t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        t.setWordWrap(True)
+        for i, r in enumerate(rows):
+            v = r["values"]
+            if r["kind"] == "point":
+                text = (", ".join(f"K{a} {x:.6g}" for a, x in zip("XYZ", v[:3])) + f" {_unit(units, 'kt')}\n"
+                        + ", ".join(f"KR{a} {x:.6g}" for a, x in zip("XYZ", v[3:])) + f" {_unit(units, 'kr')}")
+            elif r["kind"] == "frame":
+                text = ", ".join(f"K{a} {x:.6g}" for a, x in zip("123", v)) + f" {_unit(units, 'line')}"
+            else:
+                text = f"K3 {v[0]:.6g} {_unit(units, 'area')}"
+            note = r["why"] or (f"With the values of {r['was']}" if r["was"] else "")
+            names = ", ".join(r["objects"])
+            for c, x in enumerate((r["property"] or "Not moved", f"{len(r['objects'])} {self.WORDS[r['kind']].lower()}", names, text,
+                                   note)):
+                it = QtWidgets.QTableWidgetItem(x)
+                it.setToolTip(x if len(x) < 2000 else x[:2000] + " ...")
+                if not r["property"] and c == 0:
+                    it.setForeground(QtGui.QColor(WARN))
+                t.setItem(i, c, it)
+        hh = t.horizontalHeader()
+        for c, w in enumerate((90, 80, 160, 210, 180)):
+            t.setColumnWidth(c, w)
+        hh.setStretchLastSection(True)
+        t.resizeRowsToContents()
+        lay.addWidget(t, 1)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        bb.button(QtWidgets.QDialogButtonBox.Close).setAutoDefault(False)
+        lay.addWidget(bb)
+
+
 class SpringListDialog(FitsScreen, QtWidgets.QDialog):
     """Define > Spring Properties > ...: the list of one kind, Add / Copy / Modify / Delete.  ``draft``: opened from another
     of these windows - OK hands the changes to it; without one, OK puts them in the model.  ``use``: with a Use button (the
@@ -1239,12 +1594,17 @@ class SpringListDialog(FitsScreen, QtWidgets.QDialog):
         if kind in WHERE:
             col.addSpacing(10)
             col.addWidget(_button("Link Properties...", self.links))
+        self.moved = [r for r in getattr(doc, "springs_moved", ()) if r["kind"] == kind]
+        if self.moved:
+            col.addWidget(_button("Moved Values...", self.show_moved, "The values the file's objects held themselves: where "
+                                                                      "they are now"))
         col.addStretch(1)
         self.use_btn = None
-        if use:
+        bb = _ok_cancel(self, QtCore.Qt.Vertical)
+        if use:  # (with OK and Cancel: in reach on every screen)
             self.use_btn = _button("OK, Use It", self.use, "Close, and take the property marked")
-            col.addWidget(self.use_btn)
-        col.addWidget(_ok_cancel(self, QtCore.Qt.Vertical))
+            bb.addButton(self.use_btn, QtWidgets.QDialogButtonBox.ActionRole)
+        col.addWidget(bb)
         lay.addLayout(col)
         self._fill(select)
 
@@ -1358,6 +1718,9 @@ class SpringListDialog(FitsScreen, QtWidgets.QDialog):
         if SpringListDialog(None, "link", self, draft=self.draft).exec() == QtWidgets.QDialog.Accepted:
             self._fill(self.current())
 
+    def show_moved(self):
+        MovedValuesDialog(self.moved, self.draft.units, self).exec()
+
     def use(self):
         self.used = self.current()
         self.accept()
@@ -1375,4 +1738,4 @@ class SpringListDialog(FitsScreen, QtWidgets.QDialog):
         super().accept()
 
 
-__all__ = ["Draft", "SpringListDialog", "FORMS", "AxesPicture", "new_property", "summary", "color_of", "TABLES"]
+__all__ = ["Draft", "SpringListDialog", "FORMS", "AxesPicture", "new_property", "summary", "details", "MovedValuesDialog", "color_of", "TABLES"]

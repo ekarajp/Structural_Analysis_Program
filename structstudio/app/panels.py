@@ -1243,7 +1243,9 @@ class ResultsPanel(QtWidgets.QWidget):
         self.model_rows = _RowsModel(self)
         self.table.setModel(self.model_rows)
         self.table.verticalHeader().setDefaultSectionSize(20)
+        self._make_spring_bar(layout)
         layout.addWidget(self.table, 1)
+        self.table.selectionModel().currentRowChanged.connect(lambda now, _was: self._row_marked(now.row()))
         self._dirty = False
         self.case_box.currentTextChanged.connect(lambda _: self.refresh())
         self.table_box.currentTextChanged.connect(lambda _: self.refresh())
@@ -1283,9 +1285,11 @@ class ResultsPanel(QtWidgets.QWidget):
             self._dirty = True
             return
         self._dirty = False
+        self._all_rows = []
         res = self.doc.results
         case = self.case_box.currentText()
         self.partial_note.show_for(res, case or ())
+        self.spring_bar.setVisible(res is not None and bool(case) and self.table_box.currentText() in self.SPRING_TABLES)
         if res is None or not case:
             return
         kind = self.table_box.currentText()
@@ -1305,6 +1309,10 @@ class ResultsPanel(QtWidgets.QWidget):
         except Exception as exc:
             rows = [{"error": str(exc)}]
         rows = table_in_display_units(self.doc.model, kind, rows)
+        if kind in self.SPRING_TABLES:
+            self._all_rows = rows
+            rows = self._spring_rows(rows)
+            self._say_springs(res, case)
         self._rows = rows
         if not rows:
             return
@@ -1312,6 +1320,141 @@ class ResultsPanel(QtWidgets.QWidget):
         self.model_rows.places = table_places(self.doc.model, kind)
         self.model_rows.set_rows(rows)
         self._fit_columns()
+
+    # ---- springs: which rows, all of them together, the object of a row (24 Dec 2026, P2-04)
+    SPRING_TABLES = ("Spring forces", "Spring totals")
+    STATES = (("All states", None), ("Open", "open"), ("In contact", "in contact"), ("Wrong way (linear)", "linear case"))
+    object_marked = QtCore.Signal(str, str, str)  # (Point / Line / Area ..., object, joint) of the row clicked
+
+    def _make_spring_bar(self, layout):
+        self.spring_bar = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(self.spring_bar)
+        v.setContentsMargins(0, 0, 0, 0)
+        row = QtWidgets.QHBoxLayout()
+        self.prop_box, self.state_box = QtWidgets.QComboBox(), QtWidgets.QComboBox()
+        self.prop_box.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.prop_box.setMinimumContentsLength(12)
+        self.prop_box.setAccessibleName("Property filter")
+        self.state_box.setAccessibleName("State filter")
+        for text, key in self.STATES:
+            self.state_box.addItem(text, key)
+        self.shown_rows = QtWidgets.QLabel("")
+        for w in (QtWidgets.QLabel("Property"), self.prop_box, QtWidgets.QLabel("State"), self.state_box, self.shown_rows):
+            row.addWidget(w)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.spring_text = QtWidgets.QLabel("")
+        self.spring_text.setWordWrap(True)
+        self.spring_text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        v.addWidget(self.spring_text)
+        layout.addWidget(self.spring_bar)
+        self.spring_bar.setVisible(False)
+        self._all_rows, self._marking = [], False
+        self.prop_box.currentIndexChanged.connect(lambda _=0: self._filter_again())
+        self.state_box.currentIndexChanged.connect(lambda _=0: self._filter_again())
+
+    def _spring_rows(self, rows):
+        """The rows the two filters leave.  Spring totals has the open joints counted, no state of its own."""
+        if not rows or "error" in rows[0]:
+            return rows
+        names = list(dict.fromkeys(n for r in rows for n in str(r["Property"]).split(", ")))
+        want = self.prop_box.currentData() if self.prop_box.currentIndex() > 0 else None
+        self.prop_box.blockSignals(True)
+        self.prop_box.clear()
+        self.prop_box.addItem("All", None)
+        for n in names:
+            self.prop_box.addItem(n, n)
+        self.prop_box.setCurrentIndex(max(0, self.prop_box.findData(want)) if want else 0)
+        self.prop_box.blockSignals(False)
+        want = self.prop_box.currentData()
+        states = "State" in rows[0]
+        self.state_box.setEnabled(states)
+        state = self.state_box.currentData() if states else None
+        out = [r for r in rows if (want is None or want in str(r["Property"]).split(", "))
+               and (state is None or state in str(r["State"]).lower())]
+        self.shown_rows.setText(f"{len(out)} of {len(rows)} rows" if len(out) != len(rows) else "")
+        return out
+
+    def _filter_again(self):
+        if not self._all_rows:
+            return
+        self._rows = self._spring_rows(self._all_rows)
+        self.export_btn.setEnabled(bool(self._rows))
+        self.model_rows.set_rows(self._rows)
+
+    def spring_filter(self) -> str:
+        """The filter in use, in words ("" none): said in what is exported."""
+        if self.table_box.currentText() not in self.SPRING_TABLES:
+            return ""
+        t = [f"Property {self.prop_box.currentText()}"] if self.prop_box.currentIndex() > 0 else []
+        return ", ".join(t + ([f"State {self.state_box.currentText()}"] if self.state_box.isEnabled()
+                              and self.state_box.currentData() else []))
+
+    def _say_springs(self, res, case):
+        """All springs of the case together, whatever is filtered."""
+        try:
+            s = res.spring_summary(case)
+        except Exception as exc:  # (the table says it too)
+            self.spring_text.setText(str(exc))
+            return
+        if not s:
+            self.spring_text.setText("")
+            return
+        from ..display_units import DisplayUnits
+        from .scene import fmt_value
+        du = DisplayUnits.of(self.doc.model)
+        kf, km, kl = du.factor("force"), du.factor("moment"), du.factor("coordinates")
+        uf, um, ul = du.label("force"), du.label("moment"), du.label("coordinates")
+        lines = []
+        if s["total"] is not None:
+            top = max(abs(v) for v in s["total"]) or 1.0
+            v = [0.0 if abs(x) < 1e-9 * top else x for x in s["total"]]
+            lines.append("All springs: " + ", ".join(f"{n} {fmt_value(x * kf)}" for n, x in zip(("FX", "FY", "FZ"), v)) + f" {uf};  "
+                         + ", ".join(f"{n} {fmt_value(x * km)}" for n, x in zip(("MX", "MY", "MZ"), v[3:]))
+                         + f" {um} about the origin (0, 0, 0)")
+        else:
+            lines.append(s["why"])
+        if s["springs"]:
+            text = f"One-way joints {s['springs']}: in contact {s['contact']}, open {s['open']}"
+            if s["linear"]:
+                text = f"One-way joints {s['springs']}: loaded the wrong way {s['wrong']}. A linear case takes them both ways; use a " \
+                       "nonlinear case where any is"
+                if not s["wrong"]:
+                    text = f"One-way joints {s['springs']}: all in contact, the linear result holds for them"
+            lines.append(text)
+        items = {"Pressure": "area_load", "Line force": "line_load", "Force": "force"}
+        for col, (hi, a, lo, b) in s["extremes"].items():
+            k, u = du.factor(items[col]), du.label(items[col])
+            at = lambda r: (f"{r['Object']} at " if r["Object"] != r["Joint"] else "") + (  # noqa: E731
+                f"{r['Joint']} ({', '.join(fmt_value(r[c] * kl) for c in 'XYZ')} {ul})" + (f" {r['Component']}" if "Component" in r else ""))
+            lines.append(f"{col}: max {fmt_value(hi * k)} {u}, {at(a)};  min {fmt_value(lo * k)} {u}, {at(b)}")
+        self.spring_text.setText("\n".join(lines))
+
+    def _row_marked(self, r: int):
+        """A row clicked: its object is marked in the model."""
+        if self._marking or not isinstance(self._rows, list) or not 0 <= r < len(self._rows) or \
+                self.table_box.currentText() not in self.SPRING_TABLES or "Object" not in self._rows[r]:
+            return
+        row = self._rows[r]
+        self.object_marked.emit(str(row["Type"]), str(row["Object"]), str(row.get("Joint", "")))
+
+    def mark_object(self, table: str, name: str):
+        """An object picked in the model: its first row, when a spring table is shown."""
+        if self._marking or not self.isVisible() or self.table_box.currentText() not in self.SPRING_TABLES:
+            return
+        types = {"points": ("Point",), "frames": ("Line",), "areas": ("Area",)}[table]
+        now = self.table.currentIndex().row()
+        if 0 <= now < len(self._rows) and self._rows[now].get("Type") in types and self._rows[now].get("Object") == name:
+            return  # (the row it was marked from)
+        for i, row in enumerate(self._rows):
+            if row.get("Type") in types and row.get("Object") == name:
+                self._marking = True
+                try:
+                    self.table.selectRow(i)
+                    self.table.scrollTo(self.model_rows.index(i, 0))
+                finally:
+                    self._marking = False
+                return
 
     BIG_TABLE = 1000
 
@@ -1354,9 +1497,10 @@ class ResultsPanel(QtWidgets.QWidget):
         case, the units, the signs and what the results are of (P-N)."""
         from ..provenance import provenance
         status = self.doc.results_status()[0] if hasattr(self.doc, "results_status") else ""
+        kept = self.spring_filter()
         return provenance(self.doc.model, self.doc.results, path=getattr(self.doc, "path", None),
-                          table=self.table_box.currentText().split(" (")[0], case=self.case_box.currentText(),
-                          status=status)
+                          table=self.table_box.currentText().split(" (")[0] + (f" (filtered: {kept})" if kept else ""),
+                          case=self.case_box.currentText(), status=status)
 
 
 class UnitsTable:

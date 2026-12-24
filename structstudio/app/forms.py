@@ -84,6 +84,8 @@ class UnitSpin(QtWidgets.QDoubleSpinBox):
 
 
 class FormDialog(QtWidgets.QDialog):
+    size_changed = QtCore.Signal()  # (what it says of a choice became longer or shorter)
+
     def __init__(self, title: str, fields: Sequence[tuple], parent=None, note: Optional[str] = None,
                  apply_button: bool = False):
         super().__init__(parent)
@@ -162,9 +164,10 @@ class FormDialog(QtWidgets.QDialog):
                     if opts.get("says"):  # (function of the choice: what it is, under the field)
                         what = QtWidgets.QLabel("")
                         what.setWordWrap(True)
-                        what.setStyleSheet("color: gray")
+                        what.setTextFormat(QtCore.Qt.RichText)  # (read only, in the window's own text colour)
+                        what.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
                         what.setObjectName(f"says_{key}")
-                        w.currentTextChanged.connect(lambda t, lb=what, fn=opts["says"]: lb.setText(fn(t)))
+                        w.currentTextChanged.connect(lambda t, lb=what, fn=opts["says"]: (lb.setText(fn(t)), self.size_changed.emit()))
                         what.setText(opts["says"](w.currentText()))
                         form.addRow("", what)
                 else:

@@ -2126,9 +2126,9 @@ class MenuCommandsMixin:
                 combo.setCurrentIndex(0)
 
         def says(name: str) -> str:
-            from .spring_dialogs import summary
+            from .spring_dialogs import details
             p = getattr(self.doc.model, table).get(name)
-            return summary(kind, p, self.doc.model.units) if p is not None else ""
+            return details(kind, p, self.doc.model.units, self.doc.model.link_properties) if p is not None else ""
         return ("prop", "Property", obj.spring_property or self.NO_SPRING,
                 {"choices": [self.NO_SPRING] + list(getattr(self.doc.model, table)), "button": ("Define...", define), "says": says})
 

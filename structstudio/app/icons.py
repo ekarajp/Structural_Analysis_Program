@@ -833,6 +833,64 @@ def _draw(name: str, p: QtGui.QPainter):
         for xx in (0.3, 0.65):
             p.drawPolygon(QtGui.QPolygonF([ob(xx, 0.15, 0.9), ob(xx, 0.85, 0.9), ob(xx, 0.85, 0.1),
                                            ob(xx, 0.15, 0.1)]))
+    elif name in ("spring_point", "spring_line", "spring_area", "spring_link", "soil_profile"):  # (24 Dec 2026)
+        green, violet = QtGui.QColor(44, 160, 44), QtGui.QColor(148, 103, 189)
+
+        def coil(x, y0, y1, w, color, width):  # (a spring from y0 down to y1)
+            h = y1 - y0
+            pts = [q(x, y0), q(x, y0 + 0.14 * h)]
+            pts += [q(x + (w if k % 2 == 0 else -w), y0 + h * (0.22 + 0.14 * k)) for k in range(5)]
+            p.setPen(_pen(color, width))
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawPolyline(QtGui.QPolygonF(pts + [q(x, y0 + 0.88 * h), q(x, y1)]))
+
+        def earth(x0, x1, y):
+            p.setPen(_pen(INK, 1.6))
+            p.drawLine(q(x0, y), q(x1, y))
+            p.setPen(_pen(INK, 1.0))
+            n = max(2, round((x1 - x0) / 4.5))
+            for k in range(n):
+                x = x0 + (x1 - x0) * (k + 0.8) / n
+                p.drawLine(q(x, y), q(x - 2.6, y + 3))
+        if name == "spring_point":  # a joint on a spring
+            coil(16, 7, 25, 5.5, green, 2.0)
+            earth(8, 24, 25.5)
+            _dot(p, 16, 6, COLUMN, 3.4)
+        elif name == "spring_line":  # a beam on springs
+            for x in (7, 16, 25):
+                coil(x, 8, 25, 2.8, ACCENT.darker(125), 1.5)
+            earth(3, 29, 25.5)
+            p.setPen(_pen(BEAM, 3.6))
+            p.drawLine(q(3, 7), q(29, 7))
+        elif name == "spring_area":  # a slab on springs
+            for x in (7, 14.5, 22):
+                coil(x, 13, 27, 2.6, violet, 1.5)
+            p.setPen(_pen(INK, 1.0))
+            p.setBrush(SLAB)
+            p.drawPolygon(QtGui.QPolygonF([q(2, 13), q(24, 13), q(30, 4), q(8, 4)]))
+            earth(3, 27, 27)
+        elif name == "spring_link":  # a spring and a dashpot side by side between two plates
+            p.setPen(_pen(INK, 2.4))
+            p.drawLine(q(5, 5), q(27, 5))
+            p.drawLine(q(5, 27), q(27, 27))
+            coil(10.5, 5, 27, 3.8, green, 1.8)
+            p.setPen(_pen(RED, 1.8))
+            p.drawLine(q(22, 5), q(22, 14))
+            p.drawLine(q(19.2, 14), q(24.8, 14))
+            p.drawPolyline(QtGui.QPolygonF([q(17.5, 11), q(17.5, 20), q(26.5, 20), q(26.5, 11)]))
+            p.drawLine(q(22, 20), q(22, 27))
+        else:  # layers of soil
+            for k, c in enumerate(("#c9a26b", "#a9b18f", "#8f7a66")):
+                p.setPen(_pen(INK, 1.0))
+                p.setBrush(QtGui.QColor(c))
+                p.drawRect(QtCore.QRectF(5, 5 + 7.6 * k, 22, 7.6))
+            p.setPen(_pen(green, 1.8))
+            for x in (9, 14, 19, 24):
+                p.drawLine(q(x, 4.6), q(x - 1.2, 1.8))
+            for x, y in ((9, 9), (15, 10), (22, 8.6)):
+                _dot(p, x, y, INK, 0.8)
+            for x, y in ((9, 24), (15, 25.5), (22, 23.5)):
+                _dot(p, x, y, INK, 1.5)
     elif name == "frame_forces":  # a moment diagram on a beam
         p.setPen(_pen(BEAM, 2.6))
         p.drawLine(q(3, 12), q(29, 12))
@@ -882,4 +940,4 @@ ICON_NAMES = ("joint_load", "frame_load", "area_load", "select", "select_window"
               "deck_sections",
               "load_patterns", "load_cases", "combos", "undeformed", "deformed", "reactions", "frame_forces",
               "lock", "unlock", "check_mesh", "check_model", "view_limits", "rebar_beam", "rebar_column",
-              "rebar_labels", "rebar_3d")
+              "rebar_labels", "rebar_3d", "spring_point", "spring_line", "spring_area", "spring_link", "soil_profile")
