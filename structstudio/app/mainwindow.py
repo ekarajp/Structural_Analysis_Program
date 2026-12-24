@@ -291,6 +291,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         """A model window's right clicks and drawn panels come to the program.  (24 Dec 2026: only the four windows made
         at the start were joined - windows 5 to 9 had no right-click menus.)"""
         vp.object_info_requested.connect(self.show_object_info)
+        vp.hinge_requested.connect(self.follow_hinge)
         vp.background_menu_requested.connect(self.show_background_menu)
         vp.panel_requested.connect(self.add_panel_load)
         vp.intercept_right_click = self._pending_right_click
@@ -1312,6 +1313,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.state.set_display(display_case=case,
                                display_hinges=scene.DISPLAY.get("hinges", "performance"),
                                display_step=(scene.DISPLAY.get("nl_step") or {}).get(case),
+                               display_pick=scene.DISPLAY.get("hinge_pick"),
                                display_mode=mode if mode > 0 else None,
                                display_diagram=None if d == "None" else d,
                                display_frame_color=self._frame_color(),

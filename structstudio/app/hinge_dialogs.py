@@ -7868,7 +7868,13 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         self.same.setToolTip("Show this case and step, and these colours, in the model window")
         self.same.setChecked(on_view is not None)
         self.same.setVisible(on_view is not None)
-        for w in (QtWidgets.QLabel("Frame"), self.frame_f, QtWidgets.QLabel("Hinge"), self.hinge_f, self.only):
+        # (24 Dec 2026, Codex P2-01) by what it yields in, its property, and what it came to
+        self.type_f, self.prop_f, self.level_f = (QtWidgets.QComboBox() for _ in range(3))
+        self.type_f.setToolTip("The hinges of one type")
+        self.prop_f.setToolTip("The hinges of one property")
+        self.level_f.setToolTip("The hinges at one State or Status, by the colours picked")
+        for w in (QtWidgets.QLabel("Frame"), self.frame_f, QtWidgets.QLabel("Hinge"), self.hinge_f, self.type_f, self.prop_f,
+                  self.level_f, self.only):
             row2.addWidget(w)
         row2.addStretch(1)
         for w in (QtWidgets.QLabel("Colours"), self.colours, self.same):
@@ -7926,7 +7932,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         self.cur = None  # the hinge followed: _hinge_key
         self._hist: Dict[tuple, list] = {}
         self._hist_of = None
-        chain = [self.case, self.step, self.scope, self.frame_f, self.hinge_f, self.only, self.colours, self.same,
+        chain = [self.case, self.step, self.scope, self.frame_f, self.hinge_f, self.type_f, self.prop_f, self.level_f, self.only, self.colours, self.same,
                  self.table, self.detail, self.check_btn, self.export_btn, self.fibers_btn, bb.button(QtWidgets.QDialogButtonBox.Close)]
         for a, b in zip(chain, chain[1:]):
             QtWidgets.QWidget.setTabOrder(a, b)
@@ -7937,6 +7943,8 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         self.only.toggled.connect(self._show)
         self.frame_f.currentIndexChanged.connect(self._frame_changed)
         self.hinge_f.currentIndexChanged.connect(self._show)
+        for w in (self.type_f, self.prop_f, self.level_f):
+            w.currentIndexChanged.connect(self._show)
         self.colours.currentIndexChanged.connect(self._colours_changed)
         self.same.toggled.connect(lambda on: on and self._to_view())
         self._case()
@@ -7990,7 +7998,66 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         k = self.frame_f.findData(cur) if cur else 0
         self.frame_f.setCurrentIndex(max(k, 0))
         self.frame_f.blockSignals(False)
+        for w, what, items in ((self.type_f, "type", [(type_words(d), d) for d in sorted({r["DOF"] for r in rows})]),
+                               (self.prop_f, "propert", [(h, h) for h in sorted({r["Hinge"] for r in rows})])):
+            cur = w.currentData()
+            w.blockSignals(True)
+            w.clear()
+            w.addItem("All types" if what == "type" else "All properties", "")
+            for t, d in items:
+                w.addItem(t, d)
+            w.setCurrentIndex(max(w.findData(cur) if cur else 0, 0))
+            w.blockSignals(False)
+            w.setVisible(len(items) > 1)
+        self._levels()
         self._hinges(rows)
+
+    def _levels(self):
+        """The states or ranges to filter by, of the colours picked."""
+        from . import hinge_colours as HC
+        cur, w = self.level_f.currentData(), self.level_f
+        by = self.colours.currentData()
+        w.blockSignals(True)
+        w.clear()
+        w.addItem("Any state" if by == "state" else "Any status", None)
+        for v in (["A to B"] if by == "state" else []) + [v for _l, v, _c in HC.SCHEMES[by] if v]:
+            w.addItem(v, v)
+        w.setCurrentIndex(max(w.findData(cur) if cur else 0, 0))
+        w.blockSignals(False)
+
+    def follow(self, row):
+        """The hinge of a result row (a dot clicked in the model window): its row here, its curve and values; filters that hide
+        it taken off."""
+        key = _hinge_key(row)
+        if self._row_of(key, self.step.value()) < 0:
+            for w in (self.frame_f, self.hinge_f, self.type_f, self.prop_f, self.level_f):
+                w.blockSignals(True)
+                w.setCurrentIndex(0)
+                w.blockSignals(False)
+            self.only.blockSignals(True)
+            self.only.setChecked(False)
+            self.only.blockSignals(False)
+            self._hinges()
+            self._show()
+        self.cur = key
+        self._select()
+        self._pick_in_view()
+        self._plot()
+
+    def _pick_in_view(self):
+        """The hinge followed, marked in the model window."""
+        from . import scene as _sc
+        r = next((r for r in self.rows if self.cur is not None and _hinge_key(r)[:len(self.cur)] == self.cur), None)
+        new = (r["Frame"], r.get("Name", "")) if r is not None and self.on_view is not None else None
+        if _sc.DISPLAY.get("hinge_pick") != new:
+            _sc.DISPLAY["hinge_pick"] = new
+            self._to_view()
+
+    def hideEvent(self, ev):
+        from . import scene as _sc
+        if _sc.DISPLAY.pop("hinge_pick", None):  # (its mark goes with the window)
+            self._to_view()
+        super().hideEvent(ev)
 
     def _hinges(self, rows=None):
         rows = rows if rows is not None else self.doc.results.hinge_results(self.case.currentText(),
@@ -8064,9 +8131,11 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
             self._show_walls(self.case.currentText())
             self._head()
             self._to_view()
+        self._pick_in_view()
         self._plot()
 
     def _colours_changed(self, *_):
+        self._levels()
         self._show()
         self._to_view()
 
@@ -8086,7 +8155,10 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
 
     def _filtered(self, rows):
         fr, hn = self.frame_f.currentData(), self.hinge_f.currentData()
-        return [r for r in rows if (not fr or r["Frame"] == fr) and (not hn or (r.get("Name") or r["Hinge"]) == hn)]
+        ty, pr, lv = self.type_f.currentData(), self.prop_f.currentData(), self.level_f.currentData()
+        col = "State" if self.colours.currentData() == "state" else "Performance"
+        return [r for r in rows if (not fr or r["Frame"] == fr) and (not hn or (r.get("Name") or r["Hinge"]) == hn)
+                and (not ty or r["DOF"] == ty) and (not pr or r["Hinge"] == pr) and (not lv or (r.get(col) or "") == lv)]
 
     def _units(self, dof):
         """(deformation unit, force unit, force factor) of a hinge DOF in the display units."""
@@ -8241,6 +8313,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         elif not rows:
             self.cur = None
         self._select()
+        self._pick_in_view()
         self._plot()
 
     def _where_text(self) -> str:

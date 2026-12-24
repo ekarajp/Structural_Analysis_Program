@@ -1808,6 +1808,21 @@ class MenuCommandsMixin:
         d.setAttribute(QtCore.Qt.WA_DeleteOnClose, False)
         d.show()
 
+    def follow_hinge(self, row, open_it: bool = False):
+        """A hinge picked in a model window: its row, curve and values in Hinge Results - opened when asked to."""
+        d = getattr(self, "_hinge_results_window", None)
+        if d is None or not d.isVisible():
+            if not open_it:
+                return
+            case = self.case_box.currentText()
+            self.display_hinge_results()
+            d = getattr(self, "_hinge_results_window", None)
+            if d is None:
+                return
+            if d.case.findText(case) >= 0:
+                d.case.setCurrentText(case)
+        d.follow(row)
+
     def assign_deck_layout(self):
         """Assign > Slab > Deck / Precast Layout (2026-12-16, owner's ask): the direction the panels
         of the selected deck / precast floors span and how they are arranged; a beam selected with

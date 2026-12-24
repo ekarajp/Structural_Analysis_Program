@@ -1,6 +1,7 @@
 """23 Dec 2026 (Codex's retest, P1-02): the hinge colours, the legend and a pushover's step in the model window itself.  Changed
 alone - same case, same step - nothing was drawn again: a hinge over CP kept the look of the other scheme, or was not there."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -75,13 +76,13 @@ def win(app, tmp_path, results):
     def make(kind):
         r = results(kind)
         w = MainWindow(Document(r.model), QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat))
+        made.append(w)  # (its windows finalized whatever fails after this)
         w.resize(1500, 950)
         w.show()
         w.doc.set_results(r)
         w.views.show_windows(2)
         w.views.set_active(next(v for v in w.views.visible_viewports() if v.config.kind == "3d"))
         app.processEvents()
-        made.append(w)
         return w
     yield make
     for w in made:
@@ -124,8 +125,11 @@ def _told(r, case, scheme, step):
 def _legend(lines):
     out = {}
     for ln in lines[1:]:
-        k = ln.split("   ")
-        out[k[0]] = int(k[1].split()[0])
+        k = re.match(r"(\S.*?)   (\d+)(  \(|$)", ln)
+        if k is None:  # (24 Dec 2026, Codex P2-03: words on several hinges at a place, no label of the scheme)
+            assert re.fullmatch(r"\d+ yielded hinges at \d+ places?: one dot per place, the most severe", ln), ln
+            continue
+        out[k[1]] = int(k[2])
     return out
 
 

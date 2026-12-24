@@ -50,6 +50,7 @@ class ViewState(QtCore.QObject):
         # last) belong to what a window shows, as its case does: changing them alone redraws it, and it alone
         self.display_hinges: str = "performance"
         self.display_step: Optional[int] = None
+        self.display_pick: Optional[tuple] = None  # (frame, hinge) picked in Hinge Results: marked
         self.deformed = False
         self.display_frame_color: Optional[str] = None  # colour members by P..M3 / Stress ratio
         self.show_mesh = False  # Display > Show Analysis Mesh
@@ -579,7 +580,7 @@ class ViewState(QtCore.QObject):
     # those of the active window, the toolbar's
     WINDOW_DISPLAY = ("display_case", "display_mode", "display_diagram", "display_frame_color", "deformed",
                       "show_reactions", "load_pattern", "load_kinds", "load_factors", "load_title",
-                      "display_hinges", "display_step")
+                      "display_hinges", "display_step", "display_pick")
 
     def window_display(self) -> dict:
         """The current (active window's) result / load display, as a dict."""

@@ -327,6 +327,7 @@ class ModelViewport(QtWidgets.QWidget):
     view_changed = QtCore.Signal(object)       # kind / story / grid line changed
     display_requested = QtCore.Signal(object)  # the window's "Display" button
     object_info_requested = QtCore.Signal(str, str)  # right click on an object: (kind, name)
+    hinge_requested = QtCore.Signal(object, bool)  # a hinge of the results drawn: (its row, open Hinge Results)
     panel_requested = QtCore.Signal(object)  # a load panel polygon was drawn: list of xyz
     background_menu_requested = QtCore.Signal(object, int, int)  # right click on the background
 
@@ -2828,6 +2829,43 @@ class ModelViewport(QtWidgets.QWidget):
                 return  # a length being typed in another window stays there (Enter / Esc ends it)
         w.setFocus(QtCore.Qt.OtherFocusReason)
 
+    # ---- (24 Dec 2026, Codex P2-01) the hinges of the results under the pointer
+    HINGE_PIXELS = 11
+
+    def hinges_at(self, x: float, y: float) -> list:
+        """The rows of every hinge at the dot nearest display (x, y), [] off them."""
+        best, rows = self.HINGE_PIXELS * (self.vtk_widget.devicePixelRatioF() or 1.0), []
+        for xyz, here in getattr(self, "_hinge_places", ()):
+            u, v = self._display(xyz)
+            d = math.hypot(u - x, v - y)
+            if d <= best:
+                best, rows = d, here
+        return rows
+
+    def hinge_tip(self, x: float, y: float) -> str:
+        """What the pointer tells of the hinges there: one line each."""
+        rows = self.hinges_at(x, y)
+        if not rows:
+            return ""
+        n = len(rows)
+        return (f"{n} hinges here, the most severe drawn\n" if n > 1 else "") + "\n".join(
+            scene.hinge_words(self.doc.model, r) for r in rows[:12]) + (f"\n+{n - 12} more" if n > 12 else "")
+
+    def hinge_menu(self, rows, x: int, y: int):
+        """Right click on a hinge of the results: each of the hinges there in Hinge Results; its member's own menu."""
+        menu = QtWidgets.QMenu(self.window())
+        menu.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        go = {menu.addAction("Hinge Results: " + scene.hinge_words(self.doc.model, r)): r for r in rows[:12]}
+        menu.addSeparator()
+        fr = rows[0]["Frame"]
+        own = menu.addAction(f"Frame {fr}...")
+        r = self.vtk_widget.devicePixelRatioF() or 1.0
+        a = menu.exec(self.vtk_widget.mapToGlobal(QtCore.QPoint(int(x / r), int(self.vtk_widget.height() - y / r))))
+        if a is own:
+            self.object_menu("frame", fr, x, y)
+        elif a in go:
+            self.hinge_requested.emit(go[a], True)
+
     def hits_under(self, x: int, y: int) -> list:
         """Every object under display (x, y): the one a click picks first, then the
         others (the order Tab goes through)."""
@@ -2961,6 +2999,7 @@ class ModelViewport(QtWidgets.QWidget):
         for a in self._overlay_actors:
             self.renderer.RemoveActor(a)
         self._overlay_actors = []
+        self._hinge_places = []
         self._dirty.discard("overlays")
         st = self.state
         rd = self._result_display()
@@ -3002,8 +3041,9 @@ class ModelViewport(QtWidgets.QWidget):
                         actors = [a for a in actors if not isinstance(a, vtk.vtkScalarBarActor)]
                     self._overlay_actors += actors
                     if rd.display_mode is None:  # hinges of a nonlinear case, coloured by state (as ETABS)
-                        self._overlay_actors += scene.build_hinge_state_actors(self.doc.model, res, rd.display_case,
-                                                                               _, frames=fr)
+                        dots = scene.build_hinge_state_actors(self.doc.model, res, rd.display_case, _, frames=fr)
+                        self._hinge_places = getattr(dots[0], "hinge_places", []) if dots else []
+                        self._overlay_actors += dots
                 if rd.display_diagram and rd.display_mode is None:
                     if rd.display_diagram in SHELL_COMPONENTS:
                         actors, _ = scene.build_contour_actors(self.doc.model, res, rd.display_case,
@@ -4019,6 +4059,8 @@ class ModelViewport(QtWidgets.QWidget):
             self._drag_nav(x, y)
             return
         self._last_xy = (x, y)
+        if getattr(self, "_hinge_places", None) and self._press is None:
+            self.vtk_widget.setToolTip(self.hinge_tip(x, y))
         self._focus_on_hover()
         cyc = getattr(self, "_cycle", None)
         if cyc is not None and (abs(cyc["xy"][0] - x) > self.CYCLE_PIXELS or abs(cyc["xy"][1] - y) > self.CYCLE_PIXELS):
@@ -4129,6 +4171,12 @@ class ModelViewport(QtWidgets.QWidget):
                 # right click on an object: its menu (Information first, ETABS), with
                 # "Select Other" listing the objects under it (Inventor); on the background
                 # the window context menu.  (Shift + right click is the snap menu only.)
+                rows = self.hinges_at(x, y)
+                if rows:
+                    self._right_press = None
+                    self.end_cycle()
+                    self.hinge_menu(rows, x, y)
+                    return
                 hits = self.cycled_hit(x, y)
                 hits = self.hits_under(x, y) if hits is None else \
                     [hits] + [h for h in self.hits_under(x, y) if h != hits]
@@ -4689,6 +4737,12 @@ class ModelViewport(QtWidgets.QWidget):
         return out
 
     def _click_select(self, x: int, y: int, add: bool):
+        rows = self.hinges_at(x, y)
+        if rows:  # (Hinge Results, when open, goes to it; the member is selected as before)
+            self.hinge_requested.emit(rows[0], False)
+        self._select_clicked(x, y, add)
+
+    def _select_clicked(self, x: int, y: int, add: bool):
         hit = self.cycled_hit(x, y) or self.pick(x, y)
         self.end_cycle()
         st = self.state

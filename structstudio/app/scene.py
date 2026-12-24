@@ -3524,14 +3524,15 @@ def view_step(rd) -> Optional[int]:
 @contextlib.contextmanager
 def hinge_view(rd):
     """What is drawn inside is drawn with the window's own hinge colours and step."""
-    was = DISPLAY.get("hinges"), DISPLAY.get("nl_step")
+    was = DISPLAY.get("hinges"), DISPLAY.get("nl_step"), DISPLAY.get("hinge_pick")
     case, step = getattr(rd, "display_case", None), view_step(rd)
     DISPLAY["hinges"] = getattr(rd, "display_hinges", None) or "performance"
     DISPLAY["nl_step"] = {case: step} if case and step is not None else {}
+    DISPLAY["hinge_pick"] = getattr(rd, "display_pick", None)
     try:
         yield
     finally:
-        DISPLAY["hinges"], DISPLAY["nl_step"] = was
+        DISPLAY["hinges"], DISPLAY["nl_step"], DISPLAY["hinge_pick"] = was
 
 
 def shown_step(results, case: str) -> Optional[int]:
@@ -3558,6 +3559,12 @@ def hinge_marks(model: Model, results, case: str, scale: float, frames: Optional
     """[(label, xyz, row)] of the yielded hinges of a nonlinear case on its deformed shape (the
     shape's scale; the hinge at its place); and the rows of all
     the hinges counted (for the legend)."""
+    every, shown = hinge_all(model, results, case, scale, frames, scheme)
+    return [x for x in every if x[0] is not None], shown
+
+
+def hinge_all(model: Model, results, case: str, scale: float, frames: Optional[set] = None, scheme: Optional[str] = None):
+    """``hinge_marks`` with the elastic hinges too (label None)."""
     st = shown_step(results, case)
     try:
         rows = results.hinge_results(case, st if st is not None else -1)
@@ -3577,8 +3584,6 @@ def hinge_marks(model: Model, results, case: str, scale: float, frames: Optional
             continue
         shown.append(r)
         cat = hinge_category(r.get("State"), r.get("Performance"), scheme)
-        if cat is None:
-            continue
         el = am.frames[r["Element"]]
         # (21 Dec 2026, owner: hinges of the members meeting at a joint are each the member's own -
         # the column below's under the beam, the beam's beside the joint - so each dot is drawn a
@@ -3605,12 +3610,65 @@ def _legend_text(text: str, rgb, x: float, y: float, bold=True, size=13) -> vtk.
     tp.SetFontSize(size)
     tp.SetBold(bool(bold))
     tp.SetVerticalJustificationToTop()
-    # readable over the grid, light enough that a dot under it still shows
+    # (24 Dec 2026, Codex P2-01: over the model itself, a member through the words - before, 0.3)
     tp.SetBackgroundColor(*COLORS.get("background_top", (1.0, 1.0, 1.0)))
-    tp.SetBackgroundOpacity(0.3)
+    tp.SetBackgroundOpacity(0.85)
     txt.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
     txt.SetPosition(x, y)
     return txt
+
+
+HALO = (0.93, 0.42, 0.0)
+MANY_PLACES = 60  # (labels "x 2" on more dots than this hide the frame)
+
+
+def _halo(xyz) -> vtk.vtkActor:
+    poly = vtk.vtkPolyData()
+    poly.SetPoints(_points(np.asarray([xyz], float)))
+    v = vtk.vtkCellArray()
+    v.InsertNextCell(1)
+    v.InsertCellPoint(0)
+    poly.SetVerts(v)
+    mp = vtk.vtkPolyDataMapper()
+    mp.SetInputData(poly)
+    act = vtk.vtkActor()
+    act.SetMapper(mp)
+    pr = act.GetProperty()
+    pr.SetColor(*HALO)
+    pr.SetPointSize(24)
+    pr.RenderPointsAsSpheresOn()
+    pr.SetLighting(False)
+    pr.SetOpacity(0.4)
+    return act
+
+
+def _beside(text: str, xyz, rgb, below: bool = False) -> vtk.vtkProp:
+    """Words beside a point of the model, facing the viewer, of one size at any zoom."""
+    a = vtk.vtkBillboardTextActor3D()
+    a.SetInput(text)
+    a.SetPosition(*(float(x) for x in xyz))
+    a.SetDisplayOffset(10, -18 if below else 6)
+    tp = a.GetTextProperty()
+    tp.SetColor(*rgb)
+    tp.SetFontSize(13)
+    tp.SetBold(True)
+    tp.SetBackgroundColor(*COLORS.get("background_top", (1.0, 1.0, 1.0)))
+    tp.SetBackgroundOpacity(0.7)
+    return a
+
+
+def hinge_words(model: Model, r: dict) -> str:
+    """One line on a hinge at its step: name, what it yields in, its property, force and deformation, State and Status."""
+    from ..display_units import DisplayUnits
+    from .hinge_dialogs import INTERACTING_DOFS, type_words
+    du, dof = DisplayUnits.of(model), str(r.get("DOF", ""))
+    fq = "force" if dof in ("P", "V2", "V3") else "moment"
+    turn = dof in ("M2", "M3", "T", "PMM", "FPM3") + tuple(INTERACTING_DOFS)
+    k, un = (1.0, "rad") if turn else (du.factor("length"), du.label("length"))
+    d = float(r.get("Deformation") or 0.0) * k
+    return (f"{r.get('Name') or r.get('Hinge')}  {type_words(dof)}  [{r.get('Hinge')}]  "
+            f"{float(r.get('Force') or 0.0) * du.factor(fq):.4g} {du.label(fq)}, {d:.4g} {un}  "
+            f"State {r.get('State') or '-'}, Status {r.get('Performance') or '-'}")
 
 
 def build_hinge_state_actors(model: Model, results, case: str, scale: float,
@@ -3624,15 +3682,20 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
     scheme = scheme or DISPLAY.get("hinges", "performance")
     if scheme not in HC.SCHEMES:
         return []
-    marks, shown = hinge_marks(model, results, case, scale, frames, scheme)
+    every, shown = hinge_all(model, results, case, scale, frames, scheme)
     if not shown:
         return []
+    marks = [x for x in every if x[0] is not None]
     out: List[vtk.vtkProp] = []
     order = HC.order(scheme)
     worst = {}  # one dot per member end (M2 and M3 at a column end: the most severe)
-    for cat, xyz, r in marks:
+    places: Dict[tuple, list] = {}  # (24 Dec 2026, Codex P2-01: every hinge of a place, to be told at the pointer)
+    for cat, xyz, r in every:
         k = (r.get("Element"), r.get("End"), round(float(r.get("Distance") or 0.0), 6)) if r.get("Element") is not None else \
             tuple(np.round(np.asarray(xyz, float), 9))
+        places.setdefault(k, [np.asarray(xyz, float), []])[1].append(r)
+        if cat is None:
+            continue
         if k not in worst or order.index(cat) > order.index(worst[k][0]):
             worst[k] = (cat, xyz)
     for cat in order:
@@ -3655,6 +3718,15 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
         act.GetProperty().RenderPointsAsSpheresOn()
         act.GetProperty().SetLighting(False)
         out.append(act)
+    many = [places[k] for k in worst if len(places[k][1]) > 1]
+    if len(many) <= MANY_PLACES:  # (how many hinges the one dot stands for)
+        for xyz, rows in many:
+            out.append(_beside(f"\u00d7{len(rows)}", xyz, COLORS["text"]))
+    pick = DISPLAY.get("hinge_pick")  # (Hinge Results: the hinge picked there)
+    for xyz, rows in places.values() if pick else ():
+        if any((r["Frame"], r.get("Name", "")) == tuple(pick) for r in rows):
+            out.append(_halo(xyz))
+            out.append(_beside(str(pick[1] or pick[0]), xyz, HALO, below=True))
     counts = HC.counts(scheme, shown)
     y, dy = 0.97, 0.045
     st = shown_step(results, case)
@@ -3686,6 +3758,9 @@ def build_hinge_state_actors(model: Model, results, case: str, scale: float,
         y -= dy
         out.append(_legend_text(f"{len(marks)} yielded hinges at {len(worst)} place{'s' if len(worst) != 1 else ''}: "
                                 "one dot per place, the most severe", COLORS["text"], 0.01, y, bold=False, size=11))
+    # (what the window looks through under the pointer: only the places with a dot or the halo)
+    out[0].hinge_places = [v for k, v in places.items() if k in worst or (pick and any(
+        (r["Frame"], r.get("Name", "")) == tuple(pick) for r in v[1]))]
     return out
 
 
