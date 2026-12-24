@@ -663,8 +663,8 @@ def gravity_forces(model, loads: Dict[str, float]):
     from ..results import Results
     m = copy.deepcopy(model)
     m.load_cases = {"__QG": LinearStaticCase("__QG", dict(loads))}
-    if hasattr(m, "combinations"):
-        m.combinations = {}
+    # (25 Dec 2026: a wrong name was cleared here - a model with a combination could not be analysed: no gravity P)
+    m.load_combinations = {}
     am = build_analysis_model(m)
     eng = Engine(m, am)
     res = eng.run(["__QG"])
