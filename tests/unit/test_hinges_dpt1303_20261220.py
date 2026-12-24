@@ -251,7 +251,7 @@ def test_assign_window_add_where(app, monkeypatch):
     assert a.add_btn.isEnabled() and a.prop.count() == 1 and a.prop.currentData() == "auto" and not a.empty.isHidden()
     a.reject()
     m.hinge_properties["H1"] = HingeProperty("H1")
-    m.hinge_properties["H2"] = HingeProperty("H2")
+    m.hinge_properties["H2"] = HingeProperty("H2", "V2")  # (24 Dec 2026, on purpose: two M3 at one place are refused here now, not at the run)
     m.frames["C0"].hinges = [FrameHingeAssignment("H2", 0.0)]
     a = HG.AssignHingesDialog(doc, ["B0", "C0"])
     assert a.add_btn.isEnabled() and a.list.topLevelItemCount() == 0 and not a.replace.isChecked()
