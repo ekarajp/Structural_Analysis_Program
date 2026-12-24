@@ -162,6 +162,80 @@ def targets(model, am, frame: str, hinges=None) -> List[dict]:
     return out
 
 
+def _acts_on(prop) -> Tuple[str, ...]:
+    """The forces a hinge yields in."""
+    d = (prop.dof or "").upper()
+    return {"PMM": ("P", "M2", "M3"), "FPM3": ("P", "M3"), "IPMM": ("P", "M2", "M3"), "PARS": ("P", "M2", "M3"),
+            "PARC": ("P", "M2", "M3")}.get(d, tuple(d.split("-")))
+
+
+def _label(dof: str) -> str:
+    d = (dof or "").upper()
+    return {"PMM": "Fiber P-M2-M3", "FPM3": "Fiber P-M3", "IPMM": "P-M2-M3", "PARS": "Parametric P-M2-M3",
+            "PARC": "Parametric P-M2-M3"}.get(d, d)
+
+
+def conflicts(model, am, frame: str, props, hinges=None) -> List[dict]:
+    """(24 Dec 2026, Codex P0-01, P0-02) The hinges of a frame the analysis has no model for, together or where they are:
+    [{names: the generated names, message: what, where and what to do}].  One rule for Assign, Check Model, the generated
+    hinges and the solver: such a run stops - it never leaves a hinge out.  ``props``: the property of each assignment.
+
+    Fibers hold P, M2, M3 (Fiber P-M3: P, M3) where they are; V2, V3, T beside them are hinges in series
+    (elements.SeriesHingeFrame), bending too where the member has no fibers."""
+    fr = model.frames[frame]
+    hinges = fr.hinges if hinges is None else hinges
+    ts = [t for t in targets(model, am, frame, hinges) if props[t["index"]] is not None]
+    U = model.units
+
+    def one(t):
+        return f"{t['name']} ({_label(props[t['index']].dof)}, {location_text(hinges[t['index']], U.length)})"
+
+    out = []
+
+    def say(ts_, why, do):
+        out.append({"names": [t["name"] for t in ts_], "message": f"Frame {frame}: {' and '.join(one(t) for t in ts_)}: {why} - {do}"})
+    for t in ts:
+        if t["problem"]:
+            say([t], t["problem"], f"0 to 1, or a distance within the clear length ({t['clear'] / U.factor('length'):.4g} {U.length})")
+    member = model.frame_nonlinear.get(fr.nonlinear) if fr.nonlinear else None
+    if member is not None:
+        for t in ts:
+            if set(_acts_on(props[t["index"]])) & {"P", "M2", "M3"}:
+                say([t], "the member yields in P, M2 and M3 by its own fibers", "keep the fiber member or the hinge (V2, V3 and T "
+                    "hinges go with both)")
+    groups: Dict[int, List[dict]] = {}
+    for t in ts:
+        groups.setdefault(t["element"], []).append(t)
+    for eid, items in groups.items():
+        fibers = [t for t in items if props[t["index"]].is_pmm]
+        inter = [t for t in items if getattr(props[t["index"]], "is_interacting", False)]
+        el = am.frames[eid]
+        limited = el.tension_limit is not None or el.compression_limit is not None
+        for k, a in enumerate(items):
+            pa, da = props[a["index"]], _acts_on(props[a["index"]])
+            if limited and ("P" in da or getattr(pa, "pm_interaction", False)):
+                say([a], "the frame has a tension / compression limit, and the hinge its own axial force", "keep one of them")
+            for b in items[k + 1:]:
+                pb, db = props[b["index"]], _acts_on(props[b["index"]])
+                both = [d for d in da if d in db]
+                here = a["end"] == b["end"] and (a["xi"] is None) == (b["xi"] is None) and \
+                    (a["xi"] is None or abs(a["xi"] - b["xi"]) < 1e-9)
+                pair = (a in fibers and b in fibers) or (a in inter and b in inter)  # (one kind at both ends: a model of its own)
+                if (a in fibers or b in fibers) and (a in inter or b in inter):
+                    say([a, b], "a fiber and an interacting hinge on one piece of the member", "the same kind at both")
+                elif here and both or (a["end"] == b["end"] and a in fibers and b in fibers):
+                    say([a, b], f"both yield in {', '.join(both)} at one place", "keep one")
+                elif not pair and ("P" in both or "T" in both):
+                    n = "axial force P" if "P" in both else "torsion T"
+                    say([a, b], f"both yield in the {n}, one force along the member", f"keep {n[-1]} in one of them")
+        if fibers:
+            for t in items:
+                if getattr(props[t["index"]], "pm_interaction", False):
+                    say([t], "its moment follows the axial force, which the fibers beside it have too", "a fiber hinge there too, or "
+                        "no P-M interaction")
+    return out
+
+
 def result_names(model, am) -> Dict[Tuple[int, str, str], List[dict]]:
     """{(element, end, property): [target, ...]} of every frame, in the frames' order - to put
     the generated name and the place on each hinge result."""
@@ -336,6 +410,43 @@ def _fiber_row(row: dict, b, prop, fe, fr, t) -> None:
     row.update(param=out, laws=laws, fibers=fibers)
 
 
+def changes(model, t: dict, prop, used) -> List[Tuple[str, str, str, str]]:
+    """(24 Dec 2026, Codex P0-02) Where the analysis takes another value than the one given for a hinge: [(what, given, used,
+    why)].  ``t``: its target, ``prop``: the property as defined, ``used``: as the frame has it (hinge_limits.assigned)."""
+    U, fr, out = model.units, model.frames[t["frame"]], []
+    Lf = U.factor("length")
+    if t["moved"]:
+        out.append(("Place from I", f"{t['x'] / Lf:.4g} {U.length}", f"{t['at'] / Lf:.4g} {U.length}", "in the rigid part of an end offset"))
+    own = prop.dof.upper() in ("PARS", "PARC")
+    a, b = (prop.lc_ratio, used.lc_ratio) if own else tuple(float((p.table or {}).get("lv_ratio", 0.5) or 0.5) for p in (prop, used))
+    given = getattr(fr.hinges[t["index"]], "inputs", None) or {}
+    if abs(a - b) > 1e-9 and "LC" not in given and ((prop.par if own else prop.table) or {}).get("ends") == "auto":
+        out.append(("LC / L", f"{a:g}", f"{b:g}", "the member has a free end"))
+    r = getattr(fr, "hinge_negative_stiffness", None)
+    if r and float(r) > 0.5 and not prop.is_pmm:
+        out.append(("Limiting negative stiffness", f"{float(r):g}", "0.5", "over the member's own stiffness"))
+    if not (prop.is_pmm or prop.table or prop.is_interacting or prop.auto or prop.yield_from_member) and prop.behavior != "brittle" \
+            and not prop.force_sf:
+        out.append(("Force SF", "none", "1 model unit", "no scale factor given"))
+    return out
+
+
+def case_changes(model) -> List[Tuple[str, str, str, str]]:
+    """[(case, given, used, why)] of the time histories that take hinges or geometry otherwise than asked."""
+    out = []
+    if not any(f.hinges for f in model.frames.values()):
+        return out
+    for c in model.load_cases.values():
+        if type(c).__name__ != "TimeHistoryCase" or "fna" not in str(c.method).lower() or not c.nonlinear:
+            continue
+        g = str(c.geometric_nonlinearity).lower().replace(" ", "").replace("-", "")
+        if not model.options.hinges_in_fna:
+            out.append((c.name, "Frame hinges", "linear", "Analyze > Analysis Model for Nonlinear Hinges"))
+        elif g.startswith(("large", "corot", "pdeltalarge")):
+            out.append((c.name, "Large displacements", "P-Delta", "a fast nonlinear analysis has no large displacements"))
+    return out
+
+
 def generated(model, am, asm) -> List[dict]:
     """The hinges the analysis builds, one per frame and assignment (ETABS's generated hinge
     properties): the place (targets) and what it is built with - ``used`` {points, points_neg:
@@ -348,6 +459,10 @@ def generated(model, am, asm) -> List[dict]:
     for name, fr in model.frames.items():
         if not fr.hinges:
             continue
+        clash: Dict[str, str] = {}
+        for c in conflicts(model, am, name, [model.hinge_properties.get(a.property) for a in fr.hinges]):
+            for n in c["names"]:
+                clash.setdefault(n, c["message"])
         for t in targets(model, am, name):
             bad = None
             try:
@@ -355,12 +470,14 @@ def generated(model, am, asm) -> List[dict]:
             except ValueError as exc:
                 prop, bad = assigned(model, fr.hinges[t["index"]]), str(exc)
             row = dict(t, dof=getattr(prop, "dof", "?"), used=None, error=None, note="")
+            row["conflict"] = clash.get(t["name"])
+            row["changed"] = [] if prop is None or bad else changes(model, t, model.hinge_properties[prop.name], prop)
             if bad:
                 row["error"] = bad
             elif prop is None:
                 row["error"] = "the hinge property is not defined"
-            elif fr.nonlinear:
-                row["note"] = "a fiber member: concentrated hinges not used"
+            elif row["conflict"]:
+                row["error"] = row["conflict"]
             elif prop.is_pmm:
                 row["note"] = "fiber P-M2-M3: its curve comes from the fibers"
                 try:
@@ -445,6 +562,24 @@ def surface_sections(model, prop, frame: str, surface=None) -> dict:
             r = s.radius(d)
             pts.append((r * d[ia] * ra, r * d[ib] * rb))
         out[what] = pts
+    return out
+
+
+def conflict_issues(model) -> List[Tuple[str, str]]:
+    """[(frame, message)] for Check Model, before the run: ``conflicts`` of every frame with more than one hinge, a hinge on a
+    fiber member or on one with limits, or one placed outside."""
+    rows = [n for n, f in model.frames.items() if f.hinges]
+    if not rows:
+        return []
+    from ...mesh.mesher import build_analysis_model
+    try:
+        am = build_analysis_model(model)
+    except Exception:  # noqa: BLE001 (a model that cannot be built: its own messages say why)
+        return []
+    out = []
+    for n in rows:
+        for c in conflicts(model, am, n, [model.hinge_properties.get(a.property) for a in model.frames[n].hinges]):
+            out.append((n, c["message"]))
     return out
 
 

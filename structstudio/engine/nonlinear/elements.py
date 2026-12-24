@@ -1117,7 +1117,7 @@ class ElasticHingeFrame(NLFrame):
         if any(type(c) is not CoupledHinge or c.brittle is not None for c in chs):
             return None
         K, B = self.kel, self.Bh
-        kh = np.concatenate([c.kh for c in chs])
+        kh = np.concatenate([c.series_k() for c in chs])
         ep = np.concatenate([c.C["ep"] for c in chs])
         sg, ch = self.csgn, self.ch
         BD = B.T / kh[None, :]
@@ -1366,6 +1366,166 @@ class ElasticHingeFrame(NLFrame):
 
 
 # ============================================================================
+class SeriesHingeFrame(ElasticHingeFrame):
+    """(24 Dec 2026, Codex P0-01) A member that yields by its fibers - ``core``: fiber hinges at its ends, or fibers all
+    along - with concentrated hinges in series: shear and torsion, which the fibers leave elastic, and bending where the
+    member has no fibers.  Equilibrium at each hinge and one deformation, the member's and the hinges' together:
+    f_h(h) = b . q_core(v - b^T h) + c.  An end release (or its spring) is a row of its own, q_r = k h_r.  Before, a fiber
+    hinge took the place of every other hinge of its element, and of the releases."""
+
+    kind = "SeriesHingeFrame"
+
+    def __init__(self, fe: FrameFormulation, core: NLFrame, hinges: Sequence[FrameHinge]):
+        super().__init__(fe, hinges)
+        self.core = core
+        n = len(self._rel_idx)
+        if n:
+            rows = np.zeros((n, 6))
+            rows[np.arange(n), self._rel_idx] = 1.0
+            self.Bh = np.vstack([self.Bh, rows])
+            m = len(self.Bh)
+            self.ch, self._hdr, self.Th, self.Ch = (np.zeros(m) for _ in range(4))
+        self.kel = self.kel_clamped = core.basic_initial_stiffness()
+
+    # what the results and the fiber windows read of a fiber member
+    fiber_hinges = property(lambda self: getattr(self.core, "fiber_hinges", None))
+    secs = property(lambda self: self.core.secs)
+    bi = property(lambda self: self.core.bi)
+
+    def set_loads(self, loads):
+        new = super().set_loads(loads)
+        self.core.set_loads(loads)
+        return new
+
+    def _loads_changed(self):
+        self.ch = np.array([self._load_share(h) for h in self.hinges] + [0.0] * (len(self.Bh) - len(self.hinges)))
+
+    def basic_initial_stiffness(self):
+        self.kel = self.core.basic_initial_stiffness()
+        return self._condensed(np.array([float(h.material.initial_tangent[0]) for h in self.hinges] + list(self._rel_k)))
+
+    def _hinge_eval(self, h, v=None):
+        f, k = np.zeros(len(h)), np.zeros(len(h))
+        for n, (hg, s) in enumerate(zip(self.hinges, self.sgn)):
+            hg.material.set_trial(np.array([s * h[n]]))
+            f[n], k[n] = s * float(hg.material.stress[0]), float(hg.material.tangent[0])
+        f[self.ms:], k[self.ms:] = self._rel_k * h[self.ms:], self._rel_k
+        return f, k
+
+    def _residual(self, v, h):
+        f, kh = self._hinge_eval(h)
+        q, self.kel = self.core.basic_state(v - self.Bh.T @ h)
+        return f - (self.Bh @ q + self.ch), f, kh, q
+
+    def _scale(self, f, q):
+        return max(float(np.abs(self.Bh @ q + self.ch).max()), float(np.abs(f).max()), 1e-6 * float(np.abs(q).max())) + 1e-3
+
+    def _solve_hinges(self, v, h0):
+        """Newton with a step halved while it does not bring the hinges nearer to equilibrium; where the laws' kinks defeat
+        it, each hinge in turn by a bracketed root (ElasticHingeFrame._scalar_root), then Newton again."""
+        h = np.array(h0, float)
+        got = self._newton(v, h)
+        if got is None:
+            self.core.revert()
+            for _ in range(60):
+                old = h.copy()
+                for k in range(len(h)):
+                    h[k] = self._scalar_root(v, h, k)
+                got = self._newton(v, h)
+                if got is not None or np.abs(h - old).max() <= 1e-15 * (np.abs(h).max() + 1e-12):
+                    break
+        return got
+
+    def _newton(self, v, h, tol: float = 1e-10, enough: float = 1e-7):
+        g, f, kh, q = self._residual(v, h)
+        e = float(np.abs(g).max())
+        for _ in range(40):
+            if e <= tol * self._scale(f, q):
+                return h, f, kh
+            try:
+                dh = np.linalg.solve(np.diag(kh) + self.Bh @ self.kel @ self.Bh.T, g)
+            except np.linalg.LinAlgError:
+                return None
+            for a in (1.0, 0.5, 0.25, 0.1, 0.02):
+                hn = h - a * dh
+                try:
+                    gn, fn, khn, qn = self._residual(v, hn)
+                except ElementNonConvergence:
+                    self.core.revert()
+                    continue
+                if float(np.abs(gn).max()) < e:
+                    break
+            else:
+                break
+            h, g, f, kh, q, e = hn, gn, fn, khn, qn, float(np.abs(gn).max())
+        g, f, kh, q = self._residual(v, h)  # (the trial states of the best one)
+        return (h, f, kh) if float(np.abs(g).max()) <= enough * self._scale(f, q) else None
+
+    def basic_state(self, v):
+        try:
+            sol = self._solve_hinges(v, self.Th)
+        except ElementNonConvergence:
+            sol = None
+        if sol is None:  # (from the committed state, in steps)
+            self.core.revert()
+            h = self.Ch.copy()
+            for t in np.linspace(0.0, 1.0, 21)[1:]:
+                sol = self._solve_hinges(self.Cv + t * (v - self.Cv), h)
+                if sol is None:
+                    raise ElementNonConvergence(f"frame element {self.id}: its fibers and hinges did not converge")
+                h = sol[0]
+        self.Th, self._hf, self._hk = sol
+        q, self.kel = self.core.basic_state(v - self.Bh.T @ self.Th)
+        return q, self._condensed(self._hk)
+
+    def hinge_loads(self) -> List[np.ndarray]:
+        k0 = self.core.basic_initial_stiffness()
+        return self.core.hinge_loads() + [self.A.T @ (self.B.T @ (k0 @ b)) for b in self.Bh[:self.ms]]
+
+    def commit(self):
+        super().commit()
+        self.core.commit()
+
+    def revert(self):
+        super().revert()
+        self.core.revert()
+
+    def reset(self):
+        super().reset()
+        self.core.reset()
+
+    def hinge_points(self):
+        return (self.core.hinge_points() if hasattr(self.core, "hinge_points") else []) + super().hinge_points()
+
+    def hinge_results(self) -> List[dict]:
+        self.core.pcl, self.core.pcl_k = getattr(self, "pcl", None), getattr(self, "pcl_k", 1.0)
+        return (self.core.hinge_results() if hasattr(self.core, "hinge_results") else []) + super().hinge_results()
+
+    def response(self):
+        return dict(self.core.response(), **super().response())
+
+
+class LimitedHingeFrame(ElasticHingeFrame):
+    """(24 Dec 2026, Codex P0-02) An elastic member with bending, shear or torsion hinges and a tension / compression limit: its
+    axial force, apart from the hinges, is held at the limit with no axial stiffness while it is there - as AxialLimitFrame.
+    Before, the limit was left out with a warning."""
+
+    kind = "LimitedHingeFrame"
+    capped = False
+
+    def basic_state(self, v):
+        q, k = super().basic_state(v)
+        share = 0.5 * float(self.R_ss[6] - self.R_ss[0])  # (the span loads' part: the limit is of the mean axial force)
+        N, tl, cl = float(q[0]) + share, self.el.tension_limit, self.el.compression_limit
+        cap = tl if (tl is not None and N > tl) else (-cl if (cl is not None and N < -cl) else None)
+        self.capped = cap is not None
+        if self.capped:
+            q, k = q.copy(), k.copy()
+            q[0] = cap - share
+            k[0, :] = k[:, 0] = 0.0
+        return q, k
+
+
 class AxialLimitFrame(NLFrame):
     """Elastic member with tension / compression limits (CSI frame T/C limits): the
     linear member of the static analysis (end releases, joint offsets, rigid zones,

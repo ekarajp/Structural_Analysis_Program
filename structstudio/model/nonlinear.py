@@ -580,6 +580,34 @@ def read_older_drops(model) -> List[str]:
             + ", ".join(n[:6]) + (" ..." if len(n) > 6 else "")] if n else [])
 
 
+def read_older_together(model) -> List[str]:
+    """A file of before schema 2.20 (24 Dec 2026, Codex P0-01, P0-02): the frames whose results left something of theirs out -
+    hinges beside a fiber hinge or on a fiber member, end releases with a fiber hinge, tension / compression limits with
+    hinges - and those of parametric hinges whose energy degradation put off their loss of strength."""
+    P = model.hinge_properties
+    left, late = [], []
+    for n, f in model.frames.items():
+        ps = [P[h.property] for h in f.hinges or () if h.property in P]
+        fiber = [p for p in ps if p.is_pmm]
+        if ps and (fiber and (len(ps) > len(fiber) or any(f.releases_i or ()) or any(f.releases_j or ())) or f.nonlinear
+                   or f.tension_limit is not None or f.compression_limit is not None):
+            left.append(n)
+        if any(p.dof.upper() in ("PARS", "PARC") and (p.par or {}).get("cyclic", "none") != "none" and (
+                (p.par or {}).get("loss", "none") != "none" or (p.par or {}).get("limits", "typed") != "typed") for p in ps):
+            late.append(n)
+
+    def names(x):
+        return ", ".join(x[:6]) + (" ..." if len(x) > 6 else "")
+    out = []
+    if left:
+        out.append("Hinges beside fibers, end releases with fiber hinges, and tension / compression limits with hinges were left out in "
+                   f"earlier versions - run the analysis again: {names(left)}")
+    if late:
+        out.append("Parametric hinges with energy degradation lost their strength too late in earlier versions - run the analysis "
+                   f"again: {names(late)}")
+    return out
+
+
 @dataclass
 class FrameHingeAssignment:
     """A hinge on a frame (Assign > Frame > Hinges).  22 Dec 2026 (Codex's ETABS 21.1 check: ETABS
@@ -587,8 +615,7 @@ class FrameHingeAssignment:
     keeps both what was typed and where it falls): ``location`` "relative" - ``relative_distance``
     along the clear length (between the end offsets; 0 = the face at I, 1 = at J); "from_i" /
     "from_j" - ``distance`` (length) from the I- / J-end offset face, ``relative_distance`` then
-    the place it gave on this frame when assigned (recomputed from ``distance`` at analysis).
-    The analysis puts the hinge at the nearest element end."""
+    the place it gave on this frame when assigned (recomputed from ``distance`` at analysis)."""
     property: str
     relative_distance: float = 0.0
     location: str = "relative"

@@ -95,16 +95,15 @@ class NonlinearRunner:
         b = NonlinearBuilder(self.model, self.am, self.asm)
         frames = b.frames()
         links = b.links()
-        from .elements import AxialLimitFrame, ElasticHingeFrame
+        from .elements import AxialLimitFrame, ElasticHingeFrame, LimitedHingeFrame
         for fe in self.engine._limited_frames():  # tension / compression limits: an element of the domain
             e = frames.get(fe.el.id)
             if e is None:
                 frames[fe.el.id] = AxialLimitFrame(fe, geometry)
-            else:
-                w = (f"Frame element {fe.el.id}: tension / compression limits are not applied on a member with "
-                     "hinges or a fiber section")
-                if w not in b.warnings:
-                    b.warnings.append(w)
+            elif not isinstance(e, LimitedHingeFrame):  # (24 Dec 2026, Codex P0-02: before, left out with a warning)
+                raise ModelError("UNSUPPORTED_TC_LIMITS",
+                                 f"Frame {fe.el.object}: a tension / compression limit with fibers - remove the limit, or the "
+                                 "fiber hinge or section")
         if _is_corot(geometry):
             # large displacements: every frame becomes an element of the domain
             for fe in self.asm.frames:

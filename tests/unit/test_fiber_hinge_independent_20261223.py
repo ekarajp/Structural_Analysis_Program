@@ -112,9 +112,10 @@ def test_a_fiber_hinge_has_its_length_wherever_it_is(place, lp, length, target, 
 
 
 def test_a_piece_shorter_than_the_hinge_is_said_with_the_lengths():
-    m = _model(lp=1.2, length=2.5, target=0.012)
-    r, _u, _V = _push(m)
-    assert any("its fiber hinges are 3 m long and the piece they are on 2.5 m" in w and "do not use" in w for w in r.am.warnings)
+    # (24 Dec 2026, Codex P0-02: the run stops; before, the hinge was cut to the piece with "do not use the result")
+    from structstudio.model import ModelError
+    with pytest.raises(ModelError, match="its fiber hinges are 3 m long and the piece they are on 2.5 m"):
+        _push(_model(lp=1.2, length=2.5, target=0.012))
 
 
 @pytest.mark.parametrize("depth", [0.3, 0.5, 0.8])

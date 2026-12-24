@@ -10,7 +10,8 @@ from ...mesh.geometry import frame_axes
 from ...model.base import ModelError
 from . import hinges as H
 from . import sections as S
-from .elements import DispBeamColumn, ElasticHingeFrame, ForceBeamColumn, FrameHinge, Link, NLFrame
+from .elements import (DispBeamColumn, ElasticHingeFrame, ForceBeamColumn, FrameHinge, LimitedHingeFrame, Link, NLFrame,
+                       SeriesHingeFrame)
 from .materials import (BoucWen, Elastic, ElasticPP, HingeMaterial, UniaxialMaterial, Viscous, make_material,
                         Parallel)
 
@@ -203,25 +204,24 @@ class NonlinearBuilder:
             if fr.hinges:
                 placed = self._hinge_targets(name, fr, eids)
                 for eid, items in placed.items():
-                    if eid in out:
-                        self.warnings.append(f"Frame {name}: concentrated hinges ignored on a fiber member")
-                        continue
                     fe = self.asm.frames[eid]
                     pmm = [(p, e) for p, e, _x in items if p.is_pmm]
                     inter = [(p, e, x) for p, e, x in items if getattr(p, "is_interacting", False)]
                     lumped = [(p, e, x) for p, e, x in items if not p.is_pmm and not getattr(p, "is_interacting", False)]
-                    if pmm:
-                        if lumped or inter:
-                            self.warnings.append(f"Frame {name}: M/P hinges ignored where a fiber P-M2-M3 hinge "
-                                                 "is assigned on the same element")
-                        out[eid] = self._pmm_element(fe, pmm, fr)
-                    else:
-                        try:
-                            out[eid] = ElasticHingeFrame(fe, [self.hinge(p, fe, e, fr, x) for p, e, x in lumped],
-                                                         coupled=[self._placed(self.coupled_hinge(p, fe, e, fr), x)
-                                                                  for p, e, x in inter])
-                        except ValueError as exc:
-                            raise ModelError("HINGE_INTERACTING", f"Frame {name}: {exc}") from None
+                    core = self._pmm_element(fe, pmm, fr) if pmm else out.get(eid)
+                    try:
+                        if core is None:
+                            limited = fe.el.tension_limit is not None or fe.el.compression_limit is not None
+                            out[eid] = (LimitedHingeFrame if limited else ElasticHingeFrame)(
+                                fe, [self.hinge(p, fe, e, fr, x) for p, e, x in lumped],
+                                coupled=[self._placed(self.coupled_hinge(p, fe, e, fr), x) for p, e, x in inter])
+                        elif lumped or np.any(fe.el.releases_i) or np.any(fe.el.releases_j):
+                            # (24 Dec 2026, Codex P0-01) fibers and hinges in series; an end release with them
+                            out[eid] = SeriesHingeFrame(fe, core, [self.hinge(p, fe, e, fr, x) for p, e, x in lumped])
+                        else:
+                            out[eid] = core
+                    except ValueError as exc:
+                        raise ModelError("HINGE_INTERACTING", f"Frame {name}: {exc}") from None
                     pcl = self._column_pcl(name, fr, fe, [p for p, _e, _x in items])
                     if pcl is not None:
                         out[eid].pcl, out[eid].pcl_k = pcl
@@ -288,12 +288,11 @@ class NonlinearBuilder:
             info.append({"end": end, "name": prop.name, "acceptance": prop.acceptance, "lp_note": info_note,
                          "dof": "FPM3" if prop.dof.upper() == "FPM3" else "PMM"})
         if lp["I"] + lp["J"] > Lf * (1.0 + 1e-9):  # (nothing left to take it: said with the lengths)
-            f = Lf / (lp["I"] + lp["J"])
+            # (24 Dec 2026, Codex P0-02: before, cut to it with a warning not to use the result)
             u = f" {self.U.length}"
-            self.warnings.append(f"Frame {frame_obj.name if frame_obj else el.object}: its fiber hinges are "
-                                 f"{(lp['I'] + lp['J']) / L:.3g}{u} long and the piece they are on {Lf / L:.3g}{u} - cut to it: "
-                                 "too stiff and too brittle, do not use the result (shorter hinges, or fewer joints on the member)")
-            lp = {k: v * f for k, v in lp.items()}
+            raise ModelError("HINGE_LENGTH", f"Frame {frame_obj.name if frame_obj else el.object}: its fiber hinges are "
+                             f"{(lp['I'] + lp['J']) / L:.3g}{u} long and the piece they are on {Lf / L:.3g}{u} - shorter hinges, or "
+                             "fewer joints on the member")
         if 4.0 * (lp["I"] + lp["J"]) >= 0.9 * Lf:
             bi = S.hinge_ends(lp["I"], lp["J"], Lf)
         else:
@@ -463,19 +462,19 @@ class NonlinearBuilder:
         """Element and place of every hinge assignment: {eid: [(property, "I" | "J", xi)]} (22 Dec 2026: hinge_place -
         the place on the clear length, or from an end offset face; ``xi`` None: at the element's end)."""
         from ...design.hinge_limits import assigned
-        from .hinge_place import targets
+        from .hinge_place import conflicts, targets
         out = {}
         for asg in fr.hinges:
             if self.model.hinge_properties.get(asg.property) is None:
                 raise ModelError("UNKNOWN_HINGE", f"Frame {name}: hinge property {asg.property!r} is not defined")
+        clash = conflicts(self.model, self.am, name, [self.model.hinge_properties[a.property] for a in fr.hinges])
+        if clash:
+            raise ModelError("HINGE_CONFLICT", "; ".join(c["message"] for c in clash))
         for t in targets(self.model, self.am, name):
             try:
                 prop = assigned(self.model, fr.hinges[t["index"]], self.am, name)
             except ValueError as exc:
                 raise ModelError("HINGE_LIMITS", f"Frame {name}: hinge {fr.hinges[t['index']].property}: {exc}") from None
-            if t["problem"]:
-                self.warnings.append(f"Frame {name}: hinge {t['name']} ({prop.name}): {t['problem']} - put at "
-                                     f"{'the I end' if t['rd'] <= 0.5 else 'the J end'} of its clear length")
             if t["moved"]:
                 L = max(t["length"], 1e-12)
                 self.warnings.append(f"Frame {name}: hinge {prop.name} at {t['x'] / L:.3f} is in the rigid part of its end "
@@ -894,8 +893,14 @@ class NonlinearBuilder:
             if frame_obj is None:
                 raise ModelError("HINGE_INTERACTING", f"Hinge {name}: the ACI surface needs the member")
             try:
-                pts, ref = PH.aci_points(self.model, frame_obj.name,
-                                         tuple(getattr(prop, "pm_strength", (1.0, 1.0)) or (1.0, 1.0)))
+                k = tuple(getattr(prop, "pm_strength", (1.0, 1.0)) or (1.0, 1.0))
+                if self._by_member(prop) and ((prop.table or {}).get("inputs") or {}).get("strength"):
+                    from ...design.hinge_limits import concrete_factors  # (with its rotations: one set of strengths)
+                    k = concrete_factors(prop.table["inputs"])
+                elif not self._by_member(prop) and (prop.par or {}).get("strength"):  # (a member's curve made user-defined)
+                    from ...design.hinge_limits import concrete_factors
+                    k = concrete_factors(prop.par)
+                pts, ref = PH.aci_points(self.model, frame_obj.name, k)
             except ValueError as exc:
                 raise ModelError("HINGE_INTERACTING", f"Frame {frame_obj.name}: hinge {name}: {exc}") from None
             surf = PH.Surface(pts, ref, PH.COMP, "ACI 318 (phi 1)")
@@ -983,6 +988,9 @@ class NonlinearBuilder:
                             P=0.0 if "P" in dims else -own_P if own is not None else
                             float(par.get("P_fixed", 0.0) or 0.0) * F)
         h.shapes, h.yield_rot = shapes, yield_rot
+        if par.get("loops") == "takeda":  # (24 Dec 2026: the member's yield rotation, My LC / (3 EI))
+            lc = float((prop.table or {}).get("lv_ratio", 0.5) or 0.5) if own is not None else 0.5
+            h.takeda = tuple(abs(surf.ref[PH.COMP.index(c)]) / kmap[c] * 2.0 * lc for c in ("M2", "M3"))
         limit = self._negative_limit(prop, frame_obj)
         if limit is not None:
             h.fall_k = (limit * kmap["M2"] * 4.0 / 6.0, limit * kmap["M3"] * 4.0 / 6.0)
@@ -1148,6 +1156,9 @@ class NonlinearBuilder:
                 if not cs.bars:
                     raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {name}: the yield forces from "
                                                     "the member need its bars")
+                from ...design.hinge_limits import concrete_factors
+                kf = concrete_factors(par.get("inputs"))  # (24 Dec 2026: expected strengths, when asked for)
+                cs.fc, cs.fy = cs.fc * kf[0], cs.fy * kf[1]
                 Po = 0.85 * cs.fc * (cs.Ag - cs.Ast) + cs.fy * cs.Ast
                 # (22 Dec 2026, Codex E1 C1) PB: the section's balanced point (ACI 318-19 21.2.2.1: 0.003 at the
                 # extreme fibre as the extreme tension bar reaches fy / Es) about axis 3, not the typed ratio; the
@@ -1459,6 +1470,7 @@ class NonlinearBuilder:
 
     def _member_yield(self, prop, fe, frame_obj, end):
         """(My+, My-) in SI of a table hinge taking the yield force from its member's bars."""
+        from ...design.hinge_limits import concrete_factors
         from ...design.hinges_dpt1303 import member_yield
         if frame_obj is None:
             raise ModelError("HINGE_YIELD", f"Hinge {prop.name}: the yield force from the member needs a frame")
@@ -1498,7 +1510,8 @@ class NonlinearBuilder:
             return v, v
         table = prop.table or {"member": "column" if getattr(frame_obj, "type", "") == "Column" else "beam"}
         try:
-            return member_yield(self.model, frame_obj.name, prop.dof.upper(), "I" if rd <= 0.5 else "J", table)
+            return member_yield(self.model, frame_obj.name, prop.dof.upper(), "I" if rd <= 0.5 else "J", table,
+                                concrete_factors(prop.par))
         except ValueError as exc:
             raise ModelError("HINGE_YIELD", f"Frame {frame_obj.name}: hinge {prop.name}: {exc}") from None
 

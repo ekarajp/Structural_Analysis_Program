@@ -137,7 +137,7 @@ def test_two_axes_at_one_place_and_the_same_twice():
     r = analyze(m, ["PU"])
     assert [(x["DOF"], round(x["Distance"], 6)) for x in r.hinge_results("PU")] == [("M3", 2.4), ("M2", 2.4)]
     f.hinges = [FrameHingeAssignment("H", 0.4), FrameHingeAssignment("H", 0.4)]
-    with pytest.raises(Exception, match="same DOF"):
+    with pytest.raises(Exception, match="both yield in M3 at one place"):
         analyze(m, ["PU"])
 
 

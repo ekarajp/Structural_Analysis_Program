@@ -37,7 +37,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
                         HingeProperty, LinkDOF, LinkObject, LinkProperty, NonlinearMaterial, NonlinearStaticCase,
                         TimeHistoryCase, TimeHistoryLoad)
 
-SCHEMA_VERSION = "2.19"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.20"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -72,6 +72,9 @@ SCHEMA_VERSION = "2.19"  # 2.1: area loads are load panels made from the areas (
 # 2.17: frame hinges in fast nonlinear analysis (AnalysisOptions.hinges_in_fna) - files before: linear there, as analysed
 # 2.18: nothing new in the file; the cases of files before whose results change are named when opened (nonlinear.read_older_solutions)
 # 2.19: likewise (pushovers whose hinges drop in strength: nonlinear.read_older_drops)
+# 2.20: hinges by a standard - concrete's expected strengths (inputs "strength"), a free end told by itself ("ends"), Takeda's
+#   energy in the loops of interacting hinges (par "loops"); files before have none of them and keep their results; those whose
+#   results left hinges, releases or limits out are named when opened (nonlinear.read_older_together)
 
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
@@ -2417,6 +2420,9 @@ class Model:
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 19):
             from .nonlinear import read_older_drops
             m.older_hinges += read_older_drops(m)
+        if _version_tuple(data.get("schema_version", "1.0")) < (2, 20):
+            from .nonlinear import read_older_together
+            m.older_hinges += read_older_together(m)
         m.migrated_rebar_sections = []
         if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
             from .reinforcement import migrate_beam_sections

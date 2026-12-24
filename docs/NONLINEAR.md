@@ -155,8 +155,16 @@ Phase 5 targets this gap.
 * **Fiber members and rigid zones.**  Fiber members deform over the flexible
   length in every direction; CSI's linear frame lets axial and torsion act
   over the full length (the hinged elastic member follows CSI).  End releases
-  are not supported on fiber members (the member stays elastic, with a
-  warning).
+  are not supported on fiber members (the run stops and says so).
+* **Hinges together** (24 Dec 2026).  Beside a fiber hinge, or on a fiber
+  member, V2, V3 and T hinges - and M2, M3 where the member has no fibers - act
+  in series with it, end releases too (`elements.SeriesHingeFrame`).  A tension
+  / compression limit works with M, V and T hinges (`LimitedHingeFrame`).  What
+  has no model - two hinges of one component at a place, P beside fibers, an
+  interacting hinge and a fiber hinge on one piece, a place outside the clear
+  length, fiber hinges longer than their piece - stops the run with the frame,
+  the hinges and what to do (`hinge_place.conflicts`: one rule for Check Model,
+  Generated Hinges and the solver); no hinge is ever left out.
 * **Shear deformation** is included in elastic and hinged members (Timoshenko)
   and, elastic, in members with fiber hinges (23 Dec 2026; As2 = As3 = 0: none);
   not in members that are fiber sections all along (Euler-Bernoulli, as OpenSees
