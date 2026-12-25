@@ -152,6 +152,17 @@ class Point:
     def xyz(self) -> Vec3:
         return (self.x, self.y, self.z)
 
+    def __setattr__(self, name, value):
+        """(25 Dec 2026, Codex P0-02) No support, spring or mass given (None: ``add_point(..., restraints=None)``) is none there: free,
+        as the analysis has always taken it.  Kept as None it was written to the file as null, which the model window could not draw."""
+        if value is None and name in _NONE_THERE:
+            value = _NONE_THERE[name]
+        object.__setattr__(self, name, value)
+
+
+_NONE_THERE = {"restraints": FREE, "springs": (0.0, 0.0, 0.0), "rotational_springs": (0.0, 0.0, 0.0), "mass": (0.0, 0.0, 0.0),
+               "rotational_mass": (0.0, 0.0, 0.0)}
+
 
 @dataclass
 class Frame:

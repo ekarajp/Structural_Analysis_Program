@@ -1,6 +1,8 @@
 """Document: the model being edited, its file, undo/redo and results."""
 from __future__ import annotations
 
+import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -98,6 +100,7 @@ class Document:
         self._states: Dict[int, int] = {}
         self._redo: List[str] = []
         self._listeners: List[Callable[[str], None]] = []
+        self._keepers: List[Callable[[], Callable[[], None]]] = []  # (keep_with)
         # ETABS: after an analysis the model is locked (the results belong to it); an edit asks
         # to unlock, which deletes the results.  While the analysis runs nothing can be edited.
         self.locked = False
@@ -379,6 +382,43 @@ class Document:
             self._listeners.append(call)
             return
         self._listeners.append(callback)
+
+    def keep_with(self, keeper: Callable[[], Callable[[], None]]) -> None:
+        """``keeper()`` is called before another model takes this one's place and returns what puts back all its owner shows, for
+        when that fails (see :meth:`_taking_over`)."""
+        self._keepers.append(keeper)
+
+    @contextlib.contextmanager
+    def _taking_over(self):
+        """(25 Dec 2026, Codex P0-02) Another model takes this one's place: wholly or not at all.  Whatever fails on the way - a
+        value the model window cannot draw, a window's own fault - the document is what it was: model, file, undo and redo, results,
+        lock, unsaved or not, selection and what each window shows; and the fault goes on to who opened the file.  (Before, the
+        message said the file was not opened, and the file was there, half drawn, to be run and saved.)"""
+        same = ("_listeners", "_keepers")
+        was = {k: copy.copy(v) if isinstance(v, (list, dict, set)) else v for k, v in self.__dict__.items() if k not in same}
+        back = [keep() for keep in self._keepers]
+        try:
+            yield
+        except BaseException as exc:
+            now = self.revision, self.generation
+            for k in [k for k in self.__dict__ if k not in was and k not in same]:
+                del self.__dict__[k]
+            self.__dict__.update(was)
+            self.revision, self.generation = now[0] + 1, now[1] + 1  # (what was worked out meanwhile is of neither)
+            for what in ("model", "results"):
+                for cb in list(self._listeners):
+                    self._put_back(lambda cb=cb, what=what: cb(what), exc)
+            for undo in back:
+                self._put_back(undo, exc)
+            raise
+
+    @staticmethod
+    def _put_back(do: Callable[[], None], exc: BaseException) -> None:
+        """One part of going back; a fault in it is told with the first one and does not keep the others from going back."""
+        try:
+            do()
+        except Exception as more:  # noqa: BLE001
+            exc.add_note(f"and going back: {type(more).__name__}: {more}")
 
     def _emit(self, what: str):
         if what in ("model", "units", "replaced"):
@@ -851,17 +891,19 @@ class Document:
 
     # ---------------------------------------------------------------- files
     def new(self, units: str = "kN m"):
-        self.model = Model("Untitled", units)
-        self.locked = False
-        self.path = None
-        self.dirty = False
-        self._mark_saved()
-        self.results = None
-        self._undo.clear()
-        self._redo.clear()
-        self._replaced()
-        self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
-        self._emit("model")
+        model = Model("Untitled", units)
+        with self._taking_over():
+            self.model = model
+            self.locked = False
+            self.path = None
+            self.dirty = False
+            self._mark_saved()
+            self.results = None
+            self._undo.clear()
+            self._redo.clear()
+            self._replaced()
+            self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
+            self._emit("model")
 
     def open(self, path: str, as_copy: bool = False, suggested: Optional[str] = None,
              *, recovery_entry: Optional[dict] = None, gather_springs: bool = False):
@@ -873,112 +915,123 @@ class Document:
         never written (CW03 / P-B, 2026-12-12).
         ``gather_springs`` (the main window): the spring values joints and shells hold themselves
         become spring properties, see :meth:`_springs_to_properties`."""
-        low = path.lower()
-        if low.endswith(".json") or as_copy:
+        if path.lower().endswith(".json") or as_copy:
             # Take the guard before loading. A concurrent save while parsing
             # must not become the baseline for the older model in memory.
+            stamp = None
             if recovery_entry is not None:
                 from .recovery import recover
                 if not as_copy or recovery_entry["path"] != path:
                     raise ValueError("A recovery point must be opened as its own copy")
-                self.model = recover(recovery_entry)
+                model = recover(recovery_entry)
             else:
                 if not as_copy:
-                    initial_stamp = _stamp(path, required=True)
-                self.model = Model.from_json(path)
-            # The recovery file lives in a separate directory. Resolve drawings
-            # beside the project, where the recovered copy is suggested.
-            reference_home = path
-            if as_copy and not low.endswith(".bak"):
-                if recovery_entry is not None:
-                    reference_home = recovery_entry.get("project") or path
-                elif suggested and os.path.isabs(suggested):
-                    reference_home = suggested
-            self.locked = False
-            self.path = path
-            self._file_stamp = None if as_copy else initial_stamp
-            self.dirty = False
-            self._mark_saved()
-            report = ""
-            for mname, tie in getattr(self.model, "retired_confinement", None) or []:
-                had = ", ".join(f"{t} = {tie[k]:g}" for k, t in (("fyh", "fyh"), ("rho_s", "ρs"), ("ke", "ke"),
-                                                                ("eps_su", "εsu")) if k in tie)
-                self.note(f"Material {mname}: its confined concrete (Mander) curve is no longer a material curve - "
-                          f"confinement belongs to the ties of a section. The material has the unconfined curve now"
-                          f"{' (it had: ' + had + ', model units)' if had else ''}. The file changes when it is saved",
-                          "warning")
-            for text in getattr(self.model, "older_hinges", None) or []:
-                self.note(f"Hinges: {text}", "warning")
-            gone = getattr(self.model, "dropped_values", None) or []
-            if gone:
-                self.note("Lengths given by hand that were not numbers were taken out (the code's lengths are "
-                          f"used): {'; '.join(gone[:8])}{' ...' if len(gone) > 8 else ''}. The file changes when "
-                          "it is saved", "warning")
-            mig = getattr(self.model, "migrated_rebar_sections", None) or []
-            if mig:
-                self.note("Reinforcement: a beam rebar set has the sections 1-5 only now; bars kept by beam size "
-                          "or for a cantilever apart were kept by giving them sets of their own - " +
-                          "; ".join(f"{o} -> {n} ({why}: {', '.join(f)})" for o, n, f, why in mig) +
-                          ". No bars were changed; the file changes when it is saved", "warning")
-            split = getattr(self.model, "split_rebar_sets", None) or []
-            if split:
-                olds = sorted({f"{k.lower()} {o}" for k, o, _n, _f in split})
-                self.note(f"Reinforcement: a rebar set is one place now (a run of spans or columns); "
-                          f"{', '.join(olds)} were given to several places, so each other place got a copy "
-                          f"({', '.join(n for _k, _o, n, _f in split)}), with the old name as their tag (the name in "
-                          f"the drawings). The file changes when it is saved", "info")
-            if self.model.design.beam_reinforcement or any(
-                    f.reinforcement for f in self.model.frames.values() if f.type != "Column"):
-                from ..model.beam_rebar import convert_beam_sets
-                self.note(beam_sets_note(convert_beam_sets(self.model)), "info")
-            if self.model.design.column_reinforcement or any(
-                    f.reinforcement for f in self.model.frames.values() if f.type == "Column"):
-                from ..model.column_rebar import convert_column_sets
-                self.note(column_sets_note(convert_column_sets(self.model)), "info")
-            if gather_springs:
-                self._springs_to_properties()
-            if getattr(self.model, "references", None):  # linked drawings that are not there
-                from . import cadref
-                cadref.reload()
-                for ref in self.model.references.values():
-                    if cadref.source_of(ref, self.model, reference_home)[0] == "missing":
-                        self.note(f"Reference {ref.name}: the drawing file is not found ({ref.path or ref.rel_path}) "
-                                  "- References > Manage References > Choose File", "warning")
-                    other = cadref.other_file(ref, reference_home)
-                    if other:  # (a copied project: its own drawing is used, not the original's)
-                        self.note(f"Reference {ref.name}: the drawing beside the model is used "
-                                  f"({cadref.linked_path(ref, reference_home)}); the file it was placed from is there too, "
-                                  f"not used ({other})", "info")
-            self.results = None
-            self._undo.clear()
-            self._redo.clear()
-            self._replaced()
-            self.project_serial = getattr(self, "project_serial", 0) + 1
-            self.suggested_path = None
-            if as_copy:
-                if getattr(self.model, "references", None):  # (its drawings: the files they are now)
-                    from .cadref import linked_path, update_rel_paths
-                    update_rel_paths(self.model, reference_home, reference_home)
-                    # Until the first Save As there is no project directory.
-                    # Keep the resolved drawing instead of accidentally rebasing
-                    # the old relative link onto an unrelated file at Save As.
-                    for ref in self.model.references.values():
-                        resolved = linked_path(ref, reference_home)
-                        if resolved is not None:
-                            ref.path = os.path.abspath(resolved)
-                            ref.rel_path = ""
-                self.path = None
-                self._file_stamp = None
-                self._state_count += 1
-                self._state = self._state_count
-                self._saved_state = None
-                self.dirty = True
-                self.suggested_path = suggested
-            self._emit("model")
-            return report
+                    stamp = _stamp(path, required=True)
+                model = Model.from_json(path)
+            with self._taking_over():
+                self._opened(model, path, stamp, as_copy, suggested, recovery_entry, gather_springs)
+            return ""
         from ..io.importers import import_model
         res = import_model(path)
         return self.set_imported(res.model, res.report, gather_springs)
+
+    def _opened(self, model: Model, path: str, stamp, as_copy: bool, suggested: Optional[str], recovery_entry: Optional[dict],
+                gather_springs: bool) -> None:
+        """``model``, read from ``path``, in this document's place."""
+        self.model = model
+        low = path.lower()
+        # The recovery file lives in a separate directory. Resolve drawings
+        # beside the project, where the recovered copy is suggested.
+        reference_home = path
+        if as_copy and not low.endswith(".bak"):
+            if recovery_entry is not None:
+                reference_home = recovery_entry.get("project") or path
+            elif suggested and os.path.isabs(suggested):
+                reference_home = suggested
+        self.locked = False
+        self.path = path
+        self._file_stamp = stamp
+        self.dirty = False
+        self._mark_saved()
+        empty = getattr(self.model, "empty_values", None) or []
+        if empty:
+            self.note(f"Values that were empty (null) in the file were read as not given (a joint without supports: free): "
+                      f"{', '.join(empty[:4])}{f' and {len(empty) - 4} more' if len(empty) > 4 else ''}")
+        for mname, tie in getattr(self.model, "retired_confinement", None) or []:
+            had = ", ".join(f"{t} = {tie[k]:g}" for k, t in (("fyh", "fyh"), ("rho_s", "ρs"), ("ke", "ke"),
+                                                            ("eps_su", "εsu")) if k in tie)
+            self.note(f"Material {mname}: its confined concrete (Mander) curve is no longer a material curve - "
+                      f"confinement belongs to the ties of a section. The material has the unconfined curve now"
+                      f"{' (it had: ' + had + ', model units)' if had else ''}. The file changes when it is saved",
+                      "warning")
+        for text in getattr(self.model, "older_hinges", None) or []:
+            self.note(f"Hinges: {text}", "warning")
+        gone = getattr(self.model, "dropped_values", None) or []
+        if gone:
+            self.note("Lengths given by hand that were not numbers were taken out (the code's lengths are "
+                      f"used): {'; '.join(gone[:8])}{' ...' if len(gone) > 8 else ''}. The file changes when "
+                      "it is saved", "warning")
+        mig = getattr(self.model, "migrated_rebar_sections", None) or []
+        if mig:
+            self.note("Reinforcement: a beam rebar set has the sections 1-5 only now; bars kept by beam size "
+                      "or for a cantilever apart were kept by giving them sets of their own - " +
+                      "; ".join(f"{o} -> {n} ({why}: {', '.join(f)})" for o, n, f, why in mig) +
+                      ". No bars were changed; the file changes when it is saved", "warning")
+        split = getattr(self.model, "split_rebar_sets", None) or []
+        if split:
+            olds = sorted({f"{k.lower()} {o}" for k, o, _n, _f in split})
+            self.note(f"Reinforcement: a rebar set is one place now (a run of spans or columns); "
+                      f"{', '.join(olds)} were given to several places, so each other place got a copy "
+                      f"({', '.join(n for _k, _o, n, _f in split)}), with the old name as their tag (the name in "
+                      f"the drawings). The file changes when it is saved", "info")
+        if self.model.design.beam_reinforcement or any(
+                f.reinforcement for f in self.model.frames.values() if f.type != "Column"):
+            from ..model.beam_rebar import convert_beam_sets
+            self.note(beam_sets_note(convert_beam_sets(self.model)), "info")
+        if self.model.design.column_reinforcement or any(
+                f.reinforcement for f in self.model.frames.values() if f.type == "Column"):
+            from ..model.column_rebar import convert_column_sets
+            self.note(column_sets_note(convert_column_sets(self.model)), "info")
+        if gather_springs:
+            self._springs_to_properties()
+        if getattr(self.model, "references", None):  # linked drawings that are not there
+            from . import cadref
+            cadref.reload()
+            for ref in self.model.references.values():
+                if cadref.source_of(ref, self.model, reference_home)[0] == "missing":
+                    self.note(f"Reference {ref.name}: the drawing file is not found ({ref.path or ref.rel_path}) "
+                              "- References > Manage References > Choose File", "warning")
+                other = cadref.other_file(ref, reference_home)
+                if other:  # (a copied project: its own drawing is used, not the original's)
+                    self.note(f"Reference {ref.name}: the drawing beside the model is used "
+                              f"({cadref.linked_path(ref, reference_home)}); the file it was placed from is there too, "
+                              f"not used ({other})", "info")
+        self.results = None
+        self._undo.clear()
+        self._redo.clear()
+        self._replaced()
+        self.project_serial = getattr(self, "project_serial", 0) + 1
+        self.suggested_path = None
+        if as_copy:
+            if getattr(self.model, "references", None):  # (its drawings: the files they are now)
+                from .cadref import linked_path, update_rel_paths
+                update_rel_paths(self.model, reference_home, reference_home)
+                # Until the first Save As there is no project directory.
+                # Keep the resolved drawing instead of accidentally rebasing
+                # the old relative link onto an unrelated file at Save As.
+                for ref in self.model.references.values():
+                    resolved = linked_path(ref, reference_home)
+                    if resolved is not None:
+                        ref.path = os.path.abspath(resolved)
+                        ref.rel_path = ""
+            self.path = None
+            self._file_stamp = None
+            self._state_count += 1
+            self._state = self._state_count
+            self._saved_state = None
+            self.dirty = True
+            self.suggested_path = suggested
+        self._emit("model")
 
     def _springs_to_properties(self) -> None:
         """Spring values that joints and shells hold themselves -> spring properties (one place for them), said; what
@@ -1007,42 +1060,44 @@ class Document:
     def set_new(self, model: Model) -> None:
         """A model made by the New Model form: in no file yet, so unsaved when it holds
         anything (Close / New / Open ask before it is thrown away)."""
-        self.model = model
-        self.locked = False
-        self.path = None
-        self.results = None
-        self._undo.clear()
-        self._redo.clear()
-        if model.points or model.frames or model.areas or model.grid_lines:
-            self.dirty = True
-            self._state_count += 1
-            self._state = self._state_count
-            self._saved_state = None
-        else:
-            self.dirty = False
-            self._mark_saved()
-        self._replaced()
-        self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
-        self._emit("model")
+        with self._taking_over():
+            self.model = model
+            self.locked = False
+            self.path = None
+            self.results = None
+            self._undo.clear()
+            self._redo.clear()
+            if model.points or model.frames or model.areas or model.grid_lines:
+                self.dirty = True
+                self._state_count += 1
+                self._state = self._state_count
+                self._saved_state = None
+            else:
+                self.dirty = False
+                self._mark_saved()
+            self._replaced()
+            self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
+            self._emit("model")
 
     def set_imported(self, model: Model, report: str = "", gather_springs: bool = False) -> str:
         """Replace the model by an imported one (unsaved, no undo history).  ``gather_springs``: as :meth:`open`."""
         model.convert_area_loads()
-        self.model = model
-        if gather_springs:
-            self._springs_to_properties()
-        self.locked = False
-        self.path = None
-        self.dirty = True
-        self._state_count += 1
-        self._state = self._state_count
-        self._saved_state = None  # (an imported model is not in any file of ours)
-        self.results = None
-        self._undo.clear()
-        self._redo.clear()
-        self._replaced()
-        self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
-        self._emit("model")
+        with self._taking_over():
+            self.model = model
+            if gather_springs:
+                self._springs_to_properties()
+            self.locked = False
+            self.path = None
+            self.dirty = True
+            self._state_count += 1
+            self._state = self._state_count
+            self._saved_state = None  # (an imported model is not in any file of ours)
+            self.results = None
+            self._undo.clear()
+            self._redo.clear()
+            self._replaced()
+            self.project_serial = getattr(self, "project_serial", 0) + 1  # another project: its own problems
+            self._emit("model")
         return report
 
     def file_changed(self, path: Optional[str] = None) -> bool:

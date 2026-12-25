@@ -5,6 +5,7 @@ selection, display options) like the model windows of ETABS / SAP2000.
 """
 from __future__ import annotations
 
+import copy
 import os
 import time
 
@@ -1781,6 +1782,32 @@ class ModelViewport(QtWidgets.QWidget):
         except Exception:  # never let input bookkeeping break a document change
             pass
 
+    def keep(self):
+        """What this window shows, for when a file that was to take the model's place cannot (Document._taking_over)."""
+        cam = self.renderer.GetActiveCamera()
+        eye = cam.GetPosition(), cam.GetFocalPoint(), cam.GetViewUp(), cam.GetParallelScale(), cam.GetParallelProjection()
+        config, display = copy.deepcopy(self.config), copy.deepcopy(self.result_display)
+        hidden = tuple(set(x) for x in self.hidden), set(self.hidden_strips), list(self._hidden_history)
+        refs = self.refs_off, self.references_hidden
+
+        def back():
+            self.config.__dict__.update(config.__dict__)
+            self.__dict__.update(result_display=display, hidden=hidden[0], hidden_strips=hidden[1], refs_off=refs[0])
+            self._hidden_history[:] = hidden[2]
+            if self.references_hidden != refs[1]:
+                self.set_references_hidden(refs[1])
+            self._sync_hidden_button()
+            self._sync_limits_button()
+            self.sync_cut_action()
+            self._fill_header()
+            cam.SetPosition(*eye[0])
+            cam.SetFocalPoint(*eye[1])
+            cam.SetViewUp(*eye[2])
+            cam.SetParallelScale(eye[3])
+            cam.SetParallelProjection(eye[4])
+            self.invalidate("scene", "overlays")
+        return back
+
     def _on_doc_change(self, what: str):
         self._doc_serial = getattr(self, "_doc_serial", 0) + 1  # (snap targets listed again)
         if what == "replaced":  # another document: nothing typed / referenced survives
@@ -1871,6 +1898,13 @@ class ModelViewport(QtWidgets.QWidget):
         parts, self._dirty = self._dirty, set()
         if not parts:
             return
+        try:
+            self._draw_again(parts)
+        except BaseException:
+            self._dirty |= parts  # (not drawn: still to be done)
+            raise
+
+    def _draw_again(self, parts):
         if "scene" in parts:
             self._build_scene()
         else:

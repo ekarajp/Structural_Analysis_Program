@@ -190,8 +190,6 @@ def test_the_status_bar_after_the_message_is_gone(app, tmp_path):
     m = bar(control="Load", load=150.0, n=8)
     m.add_linear_static_case("L", {"P": 1.0})
     m.add_nonlinear_static_case("OK", {"P": 0.5}, control="Load", n_steps=4)
-    for q in m.points.values():
-        q.restraints = q.restraints or [False] * 6
     w = MainWindow(Document(m), QtCore.QSettings(str(tmp_path / "s.ini"), QtCore.QSettings.IniFormat))
     w.show()
     app.processEvents()

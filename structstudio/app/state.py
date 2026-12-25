@@ -2,6 +2,7 @@
 results display options (ETABS keeps these per session, not per window)."""
 from __future__ import annotations
 
+import copy
 from typing import List, Optional, Set, Tuple
 
 from PySide6 import QtCore
@@ -77,6 +78,7 @@ class ViewState(QtCore.QObject):
         self.grid_sel: Set[Tuple[str, str]] = set()  # selected grid lines (system, name)
         self._session_units = doc.model.units  # the units the session's values are in
         doc.on_change(self._on_doc_change)
+        doc.keep_with(self._keep)
         self.selection_changed.connect(self.update_hint)
 
     # ----------------------------------------------------------- snapping
@@ -113,6 +115,16 @@ class ViewState(QtCore.QObject):
         self.snap_options_changed.emit()
 
     # ----------------------------------------------------------- document
+    def _keep(self):
+        """What is picked, for when a file that was to take this model's place cannot (Document._taking_over)."""
+        was = {k: copy.copy(getattr(self, k)) for k in ("frames", "areas", "points", "panels", "strips", "grid_sel", "_previous")}
+
+        def back():
+            self.__dict__.update(was)
+            self.selection_changed.emit()
+            self.grid_selection_changed.emit()
+        return back
+
     def _on_doc_change(self, what: str):
         if what == "replaced":
             # New / Open / Import: a half-drawn object, picks or a previous selection of

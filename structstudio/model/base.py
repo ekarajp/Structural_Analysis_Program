@@ -45,6 +45,10 @@ class ModelError(Exception):
         return d
 
 
+class BadFileError(ModelError, ValueError):
+    """A model file that cannot be read whole (25 Dec 2026): what is wrong and where; nothing of it is taken."""
+
+
 # what an object may carry beside its fields: the fields of a newer version (kept and written
 # back as read), and which object it is (see identity)
 HIDDEN = ("_unknown_fields", "_uid")

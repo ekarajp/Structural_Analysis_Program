@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ..units import UnitSystem
-from .base import ModelError, convert_dataclass, to_dict
+from .base import BadFileError, ModelError, convert_dataclass, to_dict
 from .loads import (ComboItem, LinearBucklingCase, LinearStaticCase, LoadCombination, LoadPattern, MassSource,
                     ModalCase, PDeltaCase, ResponseSpectrumCase, ResponseSpectrumFunction, SpectrumLoad,
                     TimeHistoryFunction)
@@ -2321,11 +2321,13 @@ class Model:
         defaults = data.get("defaults", {})
         if not isinstance(defaults, dict) or any(not isinstance(v, dict) for v in defaults.values()):
             raise ModelError("INVALID_DEFAULTS", "Expected a defaults table for each object type", "defaults")
-        paths = []
+        paths, empty = [], []
         u_token = _UNKNOWN.set(paths)
         d_token = _DEFAULTS.set(defaults)
+        e_token = _EMPTY.set(empty)
         try:
             m = cls._from_dict_checked(data)
+            m.empty_values = empty
             m.import_issues = [str(x) for x in (data.get("import_issues") or [])]
             m.unknown_data = {k: v for k, v in data.items() if k not in _KNOWN_KEYS}
             # Metadata bypasses the dataclass decoder. Keep unfamiliar fields opaque,
@@ -2353,9 +2355,14 @@ class Model:
                         paths.append(f"defaults.{tag}")
             m._unknown_metadata = copy.deepcopy(metadata)
             m.unknown_fields = paths
+        except ModelError:
+            raise
+        except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError) as exc:
+            raise BadFileError("BAD_FILE", f"The file cannot be read as a model ({type(exc).__name__}: {exc}); it was not opened") from exc
         finally:
             _UNKNOWN.reset(u_token)
             _DEFAULTS.reset(d_token)
+            _EMPTY.reset(e_token)
         return m
 
     @classmethod
@@ -2380,8 +2387,11 @@ class Model:
                      "load_patterns", "mass_sources", "functions", "load_cases", "load_combinations", "nonlinear_materials", "fiber_sections",
                      "frame_nonlinear", "hinge_properties", "link_properties", "links", "references",
                      "point_spring_properties", "line_spring_properties", "area_spring_properties", "soil_profiles"):
-            table = data.get(attr, {})
+            table = data.get(attr) or {}
+            if not isinstance(table, dict):
+                raise BadFileError("BAD_FILE", f"{attr}: a table of objects is needed; the file was not opened", attr)
             setattr(m, attr, {k: _from_dict(v, f"{attr}.{k}") for k, v in table.items()})
+        _check_geometry(m)
         m.grid_lines = [_from_dict(g, f"grid_lines[{i}]") for i, g in enumerate(data.get("grid_lines", []))]
         m.attachments = {str(k): Blob.from_dict(str(k), v) for k, v in (data.get("attachments") or {}).items()
                          if isinstance(v, dict)}
@@ -2498,11 +2508,17 @@ class Model:
         """A model from its file (or its text).  A JSON file that is no model - the
         settings of a program, a list, any other document - is refused (ModelError
         NOT_A_MODEL): opened as an empty model and saved again, it would be lost."""
-        if path_or_text.lstrip().startswith("{"):
-            data = json.loads(path_or_text)
-        else:
-            with open(path_or_text, encoding="utf-8") as fh:
-                data = json.load(fh)
+        try:
+            if path_or_text.lstrip().startswith("{"):
+                data = json.loads(path_or_text)
+            else:
+                with open(path_or_text, encoding="utf-8") as fh:
+                    data = json.load(fh)
+        except json.JSONDecodeError as exc:
+            raise BadFileError("BAD_FILE", f"The file is not whole or not JSON (line {exc.lineno}, column {exc.colno}: {exc.msg}); it was "
+                                         "not opened") from exc
+        except UnicodeDecodeError as exc:
+            raise BadFileError("BAD_FILE", "The file is not text (UTF-8); it was not opened") from exc
         if not is_model_data(data):
             keys = ", ".join(list(data)[:6]) if isinstance(data, dict) else type(data).__name__
             raise ModelError("NOT_A_MODEL", "The file is JSON but no Structural Studio model (it holds: "
@@ -2533,6 +2549,37 @@ class Model:
                 f"{s['areas']} areas, {s['load_cases']} cases>")
 
 
+def _check_geometry(m: "Model") -> None:
+    """(25 Dec 2026, Codex P0-02) What a drawing and an analysis stand on, before a file takes the place of the model here: joints
+    with numbers and six supports, members and shells on joints that are there.  Else ModelError, said with the object's name."""
+    def bad(where, what):
+        raise BadFileError("BAD_FILE", f"{where}: {what}; the file was not opened", where)
+    for table, typ in (("points", Point), ("frames", Frame), ("areas", Area)):
+        for k, x in getattr(m, table).items():
+            if not isinstance(x, typ):
+                bad(f"{table}.{k}", f"a {typ.__name__.lower()} is needed")
+    num = (int, float)
+    for k, p in m.points.items():
+        for a in ("x", "y", "z"):
+            if not isinstance(getattr(p, a), num) or isinstance(getattr(p, a), bool):
+                bad(f"points.{k}.{a}", f"{getattr(p, a)!r} is not a coordinate")
+        for a, n in (("restraints", 6), ("springs", 3), ("rotational_springs", 3), ("mass", 3), ("rotational_mass", 3)):
+            v = getattr(p, a)
+            if not isinstance(v, (list, tuple)) or len(v) != n or not all(isinstance(x, num) for x in v):
+                bad(f"points.{k}.{a}", f"{n} values are needed")
+    for k, f in m.frames.items():
+        for a in ("point_i", "point_j"):
+            if getattr(f, a) not in m.points:
+                bad(f"frames.{k}.{a}", f"joint {getattr(f, a)!r} is not in the file")
+        for a in ("releases_i", "releases_j"):
+            if not isinstance(getattr(f, a), (list, tuple)) or len(getattr(f, a)) != 6:
+                bad(f"frames.{k}.{a}", "6 values are needed")
+    for k, x in m.areas.items():
+        gone = [q for q in x.points if q not in m.points] if isinstance(x.points, (list, tuple)) else ["(none)"]
+        if gone:
+            bad(f"areas.{k}.points", f"joint {gone[0]!r} is not in the file")
+
+
 _MODEL_MARKS = {"schema_version", "units", "points", "frames", "areas", "stories", "materials", "frame_sections",
                 "grid_lines", "load_patterns", "load_cases"}
 
@@ -2554,6 +2601,7 @@ def _coerce_tuples(d: dict) -> dict:
 # Parallel opens and nested deserializations must never share a file's defaults or warnings.
 _UNKNOWN = ContextVar("model_unknown_fields", default=None)
 _DEFAULTS = ContextVar("model_compact_defaults", default=None)
+_EMPTY = ContextVar("model_empty_values", default=None)
 
 
 def _same_json(a, b) -> bool:
@@ -2646,11 +2694,27 @@ def _from_dict(d, path: str = ""):
                     v = copy.deepcopy(v)
             else:
                 continue
+            if v is None and "Optional" not in str(f.type):
+                # (25 Dec 2026, Codex P0-02) null where the program never has none (``restraints`` of a script's joints): as not given
+                own = _type_defaults(cls).get(f.name, "needed")
+                if own is not None:
+                    if own == "needed" or f.name in ("x", "y", "z") and d["_type"] == "Point":
+                        raise BadFileError("BAD_FILE", f"{path}.{f.name}: empty (null), and it is needed; the file was not opened",
+                                           f"{path}.{f.name}")
+                    if _EMPTY.get() is not None:
+                        _EMPTY.get().append(f"{path}.{f.name}" if path else f.name)
+                    continue
             kwargs[f.name] = _from_dict(v, f"{path}.{f.name}" if path else f.name)
             # dataclass tuples are serialised as lists
             if isinstance(kwargs[f.name], list) and str(f.type).startswith(("Tuple", "SixBool", "Six", "Vec3", "typing.Tuple")):
                 kwargs[f.name] = tuple(kwargs[f.name])
-        obj = cls(**kwargs)
+        try:
+            obj = cls(**kwargs)
+        except TypeError as exc:
+            gone = [f.name for f in dataclasses.fields(cls) if f.name not in kwargs and f.default is dataclasses.MISSING
+                    and f.default_factory is dataclasses.MISSING]
+            raise BadFileError("BAD_FILE", f"{path or d['_type']}: {', '.join(gone) + ' missing' if gone else exc}; the file was not "
+                                         "opened", path) from exc
         extra = {k: v for k, v in d.items() if k != "_type" and k not in names}
         if extra:  # fields of a newer version: kept (written back as read) and reported
             obj.__dict__["_unknown_fields"] = extra

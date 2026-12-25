@@ -274,6 +274,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self._build_menus()
         self._build_toolbars()
         self.doc.on_change(self._on_doc_change)
+        self.doc.keep_with(self._keep)
         self._start_recovery()
         self.doc.ask_unlock = self._ask_unlock
         self.state.selection_changed.connect(self._selection_changed)
@@ -1230,6 +1231,31 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                 a.setToolTip(f"{text} ({sc})" if sc else text)
 
     # ----------------------------------------------------------- handlers
+    def _keep(self):
+        """The case, step, loads and the windows shown, for when a file that was to take the model's place cannot
+        (Document._taking_over)."""
+        boxes = [(b, b.currentText()) for b in (self.load_box, self.case_box, self.diagram_box, self.frame_color_box)]
+        ticks = [(a, a.isChecked()) for a in (self.act_deformed, self.act_reactions)]
+        mode, display = self.mode_box.value(), self.state.window_display()
+        views = [vp.keep() for vp in self.views.viewports]
+
+        def back():
+            for b in [b for b, _t in boxes] + [self.mode_box] + [a for a, _on in ticks]:
+                b.blockSignals(True)
+            for b, t in boxes:
+                b.setCurrentIndex(b.findText(t))
+            self._sync_mode_range()
+            self.mode_box.setValue(mode)
+            for a, on in ticks:
+                a.setChecked(on)
+            for b in [b for b, _t in boxes] + [self.mode_box] + [a for a, _on in ticks]:
+                b.blockSignals(False)
+            self.state.set_display(**display)
+            self._sync_results_state()
+            for v in views:
+                v()
+        return back
+
     def _on_doc_change(self, what: str):
         if what == "file" and not self.doc.dirty and getattr(self, "recovery", None) is not None:
             self.recovery.clear()  # (saved: nothing to recover)
