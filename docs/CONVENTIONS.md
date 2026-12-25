@@ -1057,3 +1057,21 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   to its drop (frame-4x3: 1e-6 of the peak); `tests/verification/test_drop_location_20261225.py` holds the exact answer.
   Accuracy asked (owner, 25 Dec 2026): the peak at any two numbers of steps within 1e-5 of itself (0.001 %). It is a criterion for
   judging runs, not a setting of the solver; the tests hold frame-4x3 to a closer 3e-6 between 1 and 100 steps.
+## Windows and files, 25 Dec 2026 (Codex's Windows check of build 87613a70f162)
+
+- A part of a window is given its window (a parent, or a layout that has one) before `setVisible` / `show`. Without one it is a window
+  of its own for a moment: Windows gives it the keyboard, the number box being typed in writes its number out whole (0 -> 0.000) and
+  refuses the rest. `tests/unit/test_shown_in_its_window_20261225.py` reads the source for it; `tests/unit/_as_windows.py` does in the
+  tests what Windows does.
+- null in a model file is "not given" where the program never holds none: the field's default (`restraints` null: a free joint, as the
+  analysis always took it), told once on opening; a coordinate or a needed field that is null is refused. `Point` never keeps None for
+  supports, springs or masses. `BadFileError` names the object; joints of members and shells have to be in the file.
+- A model takes a document's place in `Document._taking_over`: whatever fails on the way, document, selection and windows are put back
+  (`keep_with`), and the fault goes on to the caller. New, Open, Import, New Model and recovery points all go through it.
+- The hinge windows keep their size with every surface, either kind of curve and both sides, with larger text too; what a choice can
+  show has its room from the start (`InteractingHingeDialog._room`).
+- A script of one's own that opens the program's windows ends with `main.shut_down(app, [...])`, as the program does. Left to the
+  interpreter's end, PySide deletes the widgets in no set order (3741 of them in a short run of check_round.py), which on Windows
+  ended the process with 0xC0000409 or abort now and then.
+- ASCE 41-17 Table 10-7 (p. 150) uses f'cE and the V of the analysis; where V is over the beam's own shear strength it is condition ii.
+  V of the property takes the larger Mn+ and the larger Mn- of the two ends together: never less than either way of swaying gives.
