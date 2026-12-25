@@ -4,8 +4,8 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 
 ## Build and machine
 
-- Build: Structural Studio 0.1.0, build `87613a70f162`
-- Recorded: 2026-12-25T16:12:16+07:00
+- Build: Structural Studio 0.1.0, build `14f79d1931b7`
+- Recorded: 2026-12-26T02:06:17+07:00
 - System: Linux 6.18.44-fc-v5705 (x86_64)
 - Python: 3.13.18
 - Solver: SciPy SuperLU (single thread)
@@ -22,7 +22,7 @@ OK     openpyxl: 3.1.5
 OK     pypdf: 6.17.0
 note   pypardiso: not installed (ModuleNotFoundError): the faster solver; without it the SciPy solver is used
 note   pyodbc: not installed (ModuleNotFoundError): Access databases; other files need nothing
-OK     Program: Structural Studio 0.1.0, build 87613a70f162 - /home/claude/studio/structstudio
+OK     Program: Structural Studio 0.1.0, build 14f79d1931b7 - /home/claude/studio/structstudio
 OK     Program files: whole
 OK     Program folder: all of the program is read from its own folder
 note   Kind of copy: a source folder under version control (a development copy)
@@ -37,12 +37,12 @@ This checks this machine; it is not the test of a clean installation.
 
 ## Tests
 
-From `full125.xml`: 6235 passed, 0 failed, 481 skipped (6716 in all, 63.5 min of test time).
+From `full127.xml`: 6303 passed, 1 failed, 581 skipped (6885 in all, 77.2 min of test time).
 
 | Folder | Passed | Failed | Skipped |
 |---|---|---|---|
 | `(a file not collected)` | 0 | 0 | 1 |
-| `tests/unit` | 6068 | 0 | 475 |
+| `tests/unit` | 6136 | 1 | 575 |
 | `tests/verification` | 152 | 0 | 5 |
 | `tests/xcheck` | 15 | 0 | 0 |
 
@@ -59,7 +59,7 @@ Verification and cross-check sets, by file:
 
 Skipped, by reason:
 
-- 352 x runs in the child interpreter (test_gui_in_subprocess)
+- 452 x runs in the child interpreter (test_gui_in_subprocess)
 - 56 x desktop test: run in the child interpreter
 - 14 x runs in the child interpreter (test_nav_render_in_subprocess)
 - 13 x runs in the child interpreter (test_sections_in_subprocess)
@@ -81,7 +81,7 @@ Skipped, by reason:
 
 Failed:
 
-- none
+- `tests.unit.test_nav_render::test_nav_render_in_subprocess`
 
 ## What the build does and does not do
 
