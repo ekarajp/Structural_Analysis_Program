@@ -112,7 +112,7 @@ def test_the_cells_show_the_standards_values(app):
     d = _open(m)
     want = {(1, 1): "1", (1, 2): "0.025", (2, 1): "0.2", (3, 2): "0.05", (4, 2): "0.01", (5, 2): "0.025", (6, 2): "0.05"}
     assert {k: d.shape._std_words(*k) for k in want} == want
-    assert "1 member " in d.shape.of.text()
+    assert d.shape.of.text() == "Grey: concrete beam B0"
     assert not d.shape.values()[0]  # (shown, not set)
 
 
@@ -144,7 +144,7 @@ def test_the_cells_say_when_no_member_gives_them(app):
     for n in [n for n in m.frames if n.startswith("C")]:
         del m.frames[n]
     d = _open(m)
-    assert d.shape._std_words(1, 2) == "" and "no member" in d.shape.of.text()
+    assert d.shape._std_words(1, 2) == "" and "no concrete beam" in d.shape.of.text()
 
 
 @pytest.mark.parametrize("mat,use,std", KINDS)

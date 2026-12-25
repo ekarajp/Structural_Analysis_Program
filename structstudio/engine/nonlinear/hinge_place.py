@@ -624,6 +624,12 @@ def conflict_issues(model) -> List[Tuple[str, str, str]]:
     return out
 
 
+def material_issues(model) -> List[Tuple[str, str, str]]:
+    """Hinges on members of the other material (design.hinge_limits.material_issues)."""
+    from ...design.hinge_limits import material_issues as issues
+    return issues(model)
+
+
 def member_value_issues(model) -> List[Tuple[str, str]]:
     """[(frame, message)] (22 Dec 2026, owner: said before the run) the hinges that take each member's own values
     (design.hinge_limits) and cannot have them - the reason the analysis would stop with."""

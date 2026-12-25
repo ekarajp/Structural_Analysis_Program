@@ -22,15 +22,8 @@ KEYS = ("hard", "C", "c", "E", "io", "ls", "cp")
 # ---------------------------------------------------------------------- what the standard gives
 def members_for(p, model, material: str = "", most: int = 500) -> List[str]:
     """The frames a property's values can be worked out on: the hinge's own, else those of its material and use."""
-    from ..design.hinge_limits import is_steel
-    own = [n for n, f in model.frames.items() if any(h.property == p.name for h in f.hinges or ())]
-    if own:
-        return own[:most]
-    use = str((p.table or {}).get("member", "")) if (p.table or {}).get("standard") == "EN 1998-3" else ""
-    first = {"beam": ("Beam",), "column": ("Column",)}.get(use) or (
-        ("Beam", "Column") if p.dof == "M3" and not p.pm_interaction else ("Column", "Beam") if not use else ())
-    fit = [n for n, f in model.frames.items() if f.type in first and (not material or is_steel(model, n) == (material == "steel"))]
-    return sorted(fit, key=lambda n: first.index(model.frames[n].type))[:most]
+    from ..design.hinge_limits import members_of
+    return members_of(p, model, material)[0][:most]
 
 
 def without_set(p):
@@ -65,13 +58,15 @@ def standard_values(doc, p, material: str = "", budget: float = 0.6, ask: bool =
     """What the standard gives ``p`` on the model's members: {"pos" / "neg": {key: (smallest, largest)}, "on": members worked out,
     "of": members it suits, "ask": they need an analysis that takes a while: not done until ``ask``}.  Beams first where it
     suits both; no more members than ``budget`` seconds take."""
-    from ..design.hinge_limits import _gravity, member_curve
+    from ..design.hinge_limits import _gravity, member_curve, members_of, property_material, property_use
     m = doc.model
-    names = members_for(p, m, material)
-    kinds = {m.frames[n].type for n in names}
-    if len(kinds) > 1 and not any(any(h.property == p.name for h in m.frames[n].hinges or ()) for n in names):
-        names = [n for n in names if m.frames[n].type == m.frames[names[0]].type]
-    q, out, on = without_set(p), {"pos": {}, "neg": {}}, 0
+    material = material or property_material(p, m)
+    names, left = members_of(p, m, material)
+    q, on = without_set(p), 0
+    use = property_use(p) or (m.frames[names[0]].type if names else "")
+    kind = " ".join(x for x in (material, use.lower() or "member") if x)  # ("steel column")
+    out = {"pos": {}, "neg": {}, "who": {"pos": {}, "neg": {}}, "rows": [], "left": left, "kind": kind,
+           "assigned": any(h.property == p.name for f in m.frames.values() for h in f.hinges or ())}
     dof = q.dof.upper()
     axes = (dof,) if dof in ("M2", "M3") else (dof[-2:],) if dof in ("P-M2", "P-M3") else ("M2", "M3")
     am = _kept(doc)
@@ -82,18 +77,19 @@ def standard_values(doc, p, material: str = "", budget: float = 0.6, ask: bool =
                 return dict(out, on=0, of=len(names), ask=True)
             try:
                 g = _gravity(m, names[0], names)
-            except Exception:  # noqa: BLE001 (a model that cannot be analysed yet)
-                return dict(out, on=0, of=len(names), ask=False)
+            except Exception as exc:  # noqa: BLE001 (a model that cannot be analysed yet)
+                return dict(out, on=0, of=len(names), ask=False, left=left + [(n, f"no gravity P: {exc}") for n in names])
         am._gravity_QG = g
     t0 = time.perf_counter()
     for n in names:
         if on and time.perf_counter() - t0 > budget:
             break
-        done = False
+        done, why, mine = False, "", {"pos": {}, "neg": {}}
         for ax in axes:
             try:
                 d = member_curve(m, am, n, q, ax)
-            except Exception:  # noqa: BLE001 (what the member lacks: no bars, no table for it)
+            except Exception as exc:  # noqa: BLE001 (what the member lacks: no bars, no table for it)
+                why = str(exc)
                 continue
             done = True
             for side in ("pos", "neg"):
@@ -101,9 +97,19 @@ def standard_values(doc, p, material: str = "", budget: float = 0.6, ask: bool =
                 got = (v[1][1] / my, v[1][0], v[2][1] / my, v[3][0], *d[side]["acceptance"])
                 for k, x in zip(KEYS, got):
                     if math.isfinite(x):
-                        a, b = out[side].get(k, (x, x))
-                        out[side][k] = (min(a, x), max(b, x))
-        on += done
+                        a, b = mine[side].get(k, (x, x))
+                        mine[side][k] = (min(a, x), max(b, x))
+        if not done:
+            left.append((n, why.removeprefix(f"{n}: ")))
+            continue
+        on += 1
+        out["rows"].append((n, mine))
+        for side in ("pos", "neg"):
+            for k, (a, b) in mine[side].items():
+                lo, hi = out[side].get(k, (a, b))
+                wl, wh = out["who"][side].get(k, (n, n))
+                out["who"][side][k] = (n if a < lo else wl, n if b > hi else wh)
+                out[side][k] = (min(a, lo), max(b, hi))
     return dict(out, on=on, of=len(names), ask=False)
 
 
@@ -113,6 +119,68 @@ def range_words(r, fmt=lambda x: f"{x:.3g}") -> str:
         return ""
     a, b = fmt(r[0]), fmt(r[1])
     return a if a == b else f"{a} \u2013 {b}"
+
+
+def members_words(v: dict) -> str:
+    """Whose values the grey ones are."""
+    n, of, kind = v["on"], v["of"], v["kind"]
+    if n == 1 and of == 1:
+        return f"Grey: {kind} {v['rows'][0][0]}"
+    if n:
+        return f"Grey: {n if n == of else f'{n} of {of}'} {kind}s"
+    if of:
+        return f"Grey: none, {of} {kind}{'s' if of > 1 else ''} lack{'' if of > 1 else 's'} data"
+    return f"Grey: it is on no {kind.split()[0]} member" if v["assigned"] else f"Grey: no {kind} in this model"
+
+
+class MembersDialog(QtWidgets.QDialog):
+    """The members a property's standard values are worked out on, each with its own values, and those left out with the reason."""
+
+    HEAD = ("Frame", "Section", "Side", "C / B", "C", "D / B", "E", "IO", "LS", "CP", "Left out")
+
+    def __init__(self, doc, p, material: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Members of {p.name}")
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            v = standard_values(doc, p, material, budget=1e9, ask=True)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        m = doc.model
+        self.data = []
+        for n, d in v["rows"]:
+            two = any(abs(a - b) > 1e-9 * max(abs(a), 1e-9) for k in KEYS for a, b in zip(d["pos"].get(k, ()), d["neg"].get(k, ())))
+            for side, s in (("pos", "+"), ("neg", "-")) if two else (("pos", "+/-"),):
+                self.data.append([n, m.frames[n].section, s] + [range_words(d[side].get(k), lambda x: f"{x:.6g}") for k in KEYS] + [""])
+        self.data += [[n, m.frames[n].section, ""] + [""] * len(KEYS) + [why] for n, why in v["left"]]
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(QtWidgets.QLabel(f"{len(v['rows'])} used, {len(v['left'])} left out"))
+        self.tab = QtWidgets.QTableWidget(len(self.data), len(self.HEAD))
+        self.tab.setHorizontalHeaderLabels(self.HEAD)
+        self.tab.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.tab.verticalHeader().hide()
+        for r, row in enumerate(self.data):
+            for c, x in enumerate(row):
+                self.tab.setItem(r, c, QtWidgets.QTableWidgetItem(x))
+        self.tab.resizeColumnsToContents()
+        lay.addWidget(self.tab)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        self.export = bb.addButton("Export...", QtWidgets.QDialogButtonBox.ActionRole)
+        self.export.setAutoDefault(False)
+        self.export.clicked.connect(self.save)
+        lay.addWidget(bb)
+        self.resize(min(self.tab.horizontalHeader().length() + 60, 980), min(150 + 26 * len(self.data), 520))
+
+    def save(self):
+        path, _f = QtWidgets.QFileDialog.getSaveFileName(self, self.windowTitle(), "", "CSV (*.csv)")
+        if path:
+            self.write(path)
+
+    def write(self, path: str):
+        import csv
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            csv.writer(f).writerows([self.HEAD, *self.data])
 
 
 # ---------------------------------------------------------------------- the property as its standard has it
@@ -389,6 +457,7 @@ class StandardMarks(QtCore.QObject):
         if getattr(dlg, "shape", None) is not None:
             dlg.shape.changed.connect(self.later)
             dlg.shape.ask.clicked.connect(self.show_values)
+            dlg.shape.whose.clicked.connect(self.show_members)
         self.cells = self._point_cells(dlg)
         if self.cells is not None:
             self.cells.tab.setItemDelegate(self.cells)
@@ -486,6 +555,11 @@ class StandardMarks(QtCore.QObject):
         """The analysis the standard's values need, asked for."""
         self._asked, self._said = True, 0
         self.refresh()
+
+    def show_members(self):
+        p = self.dlg._now()
+        if p is not None:
+            MembersDialog(self.dlg.doc, p, getattr(self.dlg, "material", ""), self.dlg).exec()
 
     def _values(self, shape):
         """The standard's numbers in the cells left to it: worked out again when what they follow from has changed."""

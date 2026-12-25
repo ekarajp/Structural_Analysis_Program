@@ -962,6 +962,11 @@ class RuleValues(QtWidgets.QWidget):
         self.ask.setToolTip("Analyses the model under gravity for each member's P")
         self.ask.hide()
         g.addWidget(self.ask, 2, 1, QtCore.Qt.AlignRight)
+        self.whose = QtWidgets.QPushButton("Members...")
+        self.whose.setAutoDefault(False)
+        self.whose.setToolTip("The members the grey values are worked out on, each with its own, and those left out")
+        self.whose.hide()
+        g.addWidget(self.whose, 2, 1, QtCore.Qt.AlignRight)
         g.setColumnStretch(0, 3)
         g.setColumnStretch(1, 2)
         v.addWidget(gb)
@@ -1046,19 +1051,30 @@ class RuleValues(QtWidgets.QWidget):
         got = [x for x in got if x]
         return range_words((min(x[0] for x in got), max(x[1] for x in got))) if got else ""
 
+    def _std_from(self, r_, col) -> str:
+        """The same with the member that gives each end."""
+        w, key = self._std_words(r_, col), self.CELLS.get((r_, (col - 1) % 2))
+        if " \u2013 " not in w:
+            return w
+        sides = ("pos", "neg") if self.sym.isChecked() else (("pos", "neg")[(col - 1) // 2],)
+        got = [(*self._std[s][key], *self._std["who"][s][key]) for s in sides if key in self._std[s]]
+        lo, hi = min(got, key=lambda x: x[0]), max(got, key=lambda x: x[1])
+        a, b = w.split(" \u2013 ")
+        return f"{a} ({lo[2]}) \u2013 {b} ({hi[3]})"
+
     def standard(self, values: Optional[dict]):
         """The standard's values to show (standard_marks.standard_values), None: none to work out."""
-        self._std = values if values and values["on"] else None
-        n, of = (values or {}).get("on", 0), (values or {}).get("of", 0)
+        from .standard_marks import members_words
+        self._std, self._got = values if values and values["on"] else None, values
         ask = bool((values or {}).get("ask"))
         self.ask.setVisible(ask)
-        self.of.setText("" if values is None or ask else "Grey: no member of this model to work the standard's values out on" if not n else
-                        f"Grey: the standard's, on {n if n == of else f'{n} of {of}'} member{'s' if of != 1 else ''} of this model")
+        self.whose.setVisible(bool(values and not ask and (values["rows"] or values["left"])))
+        self.of.setText("" if values is None or ask else members_words(values))
         for (r_, c) in self.CELLS:
             for side in (0, 1):
                 it, w = self.tab.item(r_, 1 + 2 * side + c), self._std_words(r_, 1 + 2 * side + c)
                 self._loading, was = True, self._loading
-                it.setToolTip(f"Standard: {w}" if w else "")
+                it.setToolTip(f"Standard: {self._std_from(r_, 1 + 2 * side + c)}" if w else "")
                 self._loading = was
         self.tab.viewport().update()
 
@@ -3263,26 +3279,8 @@ def _si_scale(units, q: str, si: float) -> float:
 
 def prop_material(p: HingeProperty, model=None) -> str:
     """"concrete", "steel" or "" (not known: a typed property on no member)."""
-    info = getattr(p, "source_info", None) or {}
-    m, kind, dof = str(info.get("member", "")), str(info.get("defaults_kind", "")), (p.dof or "").upper()
-    if info.get("material"):
-        return str(info["material"])
-    if info.get("picked") and p.table:  # (by the standard picked in its window)
-        return str(info["picked"])
-    if dof in ("PARS", "PARC"):
-        return "steel" if dof == "PARS" else "concrete"
-    if m:
-        return "steel" if m.startswith("steel") else "concrete"
-    if kind in ("asce4117", "en", "dpt", "concrete", "aisc342", "steel"):
-        return "steel" if kind in ("aisc342", "steel") else "concrete"
-    if (p.table or {}).get("standard") in (HD.SOURCE, "EN 1998-3"):
-        return "concrete"
-    if model is not None:
-        from ..design.hinge_limits import is_steel
-        got = {is_steel(model, n) for n, f in model.frames.items() if any(h.property == p.name for h in f.hinges or ())}
-        if len(got) == 1:
-            return "steel" if got.pop() else "concrete"
-    return ""
+    from ..design.hinge_limits import property_material
+    return property_material(p, model)
 
 
 def member_words(code: str, material: str) -> str:
@@ -5220,13 +5218,15 @@ class HingeDefaultsDialog(FitsScreen, QtWidgets.QDialog):
         use, steel = self.member.currentData(), self.steel.isChecked()
         if kind in ("asce4117", "aisc342") and dof == self.default_type():
             from ..design.hinge_limits import recommended_kinds
-            return dataclasses.replace(recommended_kinds()[(use.capitalize(), steel, False)][0], name=name)
+            p = recommended_kinds()[(use.capitalize(), steel, False)][0]
+            return dataclasses.replace(p, name=name, source_info=dict(p.source_info, use=use))
         if dof in ("PMM", "FPM3"):
             p = default_hinge(name, "user", "M3", self.units)
             p.dof, p.fiber_from_member, p.table, p.yield_from_member = dof, True, {}, False
             return p
         p = default_hinge(name, kind, dof, self.units)
         if kind != "user":
+            p.source_info = dict(p.source_info or {}, use=use)  # (what it is for: whose values its window shows)
             if use == "column" and not steel and dof in ("M2", "M3"):
                 p.pm_interaction = True
             if p.table and p.table.get("standard") not in HD.MEMBER_STANDARDS:

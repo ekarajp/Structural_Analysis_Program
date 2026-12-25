@@ -99,6 +99,9 @@ class NonlinearBuilder:
         self._member_fiber_notes: set = set()
         # load drops (CSI C-D, after E) are given a slope of k_member / drop_regularisation
         self.drop_regularisation = 10.0
+        from .hinge_place import material_issues
+        for _f, _h, text in material_issues(model):  # (25 Dec 2026)
+            self._warn_once(text)
 
     def _warn_once(self, text: str):
         if text not in self.warnings:

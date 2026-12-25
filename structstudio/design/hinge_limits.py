@@ -283,6 +283,76 @@ def is_steel(model, frame: str) -> bool:
     return mat is not None and (getattr(mat, "type", "") or "").lower() == "steel"
 
 
+def property_material(p, model=None) -> str:
+    """The material a hinge property is for: "concrete", "steel" or "" (User Defined: any).  With ``model``, one that does not say
+    is for what all its members are of.  (25 Dec 2026: here, not in the windows - Check Model and the analysis ask it too)"""
+    from .hinges_dpt1303 import SOURCE
+    info = getattr(p, "source_info", None) or {}
+    m, kind, dof = str(info.get("member", "")), str(info.get("defaults_kind", "")), (p.dof or "").upper()
+    if info.get("material"):
+        return str(info["material"])
+    if info.get("picked") and p.table:  # (by the standard picked in its window)
+        return str(info["picked"])
+    if dof in ("PARS", "PARC"):
+        return "steel" if dof == "PARS" else "concrete"
+    if m:
+        return "steel" if m.startswith("steel") else "concrete"
+    if kind in ("asce4117", "en", "dpt", "concrete", "aisc342", "steel"):
+        return "steel" if kind in ("aisc342", "steel") else "concrete"
+    if (p.table or {}).get("standard") in (SOURCE, "EN 1998-3") or str(p.generated or "").startswith("Auto ("):  # (steel's: "member")
+        return "concrete"
+    if model is not None:
+        got = {is_steel(model, n) for n, f in model.frames.items() if any(h.property == p.name for h in f.hinges or ())}
+        if len(got) == 1:
+            return "steel" if got.pop() else "concrete"
+    return ""
+
+
+def property_use(p) -> str:
+    """"Beam" or "Column", what a hinge property is for: by its type, else as it was made for; "" either."""
+    use = str((p.source_info or {}).get("use") or (p.table or {}).get("member") or "").lower()
+    if p.is_interacting or p.is_pmm or p.pm_interaction or p.dof.upper() in ("PARS", "PARC", "IPMM"):
+        return "Column"
+    return {"beam": "Beam", "column": "Column"}.get(use, "")
+
+
+def members_of(p, model, material: str = ""):
+    """([frames whose own values the standard gives ``p``], [(frame, why left out)]): the frames the hinge is on, else those it is
+    for - of its material (``material``: as its window has it) and use, never another's (25 Dec 2026, Codex P1-01)."""
+    mat, use = material or property_material(p, model), property_use(p)
+    is_ = {n: "steel" if is_steel(model, n) else "concrete" for n, f in model.frames.items() if f.type in ("Beam", "Column", "Brace")}
+    on = [n for n in is_ if any(h.property == p.name for h in model.frames[n].hinges or ())]
+    left = [(n, f"{is_[n]}, not {mat}") for n in on or is_ if mat and is_[n] != mat]
+    fit = [n for n in on or is_ if not mat or is_[n] == mat]
+    if not on:
+        first = use or next((t for t in (("Beam", "Column") if p.dof == "M3" else ("Column", "Beam"))
+                             if any(model.frames[n].type == t for n in fit)), "Beam")
+        left += [(n, f"a {model.frames[n].type.lower()}, not a {first.lower()}") for n in fit if model.frames[n].type != first]
+        fit = [n for n in fit if model.frames[n].type == first]
+    return fit, left
+
+
+def material_issues(model):
+    """[(first frame, hinge property, text)] the hinges on members of the other material (25 Dec 2026: such a hinge ran without a word -
+    a concrete table's rotations on a steel beam)."""
+    from .hinges_dpt1303 import MEMBER_STANDARDS
+    on = {}
+    for n, f in model.frames.items():
+        for h in f.hinges or ():
+            on.setdefault(h.property, {})[n] = True
+    out = []
+    for name, frames in on.items():
+        p = model.hinge_properties.get(name)
+        mat = property_material(p) if p is not None else ""
+        bad = [n for n in frames if mat and is_steel(model, n) != (mat == "steel")]
+        if bad:
+            other = "concrete" if mat == "steel" else "steel"
+            how = "each takes its own material's table" if (p.table or {}).get("standard") in MEMBER_STANDARDS else f"its values are {mat}'s"
+            out.append((bad[0], name, f"Hinge {name} is for {mat} members, on {other} here ({how}): {', '.join(bad[:8])}"
+                                      + (f" and {len(bad) - 8} more" if len(bad) > 8 else "")))
+    return out
+
+
 def expected_yield(model, frame: str, factor: float = 1.0) -> float:
     """Fye of a steel member (Pa): the material's, or its fy x ``factor``."""
     mat = model.materials[model.frame_sections[model.frames[frame].section].material]
