@@ -1055,3 +1055,5 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   showed it anew and a number being typed was written over.
 - The peak of a pushover that loses strength may be over the exact one by what the frame gains over 2 x DROP_NEAR of the hinge's way
   to its drop (frame-4x3: 1e-6 of the peak); `tests/verification/test_drop_location_20261225.py` holds the exact answer.
+  Accuracy asked (owner, 25 Dec 2026): the peak at any two numbers of steps within 1e-5 of itself (0.001 %). It is a criterion for
+  judging runs, not a setting of the solver; the tests hold frame-4x3 to a closer 3e-6 between 1 and 100 steps.
