@@ -5218,8 +5218,7 @@ class HingeDefaultsDialog(FitsScreen, QtWidgets.QDialog):
         use, steel = self.member.currentData(), self.steel.isChecked()
         if kind in ("asce4117", "aisc342") and dof == self.default_type():
             from ..design.hinge_limits import recommended_kinds
-            p = recommended_kinds()[(use.capitalize(), steel, False)][0]
-            return dataclasses.replace(p, name=name, source_info=dict(p.source_info, use=use))
+            return dataclasses.replace(recommended_kinds()[(use.capitalize(), steel, False)][0], name=name)
         if dof in ("PMM", "FPM3"):
             p = default_hinge(name, "user", "M3", self.units)
             p.dof, p.fiber_from_member, p.table, p.yield_from_member = dof, True, {}, False

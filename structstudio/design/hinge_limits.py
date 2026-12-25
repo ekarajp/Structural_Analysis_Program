@@ -313,6 +313,8 @@ def property_use(p) -> str:
     use = str((p.source_info or {}).get("use") or (p.table or {}).get("member") or "").lower()
     if p.is_interacting or p.is_pmm or p.pm_interaction or p.dof.upper() in ("PARS", "PARC", "IPMM"):
         return "Column"
+    if (p.source_info or {}).get("recommended"):  # (recommended_kinds: M3 is its beam)
+        return "Beam"
     return {"beam": "Beam", "column": "Column"}.get(use, "")
 
 
