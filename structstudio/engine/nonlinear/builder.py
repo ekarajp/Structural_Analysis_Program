@@ -627,7 +627,7 @@ class NonlinearBuilder:
                 # (22 Dec 2026) this member's own values: a table for its material, or its section's analysis
                 from ...design import hinge_limits as HL
                 try:
-                    (sf_f, lp_), (sf_fn, ln_), member_P, _src = HL.member_hinge(
+                    (sf_f, lp_), (sf_fn, ln_), member_P, P_from = HL.member_hinge(
                         self.model, self.am, frame_obj.name, self._frame_end(fe, end), dof, prop.table,
                         prop.yield_factor)
                 except ValueError as exc:
@@ -790,7 +790,7 @@ class NonlinearBuilder:
                    "brittle": brittle, "force_unit": fq, "def_unit": dq, "pm": pm is not None,
                    "stiffness": float(np.max(fh.material.initial_tangent))}
         if limits_from is not None:
-            fh.used.update(limits_from=limits_from, gravity_P=float(member_P))
+            fh.used.update(limits_from=limits_from, gravity_P=float(member_P), P_from=P_from, inputs=(lp_.used, ln_.used))
         return fh
 
     def coupled_hinge(self, prop, fe, end: str, frame_obj=None):

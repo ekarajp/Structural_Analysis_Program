@@ -440,6 +440,89 @@ def pressed_back(ev, rect) -> bool:
         ev.position().x() >= rect.right() - BACK_W
 
 
+def _grid_of(lay, w):
+    """The grid layout, within ``lay``, that holds ``w``."""
+    for i in range(lay.count() if lay is not None else 0):
+        it = lay.itemAt(i)
+        if it.widget() is w:
+            return lay if isinstance(lay, QtWidgets.QGridLayout) else None
+        got = _grid_of(it.layout(), w) if it.layout() is not None else None
+        if got is not None:
+            return got
+    return None
+
+
+def label_of(w: QtWidgets.QWidget) -> str:
+    """The words a field has in its window: the label at its left (and the head of its column), its own text, or its box's title."""
+    if isinstance(w, QtWidgets.QAbstractButton):
+        return w.text().replace("\n", " ")
+    box = w.parentWidget()
+    g = _grid_of(box.layout(), w) if box is not None else None
+    if g is not None:
+        r, c, *_n = g.getItemPosition(g.indexOf(w))
+
+        def text(r_, c_):
+            it = g.itemAtPosition(r_, c_)
+            x = it.widget() if it is not None else None
+            return x.text().replace("\n", " ") if isinstance(x, (QtWidgets.QLabel, QtWidgets.QCheckBox)) and not x.isHidden() else ""
+        left = next((t for k in range(c - 1, -1, -1) for t in [text(r, k)] if t), "")
+        head = text(0, c) if r else ""
+        if left:
+            return f"{left}, {head.lower()}" if head in ("Positive", "Negative") else left
+        if head:
+            return head
+    lay = box.layout() if box is not None else None
+    while lay is not None:  # (a row of a box layout: the label before it)
+        for i in range(lay.count()):
+            sub = lay.itemAt(i).layout() or lay
+            for k in range(1, sub.count()):
+                a = sub.itemAt(k - 1).widget()
+                if sub.itemAt(k).widget() is w and isinstance(a, QtWidgets.QLabel):
+                    return a.text()
+        break
+    return box.title() if isinstance(box, QtWidgets.QGroupBox) else w.toolTip()
+
+
+class ChangesDialog(QtWidgets.QDialog):
+    """(25 Dec 2026, Codex 5.3) What is not the standard's in a property: its value there, the one given, and for whom."""
+
+    HEAD = ("Item", "Standard", "User Defined", "Standard from")
+
+    def __init__(self, name: str, rows, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Changes of {name}")
+        self.name, self.data = name, [list(r) for r in rows]
+        lay = QtWidgets.QVBoxLayout(self)
+        t = self.tab = QtWidgets.QTableWidget(len(self.data), len(self.HEAD))
+        t.setHorizontalHeaderLabels(self.HEAD)
+        t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        t.verticalHeader().hide()
+        for r, row in enumerate(self.data):
+            for c, x in enumerate(row):
+                it = QtWidgets.QTableWidgetItem(str(x))
+                it.setToolTip(str(x))
+                t.setItem(r, c, it)
+        t.resizeColumnsToContents()
+        lay.addWidget(t)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        self.export = bb.addButton("Export...", QtWidgets.QDialogButtonBox.ActionRole)
+        self.export.setAutoDefault(False)
+        self.export.clicked.connect(self.save)
+        lay.addWidget(bb)
+        self.resize(min(t.horizontalHeader().length() + 60, 900), min(130 + 26 * len(self.data), 520))
+
+    def save(self):
+        path, _f = QtWidgets.QFileDialog.getSaveFileName(self, self.windowTitle(), "", "CSV (*.csv)")
+        if path:
+            self.write(path)
+
+    def write(self, path: str):
+        import csv
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            csv.writer(f).writerows([("Property", *self.HEAD), *([self.name, *r] for r in self.data)])
+
+
 class StandardMarks(QtCore.QObject):
     """Follows a property window: its ``on(doc, q)`` makes another of its kind on a property ``q`` (not shown), its ``_now()`` gives
     the property as the window stands.  It keeps no reference to the window: a window held by its own helper would not be
@@ -456,6 +539,10 @@ class StandardMarks(QtCore.QObject):
         self.button.setAutoDefault(False)
         self.button.setToolTip("Every value back to the standard's; what it does not give, to the program's default")
         self.button.clicked.connect(self.all_back)
+        self.list_btn = QtWidgets.QPushButton("Changes...")
+        self.list_btn.setAutoDefault(False)
+        self.list_btn.setToolTip("What is not the standard's, beside the standard's; to export")
+        self.list_btn.clicked.connect(self.show_changes)
         self._timer = QtCore.QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(0)
@@ -560,6 +647,8 @@ class StandardMarks(QtCore.QObject):
             self._values(sh)
         self.button.setVisible(bool(self._std))
         self.button.setEnabled(bool(now) or self._cells_changed())
+        self.list_btn.setVisible(bool(self._std))
+        self.list_btn.setEnabled(self.button.isEnabled())
 
     def _words(self, k, w) -> str:
         from .hinge_dialogs import _Input
@@ -571,6 +660,54 @@ class StandardMarks(QtCore.QObject):
             i = w.how.findData(x) if x is not None else 0
             return w.how.itemText(max(i, 0))
         return f"{x:g}" if kind == "spin" else "on" if x else "off"
+
+    def changes(self) -> List[tuple]:
+        """[(item, the standard's value, the one given, where the standard's is from)] of all that is marked."""
+        from ..design.hinge_limits import property_material
+        from .hinge_dialogs import member_words
+        self.refresh()
+        p, out = self.dlg._now(), []
+        std = ((p.table or {}).get("standard") if p is not None else "") or ""
+        if p is not None and p.dof.upper() in ("PARS", "PARC"):
+            std = {"table": HD.MEMBER_TABLE, "section": HD.MEMBER_SECTION}.get((p.par or {}).get("limits"), "")
+        kind = ((p.source_info or {}).get("defaults_kind") if p is not None else "") or ""
+        src = member_words(std, getattr(self.dlg, "material", "") or property_material(p, self.dlg.doc.model)) if std else {
+            "concrete": "ATC-40", "steel": "FEMA 273", "dpt": HD.SOURCE, "asce4117": "ASCE 41-17", "aisc342": "AISC 342-22"}.get(kind, "")
+        for k in self.changed():
+            w = self.fields[k]
+            kind, x = _value(w)
+            now = (w.how.currentText() if x is None or isinstance(x, str) else f"{x * w.factor:.6g}") if kind == "input" else \
+                w.currentText() if kind == "combo" else f"{x:.6g}" if kind == "spin" and x is not None else ("on" if x else "off")
+            if isinstance(w, QtWidgets.QRadioButton):  # (one of its group: the standard's is another of them)
+                o = next((self.fields[o] for o in self._radio if self.fields[o].parent() is w.parent()), None)
+                out.append((w.parentWidget().title() if isinstance(w.parentWidget(), QtWidgets.QGroupBox) else "Choice",
+                            o.text() if o is not None else "", w.text(), "program default"))
+                continue
+            # (what no standard gives - the loops, the residual after E, the kind of curve - is the program's own)
+            of_std = k.startswith(("acc", "shape.", "t_", "yfac", "lb", "lc")) and k != "shape.sym"
+            out.append((label_of(w), self._words(k, w), now, src if of_std else "program default"))
+        sh = self._shape()
+        if sh is not None:
+            whose = sh.of.text().removeprefix("Grey: ")
+            for (r, c), key in sh.CELLS.items():
+                for side in (0, 1):
+                    col = 1 + 2 * side + c
+                    it = sh.tab.item(r, col)
+                    if not sh.tab.isColumnHidden(col) and it.text():
+                        out.append((f"{sh.tab.item(r, 0).text()}, {sh.tab.horizontalHeaderItem(col).text()}", sh._std_words(r, col),
+                                    it.text(), f"{src}: {whose}" if whose else src))
+        if self.cells is not None and self.cells.tab.isVisibleTo(self.dlg):
+            t = self.cells.tab
+            for r in range(t.rowCount()):
+                for c in range(t.columnCount()):
+                    i = t.model().index(r, c)
+                    if self.cells.own(i):
+                        out.append((f"{self.cells.name(r)}, {t.horizontalHeaderItem(c).text()}", self.cells.standard(i), str(i.data()), src))
+        return out
+
+    def show_changes(self):
+        p = self.dlg._now()
+        ChangesDialog(p.name if p is not None else "", self.changes(), self.dlg).exec()
 
     def show_values(self):
         """The analysis the standard's values need, asked for."""

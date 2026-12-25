@@ -558,7 +558,89 @@ def generated(model, am, asm) -> List[dict]:
                     row["used"] = b.hinge(prop, asm.frames[t["element"]], t["end"], fr, t["xi"]).used
                 except Exception as exc:  # (the analysis would stop with this message)
                     row["error"] = str(exc)
+                if row["used"]:
+                    try:
+                        row["basis"] = basis(model, am, prop, name, "J" if t["rd"] > 0.5 else "I", row["used"])
+                    except Exception as exc:  # noqa: BLE001 (a list of words: never what stops a run)
+                        row["basis"] = [("Values by", "", "?", None, str(exc))]
             out.append(row)
+    return out
+
+
+# what goes into a member's row, as the lists say it: key of Limits.used -> (words, quantity, how the program has it)
+_ROW = {"V": ("Shear V", "force", "gravity V + (Mn+ + Mn-) / clear span"), "rho": ("(rho - rho') / rho bal", "", "the bars at that end"),
+        "stirrups": ("Stirrups conforming", "", "s and Vs at that end"), "beam_condition": ("Condition, Table 10-7", "", "V against Vn"),
+        "NUD": ("P with lateral (compression +)", "force", "as gravity P"), "ratio": ("VyE / VCol0E", "", "the section and its ties"),
+        "rho_t": ("Ties, Av / (bw s)", "", "the ties at the ends"), "s_d": ("Ties, s / d", "", "the ties at the ends"),
+        "K": ("K", "", "the property"), "Lb": ("Unbraced length Lb", "length", "the property"), "PPye": ("P / Pye", "", "gravity P")}
+_SET = {"hard": ("C / B", "", 0), "C": ("C, plastic", "angle", 1), "c": ("D / B", "", 2), "E": ("E, plastic", "angle", 3), "io": ("IO, plastic", "angle", 4),
+        "ls": ("LS, plastic", "angle", 5), "cp": ("CP, plastic", "angle", 6)}
+
+
+def basis(model, am, prop, frame: str, end: str, used: dict) -> List[tuple]:
+    """(25 Dec 2026, Codex 5.1, 5.3) What a curve hinge's values rest on: [(words, quantity, + value, - value or None, where from)],
+    SI: the standard and its row, the gravity forces, what went into the row, and each value set by hand beside the
+    standard's."""
+    from ...design import hinge_limits as HL
+    from ...design import hinges_dpt1303 as HD
+    t = prop.table or {}
+    std, x = str(t.get("standard", "")), t.get("inputs") or {}
+    if prop.behavior == "brittle":
+        return []
+    if not std:
+        return [("Values", "", "User Defined", None, str((prop.source_info or {}).get("defaults") or prop.generated or "the property"))]
+    out = []
+    if std == HD.SOURCE:
+        vals, row = HD.table_values(t)
+        out.append(("Values by", "", HD.SOURCE, None, row))
+        a, b = HD.table_points(vals), [tuple(q) for q in prop.points or ()]
+        now = {"hard": b[1][1], "C": b[1][0], "c": b[2][1], "E": b[3][0]} if len(b) == 4 else {}
+        now.update(zip(("io", "ls", "cp"), prop.acceptance or ()))
+        was = dict(zip(("hard", "C", "c", "E", "io", "ls", "cp"), (1.0, a[1][0], a[2][1], a[3][0], *vals[3:6])))
+        return out + [(f"{_SET[k][0]}, User Defined", _SET[k][1], now[k], None, f"in place of {was[k]:.6g}") for k in was
+                      if k in now and abs(now[k] - was[k]) > 1e-9]
+    steel = HL.is_steel(model, frame)
+    section = std == HD.MEMBER_SECTION
+    words = "Section analysis" if section else std if std.startswith("EN") else "AISC 342-22" if steel else "ASCE 41-17"
+    a, b = (x.split("; set in the property")[0] for x in used.get("limits_from") or ("Annex A", "Annex A"))
+    out.append(("Values by", "", words, None, a if a == b else f"+: {a}; -: {b}"))
+    beam = model.frames[frame].type == "Beam" and not steel
+    row = used.get("inputs") or ({}, {})
+    if std.startswith("EN") and t.get("member") == "column":
+        out.append(("P / (Ag f'c)", "", float(t.get("p_ratio", 0.0)), None, "the property"))
+    if "gravity_P" in used and not beam:
+        src = used.get("P_from") or ""
+        out.append(("Gravity P (compression +)", "force", used["gravity_P"], None, "User Defined" if src == "as given" else src))
+    if beam and "Vg" in row[0]:
+        loads = (getattr(am, "_gravity_QG", None) or ((),))[0]
+        out.append(("Gravity V", "force", row[0]["Vg"], None, "QD + 0.25 QL + QS (ASCE 41-17 Eq. 7-3)" if loads else "no dead or live load pattern"))
+    for k, (w, q, how) in _ROW.items():
+        v = row[0].get(k)
+        if v is None:
+            continue
+        v, n = v if isinstance(v, tuple) else (v, None)
+        out.append((w, q, v, n, "User Defined" if k in x else how))
+    s = t.get("set") or {}
+    if s:
+        p, n = HL.set_side(s), HL.set_side(s, "neg")
+        try:
+            plain = {k: v for k, v in t.items() if k != "set"}
+            if std.startswith("EN"):
+                from ...design import hinges_en1998_3 as EN
+                own = [v for _my, v in HL.en_limits(EN.member_hinge(model, frame, end, prop.dof.upper(), plain), None)]
+            else:
+                own = [v for _my, v in HL.member_hinge(model, am, frame, end, prop.dof.upper(), plain, prop.yield_factor)[:2]]
+        except ValueError:
+            own = None
+        for k, (w, q, _i) in _SET.items():
+            if k in p or k in n:
+                was = "" if own is None else " / ".join(dict.fromkeys(
+                    f"{float(getattr(v, k) or 0.0) + (k == 'hard'):.6g}" for v in own))
+                out.append((f"{w}, User Defined", q, p.get(k), n.get(k) if n.get(k) != p.get(k) else None,
+                            f"in place of {was}" if was else "the standard has none for this member"))
+        for k, w in (("my", "Factor on My"), ("rot", "Factor on rotations")):
+            if float(p.get(k, 1.0) or 1.0) != 1.0 or float(n.get(k, 1.0) or 1.0) != 1.0:
+                out.append((w, "", float(p.get(k, 1.0) or 1.0), float(n.get(k, 1.0) or 1.0) if n.get(k) != p.get(k) else None, "User Defined"))
     return out
 
 

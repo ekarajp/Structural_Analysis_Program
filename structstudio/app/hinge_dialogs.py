@@ -900,6 +900,7 @@ def _marks(dlg):
         return None
     m = StandardMarks(dlg)
     dlg.bb.addButton(m.button, QtWidgets.QDialogButtonBox.ResetRole)
+    dlg.bb.addButton(m.list_btn, QtWidgets.QDialogButtonBox.ResetRole)
     m.refresh()
     return m
 
@@ -2115,16 +2116,22 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         self.type_def.setChecked(True)
         self.curve_len = spin(0.0, 1e6, 4, "The hinge length: rotation = curvature x length (strain x length)")
         _narrow(self.curve_len, width=96)
-        self.curve_rel = QtWidgets.QCheckBox("Relative to the clear length")
-        self.curve_rel.setToolTip("The length as a part of the frame's clear length (between its end offsets)")
+        self.curve_rel = QtWidgets.QCheckBox("x clear length")
+        self.curve_rel.setToolTip("Relative: the length as a part of the frame's clear length (between its end offsets)")
         self.curve_of = _joints_box()
         self.curve_len_label = QtWidgets.QLabel("Hinge length")
-        tl_.addWidget(self.type_def, 0, 0, 1, 2)
-        tl_.addWidget(self.type_alt, 1, 0, 1, 2)
-        tl_.addWidget(self.curve_len_label, 2, 0)
-        tl_.addWidget(self.curve_len, 2, 1)
-        tl_.addWidget(self.curve_rel, 3, 1)
-        tl_.addWidget(self.curve_of, 4, 1)
+        # (25 Dec 2026, Codex P2-01: the hinge length beside its kind of curve, its room kept - the window does not grow for it)
+        tl_.addWidget(self.type_def, 0, 0)
+        tl_.addWidget(self.type_alt, 1, 0)
+        tl_.addWidget(self.curve_len_label, 0, 1)
+        tl_.addWidget(self.curve_len, 1, 1)
+        tl_.addWidget(self.curve_rel, 1, 2)
+        tl_.addWidget(self.curve_of, 2, 0, 1, 3)
+        tl_.setColumnStretch(0, 1)
+        for w in (self.curve_len_label, self.curve_len, self.curve_rel):
+            sp = w.sizePolicy()
+            sp.setRetainSizeWhenHidden(True)
+            w.setSizePolicy(sp)
         cright.addWidget(tg)
         # ---- Load Carrying Capacity Beyond Point E
         eg = self.egroup = QtWidgets.QGroupBox("After point E")
@@ -5978,6 +5985,8 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
             elif r.get("used"):
                 vals = [(n + side, x * k, un, "") for n, un, xp, xn, k in self._lines(r)
                         for side, x in ((" +", xp), (" -", xn)) if x is not None]
+                vals += [(n + side,) + self._shown(q, x) + (src,) for n, q, a, b, src in r.get("basis") or ()
+                         for side, x in ((("", a),) if b is None else ((" +", a), (" -", b))) if x is not None]
             else:
                 vals = [("Note", r.get("error") or r.get("note") or "", "", "")]
             rows = [dict(base, Item=n, Given="", Value=plain(x), Unit=u, Source=src, Reason="") for n, x, u, src in vals]
@@ -6007,6 +6016,7 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
     def _param_show(self, r):
         """A parametric or interacting hinge: each value and where it comes from."""
         t = self.detail
+        t.setColumnCount(3)
         t.setHorizontalHeaderLabels(["", "Value", "From"])
         t.setRowCount(len(r["param"]))
         for k, (n, q, x, src) in enumerate(r["param"]):
@@ -6152,6 +6162,7 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
         if r.get("param"):
             self._param_show(r)
             return
+        t.setColumnCount(3)
         t.setHorizontalHeaderLabels(["", "+", "-"])
         if u is None:
             t.setRowCount(0)
@@ -6166,12 +6177,26 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
         brittle = bool(u.get("brittle"))
         names = ("DL", "SD", "NC") if is_en_hinge(self.model, r["property"]) else ("IO", "LS", "CP")
         lines = self._lines(r)
-        t.setRowCount(len(lines))
+        more = r.get("basis") or []  # (25 Dec 2026, Codex 5.1: the standard, the gravity P and V, what is typed over)
+        t.setColumnCount(4)
+        t.setHorizontalHeaderLabels(["", "+", "-", "From"])
+        t.setRowCount(len(lines) + len(more))
         for k, (lab, un, a, b, scale) in enumerate(lines):
             for c, x in enumerate((lab, a, b)):
                 txt = (f"{lab} ({un})" if un else lab) if c == 0 else ("" if x is None else _num(x * scale, ".7g"))
                 t.setItem(k, c, QtWidgets.QTableWidgetItem(txt))
+        for k, (lab, q, a, b, src) in enumerate(more, start=len(lines)):
+            un = self._shown(q, 0.0)[1] if q else ""
+            cells = [f"{lab} ({un})" if un else lab] + ["" if x is None else x if isinstance(x, str) else _num(self._shown(q, x)[0], ".7g")
+                                                        for x in (a, b)] + [src]
+            for c, txt in enumerate(cells):
+                it = QtWidgets.QTableWidgetItem(txt)
+                it.setToolTip(txt)
+                if lab.endswith("User Defined"):
+                    it.setForeground(QtGui.QColor(178, 106, 0))
+                t.setItem(k, c, it)
         t.resizeColumnsToContents()
+        t.setColumnWidth(3, min(t.columnWidth(3), 420))
         xs = [0.0] + [p[0] * dk for p in pos]
         ys = [0.0] + [p[1] * fk for p in pos]
         series = [(xs, ys, QtGui.QColor(30, 90, 200), "+")]
