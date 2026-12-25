@@ -4,8 +4,8 @@ Written by `scripts/acceptance_record.py`. It records what was run on the machin
 
 ## Build and machine
 
-- Build: Structural Studio 0.1.0, build `4fdcaf891edb`
-- Recorded: 2026-12-25T03:50:09+07:00
+- Build: Structural Studio 0.1.0, build `87613a70f162`
+- Recorded: 2026-12-25T16:12:16+07:00
 - System: Linux 6.18.44-fc-v5705 (x86_64)
 - Python: 3.13.18
 - Solver: SciPy SuperLU (single thread)
@@ -22,7 +22,7 @@ OK     openpyxl: 3.1.5
 OK     pypdf: 6.17.0
 note   pypardiso: not installed (ModuleNotFoundError): the faster solver; without it the SciPy solver is used
 note   pyodbc: not installed (ModuleNotFoundError): Access databases; other files need nothing
-OK     Program: Structural Studio 0.1.0, build 4fdcaf891edb - /home/claude/studio/structstudio
+OK     Program: Structural Studio 0.1.0, build 87613a70f162 - /home/claude/studio/structstudio
 OK     Program files: whole
 OK     Program folder: all of the program is read from its own folder
 note   Kind of copy: a source folder under version control (a development copy)
@@ -37,13 +37,13 @@ This checks this machine; it is not the test of a clean installation.
 
 ## Tests
 
-From `full123.xml`: 6139 passed, 1 failed, 453 skipped (6593 in all, 71.1 min of test time).
+From `full125.xml`: 6235 passed, 0 failed, 481 skipped (6716 in all, 63.5 min of test time).
 
 | Folder | Passed | Failed | Skipped |
 |---|---|---|---|
 | `(a file not collected)` | 0 | 0 | 1 |
-| `tests/unit` | 5974 | 1 | 447 |
-| `tests/verification` | 150 | 0 | 5 |
+| `tests/unit` | 6068 | 0 | 475 |
+| `tests/verification` | 152 | 0 | 5 |
 | `tests/xcheck` | 15 | 0 | 0 |
 
 Verification and cross-check sets, by file:
@@ -52,18 +52,19 @@ Verification and cross-check sets, by file:
 |---|---|---|
 | `tests/verification/test_csi_examples.py` | Acceptance tests against the CSI ETABS verification manual. | 6 passed, 0 failed, 0 skipped |
 | `tests/verification/test_csi_tables_examples.py` | Real CSI files converted by the installed programs (scripts/Export-CsiSamples.cmd): | 102 passed, 0 failed, 0 skipped |
+| `tests/verification/test_drop_location_20261225.py` | (25 Dec 2026, Codex P3-01 / A3) The peak of a frame whose hinges lose strength does not hang on the number of steps by more than the share of the drop (analysis.DROP_NEAR) a hinge may be past it when it is told. | 2 passed, 0 failed, 0 skipped |
 | `tests/verification/test_etabs_e2k_examples.py` | CSI ETABS verification suite (Analysis Examples 2, 5, 6, 7, 8, 9, 15) run from the ETABS text model files exported by scripts/Export-VerificationModels.cmd. | 42 passed, 0 failed, 5 skipped |
 | `tests/xcheck/test_nonlinear_xcheck.py` | Nonlinear cross-checks against OpenSees (skipped without openseespy). | 14 passed, 0 failed, 0 skipped |
 | `tests/xcheck/test_opensees_xcheck.py` | Cross-check against OpenSeesPy on random structures (skipped without openseespy). | 1 passed, 0 failed, 0 skipped |
 
 Skipped, by reason:
 
-- 325 x runs in the child interpreter (test_gui_in_subprocess)
+- 352 x runs in the child interpreter (test_gui_in_subprocess)
 - 56 x desktop test: run in the child interpreter
 - 14 x runs in the child interpreter (test_nav_render_in_subprocess)
 - 13 x runs in the child interpreter (test_sections_in_subprocess)
 - 11 x runs in the child interpreter (test_window_cases_in_subprocess)
-- 10 x runs in the child interpreter (test_on_a_working_area)
+- 11 x runs in the child interpreter (test_on_a_working_area)
 - 7 x runs in the child interpreter (test_wizard_in_subprocess)
 - 4 x could not import 'pypardiso': No module named 'pypardiso'
 - 2 x no mass along the track: no mode
@@ -80,7 +81,7 @@ Skipped, by reason:
 
 Failed:
 
-- `tests.unit.test_springs_older_files_20261224::test_every_schema_with_springs_is_here`
+- none
 
 ## What the build does and does not do
 
