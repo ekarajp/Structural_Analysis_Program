@@ -575,6 +575,11 @@ def _wrap(dialog: QtWidgets.QDialog) -> Optional[QtWidgets.QScrollArea]:
     shown = [not x.isHidden() for x in seen]
     body = QtWidgets.QWidget()
     body.setLayout(old)  # (Qt moves the layout with all it holds)
+    # (25 Dec 2026) moved, a part no longer counts as shown on purpose: the next setVisible(True) of one in sight showed it - and all
+    # in it - once more, and a number being typed was written over at its first figure (0.75 came to 0)
+    for w in body.findChildren(QtWidgets.QWidget, options=QtCore.Qt.FindDirectChildrenOnly):
+        if not w.isHidden():
+            w.setVisible(True)
     outer = QtWidgets.QVBoxLayout(dialog)
     m = old.contentsMargins()
     outer.setContentsMargins(0, 0, 0, m.bottom())
