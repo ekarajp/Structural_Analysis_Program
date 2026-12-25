@@ -1331,8 +1331,12 @@ class MemberCurve(QtWidgets.QWidget):
         self.frame.setMinimumWidth(110)
         self.axis = QtWidgets.QComboBox()
         self.axis.addItems(["M3", "M2"])
+        self.at = QtWidgets.QComboBox()  # (25 Dec 2026: a concrete beam's bars and shear are of each end)
+        self.at.addItem("End I", "I")
+        self.at.addItem("End J", "J")
         row.addWidget(self.frame)
         row.addWidget(self.axis)
+        row.addWidget(self.at)
         self.head = QtWidgets.QLabel("")
         row.addWidget(self.head, 1)
         self.typed = QtWidgets.QPushButton("Edit as User Defined")
@@ -1372,6 +1376,8 @@ class MemberCurve(QtWidgets.QWidget):
         self.frame.currentIndexChanged.connect(self._draw)
         self.frame.currentIndexChanged.connect(self._lay)
         self.axis.currentIndexChanged.connect(self._draw)
+        self.at.hide()
+        self.at.currentIndexChanged.connect(self._draw)
 
     def members(self, p: HingeProperty) -> List[str]:
         """The frames whose curve can be shown: the hinge's own, else those of its material and use."""
@@ -1517,7 +1523,9 @@ class MemberCurve(QtWidgets.QWidget):
         am = self.doc.analysis_mesh() if hasattr(self.doc, "analysis_mesh") else None
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
-            d = self.data = member_curve(self.doc.model, am, f, with_inputs(p, self.inputs, (self.doc.model, am, f)), self.dof())
+            self.at.setVisible(self.kind() == "beam")
+            d = self.data = member_curve(self.doc.model, am, f, with_inputs(p, self.inputs, (self.doc.model, am, f)), self.dof(),
+                                         self.at.currentData() if self.kind() == "beam" else "I")
         except Exception as exc:  # noqa: BLE001 (what the member lacks)
             self.plot.set_data([], message=f"{f}: {exc}")
             return

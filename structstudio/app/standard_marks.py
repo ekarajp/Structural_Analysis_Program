@@ -50,8 +50,10 @@ def _needs_analysis(m, p, names, material) -> bool:
     x = ((p.par if p.dof.upper() in ("PARS", "PARC") else p.table) or {}).get("inputs") or {}
     if any(isinstance(v, str) and v.startswith("case:") for v in x.values()):
         return True
-    return not (p.table or {}).get("standard", "").startswith("EN") and "P" not in x and (
-        material != "concrete" or any(m.frames[n].type != "Beam" for n in names))
+    if (p.table or {}).get("standard", "").startswith("EN"):
+        return False
+    # (a concrete beam: the gravity shear in V; the others: P)
+    return any(("V" if material == "concrete" and m.frames[n].type == "Beam" else "P") not in x for n in names)
 
 
 def standard_values(doc, p, material: str = "", budget: float = 0.6, ask: bool = False) -> dict:
@@ -85,9 +87,9 @@ def standard_values(doc, p, material: str = "", budget: float = 0.6, ask: bool =
         if on and time.perf_counter() - t0 > budget:
             break
         done, why, mine = False, "", {"pos": {}, "neg": {}}
-        for ax in axes:
+        for ax, end in [(a, e) for a in axes for e in (("I", "J") if material == "concrete" and m.frames[n].type == "Beam" else "I")]:
             try:
-                d = member_curve(m, am, n, q, ax)
+                d = member_curve(m, am, n, q, ax, end)
             except Exception as exc:  # noqa: BLE001 (what the member lacks: no bars, no table for it)
                 why = str(exc)
                 continue

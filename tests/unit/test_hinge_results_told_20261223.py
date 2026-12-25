@@ -395,7 +395,7 @@ def test_an_older_file_names_what_to_run_again():
     m.hinge_properties["ELL"] = ell
     m.assign_hinge("B0", "ELL", 0.0)
     d = json.loads(m.to_json())
-    assert d["schema_version"] == "2.23" and not Model.from_dict(json.loads(json.dumps(d))).older_hinges
+    assert d["schema_version"] == "2.24" and not Model.from_dict(json.loads(json.dumps(d))).older_hinges
     d["schema_version"] = "2.17"
     said = " ".join(Model.from_dict(d).older_hinges)
     assert "ellipses now" in said and "ELL" in said

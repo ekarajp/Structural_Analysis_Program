@@ -712,7 +712,8 @@ def compare(model, am, asm) -> List[dict]:
         lb = float((par.get("lb") if dof in ("PARS", "PARC") else tb.get("lb_ratio")) or 0.0)
         Cb = HL.cb_linear(lc, lb)
         for ax in axes:
-            key = (f, ax, P, lc, factor, lb, K, str(sorted(x.items())))
+            end = "J" if row.get("rd", 0.0) > 0.5 else "I"
+            key = (f, end, ax, P, lc, factor, lb, K, str(sorted(x.items())))
             if key not in done:
                 got = {}
                 for how in ("table", "section"):
@@ -721,7 +722,7 @@ def compare(model, am, asm) -> List[dict]:
                         continue
                     try:
                         fye = HL.expected_yield(model, f, factor) if HL.is_steel(model, f) else 0.0
-                        got[how] = (HL.by_table(model, f, ax, P, L, fye, K, lb * L, Cb, x)
+                        got[how] = (HL.by_table(model, f, ax, P, L, fye, K, lb * L, Cb, x, am, end)
                                     if how == "table" else HL.by_section(model, f, ax, P, lc * L, fye), "")
                     except ValueError as exc:
                         got[how] = (None, str(exc))

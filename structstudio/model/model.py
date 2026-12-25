@@ -39,7 +39,7 @@ from .nonlinear import (NONLINEAR_TYPES, FiberSectionDef, FrameHingeAssignment, 
 from .springs import (SPRING_TYPES, AreaSpringProperty, LineSpringProperty, PointSpringProperty, SoilProfile,
                       validate_springs)
 
-SCHEMA_VERSION = "2.23"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
+SCHEMA_VERSION = "2.24"  # 2.1: area loads are load panels made from the areas (PanelLoad.area)
 # 2.2: the mesh refinement check is off by default (files before 2.2 saved it on by default)
 # 2.3: multiple towers (Model.towers, Story.tower, GridSystem.tower)
 # 2.4: compact files - a field equal to its default is left out of each object and the defaults
@@ -82,6 +82,8 @@ SCHEMA_VERSION = "2.23"  # 2.1: area loads are load panels made from the areas (
 #   file rather than read it without them)
 # 2.23: nothing new in the file; hinges whose loops were not followed right, and rotation controls to look at, are named
 #   (nonlinear.read_older_loops)
+# 2.24: nothing new in the file; concrete beam hinges by ASCE 41-17 whose shear V left the gravity part out, and whose row was that
+#   of the bars of end I at both ends, are named (nonlinear.read_older_beam_rows)
 
 
 def write_text_atomic(path: str, text: str, backup: bool = True) -> None:
@@ -2448,6 +2450,9 @@ class Model:
         if _version_tuple(data.get("schema_version", "1.0")) < (2, 23):
             from .nonlinear import read_older_loops
             m.older_hinges += read_older_loops(m)
+        if _version_tuple(data.get("schema_version", "1.0")) < (2, 24):
+            from .nonlinear import read_older_beam_rows
+            m.older_hinges += read_older_beam_rows(m)
         m.migrated_rebar_sections = []
         if m.design.beam_reinforcement:  # (by the data: any file with bars kept by size)
             from .reinforcement import migrate_beam_sections

@@ -376,38 +376,53 @@ def gravity_P(model, am, frame: str) -> Tuple[float, str]:
     return g[1][frame], "QD + 0.25 QL + QS (ASCE 41-17 Eq. 7-3)"
 
 
+def gravity_V(model, am, frame: str) -> Tuple[float, float]:
+    """(V2 at I, at J), N, of a member under the same QG (25 Dec 2026)."""
+    g = getattr(am, "_gravity_QG", None) if am is not None else None
+    if g is None or len(g) < 3 or (g[0] and frame not in g[2]):
+        g = _gravity(model, frame)
+        if am is not None:
+            am._gravity_QG = g
+    return g[2].get(frame, (0.0, 0.0))
+
+
 def _gravity(model, frame, more=()):
-    """(the load patterns of QG, {frame: axial force} of ``frame``, of ``more`` and of every frame with hinges)."""
+    """(the load patterns of QG, {frame: axial force}, {frame: (V2 at I, at J)} of ``frame``, of ``more`` and of every frame
+    with hinges)."""
     from .hinges_dpt1303 import gravity_case_loads, gravity_forces
     loads = gravity_case_loads(model, "ASCE 41-17")
     if not loads:
-        return loads, {}
+        return loads, {}, {}
     res, F = gravity_forces(model, loads), model.units.factor("force")
-    out, more = {}, {frame, *more}
+    out, shear, more = {}, {}, {frame, *more}
     for n, f in model.frames.items():
         if n in more or f.hinges:
             ef = res.frame_end_forces(n, "__QG")
             a, b = -float(ef[0][0]) * F, -float(ef[1][0]) * F  # (CSI P: tension +)
             out[n] = max(a, b) if max(a, b) > 0 else min(a, b)
-    return loads, out
+            shear[n] = (abs(float(ef[0][1])) * F, abs(float(ef[1][1])) * F)
+    return loads, out, shear
 
 
 class _At:
-    """Stands for the gravity analysis in the Auto Hinges routine: one axial force, compression +."""
+    """Stands for the gravity analysis in the Auto Hinges routine: one axial force, compression +, and the shear at each end."""
 
-    def __init__(self, P):
-        self.P = P
+    def __init__(self, P, V=(0.0, 0.0)):
+        self.P, self.V = P, V
 
     def frame_end_forces(self, frame, case):
         out = np.zeros((2, 6))
         out[:, 0] = -self.P
+        out[:, 1] = self.V
         return out
 
 
 def by_table(model, frame: str, dof: str, P: float, L: float, Fye: float = 0.0, K: float = 1.0, Lb: float = 0.0,
-             Cb: float = 1.0, inputs: Optional[dict] = None):
+             Cb: float = 1.0, inputs: Optional[dict] = None, am=None, end: str = "I"):
     """(positive, negative) Limits; ValueError with the reason when the tables have none, NoPlastic when they allow no
-    plastic rotation.  ``Lb``: a steel member's unbraced length (m; 0: braced).  ``inputs``: INPUTS."""
+    plastic rotation.  ``Lb``: a steel member's unbraced length (m; 0: braced).  ``inputs``: INPUTS.  ``end``: of a concrete
+    beam, whose bars, stirrups and gravity shear (of ``am``) are of each end - 25 Dec 2026: the bars of I were taken at both and
+    the gravity shear left out of V = Vgravity + (Mn+ + Mn-) / clear span."""
     kind = model.frames[frame].type
     if is_steel(model, frame):
         from . import hinges_aisc342 as A
@@ -427,16 +442,19 @@ def by_table(model, frame: str, dof: str, P: float, L: float, Fye: float = 0.0, 
             "P": P, "K": K, "Lb": Lb, "PPye": abs(P) / (s.A * Fye), "bt": s.lam_f, "hw": s.lam_w, "Lr": L / s.ry})
         return v, v
     from .hinges_dpt1303 import AutoOptions, auto_hinges
+    F = model.units.factor("force")
+    Vg = gravity_V(model, am, frame) if kind == "Beam" and "V" not in (inputs or {}) else (0.0, 0.0)
     rep = auto_hinges(model, [frame], AutoOptions(standard="ASCE 41-17", pm_columns=False, **_options(inputs)), _At(
-        P / model.units.factor("force")))
-    h = next((x for x in rep.hinges if x.dof == dof), None)
+        P / F, [v / F for v in Vg]))
+    h = next((x for x in rep.hinges if x.dof == dof and x.end == end), None)
     if h is None:
         raise ValueError(next((why for _f, why in rep.skipped), "no table for this member"))
 
     def lim(p):
         if not p[0] > 0:
             raise NoPlastic("a = 0 (shear or axial failure first, ASCE 41-17)")
-        return Limits(p[0], p[1], p[2], p[3], p[4], p[5], 0.0, "ASCE " + h.row, used=h.used)
+        return Limits(p[0], p[1], p[2], p[3], p[4], p[5], 0.0, "ASCE " + h.row,
+                      used=dict(h.used, Vg=Vg[end == "J"]) if kind == "Beam" and "V" not in (inputs or {}) else h.used)
     return lim(h.params), lim(h.params_neg or h.params)
 
 
@@ -480,12 +498,12 @@ def held(sec: Limits, tab: Optional[Limits], cap: bool = True, why: str = "") ->
 
 
 def by_section_held(model, frame: str, dof: str, P: float, L: float, lc: float, Fye: float = 0.0, K: float = 1.0,
-                    cap: bool = True, Lb: float = 0.0, Cb: float = 1.0, inputs: Optional[dict] = None):
+                    cap: bool = True, Lb: float = 0.0, Cb: float = 1.0, inputs: Optional[dict] = None, am=None, end: str = "I"):
     """(positive, negative) of ``held``; NoPlastic also when the table allows no plastic rotation (with ``cap``)."""
     s = by_section(model, frame, dof, P, lc * L, Fye, concrete_factors(inputs))
     t, why = (None, None), ""
     try:
-        t = by_table(model, frame, dof, P, L, Fye, K, Lb, Cb, inputs)
+        t = by_table(model, frame, dof, P, L, Fye, K, Lb, Cb, inputs, am, end)
     except NoPlastic:
         if cap:
             raise
@@ -566,20 +584,20 @@ def _member(model, am, frame, table, factor):
     return L, P, src, lc, lb * L, cb_linear(lc, lb), expected_yield(model, frame, factor) if steel else 0.0
 
 
-def _of_table(model, frame, dof, table, L, P, lc, Lb, Cb, Fye, K):
+def _of_table(model, frame, dof, table, L, P, lc, Lb, Cb, Fye, K, am=None, end="I"):
     from .hinges_dpt1303 import MEMBER_SECTION
     x = table.get("inputs") or {}
     K = float(x.get("K", K) or K)
     if table.get("standard") == MEMBER_SECTION:
         return with_set(lambda: by_section_held(model, frame, dof, P, L, lc, Fye, K, bool(table.get("cap_table", True)), Lb,
-                                                Cb, x), table.get("set"))
-    return with_set(lambda: by_table(model, frame, dof, P, L, Fye, K, Lb, Cb, x), table.get("set"))
+                                                Cb, x, am, end), table.get("set"))
+    return with_set(lambda: by_table(model, frame, dof, P, L, Fye, K, Lb, Cb, x, am, end), table.get("set"))
 
 
 def member_rotations(model, am, frame: str, axes, table: dict, factor: float = 1.0, K: float = 1.0):
     """({axis: Limits, of its two directions the smaller}, gravity P) of an interacting hinge."""
     L, P, _src, lc, Lb, Cb, Fye = _member(model, am, frame, table, factor)
-    return {ax: min(_of_table(model, frame, ax, table, L, P, lc, Lb, Cb, Fye, K), key=lambda v: (v.cp, v.C))
+    return {ax: min(_of_table(model, frame, ax, table, L, P, lc, Lb, Cb, Fye, K, am), key=lambda v: (v.cp, v.C))
             for ax in axes}, P
 
 
@@ -752,7 +770,7 @@ def member_hinge(model, am, frame: str, end: str, dof: str, table: dict, factor:
     fr = model.frames[frame]
     steel, beam = is_steel(model, frame), fr.type == "Beam"
     L, P, src, lc, Lb, Cb, Fye = _member(model, am, frame, table, factor)
-    lim = _of_table(model, frame, dof, table, L, P, lc, Lb, Cb, Fye, 1.0)
+    lim = _of_table(model, frame, dof, table, L, P, lc, Lb, Cb, Fye, 1.0, am, end)
     if steel:
         from . import hinges_aisc342 as A
         from .hinges_steel41 import i_section

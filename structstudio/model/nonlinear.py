@@ -675,6 +675,27 @@ def read_older_loops(model) -> List[str]:
     return out
 
 
+def read_older_beam_rows(model) -> List[str]:
+    """A file of before schema 2.24 (25 Dec 2026): the hinges of concrete beams with each member's row of ASCE 41-17 Table 10-7 (or
+    a section analysis held to it).  V there is Vgravity + (Mn+ + Mn-) / clear span; the gravity part was left out, and the
+    row of end I - its bars and stirrups - was used at J too."""
+    from ..design.hinges_dpt1303 import MEMBER_STANDARDS
+    names = []
+    for f in model.frames.values():
+        sec = model.frame_sections.get(f.section)
+        mat = model.materials.get(sec.material) if sec is not None else None
+        if f.type != "Beam" or mat is None or not mat.fc:
+            continue
+        for h in f.hinges or ():
+            p = model.hinge_properties.get(h.property)
+            if p is not None and not p.is_pmm and (p.table or {}).get("standard") in MEMBER_STANDARDS and h.property not in names:
+                names.append(h.property)
+    if not names:
+        return []
+    return ["The gravity shear was left out of V for these concrete beam hinges, and end J took the bars of end I, in earlier "
+            "versions - run the analysis again: " + ", ".join(names[:6]) + (" ..." if len(names) > 6 else "")]
+
+
 @dataclass
 class FrameHingeAssignment:
     """A hinge on a frame (Assign > Frame > Hinges).  22 Dec 2026 (Codex's ETABS 21.1 check: ETABS

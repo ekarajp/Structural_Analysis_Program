@@ -1,5 +1,5 @@
 """24 Dec 2026 (Codex, P2-03): files of every earlier version that saved springs, opened by this one.  tests/data/springs_old was
-written by those versions themselves (schemas 2.2 to 2.22, one commit each), and answers.json holds the displacements they
+written by those versions themselves (schemas 2.2 to 2.23, one commit each), and answers.json holds the displacements they
 worked out - so what the springs did then is what is compared, not what this version thinks they did.  Synthetic models."""
 import json
 import os
@@ -66,7 +66,7 @@ def test_an_older_file_keeps_what_its_springs_did(schema, tmp_path):
 
 def test_every_schema_with_springs_is_here():
     from structstudio.model.model import SCHEMA_VERSION
-    assert list(ANSWERS) == [f"2.{k}" for k in range(2, 23)] and SCHEMA_VERSION == "2.23"
+    assert list(ANSWERS) == [f"2.{k}" for k in range(2, 24)] and SCHEMA_VERSION == "2.24"
 
 
 @pytest.mark.parametrize("schema", ["2.2", "2.21"])
