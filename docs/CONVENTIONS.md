@@ -1038,3 +1038,20 @@ The 60-item list of 12 Dec 2026, round 5 (detailing, pictures, what the user rea
   others by plastic work as before (the axial force's work brings C and E forward there).
 - Performance Check, Member column: steel AISC 342-22 C3-9 to C3-11 with m = 1. Shear of ASCE 41-17 concrete columns:
   Eq. 10-3 with alpha_Col and k_nl (1.0; 0.7 once yielded - its lowest); before 22 Dec 2026 DPT 1303-57's Eq. 7.3-1.
+## Hinge properties, 25 Dec 2026 (Codex's Windows check of build 4fdcaf891edb)
+
+- A concrete beam's row of ASCE 41-17 Table 10-7: V = Vgravity (QD + 0.25 QL + QS, Eq. 7-3) + (Mn+ + Mn-) / clear span, with the bars,
+  the stirrups and the gravity shear of the hinge's own end. Before schema 2.24 a property left the gravity part out and took the
+  bars of end I at both ends (Auto Hinges did neither); files of before that hold such hinges are told to be analysed again.
+- One rule for what a property is for (`design/hinge_limits.property_material`, `property_use`, `members_of`). The grey values come
+  from members of that material and use only - none: said, no number. A hinge on a member of the other material is a warning
+  (Check Model, the run).
+- `Results.completion(case)`: state, cause, share, reached and asked; every window, the status bar and the exports read it. A share
+  that is not known is not made up, and one short of all is never "100 %".
+- A hinge property's window keeps its size: room is kept for changed fields, for the parameters of the hysteresis models (Degrading's
+  last ones scroll in their box) and for the rows of the other member. A changed field never asks for more room than it had.
+- The row of DPT 1303-57 can be typed over (C, D, E, IO, LS, CP): typed is what differs from the row; the rest follows the row picked.
+- A window put in a scroll area (`fit._wrap`) keeps its parts "shown on purpose": else the next setVisible(True) of one in sight
+  showed it anew and a number being typed was written over.
+- The peak of a pushover that loses strength may be over the exact one by what the frame gains over 2 x DROP_NEAR of the hinge's way
+  to its drop (frame-4x3: 1e-6 of the peak); `tests/verification/test_drop_location_20261225.py` holds the exact answer.

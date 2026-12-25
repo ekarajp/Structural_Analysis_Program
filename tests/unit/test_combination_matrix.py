@@ -812,6 +812,7 @@ EXEMPT = {
     "hinge_loop": "a time history's own record (23 Dec 2026)",
     "hinge_fibers": "a case's own last state, fiber by fiber (23 Dec 2026)",
     "reached": "how far a nonlinear case's own run came (24 Dec 2026)",
+    "completion": "the same with why it ended and the force or displacement of each (25 Dec 2026)",
     "spring_summary": "the sum, counts and extremes of the rows of spring_totals and spring_forces (24 Dec 2026)",
     "spring_rows_total": "the sum of rows of the same two (25 Dec 2026: test_springs_filtered_totals_20261225, a combination too)",
     "wall_hinge_results": "a nonlinear case's own history (22 Dec 2026, wall hinges)",
