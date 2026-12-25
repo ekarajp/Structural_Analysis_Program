@@ -1129,10 +1129,11 @@ class Document:
             # analysis or another project, P-D)
             self.results_lost = True
 
-    def results_status(self):
+    def results_status(self, case: Optional[str] = None):
         """(code, text) of the results against the model as it is now - shown all the time:
         "current" (they are of this model), "partial" (some cases of the model have none),
-        "changed" (the model changed after the analysis: the results were dropped), "none"."""
+        "changed" (the model changed after the analysis: the results were dropped), "none"; "stopped" (a nonlinear case - ``case``,
+        the one shown, or a combination with it - did not come to its end), "stopped_other" (not the one shown, another)."""
         res = self.results
         if res is None:
             if getattr(self, "busy", False):
@@ -1149,11 +1150,14 @@ class Document:
         if missing:
             return "partial", f"Results: {len(want) - len(missing)} of {len(want)} cases"
         try:  # (24 Dec 2026, Codex P1-02: all the time, whatever is shown)
-            short = [n for n in res.case_names if n not in self.model.load_combinations and res.partial(n)]
+            from .partial_note import partial_cases, short_words
+            short = [short_words(c) for c in partial_cases(res)]
+            mine = short if case is None else [short_words(c) for c in partial_cases(res, case)]
         except Exception:
-            short = []
-        if short:
-            return "stopped", f"Results: {', '.join(short[:2])}{' ...' if len(short) > 2 else ''} not complete"
+            short = mine = []
+        if short:  # (25 Dec 2026, Codex B5: how far and why; the case shown first, another one's not as if it were this one's)
+            return ("stopped", f"Incomplete: {', '.join(mine[:2])}{' ...' if len(mine) > 2 else ''}") if mine else (
+                "stopped_other", f"Results: current - other case incomplete: {short[0]}{' ...' if len(short) > 1 else ''}")
         return "current", "Results: current"
 
     def set_results(self, results: Results, lock: bool = True):

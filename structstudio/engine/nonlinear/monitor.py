@@ -227,6 +227,12 @@ KINDS = {"undecided": "No convergence after a strength loss (not decided)", "hin
          "springs open": "No convergence with springs open (not decided)", "iterations": "No convergence (numerical)"}
 
 
+# what stopped it, in the kinds an engineer tells apart
+CAUSES = {"axial limit": "limit", "hinge failed": "collapse", "axial capacity": "collapse", "limit point": "collapse",
+          "strength loss": "collapse", "mechanism": "mechanism", "unstable": "unstable", "iterations": "numerical",
+          "undecided": "undecided", "springs open": "undecided"}
+
+
 def failure_in_time(dom, t: float, reason: str) -> Dict:
     """Why a time history stopped.  A collapse only when hinges have lost their strength for good and nothing holds the
     structure any more (least_stiffness); hinges lost and stiffness left: not decided; else no convergence alone."""

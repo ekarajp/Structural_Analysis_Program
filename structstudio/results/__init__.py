@@ -173,6 +173,12 @@ def element_stations(fe, el) -> np.ndarray:
     return xs
 
 
+def share_words(share: float) -> str:
+    """"66.7 %" of what was asked; never "100 %" for less than the whole."""
+    x = 100.0 * share
+    return "over 99.9 %" if 99.9 < x < 100.0 and round(x, 1) >= 100.0 else f"{round(x, 1):g} %"
+
+
 class Results:
     def __init__(self, model: Model, am: AnalysisModel, cases: Dict[str, CaseResult], engine=None):
         self.model = model
@@ -214,17 +220,53 @@ class Results:
             if co is not None:
                 todo += [i.name for i in co.items]
                 continue
-            r = self.cases.get(n)
-            h = r.history if r is not None and isinstance(getattr(r, "history", None), dict) else {}
-            share = self.reached(n)
-            if h.get("failed"):
-                from ..engine.nonlinear.monitor import KINDS
-                kind = KINDS.get((h.get("failure") or {}).get("cause"), "")
-                out[n] = "stopped early" + (f" at {100 * share:.3g} % of what was asked" if share is not None else "") + (
-                    f" - {kind[0].lower() + kind[1:]}" if kind else "")
-            elif h.get("no_strength"):
-                out[n] = "collapsed on the way"
+            c = self.completion(n)
+            if c is not None and c["state"] != "complete":
+                out[n] = c["text"]
         return dict(sorted(out.items()))
+
+    def completion(self, case: str) -> Optional[dict]:
+        """(25 Dec 2026, Codex P1-02: one source for every window, the status bar and the exports) How a nonlinear case ended; None
+        for a case with nothing to say (linear).  "state": "complete", "stopped" or "collapsed"; "cause": its kind - "limit" (a member's
+        limit), "collapse", "mechanism", "unstable", "numerical", "undecided"; "why" in words; "share" of what was asked (None: cannot
+        be told - never guessed); "reached", "asked" (SI) and their "quantity" ("force", "length", "angle", "time", "" none)."""
+        r = self.cases.get(case)
+        h = r.history if r is not None and isinstance(getattr(r, "history", None), dict) else {}
+        if not h.get("asked"):
+            return None
+        share, asked, last = self.reached(case), h["asked"], (h.get("steps") or [{}])[-1]
+        out = {"case": case, "state": "complete", "cause": "", "why": "", "share": share, "reached": None, "asked": None, "quantity": ""}
+        if h.get("failed"):
+            from ..engine.nonlinear.monitor import CAUSES, KINDS
+            c = (h.get("failure") or {}).get("cause")
+            kind = KINDS.get(c, "")
+            out.update(state="stopped", cause=CAUSES.get(c, "undecided"), why=kind[:1].lower() + kind[1:])
+        elif h.get("no_strength"):
+            out.update(state="collapsed", cause="collapse", why="nothing carries the load")
+        if h.get("kind") != "NonlinearStatic":
+            T = float(asked.get("steps") or 0) * float(asked.get("dt") or 0.0)
+            if share is not None:
+                out.update(reached=share * T, asked=T, quantity="time")
+        elif asked.get("control") == "displacement":
+            tr = str(h.get("control_dof") or "UX").upper().startswith("U")
+            if last.get("control") is not None:
+                out.update(reached=float(last["control"]), asked=float(asked["target"]) * (self.U.factor("length") if tr else 1.0),
+                           quantity="length" if tr else "angle")
+        elif share is not None and asked.get("resultant") and last.get("base_reaction") is not None:
+            # (of the case's own load: asked, its resultant; reached, what of it the base took - the change of the base force)
+            on = (h.get("start") or {}).get("base_reaction")
+            F = np.asarray(last["base_reaction"], float)[:3] - (0.0 if on is None else np.asarray(on, float)[:3])
+            P = float(np.linalg.norm(asked["resultant"]))
+            got = float(np.linalg.norm(F))
+            # (loads in balance with each other have none; loads on the supports themselves are not in the one: not said then)
+            if P > 1e-6 * self.U.factor("force") and abs(got / P - share) < 0.02:
+                out.update(reached=got, asked=P, quantity="force")
+        if out["state"] == "stopped":
+            out["text"] = "stopped early" + (f" at {share_words(share)} of what was asked" if share is not None else
+                                             ", how far is not known") + (f" - {out['why']}" if out["why"] else "")
+        else:
+            out["text"] = "" if out["state"] == "complete" else "collapsed on the way"
+        return out
 
     def reached(self, case: str) -> Optional[float]:
         """How much of what a nonlinear case was asked for it came to (1: all), of its displacement from where it started, its load

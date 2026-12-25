@@ -339,6 +339,7 @@ class NonlinearRunner:
         disp = case.control.lower().startswith("disp")
         asked = {"control": "displacement" if disp else "load", "steps": n, "target": float(case.target_displacement) if disp else 1.0,
                  "start": float(ctrl_c @ dom.u) if ctrl_c is not None else None}
+        asked["resultant"] = [float(dom.influence(d) @ P) for d in ("UX", "UY", "UZ")]  # (of the case's own load, at 1)
         mon = dom.monitor = MON.Monitor(case.name, n, self.live)
 
         held = [0]

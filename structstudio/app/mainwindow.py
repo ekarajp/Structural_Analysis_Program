@@ -1320,6 +1320,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
                 self.mode_box.blockSignals(True)
                 self.mode_box.setValue(1)
                 self.mode_box.blockSignals(False)
+        self._sync_results_state()
         self._display_changed()
 
     def _display_changed(self, *_):
@@ -3630,15 +3631,19 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         lbl = getattr(self, "results_label", None)
         if lbl is None:
             return
-        code, text = self.doc.results_status()
+        code, text = self.doc.results_status(self.case_box.currentText() or None)
         lbl.setText(text)
         lbl.setProperty("state", code)
         lbl.setStyleSheet("color: #c0392b; font-weight: 600" if code in ("changed", "partial", "stopped") else "")
+        said = ""
+        if code.startswith("stopped"):
+            from .partial_note import long_words, partial_cases
+            said = "\n".join(long_words(c, self.doc.model) for c in partial_cases(self.doc.results)[:12]) + \
+                "\nMore: Display > Nonlinear Case Summary"
         lbl.setToolTip({"changed": "The model changed after the analysis: its results were dropped. Run the "
                                    "analysis again.",
                         "partial": "Some load cases of the model have no results.",
-                        "stopped": "A nonlinear case stopped before its end, or collapsed on the way: Display > Nonlinear Case "
-                                   "Summary says how far and why.",
+                        "stopped": said, "stopped_other": said,
                         "current": "The results are of the model as it is now.",
                         "none": "The model has not been analysed.", "running": ""}.get(code, ""))
 
@@ -3686,8 +3691,9 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         problems = [i for i in issues if i.severity in ("error", "warning")]
         # (23 Dec 2026, Codex P1-02) a nonlinear case that came to its end before its target is not a finished one
         stopped = [n for n, c in results.cases.items() if isinstance(c.history, dict) and c.history.get("failed")]
+        from .partial_note import long_words, short_words
         for n in stopped:
-            self.logger.log(f"Case {n} stopped early (Display > Nonlinear Case Summary)")
+            self.logger.log(f"Case {long_words(results.completion(n), self.doc.model)} (Display > Nonlinear Case Summary)")
         # (24 Dec 2026, Codex B6) nor is one that came to it with nothing left to carry the load
         collapsed = [(n, self._lost_at(c.history)) for n, c in results.cases.items()
                      if n not in stopped and isinstance(c.history, dict) and c.history.get("no_strength")]
@@ -3698,7 +3704,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             dlg.finish(True, f"Analysis {'ended' if stopped else 'complete'}: {s['nodes']} nodes, {s['shell_elements']} shells, "
                              f"{len(results.cases)} cases", len(problems), stopped=stopped, collapsed=collapsed)
         self.statusBar().showMessage(
-            (f"Stopped early: {', '.join(stopped[:4])}" if stopped else
+            (f"Stopped early: {', '.join(short_words(results.completion(n)) for n in stopped[:4])}" if stopped else
              f"Collapsed on the way: {', '.join(n for n, _at in collapsed[:4])}" if collapsed else "Analysis complete") + (f" - {len(problems)} warning(s): see Analyze > Last Analysis Problems"
                                    if problems else " - press Tables (Ctrl+T) for the result tables"), 10000)
         if problems:

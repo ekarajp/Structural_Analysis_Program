@@ -43,7 +43,8 @@ def _said(doc, w):
 
 def test_the_status_line(doc):
     code, text = doc.results_status()
-    assert (code, "PU not complete" in text) == (("stopped", True) if doc.stopped else ("current", False))
+    # (25 Dec 2026, changed on purpose - Codex B5: how far and why as well, not only which case)
+    assert (code, text) == (("stopped", "Incomplete: PU 66.7 % (axial limit)") if doc.stopped else ("current", "Results: current"))
 
 
 def test_tables_and_equilibrium(doc):

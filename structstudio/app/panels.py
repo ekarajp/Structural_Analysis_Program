@@ -1796,6 +1796,9 @@ def table_in_display_units(model, kind: str, rows: List[dict]) -> List[dict]:
     return out
 
 
+INCOMPLETE = "Incomplete case"  # (the column of an export of a case that did not come to its end)
+
+
 def export_rows(rows, path: str, cols: Optional[List[str]] = None, info: Optional[dict] = None):
     """Write table rows (dicts; a list or an iterator, written as they come) to
     .csv or .xlsx (openpyxl when available).  ``cols``: the columns (default:
@@ -1810,12 +1813,17 @@ def export_rows(rows, path: str, cols: Optional[List[str]] = None, info: Optiona
         cols = _all_columns(rows)
 
     def cell(r, c):
+        if c is INCOMPLETE:
+            return part
         v = r.get(c)
         if v is None:
             return ""
         if isinstance(v, (float, np.floating)) and not np.isfinite(v):
             return NOT_EVALUATED
         return v
+    part = "; ".join(f"{c}: {t}" for c, t in ((info or {}).get("results", {}).get("partial") or {}).items()) if (info or {}).get("case") else ""
+    if part:  # (25 Dec 2026, Codex P1-02: a case that did not come to its end is told in the rows themselves, in a copy of them too)
+        cols = [*cols, INCOMPLETE]
     if info is not None:
         info = dict(info, columns=list(cols))
     from ..provenance import atomic_export
