@@ -15,6 +15,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from . import vtk_lite as vtk
+from .gl_widget import GLWidget
 from .rebar_3d import Bars, model_bars
 
 LONG_COLOR = (0.70, 0.12, 0.10)
@@ -148,8 +149,7 @@ class Rebar3DWindow(QtWidgets.QDialog):
             bar.addWidget(b)
             self.view_btns[name] = b
         lay.addLayout(bar)
-        from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
-        self.vtk = QVTKRenderWindowInteractor(self)
+        self.vtk = GLWidget(self)
         lay.addWidget(self.vtk, 1)
         self.info = QtWidgets.QLabel()
         self.info.setTextFormat(QtCore.Qt.PlainText)
@@ -682,8 +682,8 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self._render()
 
     def _render(self):
-        """Drawn only once the window is on screen (a render before that has no surface)."""
-        if self.isVisible():
+        """Drawn only once the window is on screen (a render before that has no surface), and not after it was left."""
+        if self.isVisible() and not self.vtk.released:
             self.vtk.GetRenderWindow().Render()
 
     def showEvent(self, ev):
@@ -691,13 +691,21 @@ class Rebar3DWindow(QtWidgets.QDialog):
         self.iren.Initialize()
         QtCore.QTimer.singleShot(0, self, lambda: self.set_view("3D"))
 
+    def done(self, r):
+        """(25 Dec 2026, Codex P0) OK, Cancel and Esc come here and give no close event: left so, the window went with its OpenGL
+        context still in it - gl_widget."""
+        self._let_go()
+        super().done(r)
+
     def closeEvent(self, ev):
-        try:
-            # (22 Dec 2026: the observers' functions kept this window and its bars after it closed)
-            self.style.RemoveAllObservers()
-            self.iren.RemoveObserver(self._key_tag)
-            self.ren.RemoveAllViewProps()
-            self.vtk.GetRenderWindow().Finalize()
-        except Exception:
-            pass
+        self._let_go()
         super().closeEvent(ev)
+
+    def _let_go(self):
+        if self.vtk.released:
+            return
+        # (22 Dec 2026: the observers' functions kept this window and its bars after it closed)
+        self.style.RemoveAllObservers()
+        self.iren.RemoveObserver(self._key_tag)
+        self.ren.RemoveAllViewProps()
+        self.vtk.release()

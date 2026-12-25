@@ -8,7 +8,8 @@ springs: the lists, forms, matrices and calculators of Spring Properties, up to 
 rebar: the windows of the Detailing menu.  menus: every command of every menu that opens a window.
 
 After each round: widgets and windows alive, threads, memory, and ``orphans``: widgets that belong to no window (no parent, not a
-window themselves) - and which were found while a window stood open (``loose``), for those are the ones that can be left."""
+window themselves) - and which were found while a window stood open (``loose``), for those are the ones that can be left;
+and ``errors``, the lines VTK has written of what went wrong."""
 import collections
 import gc
 import json
@@ -31,6 +32,15 @@ from test_springs_model import building  # noqa: E402
 
 WAYS = ("accept", "reject", "escape", "close")
 W = QtWidgets
+
+
+def vtk_errors() -> int:
+    """What VTK has said so far (25 Dec 2026: "wglMakeCurrent failed" went by unseen here, rounds before the program came down for it)."""
+    path = os.path.join(os.path.dirname(MAIN.log_path()), "vtk-messages.log")
+    if not os.path.exists(path):
+        return 0
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return sum("ERR" in ln for ln in fh)
 
 
 def button(text, nth=0):
@@ -139,7 +149,28 @@ class Rounds(QtCore.QObject):
                 self._look(d)
                 self._leave(d)
         self.win.state.set_tool("select")
+        if self.now == "analyze.run":
+            self._results()
         QtCore.QTimer.singleShot(0, self._next)
+
+    def _results(self):
+        """Left by Cancel, Esc or the X the analysis is stopped, and the windows of results then only say so: it is run once more, to its
+        end, that every round opens them (until 25 Dec 2026 one round in four did: 121 windows, then 111)."""
+        loop, w = QtCore.QEventLoop(), self.win
+        for again in (False, True):
+            if again:
+                w.run_analysis()
+            t = time.perf_counter()
+            while w._worker is not None and w._worker.isRunning() and time.perf_counter() - t < 120:
+                loop.processEvents(QtCore.QEventLoop.AllEvents, 50)
+            loop.processEvents()
+            if w.doc.results is not None:
+                break
+        for d in W.QApplication.topLevelWidgets():
+            if d.isVisible() and d is not w and isinstance(d, W.QDialog):
+                d.accept()
+        if w.doc.results is None:
+            self.failed.append("analyze.run: no results")
 
     def _drive(self):
         d = W.QApplication.activeModalWidget()
@@ -209,7 +240,7 @@ class Rounds(QtCore.QObject):
         kept = collections.Counter(type(w).__name__ for w in app.topLevelWidgets() if isinstance(w, W.QDialog) and not w.isVisible())
         print("round", json.dumps({"n": self.round, "windows": self.opened, "s": round(time.perf_counter() - self.t0, 1),
                                    "MB": round(CR.memory(), 1), "threads": threading.active_count(), "top_level": len(app.topLevelWidgets()),
-                                   "widgets": len(app.allWidgets()), "orphans": dict(orphans), "kept": dict(kept), "dead": dict(dead)}),
+                                   "widgets": len(app.allWidgets()), "errors": vtk_errors(), "orphans": dict(orphans), "kept": dict(kept), "dead": dict(dead)}),
               flush=True)
         if self.round < ROUNDS:
             self._new()

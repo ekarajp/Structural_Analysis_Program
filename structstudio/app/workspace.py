@@ -329,15 +329,7 @@ class ViewportArea(QtWidgets.QWidget):
         """Taken out / put back: the picture is drawn again in its new place (the
         native window of the drawing may have changed)."""
         def again():
-            try:
-                w = vp.vtk_widget
-                rw = w.GetRenderWindow()
-                wid = str(int(w.winId()))
-                if getattr(vp, "_window_id", None) not in (None, wid):
-                    rw.SetWindowInfo(wid)
-                vp._window_id = wid
-            except Exception:
-                pass
+            vp.vtk_widget.follow_window()
             vp.render()
         QtCore.QTimer.singleShot(0, again)
         self._custom()

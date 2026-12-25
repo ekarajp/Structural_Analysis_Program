@@ -2416,13 +2416,8 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         from ..model import point_ops
         if point_ops.CONFLICT_RESOLVER == self._ask_merge_choices:
             point_ops.CONFLICT_RESOLVER = None  # never ask through a closed window
-        # the drawings' OpenGL contexts go now, while their windows exist: VTK used to fill
-        # the "vtkOutputWindow" with context errors when Qt had destroyed the windows first
-        try:
-            from . import vtk_lite as vtk
-            vtk.vtkObject.GlobalWarningDisplayOff()
-        except Exception:
-            pass
+        # the drawings' OpenGL contexts go now, while their windows exist (gl_widget).  VTK's messages stay on (25 Dec 2026): they were
+        # put off here for the whole program, with another main window (a slab design model's) still open
         self.views.finalize()
         app = QtWidgets.QApplication.instance()
         if app is not None:

@@ -15,11 +15,11 @@ from typing import List, Optional, Set, Tuple
 import numpy as np
 from . import vtk_lite as vtk
 from PySide6 import QtCore, QtGui, QtWidgets
-from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 
 from . import navigation, scene, theme
 from .display import DisplayOptions
 from .document import Document
+from .gl_widget import GLWidget
 from .icons import icon
 from .state import ViewState
 from .tools import Plane, Preview, Tool, grid_ordinates, objects_crossing, objects_in_window, objects_on_line, point_in_polygon
@@ -115,7 +115,7 @@ class _ShrinkCheck(QtWidgets.QCheckBox):
         super().resizeEvent(ev)
 
 
-class _SharpVTKWidget(QVTKRenderWindowInteractor):
+class _SharpVTKWidget(GLWidget):
     """The VTK view rendered at the real pixel density of the screen the window is on.
 
     The stock widget takes the scale of the screen under the *mouse*, so with
@@ -5648,7 +5648,4 @@ class ModelViewport(QtWidgets.QWidget):
                   *getattr(self, "_idle_timers", {}).values()):
             if t is not None:
                 t.stop()
-        try:
-            self.vtk_widget.GetRenderWindow().Finalize()
-        except Exception:
-            pass
+        self.vtk_widget.release()

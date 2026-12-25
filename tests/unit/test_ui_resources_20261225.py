@@ -53,6 +53,7 @@ def test_windows_leave_nothing_behind(tmp_path, which, least):
     assert len(rounds) == 3 and min(k["windows"] for k in rounds) >= least
     assert (a["widgets"], a["top_level"], a["threads"]) == (b["widgets"], b["top_level"], b["threads"]), rounds
     assert [ln for ln in lines if ln.startswith("loose ")] == ["loose {}"]  # (no widget without a window while any stood open: none can be left)
+    assert [k["errors"] for k in rounds] == [0, 0, 0], r.stderr[-900:]
     assert b["orphans"] == {} and b["MB"] < a["MB"] + 20, rounds
 
 
