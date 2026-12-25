@@ -133,7 +133,7 @@ def test_filters_totals_and_export(app, window, tmp_path):
     assert r.spring_bar.isVisible()
     everything = r.model_rows.rowCount()
     text = r.spring_text.text()
-    assert "All springs: FX -3.00, FY -2.00, FZ 200.00 kN" in text.replace("−", "-") or "FZ 200" in text, text
+    assert "All springs totals: FX -3.00, FY -2.00, FZ 200.00 kN" in text.replace("−", "-") or "FZ 200" in text, text
     assert "about the origin" in text and "One-way joints" in text and "Pressure: max" in text
     r.prop_box.setCurrentText("AS1")
     _wait(app)
@@ -152,7 +152,7 @@ def test_filters_totals_and_export(app, window, tmp_path):
     assert r.model_rows.rowCount() == everything
     r.case_box.setCurrentText("ENV")
     _wait(app)
-    assert "no total" in r.spring_text.text() and "All springs:" not in r.spring_text.text()
+    assert "no total" in r.spring_text.text() and "All springs totals:" not in r.spring_text.text()
     r.case_box.setCurrentText("P")
     _wait(app)
     assert "linear" in r.spring_text.text()

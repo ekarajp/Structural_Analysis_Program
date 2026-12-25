@@ -69,7 +69,8 @@ and Kausel (1988).  B, L: half the sides, L >= B; x along L.
 
 Spring forces and Spring totals: filter by property and state, all springs together (moments about the origin; no total for an
 envelope), how many are open or, in a linear case, loaded the way they do not hold, largest and smallest with their place.  A row
-marks its object, an object its row.  An export of filtered rows says so.
+marks its object, an object its row.  With a filter on, `Filtered rows totals` stand beside
+`All springs totals`, with the rows shown of all; an export's .meta.json has both under `springs`.
 
 ## Windows
 

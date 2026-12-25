@@ -2268,6 +2268,27 @@ class Results:
             out["extremes"]["Force"] = (hi[0], dict(hi[1], Component=hi[2]), lo[0], dict(lo[1], Component=lo[2]))
         return out
 
+    def spring_rows_total(self, kind: str, case: str, keep) -> Optional[List[float]]:
+        """[FX FY FZ MX MY MZ] together of the rows ``keep`` (their places in the table ``kind``, Spring forces or Spring totals): on
+        the structure, global axes, moments about the global origin, model units.  None for an envelope (not of one moment).  Every row
+        kept: the ``total`` of :meth:`spring_summary`."""
+        if self.two_valued(case):
+            return None
+        keep = sorted(set(keep))
+        if kind == "Spring totals":
+            t = self.spring_totals(case)
+            return [float(sum(t[i][c] for i in keep)) for c in REACTION_LABELS]
+        rows = self._spring_rows()
+        if not rows.n:
+            return [0.0] * 6
+        f = self.spring_state(case)[1]
+        on = np.zeros((rows.n, 1))
+        on[keep] = 1.0
+        T = rows.totals(f.max * on)
+        if any(s.fixed for s in rows.supports):
+            T = T + rows.totals(-self._fixed_link_forces(case, rows, f, None)[0] * on)
+        return [float(v) for v in T.sum(axis=0) * self._force_factor()]
+
     # ----------------------------------------------------------- tables
     # Every result table of the program, with the columns that hold results: ``values`` are
     # linear in the response (a combination combines them; a two-valued case has a

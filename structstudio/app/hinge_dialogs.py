@@ -1347,6 +1347,9 @@ class MemberCurve(QtWidgets.QWidget):
             w.changed.connect(self._given)
             self.row_labels[key] = QtWidgets.QLabel("")
         self.facts = QtWidgets.QLabel("")
+        for w in (*self.rows.values(), *self.row_labels.values(), self.facts):  # (the box's from the start: those this kind of
+            w.setParent(self.box)                                              # member does not use go with it too, P1-01)
+            w.hide()
         g.addWidget(self.box, 2, 0, 1, 2)
         self.effect = QtWidgets.QLabel("")  # (Codex P2-02: an input that changes nothing here is said so)
         g.addWidget(self.effect, 3, 0, 1, 2)

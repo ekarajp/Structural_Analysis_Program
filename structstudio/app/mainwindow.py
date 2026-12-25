@@ -15,6 +15,7 @@ from ..model import ModelError
 from . import dialogs, icons, theme
 from .colors_dialog import GraphicsColorsDialog
 from .document import Document
+from .dialog_release import retire
 from .icons import icon
 from .menu_commands import MenuCommandsMixin
 from .ref_ui import ReferenceCommandsMixin
@@ -2756,7 +2757,6 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         """File > Start Page: New Model / Browse / Import and the recent models."""
         from .start_page import StartDialog
         d = StartDialog(self.settings_store(), self, self.recent)
-        self._start_dialog = d
         ok = d.exec()
         a = getattr(self, "act_start_page", None)
         if a is not None:  # its "Show this window at startup" box and Options > Show Start Page agree
@@ -3061,7 +3061,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.statusBar().showMessage(f"Importing {os.path.basename(path)} ...")
 
         def done(res):
-            dlg.close()
+            retire(dlg)
             job["running"] = False
             self.statusBar().clearMessage()
             if self._import_job is not job or self._doc_key() != job["key"]:
@@ -3074,7 +3074,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self._after_import(path, res)
 
         def failed(msg):
-            dlg.close()
+            retire(dlg)
             job["running"] = False
             self.statusBar().clearMessage()
             QtWidgets.QMessageBox.critical(self, "Import failed", msg)
@@ -3402,7 +3402,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self._set_issues([])  # (an earlier list no longer stands)
             dlg = getattr(self, "_issues_dlg", None)
             if dlg is not None:  # its window goes too (nothing left to locate or export)
-                dlg.close()
+                retire(dlg)
                 self._issues_dlg = None
             self.logger.log("Check Model: no problems found")
             self.statusBar().showMessage("Check Model: no problems found", 5000)
@@ -3453,8 +3453,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         self.statusBar().showMessage("Running analysis...")
         self.logger.log("Running analysis...")
         from .analysis_ui import AnalysisProgressDialog
-        if getattr(self, "_progress_dlg", None) is not None:
-            self._progress_dlg.close()
+        retire(getattr(self, "_progress_dlg", None))
         dlg = self._progress_dlg = AnalysisProgressDialog(self)
         dlg.show_issues.connect(self.show_analysis_issues)
         self._set_issues([])
@@ -3557,8 +3556,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self.validate_model()
             return
         from .analysis_ui import AnalysisProgressDialog
-        if getattr(self, "_progress_dlg", None) is not None:
-            self._progress_dlg.close()
+        retire(getattr(self, "_progress_dlg", None))
         dlg = self._progress_dlg = AnalysisProgressDialog(self)
         dlg.setWindowTitle("Check Mesh")
         self.doc.busy = True
@@ -3741,7 +3739,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
             self._last_issues = []
             dlg = getattr(self, "_issues_dlg", None)
             if dlg is not None:
-                dlg.close()
+                retire(dlg)
                 self._issues_dlg = None
         return getattr(self, "_last_issues", [])
 
@@ -3752,8 +3750,7 @@ class MainWindow(MenuCommandsMixin, ReferenceCommandsMixin, QtWidgets.QMainWindo
         if not issues:
             self.statusBar().showMessage("No problems from the last analysis", 5000)
             return
-        if getattr(self, "_issues_dlg", None) is not None:
-            self._issues_dlg.close()
+        retire(getattr(self, "_issues_dlg", None))
         self._issues_dlg = IssuesDialog(issues, self._locate_issue, self, title,
                                         model_path=self.doc.path, model_name=self.doc.model.info.name)
         self._issues_dlg.on_refresh = self.validate_model

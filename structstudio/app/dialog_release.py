@@ -120,8 +120,13 @@ def _own_callbacks(d, first) -> int:
             continue
         if isinstance(r, types.MethodType) and r.__self__ is d:
             for h in holders(r):  # ``lambda _=False, f=self.add: f()``: the default of a slot
-                if not isinstance(h, tuple) or not functions_connected(h, set()):
-                    return -1
+                if isinstance(h, tuple) and functions_connected(h, set()):
+                    continue
+                # (25 Dec 2026: a helper that makes a button of ``self.add``, ``b.clicked.connect(lambda _=False: slot())``: the
+                # method is in a cell of the slot - every spring window stayed in memory for it)
+                if isinstance(h, types.CellType) and only_connected(h, set()):
+                    continue
+                return -1
             n += 1
         elif isinstance(r, types.CellType):
             n += 1
@@ -160,6 +165,16 @@ def _release(key: int, tries: int = 0) -> None:
             QtCore.QTimer.singleShot(RETRY_MS, lambda: _release(key, tries + 1))
     except Exception:  # (releasing memory must never break a command)
         pass
+
+
+def retire(d) -> None:
+    """Close a window for good that another one takes the place of (the analysis progress, the problems list, Hinge Results ...).
+    They are shown, not exec'd, and belong to the main window: each earlier one stayed in memory until the program closed
+    (25 Dec 2026).  Nothing happens when there is none or it is gone already."""
+    import shiboken6
+    if d is not None and shiboken6.isValid(d):
+        d.close()
+        d.deleteLater()
 
 
 def install() -> None:

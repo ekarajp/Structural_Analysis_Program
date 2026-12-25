@@ -10,6 +10,7 @@ import math
 import os
 
 import pytest
+from _deck_catalogs import only
 from PySide6 import QtCore, QtTest, QtWidgets
 
 from structstudio.app.templates import new_building
@@ -41,8 +42,7 @@ def cats(tmp_path, monkeypatch):
     d = tmp_path / "cats"
     d.mkdir()
     (d / "hc.json").write_text(json.dumps(HC_CAT), encoding="utf-8")
-    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(d))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    only(monkeypatch, d, tmp_path)
     return d
 
 
@@ -73,8 +73,7 @@ def test_typical_values_with_their_sources():
 
 def test_a_plank_to_start_from_and_typical_values_per_kind(app, tmp_path, monkeypatch):
     from structstudio.app.deck_dialog import DeckSectionsDialog
-    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(tmp_path))  # (no catalog)
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    only(monkeypatch, tmp_path, tmp_path)  # (no catalog)
     doc = _doc()
     dl = DeckSectionsDialog(doc)
     assert dl.current == "PLANK" and dl.typed.isChecked()
@@ -97,8 +96,7 @@ def test_a_plank_to_start_from_and_typical_values_per_kind(app, tmp_path, monkey
 
 def test_span_range_and_calculate(app, tmp_path, monkeypatch):
     from structstudio.app.deck_dialog import DeckSectionsDialog
-    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(tmp_path))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    only(monkeypatch, tmp_path, tmp_path)
     dl = DeckSectionsDialog(_doc())
     assert not dl.span_row.isHidden()
     dl.span_from.setValue(2.0)
@@ -142,8 +140,7 @@ def test_mesh_and_bar_fy(app, tmp_path, monkeypatch):
     assert req == pytest.approx(90e-6) and dc < 1 and not ok
     assert PC.crack_control(0.05, 100e-6, 0.2, 690e6)[3] and PC.crack_control(0.05, 100e-6, 0.2)[3]
     from structstudio.app.deck_dialog import DeckSectionsDialog
-    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(tmp_path))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    only(monkeypatch, tmp_path, tmp_path)
     doc = _doc()
     doc.model.add_material("SD40", E=200e6, nu=0.3, type="Rebar", fy=392e3)  # kN, m
     dl = DeckSectionsDialog(doc)

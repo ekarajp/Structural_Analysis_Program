@@ -157,8 +157,9 @@ class TemplateDialog(QtWidgets.QDialog):
         self.xsp = QtWidgets.QLineEdit("3@6" if plane else "2@6")
         form.addRow(("Bays along the frame " if plane else "Bays in local x ") + f"[{ul}]", self.xsp)
         self.xsp.setToolTip(sp)
-        self.ysp = QtWidgets.QLineEdit("2@5")
+        self.ysp = QtWidgets.QLineEdit("2@5", self)
         self.ysp.setToolTip(sp)
+        self.ysp.setVisible(not plane)  # (a plane frame has none)
         if not plane:
             form.addRow(f"Bays in local y [{ul}]", self.ysp)
         stories = [s.name for s in m.stories_bottom_up()]

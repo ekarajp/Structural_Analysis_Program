@@ -13,8 +13,10 @@ the screen, and OK / Cancel end up off screen.
 """
 from __future__ import annotations
 
+import weakref
 from typing import Optional
 
+import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 
 MARGIN = 16  # kept free around a dialog fitted to the screen (its shadow; the frame is counted apart: frame_of)
@@ -87,7 +89,7 @@ class Said(QtWidgets.QScrollArea):
         if ev.size().width() != ev.oldSize().width() and self.label.text():
             h, most = self.label.heightForWidth(self.viewport().width()), self.lines * self.label.fontMetrics().lineSpacing() + 4
             if min(h, most) != self.height():
-                QtCore.QTimer.singleShot(0, self._again)
+                later(0, self, Said._again)
 
     def _again(self):
         try:
@@ -167,6 +169,19 @@ def screen_of(widget: QtWidgets.QWidget) -> Optional[QtGui.QScreen]:
         if s is not None:
             return s
     return QtGui.QGuiApplication.primaryScreen()
+
+
+def later(ms: int, obj: QtCore.QObject, do) -> None:
+    """``do(obj)`` after ``ms`` - if there still is one then.  The wait does not hold it (25 Dec 2026, P1-01: a window closed and
+    deleted by Qt within the 250 ms its place was still to be looked at stayed in Python that long, with all it holds; what of
+    that had no parent stayed on in Qt)."""
+    ref = weakref.ref(obj)
+
+    def run():
+        o = ref()
+        if o is not None and shiboken6.isValid(o):
+            do(o)
+    QtCore.QTimer.singleShot(ms, run)
 
 
 def _size(w: QtWidgets.QWidget) -> QtCore.QSize:
@@ -281,18 +296,18 @@ class FitToScreen(QtCore.QObject):
                 # before it is drawn: its size - and its place only where it was given one (a
                 # dialog shown for the first time is centred on its parent by Qt after this)
                 self._fit(move=self.dialog.testAttribute(QtCore.Qt.WA_Moved))
-                QtCore.QTimer.singleShot(0, self._fit)  # ... and again once the frame is known
+                later(0, self, FitToScreen._fit)  # ... and again once the frame is known
                 for ms in (60, 250):
-                    QtCore.QTimer.singleShot(ms, self._late)
+                    later(ms, self, FitToScreen._late)
             elif t in (QtCore.QEvent.Type.DevicePixelRatioChange, QtCore.QEvent.Type.ScreenChangeInternal):
                 # Windows can rescale a stationary window after a monitor or
                 # display-setting change. Wait for the new frame margins.
                 if self._shown and self.dialog.isVisible():
-                    QtCore.QTimer.singleShot(0, self._fit)
+                    later(0, self, FitToScreen._fit)
             elif t == QtCore.QEvent.Move:
                 s = screen_of(self.dialog)
                 if s is not self._screen and self._screen is not None:
-                    QtCore.QTimer.singleShot(0, self._fit)
+                    later(0, self, FitToScreen._fit)
         return False
 
     def _late(self):
@@ -346,7 +361,7 @@ class ScreenGuard(QtCore.QObject):
                 on = QtGui.QGuiApplication.screenAt(was.center())
                 if on is not None and (over is None or _same(on, over)):  # (its monitor taken away, or the program is on
                     obj.move(was.topLeft())                          # another one now: over the window it is opened from)
-            QtCore.QTimer.singleShot(0, lambda: self._opened(obj))
+            later(0, obj, lambda o: later(0, o, self._opened))  # (after it was made to fit)
         else:
             at = getattr(obj, "_opened_at", None)
             now = QtCore.QRect(obj.pos(), _size(obj))
@@ -355,12 +370,7 @@ class ScreenGuard(QtCore.QObject):
 
     @staticmethod
     def _opened(dialog):
-        def note():
-            try:
-                dialog._opened_at = QtCore.QRect(dialog.pos(), _size(dialog))
-            except RuntimeError:  # (deleted meanwhile)
-                pass
-        QtCore.QTimer.singleShot(0, note)  # (after it was made to fit)
+        dialog._opened_at = QtCore.QRect(dialog.pos(), _size(dialog))
 
     def eventFilter(self, obj, ev):  # noqa: N802 (Qt)
         if not isinstance(obj, QtWidgets.QDialog):  # (first: this sees every event of the program)
@@ -383,10 +393,10 @@ class ScreenGuard(QtCore.QObject):
                     obj.setMinimumSize(0, 0)
                 fit_content(obj, obj.width(), obj.height())
         moved = t != QtCore.QEvent.Show
-        QtCore.QTimer.singleShot(0, lambda: self._place(obj, moved))  # (its frame and its place are known then)
+        later(0, obj, lambda o: self._place(o, moved))  # (its frame and its place are known then)
         if not moved and not ev.spontaneous():
             for ms in (60, 250):  # (... or a little later: again if the frame was not there the first time)
-                QtCore.QTimer.singleShot(ms, lambda: self._late(obj))
+                later(ms, obj, self._late)
         return False
 
     def _grown(self, dialog):
@@ -394,19 +404,21 @@ class ScreenGuard(QtCore.QObject):
         if isinstance(dialog, self.LEAVE) or not dialog.isVisible() or not dialog.isWindow() or getattr(dialog, "_grown", False):
             return
         dialog._grown = True
+        later(0, dialog, self._look)
 
-        def look():
-            try:
-                dialog._grown = False
-                if not dialog.isVisible() or dialog.isMaximized() or dialog.isFullScreen():
-                    return
-                room, need = client_room(dialog), dialog.minimumSizeHint()
-                if need.width() > room.width() or need.height() > room.height() or \
-                        _size(dialog) != getattr(dialog, "_placed_as", _size(dialog)):  # (only dragged: left where it is)
-                    self._place(dialog)
-            except RuntimeError:  # (deleted meanwhile)
-                pass
-        QtCore.QTimer.singleShot(0, look)
+    def _look(self, dialog):
+        dialog._grown = False
+        if not dialog.isVisible() or dialog.isMaximized() or dialog.isFullScreen():
+            return
+        room, need = client_room(dialog), dialog.minimumSizeHint()
+        if need.width() > room.width() or need.height() > room.height() or \
+                _size(dialog) != getattr(dialog, "_placed_as", _size(dialog)):  # (only dragged: left where it is)
+            self._place(dialog)
+        area = getattr(dialog, "_scroll_area", None)
+        if area is not None and area.horizontalScrollBar().maximum() > 0 and dialog.width() < client_room(dialog).width():
+            fit_content(dialog, dialog.width(), dialog.height())  # (what it shows grew wider: no scrolling sideways with room to spare)
+            fit_to_screen(dialog)
+            dialog._placed_as = _size(dialog)
 
     def _late(self, dialog):
         try:
@@ -474,7 +486,7 @@ def in_sight(_was, now) -> None:
     Qt's own Tab handling leaves out (it looks after ours: so once more when it is done)."""
     if now is not None and isinstance(now.window(), QtWidgets.QDialog):
         _bring(now)
-        QtCore.QTimer.singleShot(0, lambda: _bring(now))
+        later(0, now, _bring)
 
 
 def _bring(now) -> None:
@@ -544,8 +556,10 @@ def fit_content(dialog: QtWidgets.QDialog, w: int, h: int) -> None:
     need = area.widget().minimumSizeHint()  # (as without the scroll area, and the bar it needs)
     bar = area.style().pixelMetric(QtWidgets.QStyle.PM_ScrollBarExtent, None, area)
     foot = dialog.layout().sizeHint().height() - area.sizeHint().height()
-    wide, tall = need.width() > avail.width(), need.height() + foot > avail.height()
-    dialog.resize(min(max(w, need.width() + (bar if tall else 0)), avail.width()),
+    wide = need.width() > avail.width()
+    # (room for the vertical bar always: text that wraps can make the page scroll after this, and the bar then took its width from the
+    # page, which scrolled sideways by those few points as well - 25 Dec 2026)
+    dialog.resize(min(max(w, need.width() + bar), avail.width()),
                   min(max(h, need.height() + foot + (bar if wide else 0)), avail.height()))
 
 

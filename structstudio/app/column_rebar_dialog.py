@@ -160,7 +160,7 @@ class _ColumnTab(QtWidgets.QWidget):
         self.closer = QtWidgets.QCheckBox("Closer at ends (seismic)")
         self.tie_spacing_end = LengthBox(m, k, u, 0.05, 0.40, 0.025)
         self.end_length = LengthBox(m, k, u, 0.10, 3.0, 0.05)
-        self.lo_btn = QtWidgets.QPushButton("= lo")
+        self.lo_btn = QtWidgets.QPushButton("= lo", self)  # (in no layout: never without a window it goes with)
         self.lo_btn.setToolTip("lo = max(h, clear height/6, 450 mm) (ACI 318-19 18.7.5.1)")
         tl.setVerticalSpacing(4)
         tie = QtWidgets.QHBoxLayout()

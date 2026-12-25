@@ -42,12 +42,22 @@ def _delete_closed_windows():
     QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _units_shown_are_no_earlier_files():
+    """(25 Dec 2026) The main window puts the units shown where every form reads them (app.forms.DISPLAY).  A file whose test had made one
+    left its units to the files after it: six tests of hinge values and exports failed or passed by the order the files were run in."""
+    forms = sys.modules.get("structstudio.app.forms")
+    if forms is not None:
+        forms.DISPLAY["units"] = None  # (as when the program starts)
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _finish_windows_gui_session():
-    """Release Qt widgets while Python and the Windows graphics backend are alive."""
+    """Release Qt widgets while Python and the graphics backend are alive.  (25 Dec 2026: on Linux as well.  PySide's own clean-up at the
+    interpreter's end crashes on windows without a parent that a test left; the timers of the window guard had held them past it by
+    chance.  The program itself ends with main.shut_down, which does the same: test_program_closes_20261223.)"""
     yield
-    if sys.platform != "win32":
-        return
     widgets = sys.modules.get("PySide6.QtWidgets")
     core = sys.modules.get("PySide6.QtCore")
     if not widgets or not core:

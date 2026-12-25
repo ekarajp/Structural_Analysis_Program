@@ -11,6 +11,7 @@ import math
 import os
 
 import pytest
+from _deck_catalogs import only
 from PySide6 import QtWidgets
 
 from structstudio.app.templates import new_building
@@ -57,8 +58,7 @@ def cats(tmp_path, monkeypatch):
     (d / "deck.json").write_text(json.dumps(DECK_CAT), encoding="utf-8")
     (d / "hc.json").write_text(json.dumps(HC_CAT), encoding="utf-8")
     (d / "broken.json").write_text("{not json", encoding="utf-8")
-    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(d))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    only(monkeypatch, d, tmp_path)
     return d
 
 

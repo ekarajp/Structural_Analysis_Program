@@ -11,6 +11,7 @@ import os
 import sys
 
 import pytest
+from _deck_catalogs import only
 
 from structstudio import analyze
 from structstudio.app.templates import new_building
@@ -98,7 +99,7 @@ def test_a_wall_standing_on_the_floor_carries_nothing():
 def test_deck_rests_on_the_wall(tmp_path, monkeypatch):
     from test_deck_precast_20261216 import DECK_CAT
     (tmp_path / "deck.json").write_text(json.dumps(DECK_CAT), encoding="utf-8")
-    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(tmp_path))
+    only(monkeypatch, tmp_path, tmp_path)
     m = _bay(True)
     path, cat = D.catalogs()[0]
     d = D.deck_from_product(cat, cat["products"][0], "1.00 mm", 70.0, m.units, path)

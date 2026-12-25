@@ -19,7 +19,7 @@ gui = pytest.mark.skipif(not CHILD or MONITORS, reason="runs in the child interp
 two = pytest.mark.skipif(not CHILD or not MONITORS, reason="runs in the child interpreter (test_two_monitors)")
 core = pytest.mark.skipif(CHILD, reason="parent only")
 
-AREAS = [(1093, 574), (911, 485), (853, 480), (800, 450), (731, 363), (640, 312)]
+AREAS = [(1093, 574), (911, 485), (853, 480), (800, 450), (731, 363), (640, 480), (640, 312)]
 
 
 def real_area():
@@ -383,6 +383,34 @@ def test_t06_a_wrong_value_is_shown(app, doc, top):
     assert f.rect().contains(QtCore.QRect(f.said.mapTo(f, QtCore.QPoint(0, 0)), f.said.size())) and f.said.height() > 8
     ok = f.findChild(QtWidgets.QDialogButtonBox).button(QtWidgets.QDialogButtonBox.Ok)
     assert dict(reach(f))[ok] == "seen"
+
+
+@gui
+def test_the_soil_window_scrolls_up_and_down_only(app, doc, top):
+    """25 Dec 2026 (Codex 4.1): at 640 x 480 From Soil Profile scrolled sideways by 8 points too, the width its own vertical bar had
+    taken.  With each thing that makes it longer or shorter: no scrolling sideways, every field and its unit whole, OK / Cancel seen."""
+    from PySide6 import QtWidgets
+
+    from structstudio.app import spring_dialogs as D
+    s = D.SoilSpringDialog(top, D.Draft(doc.model), {"side_1": 4.0, "side_2": 3.0, "base": -1.0})
+    s.show()
+    settle()
+    steps = [lambda: None, lambda: s.strips.setChecked(True), lambda: s.fields["period"].setText("0.8"),
+             lambda: s.fields["side_1"].setText("abc"), lambda: s.fields["side_1"].setText("4"),
+             lambda: s.fields["embed"].setText("0.5"), lambda: s.strips.setChecked(False), lambda: s.strips.setChecked(True)]
+    for i, step in enumerate(steps):
+        step()
+        settle()
+        whole(s, f"step {i}")
+        area = getattr(s, "_scroll_area", None)
+        if area is not None:
+            assert area.horizontalScrollBar().maximum() == 0, (i, s.width(), area.widget().minimumSizeHint().width())
+        for x in (*s.fields.values(), s.re, s.profile, *s.findChildren(QtWidgets.QLabel)):
+            if x.isVisibleTo(s) and x.window() is s and not (isinstance(x, QtWidgets.QLabel) and x.wordWrap()):
+                need = x.sizeHint().width() if isinstance(x, QtWidgets.QLabel) else 60
+                assert x.width() >= need, (i, getattr(x, "text", lambda: "")(), x.width(), need)
+                assert x.mapTo(s, x.rect().topRight()).x() < s.width()
+    s.close()
 
 
 @gui

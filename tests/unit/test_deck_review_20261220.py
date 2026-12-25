@@ -12,6 +12,7 @@ import math
 import os
 
 import pytest
+from _deck_catalogs import only
 from PySide6 import QtWidgets
 
 from structstudio.app.templates import new_building
@@ -38,8 +39,7 @@ def cats(tmp_path, monkeypatch):
     d.mkdir()
     (d / "shored.json").write_text(json.dumps(SHORED_ONLY), encoding="utf-8")
     (d / "neither.json").write_text(json.dumps(UNLABELLED), encoding="utf-8")
-    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(d))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    only(monkeypatch, d, tmp_path)
     return d
 
 
@@ -103,8 +103,7 @@ def test_form_says_no_table_in_red(app, tmp_path, monkeypatch):
     d_ = tmp_path / "only"
     d_.mkdir()
     (d_ / "shored.json").write_text(json.dumps(SHORED_ONLY), encoding="utf-8")
-    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(d_))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    only(monkeypatch, d_, tmp_path)
     dl = DeckSectionsDialog(Document(_one_span_model()))
     dl.add()
     assert dl.from_cat.isChecked() and dl.product.currentText().startswith("P50")
@@ -186,8 +185,7 @@ def test_strands_that_do_not_fit_make_the_check_ng():
 def test_form_shows_the_strands_red_or_green(app, tmp_path, monkeypatch):
     from structstudio.app.deck_dialog import DeckSectionsDialog
     from structstudio.app.document import Document
-    monkeypatch.setenv("STRUCTSTUDIO_DECK_CATALOGS", str(tmp_path))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "user"))
+    only(monkeypatch, tmp_path, tmp_path)
     dl = DeckSectionsDialog(Document(_one_span_model()))
     dl.kind.setCurrentIndex(dl.kind.findData("hollow_core"))
     assert dl.strand_info.text().startswith("Strands fit") and "20,130,40" in dl.strand_info.styleSheet()

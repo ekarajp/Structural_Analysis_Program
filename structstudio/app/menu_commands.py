@@ -16,6 +16,7 @@ from .. import __version__
 from ..model import ModelError
 from . import commands as C
 from . import dialogs
+from .dialog_release import retire
 from .forms import TabbedFormDialog, ask
 from .menus import OBJECT_TYPES, iter_commands
 
@@ -999,7 +1000,7 @@ class MenuCommandsMixin:
             return None
         from .equilibrium_ui import EquilibriumDialog
         d = EquilibriumDialog(self.doc.results, self)
-        self._equilibrium_dialog = d
+        d.setAttribute(QtCore.Qt.WA_DeleteOnClose)  # (several may stand open beside each other: each goes when it is closed)
         d.show()
         return d
 
@@ -1429,7 +1430,7 @@ class MenuCommandsMixin:
             rep = auto_strips(self.doc, stories, opt, progress=progress)
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
-            bar.close()
+            retire(bar)
         if rep.cancelled:
             self.statusBar().showMessage("Auto Design Strips cancelled - nothing was changed", 6000)
             return
@@ -1807,9 +1808,7 @@ class MenuCommandsMixin:
             self.diagram_box.setCurrentText("None")
             self.act_deformed.setChecked(True)
             self._display_changed()
-        old = getattr(self, "_hinge_results_window", None)
-        if old is not None:
-            old.close()
+        retire(getattr(self, "_hinge_results_window", None))
         d = self._hinge_results_window = HingeResultsDialog(self.doc, self, on_view=view)
         d.setAttribute(QtCore.Qt.WA_DeleteOnClose, False)
         d.show()

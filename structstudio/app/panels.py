@@ -1347,9 +1347,14 @@ class ResultsPanel(QtWidgets.QWidget):
         self.spring_text.setWordWrap(True)
         self.spring_text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         v.addWidget(self.spring_text)
+        self.filtered_text = QtWidgets.QLabel("")  # (25 Dec 2026: beside the totals of all, never instead of them)
+        self.filtered_text.setWordWrap(True)
+        self.filtered_text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.filtered_text.setVisible(False)
+        v.addWidget(self.filtered_text)
         layout.addWidget(self.spring_bar)
         self.spring_bar.setVisible(False)
-        self._all_rows, self._marking = [], False
+        self._all_rows, self._kept, self._marking = [], [], False
         self.prop_box.currentIndexChanged.connect(lambda _=0: self._filter_again())
         self.state_box.currentIndexChanged.connect(lambda _=0: self._filter_again())
 
@@ -1370,10 +1375,36 @@ class ResultsPanel(QtWidgets.QWidget):
         states = "State" in rows[0]
         self.state_box.setEnabled(states)
         state = self.state_box.currentData() if states else None
-        out = [r for r in rows if (want is None or want in str(r["Property"]).split(", "))
-               and (state is None or state in str(r["State"]).lower())]
-        self.shown_rows.setText(f"{len(out)} of {len(rows)} rows" if len(out) != len(rows) else "")
-        return out
+        self._kept = [i for i, r in enumerate(rows) if (want is None or want in str(r["Property"]).split(", "))
+                      and (state is None or state in str(r["State"]).lower())]
+        self.shown_rows.setText(f"{len(self._kept)} of {len(rows)} rows")
+        self._say_filtered()
+        return [rows[i] for i in self._kept]
+
+    def _totals_words(self, total) -> str:
+        """[FX ... MZ] (model units) as said under the filters."""
+        from ..display_units import DisplayUnits
+        from .scene import fmt_value
+        du = DisplayUnits.of(self.doc.model)
+        kf, km = du.factor("force"), du.factor("moment")
+        top = max(abs(v) for v in total) or 1.0
+        v = [0.0 if abs(x) < 1e-9 * top else x for x in total]
+        return ", ".join(f"{n} {fmt_value(x * kf)}" for n, x in zip(("FX", "FY", "FZ"), v)) + f" {du.label('force')};  " + \
+            ", ".join(f"{n} {fmt_value(x * km)}" for n, x in zip(("MX", "MY", "MZ"), v[3:])) + \
+            f" {du.label('moment')} about the origin (0, 0, 0)"
+
+    def _say_filtered(self):
+        """The rows shown together, when they are not all of them."""
+        on = bool(self.spring_filter())
+        self.filtered_text.setVisible(on)
+        self.filtered_text.setText("")
+        if not on:
+            return
+        try:
+            t = self.doc.results.spring_rows_total(self.table_box.currentText(), self.case_box.currentText(), self._kept)
+            self.filtered_text.setText("Filtered rows totals: " + ("-" if t is None else self._totals_words(t)))
+        except Exception as exc:
+            self.filtered_text.setText(f"Filtered rows totals: {exc}")
 
     def _filter_again(self):
         if not self._all_rows:
@@ -1403,15 +1434,10 @@ class ResultsPanel(QtWidgets.QWidget):
         from ..display_units import DisplayUnits
         from .scene import fmt_value
         du = DisplayUnits.of(self.doc.model)
-        kf, km, kl = du.factor("force"), du.factor("moment"), du.factor("coordinates")
-        uf, um, ul = du.label("force"), du.label("moment"), du.label("coordinates")
+        kl, ul = du.factor("coordinates"), du.label("coordinates")
         lines = []
         if s["total"] is not None:
-            top = max(abs(v) for v in s["total"]) or 1.0
-            v = [0.0 if abs(x) < 1e-9 * top else x for x in s["total"]]
-            lines.append("All springs: " + ", ".join(f"{n} {fmt_value(x * kf)}" for n, x in zip(("FX", "FY", "FZ"), v)) + f" {uf};  "
-                         + ", ".join(f"{n} {fmt_value(x * km)}" for n, x in zip(("MX", "MY", "MZ"), v[3:]))
-                         + f" {um} about the origin (0, 0, 0)")
+            lines.append("All springs totals: " + self._totals_words(s["total"]))
         else:
             lines.append(s["why"])
         if s["springs"]:
@@ -1498,9 +1524,27 @@ class ResultsPanel(QtWidgets.QWidget):
         from ..provenance import provenance
         status = self.doc.results_status()[0] if hasattr(self.doc, "results_status") else ""
         kept = self.spring_filter()
-        return provenance(self.doc.model, self.doc.results, path=getattr(self.doc, "path", None),
+        info = provenance(self.doc.model, self.doc.results, path=getattr(self.doc, "path", None),
                           table=self.table_box.currentText().split(" (")[0] + (f" (filtered: {kept})" if kept else ""),
                           case=self.case_box.currentText(), status=status)
+        if self.table_box.currentText() in self.SPRING_TABLES and self._all_rows and "error" not in self._all_rows[0]:
+            info["springs"] = self.spring_info()
+        return info
+
+    def spring_info(self) -> dict:
+        """With an exported spring table: the rows in it and in all, and the totals of both, display units."""
+        from ..display_units import DisplayUnits
+        du, kind, case = DisplayUnits.of(self.doc.model), self.table_box.currentText(), self.case_box.currentText()
+        res = self.doc.results
+
+        def said(t):
+            return "envelope: no total" if t is None else {
+                f"{n} [{du.label(u)}]": x * du.factor(u) for n, u, x in zip(("FX", "FY", "FZ", "MX", "MY", "MZ"),
+                                                                            ["force"] * 3 + ["moment"] * 3, t)}
+        return {"rows_shown": len(self._kept), "rows_total": len(self._all_rows), "filter": self.spring_filter() or "none",
+                "moments_about": "global origin (0, 0, 0)",
+                "all_springs_totals": said(res.spring_summary(case).get("total")),
+                "filtered_rows_totals": said(res.spring_rows_total(kind, case, self._kept))}
 
 
 class UnitsTable:

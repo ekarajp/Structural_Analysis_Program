@@ -721,3 +721,87 @@ def test_one_way_springs_under_a_mat_of_many_pieces():
     assert [r["Pressure"] for r in rows] == pytest.approx([60.0] * len(rows), rel=1e-6)
     assert res.joint_displacement("A", "NL")[2] == pytest.approx(-0.003, rel=1e-6)
     assert res.spring_totals("NL")[0]["FZ"] == pytest.approx(60.0 * 18 * 18, rel=1e-8)
+
+
+# ------------------------------------------------------------------ more than 46 340 equations (25 Dec 2026, Codex 4.4)
+def _free_gb() -> float:
+    """Memory free now, GB (no package needed)."""
+    import sys
+    if sys.platform == "win32":
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(k, ctypes.c_ulonglong) for k in "abcdefg"]
+        s = Status(n=ctypes.sizeof(Status))
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s))
+        return s.b / 2 ** 30
+    import os
+    return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2 ** 30
+
+
+def _large_mat(n: int, q: float, density: float = 0.0):
+    """A stiff mat of n x n pieces, 0.2 m each, on one-way springs of 20 000 kN/m3; the load down ``q``."""
+    m = Model("large", "kN m")
+    m.add_material("C", E=25e6, nu=0.2, weight_density=0.0, mass_density=density)
+    m.add_shell_section(ShellSection("S", "C", thickness=0.5))
+    m.add_load_pattern("P", "Other")
+    side = 0.2 * n
+    for name, (x, y) in {"A": (0, 0), "B": (side, 0), "C": (side, side), "D": (0, side)}.items():
+        m.add_point(x, y, 0, name=name)
+    a = m.add_area(["A", "B", "C", "D"], "S", name="MAT", type="Floor")
+    a.mesh_divisions = (n, n)
+    m.area_spring_properties["AS"] = AreaSpringProperty("AS", (100.0, 100.0, 20000.0), nonlinear3="Compression Only")
+    a.spring_property = "AS"
+    m.add_area_load("MAT", "P", q)
+    return m, side * side
+
+
+def test_one_way_springs_under_a_mat_of_120_by_120():
+    """87 846 equations: down q / k = 3 mm, q under every joint, q x area together."""
+    if _free_gb() < 2.0:
+        pytest.skip("needs 2 GB of free memory")
+    m, area = _large_mat(120, 60.0)
+    m.add_nonlinear_static_case("NL", {"P": 1.0}, n_steps=1, geometric_nonlinearity="None")
+    res = analyze(m, cases=["NL"])
+    rows = res.spring_forces("NL")
+    assert len(rows) == 121 * 121 and 6 * len(rows) == 87846
+    assert [r["Pressure"] for r in rows] == pytest.approx([60.0] * len(rows), rel=1e-6)
+    assert res.joint_displacement("A", "NL")[2] == pytest.approx(-60.0 / 20000.0, rel=1e-6)
+    assert res.spring_totals("NL")[0]["FZ"] == pytest.approx(60.0 * area, rel=1e-8)
+
+
+def test_direct_integration_with_one_way_springs_under_a_large_mat():
+    """49 686 equations in a Nonlinear Direct Integration.  The mat goes straight down, one mass on one spring: m a + k u = q per
+    square metre, m = density x thickness.  Newmark's average acceleration worked out here by hand, step by step; the largest near
+    2 q / k (a load put on at once), and at each step what the springs carry is q - m a."""
+    if _free_gb() < 2.0:
+        pytest.skip("needs 2 GB of free memory")
+    q, k, dt, n = 60.0, 20000.0, 0.005, 8
+    mass = 2.5 * 0.5  # (t per m2)
+    m, area = _large_mat(90, q, 2.5)
+    m.mass_sources["MsSrc1"].include_vertical, m.mass_sources["MsSrc1"].lump_at_stories = True, False
+    m.add_time_history_function("ON", [0.0, 1.0], [1.0, 1.0], kind="multiplier")
+    m.add_time_history_case("DI", [("Load", "P", "ON", 1.0)], dt=dt, n_steps=n, damping="None", nonlinear=True,
+                            geometric_nonlinearity="None", monitor_points=["A", "C"])
+    res = analyze(m, cases=["DI"])
+    h = res.cases["DI"].history
+    t = np.asarray(h["time"])
+    u = np.asarray(h["displacements"])
+    got = [-u[:, h["monitor_nodes"].index(res._node_of_point(p)), 2] for p in ("A", "C")]
+    x, v, a = 0.0, 0.0, q / mass
+    want = [0.0]
+    for _ in range(n):
+        x1 = (q + mass * (4 / dt ** 2 * x + 4 / dt * v + a)) / (k + 4 * mass / dt ** 2)
+        a1 = 4 / dt ** 2 * (x1 - x) - 4 / dt * v - a
+        v, x, a = v + dt / 2 * (a + a1), x1, a1
+        assert k * x + mass * a == pytest.approx(q)  # (force balance of the hand calculation itself)
+        want.append(x)
+    assert len(t) == n + 1 and 6 * 91 * 91 > 46340
+    for g in got:
+        assert g == pytest.approx(want, rel=1e-6, abs=1e-12)
+    exact = q / k * (1 - math.cos(math.sqrt(k / mass) * dt * int(np.argmax(want))))
+    assert max(want) == pytest.approx(exact, rel=0.05) and 1.9 * q / k < max(want) <= 2.0 * q / k
+    total = res.spring_totals("DI")[0]
+    assert max(abs(total["FZ"]), abs(total["FZMin"])) == pytest.approx(k * max(want) * area, rel=1e-6)
+    rows = res.spring_forces("DI")
+    assert [r["Pressure"] for r in rows] == pytest.approx([k * max(want)] * len(rows), rel=1e-6)

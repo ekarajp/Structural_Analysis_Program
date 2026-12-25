@@ -2,6 +2,7 @@
 with its size and spacing, at a section (as far as its stirrups) or its own start and end.  The
 test beams: spans 6 m, B30x60, cover 30 mm, RB9 stirrups, 2-DB16 top and bottom (the corners),
 columns 400 wide - the answers worked by hand from that geometry."""
+import math
 import os
 import sys
 
@@ -34,6 +35,18 @@ def _corners(m, st=3.0):
     bl = min(pts, key=lambda q: (q[0], q[1]))
     br = min(pts, key=lambda q: (q[0], -q[1]))
     return [tr, tl, bl, br]
+
+
+def _same_points(got, want):
+    """``got`` is ``want``: as many points, in the same order, each coordinate as pytest.approx has it.  (25 Dec 2026: approx itself does
+    not go into a list of points - it took them only when every number was the very same, and raised TypeError when the last digit of
+    one was not, as on Windows.)"""
+    got, want = list(got), list(want)
+    assert len(got) == len(want), f"{len(got)} points, not {len(want)}"
+    for i, (g, w) in enumerate(zip(got, want)):
+        assert len(g) == len(w) == 2
+        for j in range(2):
+            assert g[j] == pytest.approx(w[j]), f"point {i + 1}, coordinate {j + 1}: {g[j]!r}, not {w[j]!r}"
 
 
 def _with_ties(ties, bars=()):
@@ -156,6 +169,23 @@ def test_named_manual_rebar(app):
     ed.reject()
 
 
+def test_the_comparison_of_points_finds_what_is_wrong():
+    want = [(0.253, 0.103), (0.253, -0.103), (-0.253, -0.103), (-0.253, 0.103)]
+    _same_points(want, want)
+    _same_points([tuple(math.nextafter(v, 9.0) for v in q) for q in want], want)  # (the last digit: another machine)
+    wrong = [want[:3], want + [want[0]], want[1:] + want[:1], want[::-1], [(b, a) for a, b in want]]
+    for i in range(4):  # each of the 8 coordinates, 0.01 mm off and with the other sign
+        for j in range(2):
+            for v in (want[i][j] + 1e-5, -want[i][j]):
+                bad = [list(q) for q in want]
+                bad[i][j] = v
+                wrong.append(bad)
+    assert len(wrong) == 21
+    for bad in wrong:
+        with pytest.raises(AssertionError):
+            _same_points(bad, want)
+
+
 def test_draw_a_stirrup_round_the_corner_bars_at_a_section(app):
     doc, d, t, ed = _editor(app, "start")
     cv = ed.canvas
@@ -175,7 +205,8 @@ def test_draw_a_stirrup_round_the_corner_bars_at_a_section(app):
     assert tie.closed and tie.zone == "" and tie.size == ed.tie_size.currentData()
     assert tie_extent(doc.model, t.span, ed._r(), tie) == pytest.approx((0.25, 1.4))
     assert tie.spacing == pytest.approx(0.1)
-    assert [(a, b) for a, b in zip(tie.y2, tie.y3)] == pytest.approx(corners)
+    assert len(corners) == len(tie.y2) == len(tie.y3) == 4
+    _same_points(zip(tie.y2, tie.y3), corners)
     assert ed.tie_table.rowCount() == 1 and ed.tabs.currentWidget() is ed.tie_table
     assert len(cv.ties) == 1 and cv.ties[0]["key"] == 0
     assert ed.problems.text() == ""
