@@ -11,7 +11,7 @@ import sys
 import pytest
 
 pytest.importorskip("PySide6")
-from PySide6 import QtWidgets  # noqa: E402
+from PySide6 import QtGui, QtWidgets  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(__file__))
 from structstudio import analyze  # noqa: E402
@@ -239,3 +239,57 @@ def test_auto_hinges_each_member_by_its_own_material(app):
     for n in m.frames:
         for h in m.frames[n].hinges:
             assert HG.prop_material(m.hinge_properties[h.property]) == ("steel" if n in STEEL else "concrete")
+
+
+# ---------------------------------------------------------------------- the list of the members (Codex C4-1, P2-01)
+def _seen(d):
+    return [d.tab.item(r, 0).text() for r in range(d.tab.rowCount()) if not d.tab.isRowHidden(r)]
+
+
+def test_the_members_used_are_shown_and_the_others_when_asked(app):
+    m = _mixed()
+    _made(m, "steel", "Column")
+    d = SM.MembersDialog(Document(m), m.hinge_properties["H"])
+    others = [n for n in m.frames if n != "SC"]
+    assert _seen(d) == ["SC"] and d.said.text() == f"1 used, {len(others)} excluded" and d.tab.isColumnHidden(len(d.HEAD) - 1)
+    assert d.others.text() == f"Show excluded members ({len(others)})" and not d.others.isHidden() and not d.others.isChecked()
+    v = SM.standard_values(Document(m), m.hinge_properties["H"])
+    assert v["pos"]["C"] == pytest.approx((0.0307560692,) * 2, abs=1e-9) and v["pos"]["cp"] == pytest.approx((0.07, 0.07))
+    d.others.setChecked(True)
+    assert sorted(_seen(d)) == sorted(m.frames) and not d.tab.isColumnHidden(len(d.HEAD) - 1)
+    for r in range(d.tab.rowCount()):
+        used = d.tab.item(r, 0).text() == "SC"
+        grey = d.tab.item(r, 0).foreground().color() == d.palette().color(QtGui.QPalette.Disabled, QtGui.QPalette.Text)
+        assert grey is not used and bool(d.tab.item(r, len(d.HEAD) - 1).text()) is not used
+        assert used or not any(d.tab.item(r, c).text() for c in range(2, len(d.HEAD) - 1))  # (no value of theirs)
+    d.others.setChecked(False)
+    assert _seen(d) == ["SC"]
+    d.close()
+
+
+def test_no_member_it_suits(app):
+    m = _mixed()
+    del m.frames["SC"]
+    _made(m, "steel", "Column")
+    d = SM.MembersDialog(Document(m), m.hinge_properties["H"])
+    assert _seen(d) == [] and d.said.text() == f"0 used, {len(m.frames)} excluded" and not SM.standard_values(Document(m), m.hinge_properties["H"])["pos"]
+    d.close()
+
+
+def test_a_member_of_the_list_picked_in_the_model(app):
+    from structstudio.app.state import ViewState
+    m = _mixed()
+    _made(m, "steel", "Column")
+    doc = Document(m)
+    w = QtWidgets.QWidget()
+    w.state = ViewState(doc)
+    w.state.points = {"S0"}
+    told = []
+    w.state.selection_changed.connect(lambda: told.append(1))
+    d = SM.MembersDialog(doc, m.hinge_properties["H"], parent=w)
+    assert not d.pick.isHidden() and not d.pick.isEnabled()
+    d.tab.selectRow(next(r for r in range(d.tab.rowCount()) if d.tab.item(r, 0).text() == "SC"))
+    assert d.pick.isEnabled()
+    d.pick.click()
+    assert w.state.frames == {"SC"} and not w.state.points and told
+    assert SM.MembersDialog(doc, m.hinge_properties["H"]).pick.isHidden()  # (no model window)

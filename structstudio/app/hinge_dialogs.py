@@ -967,7 +967,7 @@ class RuleValues(QtWidgets.QWidget):
         g.addWidget(self.ask, 2, 1, QtCore.Qt.AlignRight)
         self.whose = QtWidgets.QPushButton("Members...")
         self.whose.setAutoDefault(False)
-        self.whose.setToolTip("The members the grey values are worked out on, each with its own, and those left out")
+        self.whose.setToolTip("The members the grey values are worked out on, each with its own, and those excluded")
         self.whose.hide()
         g.addWidget(self.whose, 2, 1, QtCore.Qt.AlignRight)
         g.setColumnStretch(0, 3)

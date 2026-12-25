@@ -136,9 +136,9 @@ def members_words(v: dict) -> str:
 
 
 class MembersDialog(QtWidgets.QDialog):
-    """The members a property's standard values are worked out on, each with its own values, and those left out with the reason."""
+    """The members a property's standard values are worked out on, each with its own values, and those excluded with the reason."""
 
-    HEAD = ("Frame", "Section", "Side", "C / B", "C", "D / B", "E", "IO", "LS", "CP", "Left out")
+    HEAD = ("Frame", "Section", "Side", "C / B", "C", "D / B", "E", "IO", "LS", "CP", "Excluded: why")
 
     def __init__(self, doc, p, material: str = "", parent=None):
         super().__init__(parent)
@@ -155,24 +155,71 @@ class MembersDialog(QtWidgets.QDialog):
             for side, s in (("pos", "+"), ("neg", "-")) if two else (("pos", "+/-"),):
                 self.data.append([n, m.frames[n].section, s] + [range_words(d[side].get(k), lambda x: f"{x:.6g}") for k in KEYS] + [""])
         self.data += [[n, m.frames[n].section, ""] + [""] * len(KEYS) + [why] for n, why in v["left"]]
+        # (25 Dec 2026, Codex P2-01) what is used first; what is not, with why, when asked for - and never looking as if it were used
+        used, out = len(v["rows"]), len(v["left"])
         lay = QtWidgets.QVBoxLayout(self)
-        lay.addWidget(QtWidgets.QLabel(f"{len(v['rows'])} used, {len(v['left'])} left out"))
+        self.said = QtWidgets.QLabel(f"{used} used, {out} excluded")
+        self.others = QtWidgets.QCheckBox(f"Show excluded members ({out})", self)
+        self.others.setVisible(out > 0)
+        self.others.toggled.connect(self._show_others)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(self.said)
+        top.addStretch(1)
+        top.addWidget(self.others)
+        lay.addLayout(top)
         self.tab = QtWidgets.QTableWidget(len(self.data), len(self.HEAD))
         self.tab.setHorizontalHeaderLabels(self.HEAD)
         self.tab.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.tab.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.tab.verticalHeader().hide()
+        grey = self.palette().color(QtGui.QPalette.Disabled, QtGui.QPalette.Text)
         for r, row in enumerate(self.data):
             for c, x in enumerate(row):
-                self.tab.setItem(r, c, QtWidgets.QTableWidgetItem(x))
+                it = QtWidgets.QTableWidgetItem(x)
+                if row[-1]:
+                    it.setForeground(grey)
+                self.tab.setItem(r, c, it)
         self.tab.resizeColumnsToContents()
         lay.addWidget(self.tab)
         bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         bb.rejected.connect(self.reject)
         self.export = bb.addButton("Export...", QtWidgets.QDialogButtonBox.ActionRole)
         self.export.setAutoDefault(False)
+        self.export.setToolTip("All of them, the excluded with why")
         self.export.clicked.connect(self.save)
+        self.pick = bb.addButton("Select in Model", QtWidgets.QDialogButtonBox.ActionRole)
+        self.pick.setAutoDefault(False)
+        self.pick.setToolTip("The members of the rows picked, selected in the model windows")
+        self.pick.clicked.connect(self.select)
+        self.pick.setVisible(self._state() is not None)
+        self.tab.itemSelectionChanged.connect(lambda: self.pick.setEnabled(bool(self.picked())))
+        self.pick.setEnabled(False)
         lay.addWidget(bb)
         self.resize(min(self.tab.horizontalHeader().length() + 60, 980), min(150 + 26 * len(self.data), 520))
+        self._show_others(False)
+
+    def _show_others(self, on: bool):
+        for r, row in enumerate(self.data):
+            self.tab.setRowHidden(r, bool(row[-1]) and not on)
+        self.tab.setColumnHidden(len(self.HEAD) - 1, not on)
+
+    def picked(self) -> List[str]:
+        """The members of the rows picked, those seen."""
+        return list(dict.fromkeys(self.data[i.row()][0] for i in self.tab.selectionModel().selectedRows() if not self.tab.isRowHidden(i.row())))
+
+    def _state(self):
+        """What the model windows share, of the main window this was opened from; None on its own."""
+        w = self.parentWidget()
+        while w is not None:
+            if hasattr(w, "state") and hasattr(w.state, "selection_changed"):
+                return w.state
+            w = w.parentWidget()
+        return None
+
+    def select(self):
+        st, names = self._state(), self.picked()
+        if st is not None and names:
+            st.set_selection(names)
 
     def save(self):
         path, _f = QtWidgets.QFileDialog.getSaveFileName(self, self.windowTitle(), "", "CSV (*.csv)")
