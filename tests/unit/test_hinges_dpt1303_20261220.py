@@ -8,7 +8,7 @@ import os
 import sys
 
 import pytest
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 sys.path.insert(0, os.path.dirname(__file__))
 from test_beam_rebar import _bars, _span  # noqa: E402
@@ -302,8 +302,11 @@ def test_define_window_table_source(app, tmp_path):
     assert d.t_rho_t.isHidden() and not d.t_rho.isHidden()
     d.t_member.setCurrentIndex(d.t_member.findData("column"))
     assert not d.t_rho_t.isHidden() and d.t_rho.isHidden() and "Table 7.3-2" in d.source.toolTip()
-    # the backbone is the table's: not typed
-    assert d.tab_pos[1].editTriggers() == QtWidgets.QAbstractItemView.NoEditTriggers
+    # (25 Dec 2026, changed on purpose - Codex P2-01: the backbone is the row's, and C, D, E can be typed over; B, and what follows
+    # from another point, not)
+    typed = {(d.pts.item(r, 0).text(), c) for r in range(d.pts.rowCount()) for c in (1, 2)
+             if d.pts.item(r, c).flags() & QtCore.Qt.ItemIsEditable}
+    assert typed == {("C", 1), ("C", 2), ("D", 1), ("E", 2)}
     # user-defined again: typed
     d.source.setCurrentIndex(d.source.findData("user"))
     assert d.tgroup.isHidden() and d.props["H1"].table == {}

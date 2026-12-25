@@ -270,6 +270,25 @@ class _Back(QtWidgets.QToolButton):
         return False
 
 
+def room_for_mark(w: QtWidgets.QWidget) -> None:
+    """(25 Dec 2026, Codex P2-01) A field as wide from the start as it is when changed - its bold text and the way back: the window
+    does not grow when a value is changed."""
+    from .hinge_dialogs import _Input
+    for part in ([w.how] + ([w.edit] if w.edit is not None else []) if isinstance(w, _Input) else [w]):
+        if isinstance(part, (QtWidgets.QCheckBox, QtWidgets.QRadioButton)) or part.minimumWidth() >= part.maximumWidth():
+            continue
+        if isinstance(part, QtWidgets.QAbstractSpinBox) and part.maximumWidth() < 72:
+            part.setMaximumWidth(72)
+        f = QtGui.QFont(part.font())
+        f.setWeight(QtGui.QFont.DemiBold)
+        plain, bold = part.fontMetrics(), QtGui.QFontMetrics(f)
+        texts = [part.itemText(i) for i in range(part.count())] if isinstance(part, QtWidgets.QComboBox) else ["0" * 8]
+        more = max((bold.horizontalAdvance(x) - plain.horizontalAdvance(x) for x in texts), default=0) + 2
+        part.ensurePolished()
+        need = max(part.minimumSizeHint().width() + more, 72 if isinstance(part, QtWidgets.QAbstractSpinBox) else 0, part.minimumWidth())
+        part.setMinimumWidth(min(need, part.maximumWidth()))
+
+
 def mark(w: QtWidgets.QWidget, on: bool, act: Callable, tip: str = "") -> None:
     """``w`` (a field or an _Input) marked as changed, with its button back - or as it was."""
     from .hinge_dialogs import _Input
@@ -283,9 +302,6 @@ def mark(w: QtWidgets.QWidget, on: bool, act: Callable, tip: str = "") -> None:
             return
         b = w._back = _Back(w.how if isinstance(w, _Input) else w, act)
     if on:
-        if isinstance(w, QtWidgets.QAbstractSpinBox) and w.minimumWidth() < 72:  # (room for its number and the way back)
-            w.setMaximumWidth(max(w.maximumWidth(), 72))
-            w.setMinimumWidth(72)
         b.setToolTip(tip)
         b.place()
     b.setVisible(on)
@@ -446,11 +462,14 @@ class StandardMarks(QtCore.QObject):
         self._timer.timeout.connect(self.refresh)
         self.fields = fields_of(dlg, self.SKIP)
         for w in self.fields.values():
+            room_for_mark(w)
             for sig in ("changed", "currentIndexChanged", "valueChanged", "toggled"):
                 s = getattr(w, sig, None)
                 if s is not None and hasattr(s, "connect"):
                     s.connect(self.later)
                     break
+        if getattr(dlg, "shape", None) is not None:
+            dlg.shape._show()  # (its boxes' room, with that of their fields)
         for name in ("source", "rot"):
             if getattr(dlg, name, None) is not None:
                 getattr(dlg, name).currentIndexChanged.connect(self.later)
@@ -500,7 +519,7 @@ class StandardMarks(QtCore.QObject):
             self._std = {k: _value(w) for k, w in got.items()}
             self._radio = {k for k, w in got.items() if isinstance(w, QtWidgets.QRadioButton) and w.isChecked()}
             cells = self._point_cells(d)
-            self._pts = cells.texts() if cells is not None and not q.table else {}
+            self._pts = cells.texts() if cells is not None and not HD.member_based(q.table) else {}
             d.deleteLater()
         return self._std
 
@@ -602,6 +621,7 @@ class StandardMarks(QtCore.QObject):
 
     def all_back(self):
         """Every field and cell: what picks others first, then the numbers; again for those that come into use by it."""
+        self.refresh()  # (the standard as the window stands now)
         sh = self._shape()
         if sh is not None:
             sh.clear()

@@ -1022,6 +1022,8 @@ class RuleValues(QtWidgets.QWidget):
             v.addWidget(b)
         for rows in self._in.values():
             _list_cases(rows, model)
+        self.pad = QtWidgets.QWidget()
+        v.addWidget(self.pad)
         v.addStretch(1)
         self.tab.itemChanged.connect(self._edited)
         self.sym.toggled.connect(self._edited)
@@ -1150,16 +1152,33 @@ class RuleValues(QtWidgets.QWidget):
         two = self._sides and not self.sym.isChecked()
         self.tab.setHorizontalHeaderLabels(["Point"] + (["M+ / My", "Rot.+ rad", "M- / My", "Rot.- rad"] if two else
                                                         ["M / My", "Rotation (rad)", "", ""]))
-        self.tab.setMinimumWidth(560 if two else 330)
+        # (25 Dec 2026, Codex P2-01: the window as wide with both sides - the graph gives them the room)
+        self.tab.setMinimumWidth(400 if two else 330)
+        self.plot.setMinimumWidth(180 if two else 250)
         for c in (3, 4):
             self.tab.setColumnHidden(c, not two)
-        self._heads[0].setVisible(two)
+        self._heads[0].setText("Positive" if two else "Both sides")
+        self._heads[0].setVisible(self._sides)
         self._heads[1].setVisible(two)
         self.f[("my", "neg")].setVisible(two and self._my)
         self.f[("rot", "neg")].setVisible(two)
         member = standard in HD.MEMBER_STANDARDS  # (EN 1998-3 has its own group of inputs)
-        for use, b in self.boxes.items():
-            b.setVisible(member and self._inputs_on(use, material, uses))
+        on = {b: member and self._inputs_on(use, material, uses) for use, b in self.boxes.items()}
+        if any(b.isHidden() == v for b, v in on.items()):
+            self.pad.setFixedHeight(0)  # (never the two at once, not even in passing: the window grows at that)
+        for b, v in sorted(on.items(), key=lambda x: x[1]):
+            b.setVisible(v)
+        # (25 Dec 2026: the inputs of columns in the place of those of beams, with P-M ticked: the window as it was)
+        both = [self.boxes[u] for u in (("steel",) if material == "steel" else ("beam", "column") if self._sides else ())] if member else []
+        for b in both:
+            for w in reversed(b.findChildren(QtWidgets.QWidget)):  # (one not shown yet tells its parent nothing)
+                w.ensurePolished()
+                w.updateGeometry()
+        sizes = [QtCore.QSize(b.layout().minimumSize().width() + 2, b.sizeHint().height()) for b in both]
+        for b in both:
+            b.setMinimumWidth(max(s.width() for s in sizes))
+        seen = [s.height() for b, s in zip(both, sizes) if not b.isHidden()]
+        self.pad.setFixedHeight(max(max((s.height() for s in sizes), default=0) - sum(seen), 0) if seen else 0)
         draw_shape(self.plot, standard, material, moment)
         self.text.setText(shape_of(standard, material)[2])
 
@@ -2218,8 +2237,20 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
             self.deg_w[key] = w
             r0 += 1
         self.hstack.addWidget(deg)
-        hl.addWidget(self.hstack)
-        cright.addWidget(hg)
+        for k in range(1, self.hstack.count()):
+            self.hstack.widget(k).layout().setVerticalSpacing(1)
+        # (25 Dec 2026, Codex P2-01: the window keeps its size whatever is picked - a room kept for the parameters; the few
+        # more of Degrading scroll in it, or show when the window is made larger)
+        self.hroom = QtWidgets.QScrollArea()
+        self.hroom.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.hroom.setWidgetResizable(True)
+        self.hroom.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.hroom.setWidget(self.hstack)
+        self.hroom.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.hroom.viewport().setAutoFillBackground(False)
+        self.hstack.setAutoFillBackground(False)
+        hl.addWidget(self.hroom, 1)
+        self._cleft, self._cright = cleft, cright
         # (21 Dec 2026) P-M interaction: My follows the axial force (concrete columns)
         pg = self.pmgroup = QtWidgets.QWidget()
         pl = QtWidgets.QHBoxLayout(pg)
@@ -2247,6 +2278,7 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         tgl.addWidget(self._table_group())
         cright.addWidget(ag)  # (22 Dec 2026, Codex P2-01: beside the curve - under it the window was too tall)
         cright.addWidget(self.tablegroup)
+        cright.addWidget(hg)  # (last: nothing below it moves; _shown puts it where there is room for it)
         cright.addStretch(1)
         self.note = _OneLineLabel()
         self.note.setStyleSheet("color: palette(dark);")
@@ -2438,7 +2470,10 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
                                        ("", self.t_detail), ("Lb / L", self.t_lb), ("", self.t_cap))):
             lw = QtWidgets.QLabel(lab)
             f.addWidget(lw, r // 2, (r % 2) * 2)
-            f.addWidget(w, r // 2, (r % 2) * 2 + 1)
+            if w in (self.t_close, self.t_hoops):  # (one or the other)
+                f.addWidget(w, r // 2, 0, 1, 4)
+            else:
+                f.addWidget(w, r // 2, (r % 2) * 2 + 1)
             self.t_rows.append((lw, w))
         self.t_row = QtWidgets.QLabel("")
         self.t_row.setWordWrap(True)
@@ -2597,11 +2632,20 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
             w.setVisible(mat != "concrete")
         for i in range(self._sf_grid.count()):
             w = self._sf_grid.itemAt(i).widget()
-            if w is not None and w not in (self.yfac, self.yfac_label, self.use_yd):
+            if w is not None and w not in (self.yfac, self.yfac_label, self.use_yd, self.p_row):
                 w.setVisible(not each)
         show[self.t_lb] = own and mat != "concrete"
         self.b_ductile.setVisible(not each)
         self.b_brittle.setVisible(not each)
+        en_only = (self.t_detail, self.t_expr, self.t_av, self.t_lv)
+        can = set() if own or not on else {self.t_member, self.t_primary, self.t_p, *en_only} if en else \
+            {w for _l, w in self.t_rows} - {*en_only, self.t_lb, self.t_cap}
+        for lw, w in self.t_rows:  # (25 Dec 2026: the rows of a beam and of a column take the same room)
+            for x in (lw, w):
+                sp = x.sizePolicy()
+                if sp.retainSizeWhenHidden() != (w in can):
+                    sp.setRetainSizeWhenHidden(w in can)
+                    x.setSizePolicy(sp)
         for lw, w in self.t_rows:
             if w is self.t_lv:
                 lw.setText("LC / L" if own else "Lv / clear length")
@@ -2609,13 +2653,11 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
             lw.setVisible(vis)
             w.setVisible(vis)
         sym = not self.unsym.isChecked()
-        self.pts.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers if on else
-                                 QtWidgets.QAbstractItemView.AllEditTriggers)
-        for b in self.acc_pos:
-            b.setReadOnly(on)
+        # (25 Dec 2026, Codex P2-01: a table's row can be typed over as well - C, D, E, IO, LS, CP; both sides alike)
         for b in self.acc_neg:
-            b.setReadOnly(on or sym)
+            b.setReadOnly(sym)
             b.setEnabled(not sym)
+        self.sym.setToolTip("User Defined: each side its own" if on else "")
         from_member = self.yield_member.isChecked()
         self.yield_member.setText(f"Use Yield {f_w}")
         self.use_yd.setText(f"Use Yield {d_w}\n(Steel Objects Only)")
@@ -2640,12 +2682,12 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         if not self.use_yd.isEnabled() and self.use_yd.isChecked():
             self.use_yd.setChecked(False)
         yd = self.use_yd.isChecked()
-        for w_, own, ok in ((self.def_sf, yd, not on and not brittle),
+        for w_, by_it, ok in ((self.def_sf, yd, not on and not brittle),
                             (self.def_sf_neg, yd and not sym, not on and not brittle and not sym),
                             (self.force_sf_neg, from_member and not sym, not on and not sym),
                             (self.force_sf, from_member, True)):
-            w_.computed(own)
-            w_.setEnabled(ok and not own)
+            w_.computed(by_it)
+            w_.setEnabled(ok and not by_it)
         self.sym.setEnabled(not on)
         self.unsym.setEnabled(not on)
         self.extra_bc.setEnabled(not on)
@@ -2660,11 +2702,10 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
                                    "The axial force the curve is for (compression +)")
         hi = {"BRB Hardening": 1, "Concrete": 2, "Pivot": 3, "Degrading": 4}.get(self.hyst.currentText(), 0)
         self.hstack.setCurrentIndex(hi)
-        self.hstack.setVisible(hi > 0)
         for i in range(self.hstack.count()):  # (as tall as the model's own fields)
             self.hstack.widget(i).setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Preferred if i == hi
                                                 else QtWidgets.QSizePolicy.Ignored)
-        self.hstack.setMaximumHeight(self.hstack.currentWidget().sizeHint().height())
+        self._hyst_place(self._cleft if on and not each else self._cright)  # (the row of a table: at the right)
         if from_member:
             self.force_label.setText("My" if k == "M" else f_w)
             self.force_sf.setToolTip("Worked out for each member end (Define > Frame Hinges > Show Generated Props)")
@@ -2676,9 +2717,21 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
             self.force_label.setText(f"{f_w} SF")
             self.force_sf.setToolTip("Forces of the curve times this (0: the curve's forces as they are)")
         self.def_label.setText(f"{d_w} SF")
+        self.force_label.setMinimumWidth(self.force_label.fontMetrics().horizontalAdvance("My (yield moment)" if on else f"{f_w} SF") + 2)
         steel_use = ((from_member and (not on or own)) or yd) and not (brittle and self.bf_lower.isChecked())
         self.yfac.setEnabled(steel_use)
         self.yfac_label.setEnabled(steel_use)
+
+    def _hyst_place(self, col):
+        """The hysteresis group at the end of ``col``, the column with room under it (before the stretch at its end)."""
+        if col.indexOf(self.hgroup) < 0:
+            (self._cright if col is self._cleft else self._cleft).removeWidget(self.hgroup)
+            col.insertWidget(col.count() - 1, self.hgroup)
+        pages = [self.hstack.widget(i).sizeHint() for i in range(1, self.hstack.count())]
+        self.hroom.setMinimumWidth(max(s.width() for s in pages) + self.hroom.verticalScrollBar().sizeHint().width() + 2)
+        tall = sorted(s.height() for s in pages)
+        self.hroom.setMinimumHeight(tall[-2])  # (all but the longest whole)
+        self.hroom.setMaximumHeight(tall[-1])
 
     # backwards name (tests, callers)
     _table_shown = _shown
@@ -2775,15 +2828,21 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         sym = neg is None
         neg = neg if neg is not None else pos
         rows = self._rows(labels)
+        fixed = {("B", 1), ("B", 2), ("D", 2), ("E", 1)} if self._is_table() else set()  # (D under C, E level with D: as table_points)
         t.blockSignals(True)
         t.setRowCount(len(rows))
         grey = QtGui.QColor(225, 225, 225)
+
+        def cell(r_, c_, text, back, typed):  # (the cell there is kept: it may be the one being typed in)
+            it = t.item(r_, c_)
+            if it is None:
+                it = QtWidgets.QTableWidgetItem()
+                t.setItem(r_, c_, it)
+            it.setFlags(it.flags() | QtCore.Qt.ItemIsEditable if typed else it.flags() & ~QtCore.Qt.ItemIsEditable)
+            it.setBackground(back)
+            it.setText(text)
         for r, (lab, side) in enumerate(rows):
-            name = lab + ("-" if side < 0 else "")
-            it = QtWidgets.QTableWidgetItem(name)
-            it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEditable)
-            it.setBackground(QtGui.QColor(*self._PT_COLOURS.get(lab, (240, 240, 240))))
-            t.setItem(r, 0, it)
+            cell(r, 0, lab + ("-" if side < 0 else ""), QtGui.QBrush(QtGui.QColor(*self._PT_COLOURS.get(lab, (240, 240, 240)))), False)
             if side == 0:
                 vals = (0.0, 0.0)
             else:
@@ -2792,14 +2851,11 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
                 d, f = pts_[i] if i < len(pts_) else (0.0, 0.0)
                 vals = (side * abs(f), side * abs(d)) if side < 0 else (f, d)
             for c, v in enumerate(vals, start=1):
-                x = QtWidgets.QTableWidgetItem(_num(v, ".6g"))
-                if side == 0 or (side < 0 and sym):
-                    x.setFlags(x.flags() & ~QtCore.Qt.ItemIsEditable)
-                    x.setBackground(grey)
-                t.setItem(r, c, x)
+                off = side == 0 or (side < 0 and sym) or (lab, c) in fixed
+                cell(r, c, _num(v, ".6g"), QtGui.QBrush(grey) if off else QtGui.QBrush(), not off)
         t.blockSignals(False)
         hh = t.horizontalHeader().sizeHint().height() or 24
-        t.setMinimumHeight(min(hh + 20 * len(rows) + 6, 300))
+        t.setMinimumHeight(min(hh + 20 * len(rows) + 6, 250))  # (BC and CD both: scrolls, the window as it was)
 
     def _read_side(self, side):
         """(plastic deformation, force) magnitudes of a side from the table, B first."""
@@ -3068,8 +3124,8 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
                 self.t_row.setText("")
             elif self._is_table():
                 tb = self._table_dict()
-                vals, row = HD.table_values(tb)
-                new.update(points=HD.table_points(vals), deformation_sf=1.0, acceptance=tuple(vals[3:6]),
+                pts, acc, vals, row = self._over_row(p, tb)
+                new.update(points=pts, deformation_sf=1.0, acceptance=acc,
                            points_neg=None, acceptance_neg=None, table=tb, point_labels=None,
                            yield_from_member=self.yield_member.isChecked())
                 if p.generated:
@@ -3090,12 +3146,34 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
         if it is not None and it.data(QtCore.Qt.UserRole) == self.current:
             it.setText(f"{self.current}   ({self._kind_text(p)})")
 
+    def _over_row(self, p, tb: dict):
+        """The row's values of ``tb``, but where a number is typed over: (points, (IO, LS, CP), the row's values, its name).  Typed is
+        what differs from the row the property had before."""
+        vals, row = HD.table_values(tb)
+        std_p, std_a = HD.table_points(vals), tuple(vals[3:6])
+        if (p.table or {}).get("standard") != tb["standard"] or len(p.points or ()) != 4 or not p.acceptance:
+            return std_p, std_a, vals, row
+        was = HD.table_values(p.table)[0]
+        old_p, old_a = HD.table_points(was), was[3:6]
+
+        def one(seen, had, before, now):  # (as shown: kept to its last figure when not touched)
+            x = had if seen == had or _num(seen, ".6g") == _num(had, ".6g") else seen
+            return now if abs(x - before) < 1e-12 else x
+        read = self._read_side(1)
+        pts = [tuple(one(read[i][k], p.points[i][k], old_p[i][k], std_p[i][k]) for k in (0, 1)) for i in range(4)]
+        (_b, C, D, E) = pts
+        pts = [std_p[0], C, (C[0], D[1]), (max(E[0], C[0]), D[1])]
+        acc = tuple(one(b.value(), h if round(h, 5) != b.value() else b.value(), o, n) if round(h, 5) != b.value() else
+                    one(h, h, o, n) for b, h, o, n in zip(self.acc_pos, p.acceptance, old_a, std_a))
+        return pts, acc, vals, row
+
     def _show_points(self, p):
         self._fill_pts(p.points, p.points_neg, list(p.point_labels or POINT_NAMES))
         for b, v in zip(self.acc_pos, p.acceptance or (0.0, 0.0, 0.0)):
-            b.blockSignals(True)
-            b.setValue(v)
-            b.blockSignals(False)
+            if b.value() != round(v, b.decimals()):  # (never the text of the one being typed in)
+                b.blockSignals(True)
+                b.setValue(v)
+                b.blockSignals(False)
 
     def _changed(self, *_):
         if self._loading or window_of(self.dof.currentText()):  # (another window's type: pick_type opens it)
@@ -3787,7 +3865,8 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         tl.addWidget(self.clen, 1, 1)
         tl.addWidget(self.crel, 1, 2)
         tl.addWidget(self.curve_of, 1, 3)
-        tl.addWidget(self.use_yd, 2, 0, 1, 3)
+        tl.addWidget(self.use_yd, 1, 0, 1, 3)  # (a rotation's; the length a curvature's: one or the other)
+        tl.setRowMinimumHeight(1, self.clen.sizeHint().height())
         tl.addWidget(self.sym, 3, 0, 1, 2)
         tl.addWidget(self.circ, 3, 2, 1, 2)
         tl.addWidget(self.extra["BC"], 4, 0)
@@ -3915,7 +3994,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         return out
 
     def _fit(self):
-        w, h = (640, 0) if self.b_brittle.isChecked() else (860, 0) if self.rot.currentData() else (820, 520)
+        w, h = (640, 0) if self.b_brittle.isChecked() else (860, 0) if self.rot.currentData() else (820, 540)
         fit_content(self, w, h)
 
     def _names(self) -> List[str]:
