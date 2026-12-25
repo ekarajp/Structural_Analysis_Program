@@ -201,7 +201,7 @@ class BarRow(QtWidgets.QWidget):
         """Groups 0 .. n-1 made."""
         model, k, unit = self._model, self._k, self._unit
         for i in range(len(self._spins), min(n, self.MAX_GROUPS)):
-            line = QtWidgets.QWidget()
+            line = QtWidgets.QWidget(self)  # (in its window before it is shown)
             h = QtWidgets.QHBoxLayout(line)
             h.setContentsMargins(0, 0, 0, 0)
             h.setSpacing(3)

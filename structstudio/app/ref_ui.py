@@ -624,7 +624,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         self.pos_pick.setToolTip("Point 1 is offered at first (the dashed mark on the drawing): click a point to move "
                                  "it, a second to turn the drawing by; after OK click where they are in the model (Esc "
                                  "there: left where it is).")
-        self.pos_own = QtWidgets.QRadioButton("The drawing's own coordinates (its 0, 0 at the model's 0, 0)")
+        self.pos_own = QtWidgets.QRadioButton("The drawing's own coordinates (its 0, 0 at the model's 0, 0)", self)
         # the same place as a drawing placed before (the plans of one project are drawn in the
         # same coordinates: aligned once, the others go where it is)
         self.pos_same = QtWidgets.QRadioButton("The same place as")
@@ -656,7 +656,7 @@ class PlaceReferenceDialog(QtWidgets.QDialog):
         lay.addWidget(pos)
 
         # ---- how it is kept
-        keep = QtWidgets.QGroupBox("Keep the drawing")
+        keep = QtWidgets.QGroupBox("Keep the drawing", self)
         keep.setVisible(edit is None)  # (a reference edited: Linked / Embedded in Manage References)
         v = QtWidgets.QVBoxLayout(keep)
         self.link = QtWidgets.QCheckBox("Linked: read from the file (Reload brings in its changes)")

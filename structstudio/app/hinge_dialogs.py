@@ -949,7 +949,9 @@ class RuleValues(QtWidgets.QWidget):
         self.plot = XYPlot(min_size=(250, 175))
         self.plot.schematic = True
         g.addWidget(self.plot, 0, 1)
-        self.sym = QtWidgets.QCheckBox("Same values both sides")
+        # (25 Dec 2026, Codex P0-01) in its group before it is shown: a part shown without one is a window of its own for a moment - on
+        # Windows it took the keyboard, and the number being typed was written over at its first figure (0.75 came to 0)
+        self.sym = QtWidgets.QCheckBox("Same values both sides", gb)
         self.sym.setChecked(True)
         self.sym.setVisible(sides)
         self.text = QtWidgets.QLabel("")
@@ -1630,7 +1632,7 @@ class HingeValuesDialog(FitsScreen, QtWidgets.QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         n = len(self.frames)
-        self.applies = QtWidgets.QLabel(f"User Defined values: for the {n} frames picked" if n > 1 else "")
+        self.applies = QtWidgets.QLabel(f"User Defined values: for the {n} frames picked" if n > 1 else "", self)
         self.applies.setVisible(n > 1)
         v.addWidget(self.applies)
         v.addWidget(bb)
@@ -5803,7 +5805,7 @@ class GeneratedHingesDialog(FitsScreen, QtWidgets.QDialog):
         v.addWidget(self.head)
         from ..engine.nonlinear.hinge_place import case_changes
         # (24 Dec 2026, Codex P0-02: what was given and what the analysis takes, before the run)
-        self.cases = QtWidgets.QLabel("\n".join(f"{c}: {a} given, {b} used - {why}" for c, a, b, why in case_changes(model)))
+        self.cases = QtWidgets.QLabel("\n".join(f"{c}: {a} given, {b} used - {why}" for c, a, b, why in case_changes(model)), self)
         self.cases.setStyleSheet("color: rgb(178, 106, 0)")
         self.cases.setVisible(bool(self.cases.text()))
         v.addWidget(self.cases)
@@ -8228,7 +8230,7 @@ class HingeResultsDialog(FitsScreen, QtWidgets.QDialog):
         from . import scene as _sc
         if _sc.DISPLAY.get("hinges") == "state":
             self.colours.setCurrentIndex(1)
-        self.same = QtWidgets.QCheckBox("Same in model window")
+        self.same = QtWidgets.QCheckBox("Same in model window", self)
         self.same.setToolTip("Show this case and step, and these colours, in the model window")
         self.same.setChecked(on_view is not None)
         self.same.setVisible(on_view is not None)

@@ -292,7 +292,7 @@ class InsertionPointWidget(QtWidgets.QWidget):
         right.addLayout(row)
         self.transform.setChecked(bool(transform))
         # an existing beam: move it to where it really is (the line drawn = the real axis)
-        self.move = QtWidgets.QCheckBox(MOVE_TEXT)
+        self.move = QtWidgets.QCheckBox(MOVE_TEXT, self)
         self.move.setToolTip(MOVE_TIP)
         self.move.setVisible(bool(offsets))
         right.addWidget(self.move)

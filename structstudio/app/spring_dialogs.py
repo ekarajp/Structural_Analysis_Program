@@ -1580,7 +1580,7 @@ class SpringListDialog(FitsScreen, QtWidgets.QDialog):
         self.table.cellDoubleClicked.connect(lambda *_: self.modify())
         self.table.itemSelectionChanged.connect(self._enable)
         left.addWidget(self.table, 1)
-        self.note = QtWidgets.QLabel(f"Give them to objects with {WHERE[kind]}" if kind in WHERE else "")
+        self.note = QtWidgets.QLabel(f"Give them to objects with {WHERE[kind]}" if kind in WHERE else "", self)
         self.note.setStyleSheet("color: gray")
         self.note.setWordWrap(True)
         self.note.setVisible(bool(self.note.text()))

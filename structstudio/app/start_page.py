@@ -310,7 +310,7 @@ class StartDialog(QtWidgets.QDialog):
         self.show_check.setToolTip("Turned off, it can be turned on again: Options > Show Start Page at Startup "
                                    "(or open it any time: File > Start Page...)")
         foot.addWidget(self.show_check)
-        self.show_note = QtWidgets.QLabel("To show it again: Options > Show Start Page at Startup")
+        self.show_note = QtWidgets.QLabel("To show it again: Options > Show Start Page at Startup", self)
         self.show_note.setStyleSheet("color: palette(placeholder-text);")
         self.show_note.setVisible(not self.show_check.isChecked())
         self.show_check.toggled.connect(lambda on: self.show_note.setVisible(not on))

@@ -535,11 +535,11 @@ class StandardMarks(QtCore.QObject):
         super().__init__(dlg)
         self._asked = False
         self._std, self._radio, self._pts, self._ends, self._key, self._said = {}, set(), {}, "", 0, 0
-        self.button = QtWidgets.QPushButton("Back to Standard")
+        self.button = QtWidgets.QPushButton("Back to Standard", dlg)  # (its window known before it is shown: never one of its own)
         self.button.setAutoDefault(False)
         self.button.setToolTip("Every value back to the standard's; what it does not give, to the program's default")
         self.button.clicked.connect(self.all_back)
-        self.list_btn = QtWidgets.QPushButton("Changes...")
+        self.list_btn = QtWidgets.QPushButton("Changes...", dlg)
         self.list_btn.setAutoDefault(False)
         self.list_btn.setToolTip("What is not the standard's, beside the standard's; to export")
         self.list_btn.clicked.connect(self.show_changes)
