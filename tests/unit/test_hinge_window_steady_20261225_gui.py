@@ -27,6 +27,13 @@ def app():
         from structstudio.app.main import start_look
         start_look()
         a = QtWidgets.QApplication([])
+        if os.environ.get("HINGE_TEXT"):  # (text as large as on a PC: Segoe UI, or Windows' own "text size")
+            f = a.font()
+            f.setPointSizeF(f.pointSizeF() * float(os.environ["HINGE_TEXT"]))
+            a.setFont(f)
+            from structstudio.app import fit
+            fit.install_guard(a)
+            fit._frames[round(a.primaryScreen().devicePixelRatio(), 3)] = QtCore.QMargins(1, 31, 1, 1)  # (and its title bar)
         if os.environ.get("HINGE_LOOK") == "dark":
             p = QtGui.QPalette()
             for r, c in ((QtGui.QPalette.Window, "#2b2b2b"), (QtGui.QPalette.Base, "#1e1e1e"), (QtGui.QPalette.Button, "#3a3a3a"),
@@ -37,12 +44,13 @@ def app():
 
 
 @core
-@pytest.mark.parametrize("scale,look", [("1", "light"), ("1", "dark"), ("1.25", "light"), ("1.5", "dark"), ("2", "light")])
-def test_gui_in_subprocess(scale, look):
-    env = dict(os.environ, STRUCTSTUDIO_GUI_CHILD="1", QT_SCALE_FACTOR=scale, HINGE_LOOK=look)
+@pytest.mark.parametrize("scale,look,text", [("1", "light", ""), ("1", "dark", "1.15"), ("1.25", "light", ""), ("1.5", "dark", "1.15"),
+                                             ("2", "light", ""), ("2", "light", "1.15"), ("2", "dark", "1.3")])
+def test_gui_in_subprocess(scale, look, text):
+    env = dict(os.environ, STRUCTSTUDIO_GUI_CHILD="1", QT_SCALE_FACTOR=scale, HINGE_LOOK=look, HINGE_TEXT=text)
     cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__]
     if not env.get("DISPLAY") and shutil.which("xvfb-run"):
-        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"] + cmd
+        cmd = ["xvfb-run", "-a", "-s", f"-screen 0 {'2560x1360' if text else '1920x1080'}x24"] + cmd  # (1440 without the taskbar)
         env.pop("QT_QPA_PLATFORM", None)
     else:
         env.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -118,6 +126,7 @@ def test_no_change_of_a_value_changes_the_window(app, mat, use, std):
                 h.setCurrentIndex(i)
                 _run()
                 assert d.size() == size, h.itemText(i)
+    _surfaces(d, size)
     for k, w in d.marks.fields.items():
         if w is h or not w.isVisibleTo(d) or not w.isEnabled() or k in ("b_brittle", "b_ductile"):  # (a brittle hinge: another form)
             continue
@@ -141,6 +150,40 @@ def test_no_change_of_a_value_changes_the_window(app, mat, use, std):
         d.marks.button.click()
         _run()
     assert d.size() == size and d.marks.changed() == []
+    d.close()
+
+
+def _surfaces(d, size):
+    """(25 Dec 2026, Codex P1-02: 820 x 540 -> 546 with a typed surface) every surface, every kind of curve with each."""
+    lists = [c for c in (getattr(d, "surf", None), getattr(d, "ctype", None)) if c is not None and c.isVisibleTo(d)]
+    if not lists:
+        return 0
+    was, seen = [c.currentIndex() for c in lists], 0
+    for i in range(lists[0].count()):
+        lists[0].setCurrentIndex(i)
+        for j in range(lists[1].count()) if len(lists) > 1 else (None,):
+            if j is not None:
+                lists[1].setCurrentIndex(j)
+            _run()
+            assert d.size() == size and _in_sight(d), (lists[0].itemText(i), j)
+            seen += 1
+    for c, i in zip(lists, was):
+        c.setCurrentIndex(i)
+    _run()
+    assert d.size() == size
+    return seen
+
+
+@gui
+@pytest.mark.parametrize("dof", ("P-M2-M3", "M2-M3", "P-M3"))
+@pytest.mark.parametrize("mat", ("concrete", "steel"))
+def test_every_surface_of_a_typed_hinge(app, mat, dof):
+    from structstudio.app.hinge_dialogs import default_hinge
+    m = _mixed()
+    p = m.hinge_properties["H"] = default_hinge("H", "user", "IPMM" if dof == "P-M2-M3" else dof, m.units)
+    p.source_info = dict(p.source_info or {}, material=mat)
+    d = _window(m)
+    assert _surfaces(d, d.size()) >= 6
     d.close()
 
 

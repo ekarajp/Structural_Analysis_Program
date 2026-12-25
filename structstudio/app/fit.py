@@ -553,6 +553,8 @@ def fit_content(dialog: QtWidgets.QDialog, w: int, h: int) -> None:
         if area is None:
             dialog.resize(min(w, avail.width()), min(h, avail.height()))
             return
+    if area.widget().layout() is not None:
+        area.widget().layout().activate()  # (25 Dec 2026: between two layouts it says less than it needs - a window of 121 points)
     need = area.widget().minimumSizeHint()  # (as without the scroll area, and the bar it needs)
     bar = area.style().pixelMetric(QtWidgets.QStyle.PM_ScrollBarExtent, None, area)
     foot = dialog.layout().sizeHint().height() - area.sizeHint().height()

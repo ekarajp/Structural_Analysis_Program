@@ -1156,8 +1156,10 @@ class RuleValues(QtWidgets.QWidget):
         self.tab.setHorizontalHeaderLabels(["Point"] + (["M+ / My", "Rot.+ rad", "M- / My", "Rot.- rad"] if two else
                                                         ["M / My", "Rotation (rad)", "", ""]))
         # (25 Dec 2026, Codex P2-01: the window as wide with both sides - the graph gives them the room)
+        self.text.setText(shape_of(standard, material)[2])
+        beside = max([180] + [w.minimumSizeHint().width() for w in (self.text, self.ask, self.whose)])  # (what is under the graph, too)
         self.tab.setMinimumWidth(400 if two else 330)
-        self.plot.setMinimumWidth(180 if two else 250)
+        self.plot.setMinimumWidth(beside + (0 if two else 70))
         for c in (3, 4):
             self.tab.setColumnHidden(c, not two)
         self._heads[0].setText("Positive" if two else "Both sides")
@@ -1183,7 +1185,6 @@ class RuleValues(QtWidgets.QWidget):
         seen = [s.height() for b, s in zip(both, sizes) if not b.isHidden()]
         self.pad.setFixedHeight(max(max((s.height() for s in sizes), default=0) - sum(seen), 0) if seen else 0)
         draw_shape(self.plot, standard, material, moment)
-        self.text.setText(shape_of(standard, material)[2])
 
     def _inputs_on(self, use, material, uses):
         return use == "steel" if material == "steel" else use != "steel" and use in uses
@@ -2726,6 +2727,9 @@ class HingePropertiesDialog(FitsScreen, QtWidgets.QDialog):
             self.force_label.setText(f"{f_w} SF")
             self.force_sf.setToolTip("Forces of the curve times this (0: the curve's forces as they are)")
         self.def_label.setText(f"{d_w} SF")
+        fm = self.def_label.fontMetrics()  # (25 Dec 2026: as wide for a rotation as for a curvature)
+        self.def_label.setMinimumWidth(max(fm.horizontalAdvance(f"{w[1]} SF") for w in self._WORDS[k] if w) + 2)
+        self.d_unit.setMinimumWidth(max(fm.horizontalAdvance(x) for x in (du, "rad", f"1/{self.doc.model.units.label('length')}")) + 2)
         self.force_label.setMinimumWidth(self.force_label.fontMetrics().horizontalAdvance("My (yield moment)" if on else f"{f_w} SF") + 2)
         steel_use = ((from_member and (not on or own)) or yd) and not (brittle and self.bf_lower.isChecked())
         self.yfac.setEnabled(steel_use)
@@ -3684,7 +3688,10 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         body = QtWidgets.QHBoxLayout()
         v.addLayout(body)
         left, right = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
-        body.addLayout(left)
+        self.left_box = QtWidgets.QWidget()  # (with room for the rows of every surface and kind of curve: _room)
+        left.setContentsMargins(0, 0, 0, 0)
+        self.left_box.setLayout(left)
+        body.addWidget(self.left_box)
         body.addLayout(right, 1)
         # ---- the surface
         g = QtWidgets.QGroupBox("Interaction surface")
@@ -4077,10 +4084,7 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
             for w in self._typed_only[2:]:
                 w.setEnabled(True)
         # (22 Dec 2026, owner: no clutter) only what can be set
-        for w in self._st_row:
-            w.setVisible(need)
-        for w in (self.user_btn, self.check_btn):
-            w.setVisible(code == "User")
+        self._surface_rows(code)
         self.type_box.setVisible(not own)
         cur = self.ctype.currentData() == "curvature"
         self.curve_of.setVisible(cur and self.curve_of.property("older") is True)
@@ -4106,7 +4110,6 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         for w in (self.lb_label, self.lb):
             w.setVisible(steel)
         self.cap.setVisible(sec)
-        self.show_btn.setVisible(code == "User")
         brittle = self.b_brittle.isChecked()
         self.brittle_box.setVisible(brittle)
         self.bf_lower.setVisible(code != "User" and not (need and self.typed.isChecked()))
@@ -4117,9 +4120,51 @@ class InteractingHingeDialog(FitsScreen, QtWidgets.QDialog):
         if brittle:
             self.type_box.setVisible(False)
         self.note.setText(msg)
+        self.note.setToolTip(msg)
+        # (its line is there wherever one of the surfaces listed says something)
+        self.note.setFixedHeight(self.note.fontMetrics().height() + 2)
+        keep = self.note.sizePolicy()
+        keep.setRetainSizeWhenHidden(dof not in ("P-M2", "P-M3") and self.surf.findData("ASCE 41-13 Eq 9-4") >= 0)
+        self.note.setSizePolicy(keep)
         self.note.setVisible(bool(msg))
         if self.isVisible():
+            self._room()
             QtCore.QTimer.singleShot(0, self._fit)
+
+    def _surface_rows(self, code: str):
+        """The rows under the interaction surface ``code``: the strengths of a formula, or the buttons of a typed one."""
+        for w in self._st_row:
+            w.setVisible(code in ("AISC H1", "ASCE 41-13 Eq 9-4", "ASCE 41-17 Eq 9-7", "AISC 342-22"))
+        for w in (self.user_btn, self.check_btn, self.show_btn):
+            w.setVisible(code == "User")
+
+    def _room(self):
+        """(25 Dec 2026, Codex P1-02) The left column as large as the largest of what its lists can show: the window does not change with
+        the surface picked (its rows made it 6 points higher, or 18 wider beside a scroll bar)."""
+        key = bool(self.rot.currentData()), self.b_brittle.isChecked(), self.fontMetrics().height()
+        if getattr(self, "_room_for", None) == key:
+            return
+        self._room_for = key
+        lay = self.left_box.layout()
+        self.left_box.setMinimumSize(0, 0)
+        most = QtCore.QSize()
+        self.setUpdatesEnabled(False)
+        for i in range(self.surf.count()):
+            self._surface_rows(self.surf.itemData(i))
+            for g in (self.surf.parentWidget(), self.left_box):  # (its box, then the column)
+                g.layout().invalidate()
+                g.layout().activate()
+            most = most.expandedTo(lay.minimumSize())
+        self._surface_rows(self.surf.currentData())
+        self.setUpdatesEnabled(True)
+        self.left_box.setMinimumSize(most)
+
+    def setVisible(self, on):  # noqa: N802 (Qt)
+        if on and not self.isVisible():
+            for w in self.left_box.findChildren(QtWidgets.QWidget):
+                w.ensurePolished()
+            self._room()
+        super().setVisible(on)
 
     # ---- curves
     def _fill_grid(self):

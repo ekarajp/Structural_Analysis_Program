@@ -249,7 +249,7 @@ class _SpanTab(QtWidgets.QWidget):
         self.lengths_btn.setAutoRaise(True)
         self.lengths_btn.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
         self.lengths_btn.setArrowType(QtCore.Qt.RightArrow)
-        self.lengths_box = QtWidgets.QWidget()
+        self.lengths_box = QtWidgets.QWidget(self)  # (in its window before it is shown)
         grid = QtWidgets.QGridLayout(self.lengths_box)
         grid.setContentsMargins(16, 0, 0, 0)
         self.reach_start = _rule_box(REACH_RULES, r.start_reach)
